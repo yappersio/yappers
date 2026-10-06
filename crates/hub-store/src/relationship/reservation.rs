@@ -204,6 +204,70 @@ pub(crate) fn reserve_pairing_catalog_in_write(
     persist_usage(write, &account_usage, &directory_usage)
 }
 
+/// R-SYNC-6: reserves, beside the ones this device holds, every relationship of `local_account`
+/// a sibling's catalog names, before the pass refreshes those peers' governance. The peers are
+/// then relationship peers here too: their governance draws on the relationship budget, never
+/// the room one, and their documents commit into the reservation as at pairing. Entries that do
+/// not name one of the account's relationships are left out; past the relationship cap the rest
+/// stay unreserved.
+pub(crate) fn reserve_sibling_catalog_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    entries: &[CatalogEntry],
+) -> Result<(), RelationshipStoreError> {
+    let existing = account_snapshot_in_write(write, local_account)?
+        .into_iter()
+        .map(|reservation| reservation.document_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    let additions = entries
+        .iter()
+        .filter_map(|entry| {
+            let descriptor = entry.descriptor.relationship.as_ref()?;
+            (descriptor.owner_account == local_account
+                && hub_core::document::derive_relationship_document_id(descriptor).ok()
+                    == Some(entry.document_id)
+                && !existing.contains(&entry.document_id))
+            .then(|| (entry.document_id, descriptor.clone()))
+        })
+        .collect::<Vec<_>>();
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let documents = write
+        .open_table(schema::DOCUMENTS)
+        .map_err(StoreError::from)?;
+    if account_document_count(local_account, &documents)? > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
+    {
+        return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
+    }
+    drop(documents);
+
+    let mut account_usage = read_account_usage(write, local_account)?;
+    let mut directory_usage = read_directory_usage(write)?;
+    {
+        let mut reservations = write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?;
+        for (document_id, descriptor) in additions {
+            let (mut account, mut directory) = (account_usage.clone(), directory_usage.clone());
+            if apply_usage_delta(&mut account, &mut directory, 0, 0, true).is_err() {
+                break;
+            }
+            let reservation =
+                RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
+            reservations
+                .insert(
+                    keys::reservation_key(local_account, document_id).as_slice(),
+                    encode(&reservation)?.as_slice(),
+                )
+                .map_err(StoreError::from)?;
+            (account_usage, directory_usage) = (account, directory);
+        }
+    }
+    super::quarantine::ensure_empty_frontier(write, local_account)?;
+    persist_usage(write, &account_usage, &directory_usage)
+}
+
 /// Whether `local_account` holds a relationship reservation for `peer_account`: what makes the
 /// peer's governance account-view evidence and keeps it off the room budget (R-SYNC-4).
 pub(crate) fn peer_reserved_in_read(

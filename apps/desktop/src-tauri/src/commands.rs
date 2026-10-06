@@ -223,8 +223,12 @@ pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
         Some(state) => state.snapshot().map_err(Into::into),
         None => Err(CommandError {
             code: app
-                .try_state::<crate::state::DesktopStartupFailure>()
-                .map_or("store_unavailable", |failure| failure.code()),
+                .try_state::<crate::startup_recovery::DesktopStartup>()
+                .and_then(|startup| startup.failure())
+                .map_or(
+                    "store_unavailable",
+                    crate::state::DesktopStartupFailure::code,
+                ),
             entry: None,
             retry_at_ms: None,
         }),

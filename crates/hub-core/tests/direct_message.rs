@@ -27,6 +27,7 @@ fn reply(target: u8, text: &str) -> DirectMessageReply {
         version: WireVersion::new(),
         reply_to: DeliveryId::from_bytes([target; 16]),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -103,6 +104,7 @@ fn attachments(
         reply_to: reply_to.map(|target| DeliveryId::from_bytes([target; 16])),
         text: DirectMessageAttachmentsText::new(text.to_owned()).unwrap(),
         attachments: BoundedVec::new(files).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -207,6 +209,7 @@ fn edit(target: u8, text: &str) -> DirectMessageEdit {
         version: WireVersion::new(),
         target: DeliveryId::from_bytes([target; 16]),
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -214,6 +217,7 @@ fn delete(target: u8) -> DirectMessageDelete {
     DirectMessageDelete {
         version: WireVersion::new(),
         target: DeliveryId::from_bytes([target; 16]),
+        ext: Default::default(),
     }
 }
 

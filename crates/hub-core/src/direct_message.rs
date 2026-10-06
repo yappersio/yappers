@@ -32,16 +32,21 @@
 //! that an attachments DM's new caption fits
 //! [`DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES`], and that the target is not the
 //! edit's own delivery -- is checked where the target is known, never here.
+//!
+//! Every content body ends with its extension region (P-FORWARD-COMPAT): a
+//! newer sender's ignorable fields are kept and ignored, and a critical one
+//! makes the body unknown. Each body's bound is its core worst case plus
+//! [`FRAME_EXTENSION_BYTES`].
 
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, private},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
     ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
-    limits::ROOM_ATTACHMENT_REFS,
+    limits::{FRAME_EXTENSION_BYTES, ROOM_ATTACHMENT_REFS},
     wire::{ContentType, WireVersion},
 };
 
@@ -70,6 +75,7 @@ pub struct DirectMessageReply {
     pub version: WireVersion,
     pub reply_to: DeliveryId,
     pub text: DirectMessageText,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageReply {
@@ -87,7 +93,11 @@ impl DirectMessageReply {
 impl private::Sealed for DirectMessageReply {}
 impl CanonicalBody for DirectMessageReply {
     const BODY_NAME: &'static str = "direct-message-reply-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES;
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid direct message reply"))
@@ -211,6 +221,7 @@ pub struct DirectMessageAttachments {
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageAttachmentsText,
     pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageAttachments {
@@ -241,7 +252,11 @@ impl DirectMessageAttachments {
 impl private::Sealed for DirectMessageAttachments {}
 impl CanonicalBody for DirectMessageAttachments {
     const BODY_NAME: &'static str = "direct-message-attachments-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_ATTACHMENTS_BYTES;
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid direct message attachments"))
@@ -284,6 +299,7 @@ pub struct DirectMessageEdit {
     pub version: WireVersion,
     pub target: DeliveryId,
     pub text: DirectMessageText,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageEdit {
@@ -301,7 +317,11 @@ impl DirectMessageEdit {
 impl private::Sealed for DirectMessageEdit {}
 impl CanonicalBody for DirectMessageEdit {
     const BODY_NAME: &'static str = "direct-message-edit-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_EDIT_BYTES;
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_EDIT_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid direct message edit"))
@@ -321,6 +341,7 @@ pub enum DirectMessageEditError {
 pub struct DirectMessageDelete {
     pub version: WireVersion,
     pub target: DeliveryId,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageDelete {
@@ -335,7 +356,11 @@ impl DirectMessageDelete {
 impl private::Sealed for DirectMessageDelete {}
 impl CanonicalBody for DirectMessageDelete {
     const BODY_NAME: &'static str = "direct-message-delete-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_DELETE_BYTES;
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_DELETE_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid direct message delete"))

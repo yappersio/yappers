@@ -890,6 +890,7 @@ fn forked_opened(
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment,
+        ext: Default::default(),
     };
     let manifest_id = member
         .app
@@ -1084,6 +1085,7 @@ fn forged_opened_at(
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment,
+        ext: Default::default(),
     };
     let manifest_id = member
         .app

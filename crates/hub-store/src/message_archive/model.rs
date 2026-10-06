@@ -171,7 +171,7 @@ pub struct MessageArchivePage {
 
 /// A DM a sibling device of the same account holds, copied into this device's archive
 /// (P-MULTI-DEVICE-DM, D2): the identity it has on the sibling and the plaintext of its content
-/// type, from a `hub_core::dm_history::DmHistoryEntry::Message`.
+/// type, from a `hub_core::dm_history::DmHistoryMessage`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CopiedArchiveMessage<'body> {
     pub peer_account_id: AccountId,

@@ -1,0 +1,158 @@
+//! The attachment fetcher an account network hands out (R-DESK-2): a cheap
+//! clone of what one download needs -- the app, the running endpoint, the
+//! account's content blob store, its scoped session client, the per-content-id
+//! fetch guards and its signing device -- so a caller reads it out of the
+//! running network and then downloads without holding that network. Take it
+//! from [`crate::AccountNetworkSupervisor::attachment_fetcher`].
+//!
+//! Every download runs on these handles alone. One that outlives its runtime
+//! fails as a network failure (a closed endpoint, a session client whose loop
+//! is gone): the caller drops it at shutdown and checks, after it ends,
+//! whether the network it started on is still the current one.
+
+use std::sync::Arc;
+
+use hub_core::ids::{AccountId, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::{FilesystemBlobStore, IrohEndpoint};
+
+use crate::dm_attachments::{
+    DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
+    fetch_direct_message_attachment,
+};
+use crate::scoped_attachment_fetch::{
+    ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
+    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
+    fetch_scoped_space_avatar_ciphertext,
+};
+use crate::scoped_room::ScopedRoomSessionClient;
+use crate::{AttachmentFetchIntent, HubApp};
+
+/// See the module doc.
+#[derive(Clone)]
+pub struct AccountAttachmentFetcher {
+    app: Arc<HubApp>,
+    endpoint: IrohEndpoint,
+    /// `None` while the account's content runtime is not active: every fetch
+    /// then answers `ContentUnavailable`.
+    blobs: Option<FilesystemBlobStore>,
+    sessions: ScopedRoomSessionClient,
+    guards: Arc<ScopedAttachmentFetchGuards>,
+    device: Arc<DeviceKeyBundle>,
+    account_id: AccountId,
+}
+
+impl AccountAttachmentFetcher {
+    pub(crate) fn new(
+        app: Arc<HubApp>,
+        endpoint: IrohEndpoint,
+        blobs: Option<FilesystemBlobStore>,
+        sessions: ScopedRoomSessionClient,
+        guards: Arc<ScopedAttachmentFetchGuards>,
+        device: Arc<DeviceKeyBundle>,
+        account_id: AccountId,
+    ) -> Self {
+        Self {
+            app,
+            endpoint,
+            blobs,
+            sessions,
+            guards,
+            device,
+            account_id,
+        }
+    }
+
+    /// ADR 0055 plan slice S23c2b, owner decision 21: downloads one scoped
+    /// `ATTACHMENT` this device has not fetched yet -- `origin_operation_id`,
+    /// referenced from `create_operation_id`'s own decrypted payload in
+    /// `channel_id` -- turning its projection from
+    /// [`crate::ScopedAttachmentState::NotDownloaded`] to
+    /// [`crate::ScopedAttachmentState::Available`] on success. See
+    /// [`crate::scoped_attachment_fetch`]'s module doc: the message's own
+    /// decrypted reference is the sole local authority for what is fetched
+    /// and how the bytes are verified, and every connected peer in `room_id`
+    /// is tried in turn before this reports failure.
+    pub async fn fetch_scoped_attachment(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        origin_operation_id: RoomOperationId,
+        intent: &AttachmentFetchIntent,
+    ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedAttachmentFetchError::ContentUnavailable)?;
+        fetch_scoped_attachment_ciphertext(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            &self.device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            intent,
+        )
+        .await
+    }
+
+    /// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s
+    /// current members-only Space avatar ciphertext, the avatar counterpart
+    /// of [`Self::fetch_scoped_attachment`], turning its projection from
+    /// unavailable to available on success. Needs no signing device: the
+    /// avatar's ciphertext identity comes from already-admitted local state.
+    pub async fn fetch_scoped_space_avatar(
+        &self,
+        room_id: RoomId,
+    ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        fetch_scoped_space_avatar_ciphertext(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            room_id,
+        )
+        .await
+    }
+
+    /// Test round 1, T29h: downloads one file of a DM this device received
+    /// -- `content_id` of the DM archived under `delivery_id` in the
+    /// conversation with `peer_account_id` -- from the sender's device that
+    /// holds it. See [`crate::dm_attachments`]'s module doc; the fetch shares
+    /// [`Self::fetch_scoped_attachment`]'s per-content-id guard.
+    pub async fn fetch_direct_message_attachment(
+        &self,
+        peer_account_id: AccountId,
+        delivery_id: DeliveryId,
+        content_id: ContentId,
+        intent: &AttachmentFetchIntent,
+    ) -> Result<DirectMessageAttachmentFetchOutcome, DirectMessageAttachmentFetchError> {
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(DirectMessageAttachmentFetchError::ContentUnavailable)?;
+        fetch_direct_message_attachment(
+            &self.app,
+            &self.endpoint,
+            blobs,
+            &self.guards,
+            &self.device,
+            self.account_id,
+            peer_account_id,
+            delivery_id,
+            content_id,
+            intent,
+        )
+        .await
+    }
+}

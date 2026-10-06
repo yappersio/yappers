@@ -4,19 +4,20 @@ use hub_core::{
     ALPN_DM_HISTORY,
     bounded::BoundedVec,
     codec::{
-        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
-        encode_wire_frame,
+        CanonicalWireError, UnknownPart, decode_canonical_body, decode_wire_frame,
+        encode_canonical_body, encode_wire_frame,
     },
     direct_message::{DIRECT_MESSAGE_TEXT_BYTES, DirectMessageText},
     dm_history::*,
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
-        DM_HISTORY_WANT_BODY_BYTES, max_body_bytes,
+        DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, max_body_bytes,
     },
     message::MessageType,
     wire::{ActivityDirection, ContentType, WireVersion},
 };
+use serde::Serialize;
 
 const LOG: DmHistoryLogId = [0x11; 16];
 
@@ -32,6 +33,7 @@ fn hello(head_seq: u64) -> DmHistoryHello {
         version: WireVersion::new(),
         log_id: LOG,
         head_seq,
+        ext: Default::default(),
     }
 }
 
@@ -41,6 +43,7 @@ fn want(after_seq: u64, max_entries: u16) -> DmHistoryWant {
         log_id: LOG,
         after_seq,
         max_entries,
+        ext: Default::default(),
     }
 }
 
@@ -51,6 +54,7 @@ fn page(entries: Vec<DmHistoryEntry>, next_seq: u64, head_seq: u64) -> DmHistory
         entries: BoundedVec::new(entries).unwrap(),
         next_seq,
         head_seq,
+        ext: Default::default(),
     }
 }
 
@@ -62,77 +66,111 @@ fn text_plain() -> ContentType {
     ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap()
 }
 
-fn message_entry(
+fn entry(seq: u64, record: DecodedDmHistoryEntry) -> DmHistoryEntry {
+    DmHistoryEntry::encode(seq, peer(), &record).unwrap()
+}
+
+/// An entry carrying `payload` as is, whatever its kind and shape.
+fn raw_entry(
     seq: u64,
+    peer: AccountId,
+    kind: DmHistoryEntryKind,
+    payload: Vec<u8>,
+) -> DmHistoryEntry {
+    DmHistoryEntry {
+        seq,
+        peer,
+        kind,
+        payload: DmHistoryEntryPayload::new(payload).unwrap(),
+    }
+}
+
+/// `body`'s bytes as the codec writes them, without its shape checked: the
+/// empty extension region left off.
+fn unchecked<T: Serialize>(body: &T) -> Vec<u8> {
+    let mut bytes = postcard::to_allocvec(body).unwrap();
+    assert_eq!(bytes.pop(), Some(0));
+    bytes
+}
+
+fn message_record(
     direction: ActivityDirection,
     ids: (u8, u8),
     created_at_ms: u64,
     body_bytes: usize,
-) -> DmHistoryEntry {
-    DmHistoryEntry::Message {
-        seq,
-        peer: peer(),
+) -> DmHistoryMessage {
+    DmHistoryMessage {
         direction,
         delivery_id: DeliveryId::from_bytes([ids.0; 16]),
         packet_id: PacketId::from_bytes([ids.1; 32]),
         created_at_ms,
         content_type: text_plain(),
         body: DmHistoryMessageBody::new(vec![b'm'; body_bytes]).unwrap(),
+        ext: Default::default(),
     }
 }
 
 fn message(seq: u64, body_bytes: usize) -> DmHistoryEntry {
-    message_entry(
+    entry(
         seq,
-        ActivityDirection::SENT,
-        (0x33, 0x44),
-        1_700_000_000_000,
-        body_bytes,
+        DecodedDmHistoryEntry::Message(message_record(
+            ActivityDirection::SENT,
+            (0x33, 0x44),
+            1_700_000_000_000,
+            body_bytes,
+        )),
     )
 }
 
-fn edit(seq: u64, text: &str) -> DmHistoryEntry {
-    DmHistoryEntry::Edit {
-        seq,
-        peer: peer(),
+fn edit_record(text: &str) -> DmHistoryEdit {
+    DmHistoryEdit {
         target: DeliveryId::from_bytes([0x33; 16]),
         edit_delivery_id: DeliveryId::from_bytes([0x55; 16]),
         edit_packet_id: PacketId::from_bytes([0x66; 32]),
         edited_at_ms: 1_700_000_000_500,
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     }
 }
 
 fn read(seq: u64) -> DmHistoryEntry {
-    DmHistoryEntry::Read {
+    entry(
         seq,
-        peer: peer(),
-        through_created_at_ms: 1_000,
-    }
+        DecodedDmHistoryEntry::Read(DmHistoryRead {
+            through_created_at_ms: 1_000,
+            ext: Default::default(),
+        }),
+    )
 }
 
 fn every_entry() -> Vec<DmHistoryEntry> {
     vec![
         message(1, 5),
-        message_entry(
+        entry(
             2,
-            ActivityDirection::RECEIVED,
-            (0x34, 0x45),
-            1_700_000_000_100,
-            0,
+            DecodedDmHistoryEntry::Message(message_record(
+                ActivityDirection::RECEIVED,
+                (0x34, 0x45),
+                1_700_000_000_100,
+                0,
+            )),
         ),
-        edit(3, "fixed"),
-        DmHistoryEntry::Delete {
-            seq: 4,
-            peer: peer(),
-            target: DeliveryId::from_bytes([0x33; 16]),
-            deleted_at_ms: 1_700_000_001_000,
-        },
-        DmHistoryEntry::Clear {
-            seq: 5,
-            peer: peer(),
-            through_created_at_ms: 1_700_000_000_000,
-        },
+        entry(3, DecodedDmHistoryEntry::Edit(edit_record("fixed"))),
+        entry(
+            4,
+            DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+                target: DeliveryId::from_bytes([0x33; 16]),
+                deleted_at_ms: 1_700_000_001_000,
+                ext: Default::default(),
+            }),
+        ),
+        entry(
+            5,
+            DecodedDmHistoryEntry::Clear(DmHistoryClear {
+                through_created_at_ms: 1_700_000_000_000,
+                ext: Default::default(),
+            }),
+        ),
         read(6),
     ]
 }
@@ -152,8 +190,10 @@ fn frame_header(code: u16, body_len: u32) -> Vec<u8> {
 fn frames_match_golden_bytes_and_their_message_types() {
     let hello_body = hex(&format!("01{}05", "11".repeat(16)));
     let want_body = hex(&format!("01{}0340", "11".repeat(16)));
+    // One entry: seq 4, the peer, kind READ (5), then its two-byte payload,
+    // the time 1000; then the cursor and the head.
     let page_body = hex(&format!(
-        "01{}010404{}e8070405",
+        "01{}0104{}0502e8070405",
         "11".repeat(16),
         "22".repeat(32)
     ));
@@ -183,7 +223,7 @@ fn frames_match_golden_bytes_and_their_message_types() {
         want(3, 64)
     );
 
-    let mut frame = frame_header(0x0024, 56);
+    let mut frame = frame_header(0x0024, 57);
     frame.extend_from_slice(&page_body);
     assert_eq!(encode_wire_frame(&small_page).unwrap(), frame);
     assert_eq!(
@@ -209,7 +249,7 @@ fn frames_match_golden_bytes_and_their_message_types() {
 }
 
 #[test]
-fn every_body_and_entry_variant_round_trips() {
+fn every_body_and_entry_kind_round_trips() {
     for value in [hello(0), hello(u64::MAX)] {
         let encoded = encode_canonical_body(&value).unwrap();
         assert_eq!(
@@ -217,9 +257,10 @@ fn every_body_and_entry_variant_round_trips() {
             value
         );
     }
+    // The bound leaves room for a whole extension region.
     assert_eq!(
         encode_canonical_body(&hello(u64::MAX)).unwrap().len(),
-        DM_HISTORY_HELLO_BODY_BYTES
+        DM_HISTORY_HELLO_BODY_BYTES - FRAME_EXTENSION_BYTES
     );
 
     for value in [want(0, 1), want(u64::MAX, 64)] {
@@ -231,7 +272,7 @@ fn every_body_and_entry_variant_round_trips() {
     }
     assert_eq!(
         encode_canonical_body(&want(u64::MAX, 64)).unwrap().len(),
-        DM_HISTORY_WANT_BODY_BYTES
+        DM_HISTORY_WANT_BODY_BYTES - FRAME_EXTENSION_BYTES
     );
 
     for value in [
@@ -247,8 +288,10 @@ fn every_body_and_entry_variant_round_trips() {
         );
     }
     for entry in every_entry() {
-        let seq = entry.seq();
-        assert_eq!(entry.peer(), peer());
+        let seq = entry.seq;
+        assert_eq!(entry.peer, peer());
+        let record = entry.decode().unwrap();
+        assert_eq!(DmHistoryEntry::encode(seq, peer(), &record).unwrap(), entry);
         let value = page(vec![entry], seq, seq);
         let encoded = encode_canonical_body(&value).unwrap();
         assert_eq!(
@@ -256,6 +299,50 @@ fn every_body_and_entry_variant_round_trips() {
             value
         );
     }
+}
+
+/// P-FORWARD-COMPAT: an entry of a kind this build does not know keeps the
+/// page valid and its payload as received, and decodes as unknown; so does
+/// a known kind's payload holding a critical field this build does not know.
+#[test]
+fn an_unknown_entry_keeps_its_page_and_decodes_as_unknown() {
+    let kind = postcard::from_bytes::<DmHistoryEntryKind>(&[9]).unwrap();
+    let unknown_kind = raw_entry(7, peer(), kind, vec![1, 2, 3]);
+    assert!(!unknown_kind.kind.is_known());
+    // A Read whose region holds critical field 3, a unit flag.
+    let critical = raw_entry(
+        8,
+        peer(),
+        DmHistoryEntryKind::READ,
+        vec![0xe8, 0x07, 2, 3, 0],
+    );
+    let value = page(vec![read(6), unknown_kind.clone(), critical.clone()], 8, 8);
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = decode_canonical_body::<DmHistoryPage>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert!(matches!(
+        unknown_kind.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(9)))
+    ));
+    assert!(matches!(
+        critical.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+    ));
+    // An ignorable field is kept and ignored.
+    let ignorable = raw_entry(
+        9,
+        peer(),
+        DmHistoryEntryKind::READ,
+        vec![0xe8, 0x07, 2, 4, 0],
+    );
+    let DecodedDmHistoryEntry::Read(record) = ignorable.decode().unwrap() else {
+        panic!("a READ entry decodes as one");
+    };
+    assert_eq!(record.through_created_at_ms, 1_000);
+    assert_eq!(
+        encode_canonical_body(&record).unwrap(),
+        [0xe8, 0x07, 2, 4, 0]
+    );
 }
 
 #[test]
@@ -267,6 +354,8 @@ fn page_bounds_its_entries_and_its_bytes() {
     let raw = postcard::to_allocvec(&(WireVersion::new(), LOG, over, 65_u64, 65_u64)).unwrap();
     assert!(decode_canonical_body::<DmHistoryPage>(&raw).is_err());
 
+    // Each largest message entry encodes to 17,549 bytes, so 59 fit a page
+    // and 60 do not.
     let largest = |count: u64| {
         page(
             (1..=count)
@@ -276,9 +365,9 @@ fn page_bounds_its_entries_and_its_bytes() {
             count,
         )
     };
-    let fits = encode_canonical_body(&largest(63)).unwrap();
+    let fits = encode_canonical_body(&largest(59)).unwrap();
     assert!(fits.len() <= DM_HISTORY_PAGE_BODY_BYTES);
-    let too_large = largest(64);
+    let too_large = largest(60);
     assert!(matches!(
         encode_canonical_body(&too_large),
         Err(CanonicalWireError::BodyTooLarge { .. })
@@ -298,22 +387,27 @@ fn entry_body_and_edit_text_are_bounded() {
     assert!(DirectMessageText::new("e".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1)).is_err());
 
     // A one-entry page laid out by hand around a Message body of any length:
-    // entry count, variant 0, seq, peer, direction, delivery, packet, time,
-    // content type and body, then the cursor and the head.
+    // entry count, seq, peer, kind MESSAGE and the payload -- direction,
+    // delivery, packet, time, content type and body -- then the cursor and
+    // the head.
     let raw = |body_bytes: usize| {
-        postcard::to_allocvec(&(
-            WireVersion::new(),
-            LOG,
-            1_u8,
-            0_u8,
-            1_u8,
-            peer(),
+        let payload = postcard::to_allocvec(&(
             ActivityDirection::SENT,
             DeliveryId::from_bytes([0x33; 16]),
             PacketId::from_bytes([0x44; 32]),
             1_700_000_000_000_u64,
             text_plain(),
             vec![b'm'; body_bytes],
+        ))
+        .unwrap();
+        postcard::to_allocvec(&(
+            WireVersion::new(),
+            LOG,
+            1_u8,
+            1_u8,
+            peer(),
+            1_u8,
+            payload,
             1_u64,
             1_u64,
         ))
@@ -346,6 +440,7 @@ fn frames_refuse_wrong_versions_and_trailing_or_truncated_bytes() {
             bad[0] = version;
             assert!(!decodes(&bad));
         }
+        // An empty extension region written out is a second encoding.
         let mut bad = raw.clone();
         bad.push(0);
         assert!(!decodes(&bad));
@@ -383,49 +478,86 @@ fn shapes_refuse_zero_ids_unordered_entries_and_bad_cursors() {
     assert!(encode_canonical_body(&page(vec![read(3)], 4, 3)).is_err());
     assert!(encode_canonical_body(&page(Vec::new(), 4, 3)).is_err());
 
+    let read_payload = |through_created_at_ms| {
+        unchecked(&DmHistoryRead {
+            through_created_at_ms,
+            ext: Default::default(),
+        })
+    };
+    let message_payload = |ids, created_at_ms| {
+        unchecked(&message_record(
+            ActivityDirection::SENT,
+            ids,
+            created_at_ms,
+            1,
+        ))
+    };
+    let edit_payload = |edit: DmHistoryEdit| unchecked(&edit);
+    let delete_payload = |target: u8, deleted_at_ms| {
+        unchecked(&DmHistoryDelete {
+            target: DeliveryId::from_bytes([target; 16]),
+            deleted_at_ms,
+            ext: Default::default(),
+        })
+    };
     let refused = [
-        read(0),
-        DmHistoryEntry::Read {
-            seq: 1,
-            peer: AccountId::from_bytes([0; 32]),
-            through_created_at_ms: 1,
-        },
-        DmHistoryEntry::Read {
-            seq: 1,
-            peer: peer(),
-            through_created_at_ms: 0,
-        },
-        DmHistoryEntry::Clear {
-            seq: 1,
-            peer: peer(),
-            through_created_at_ms: 0,
-        },
-        message_entry(1, ActivityDirection::SENT, (0, 0x44), 1, 1),
-        message_entry(1, ActivityDirection::SENT, (0x33, 0), 1, 1),
-        message_entry(1, ActivityDirection::SENT, (0x33, 0x44), 0, 1),
-        edit(1, ""),
-        edit(1, " \n\t"),
-        DmHistoryEntry::Edit {
-            seq: 1,
-            peer: peer(),
-            target: DeliveryId::from_bytes([0x55; 16]),
-            edit_delivery_id: DeliveryId::from_bytes([0x55; 16]),
-            edit_packet_id: PacketId::from_bytes([0x66; 32]),
-            edited_at_ms: 1,
-            text: DirectMessageText::new("self".to_owned()).unwrap(),
-        },
-        DmHistoryEntry::Delete {
-            seq: 1,
-            peer: peer(),
-            target: DeliveryId::from_bytes([0; 16]),
-            deleted_at_ms: 1,
-        },
-        DmHistoryEntry::Delete {
-            seq: 1,
-            peer: peer(),
-            target: DeliveryId::from_bytes([0x33; 16]),
-            deleted_at_ms: 0,
-        },
+        raw_entry(0, peer(), DmHistoryEntryKind::READ, read_payload(1_000)),
+        raw_entry(
+            1,
+            AccountId::from_bytes([0; 32]),
+            DmHistoryEntryKind::READ,
+            read_payload(1),
+        ),
+        raw_entry(1, peer(), DmHistoryEntryKind::READ, read_payload(0)),
+        raw_entry(1, peer(), DmHistoryEntryKind::CLEAR, read_payload(0)),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::MESSAGE,
+            message_payload((0, 0x44), 1),
+        ),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::MESSAGE,
+            message_payload((0x33, 0), 1),
+        ),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::MESSAGE,
+            message_payload((0x33, 0x44), 0),
+        ),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::EDIT,
+            edit_payload(edit_record("")),
+        ),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::EDIT,
+            edit_payload(edit_record(" \n\t")),
+        ),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::EDIT,
+            edit_payload(DmHistoryEdit {
+                target: DeliveryId::from_bytes([0x55; 16]),
+                ..edit_record("self")
+            }),
+        ),
+        raw_entry(1, peer(), DmHistoryEntryKind::DELETE, delete_payload(0, 1)),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::DELETE,
+            delete_payload(0x33, 0),
+        ),
+        // A payload that is no READ at all.
+        raw_entry(1, peer(), DmHistoryEntryKind::READ, vec![0x80]),
     ];
     for entry in refused {
         assert!(entry.validate_shape().is_err());

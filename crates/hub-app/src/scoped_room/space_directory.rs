@@ -20,6 +20,12 @@
 //! this device records its `LEFT` at once ([`ScopedRoomUseCases::record_space_left`],
 //! from `super::denial`), with no runtime needed.
 //!
+//! The owner of a deleted Space cannot leave it, so the upkeep records its
+//! `LEFT`, reason `LEFT`, as the owner's own act (P-SPACE-SCALE R-SPACE-4,
+//! decision D6a), and never records a `JOINED` for it: it drops out of the
+//! owner's directory, and the owner's devices end its sessions. A member
+//! keeps a deleted Space, shown deleted, until it leaves by hand.
+//!
 //! # A LEFT from a sibling
 //!
 //! A `LEFT` another device of the account recorded hides the Space here,
@@ -68,7 +74,7 @@ use hub_core::{
     },
     governance::{DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned},
     ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, RoomId, RoomOperationId},
-    limits::{SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_ROOMS},
+    limits::SPACE_DIRECTORY_BOOTSTRAP_HINTS,
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomScopedDenialKind, decode_room_scoped_control_action,
     },
@@ -97,13 +103,6 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 /// another write of the account core moved meanwhile, as profile authoring
 /// does.
 const MAX_SOURCE_HEAD_RETRIES: usize = 4;
-
-/// How far below the directory's bound of live Spaces
-/// ([`SPACE_DIRECTORY_ROOMS`]) a device stops recording `JOINED`s: several
-/// devices of the account recording at once, each within the bound as it
-/// read the directory, must not take it over the bound together, which
-/// would make the fold refuse the whole account view on every device.
-const SPACE_DIRECTORY_JOIN_HEADROOM: usize = 64;
 
 /// The directory fold [`ScopedRoomUseCases::space_directory`] caches, with
 /// the id of the account view current when it was folded, `None` before the
@@ -260,12 +259,25 @@ pub(crate) fn local_space_directory(
                 ScopedRoomError::SpaceDirectoryUnavailable
             })?;
     let directory = Arc::new(prepared.base.space_directory().clone());
+    if directory.dropped() > 0 {
+        tracing::warn!(
+            dropped = directory.dropped(),
+            "scoped rooms: the Space directory lists more live Spaces than it keeps; the oldest \
+             are left out"
+        );
+    }
     let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
     *cached = Some(CachedSpaceDirectory {
         view_id,
         directory: Arc::clone(&directory),
     });
     Ok(directory)
+}
+
+/// Whether `local_account_id` owns `state`'s Space and it is deleted: the
+/// upkeep ends its directory entry (see the module doc).
+fn owns_deleted_space(state: &GovernanceState, local_account_id: AccountId) -> bool {
+    state.is_archived() && state.owner_account_id() == Some(local_account_id)
 }
 
 /// Whether `directory` lists `room_id` under any live incarnation.
@@ -297,10 +309,8 @@ impl ScopedRoomUseCases {
     /// the account and then `recent_peers` first -- and a `LEFT` for every
     /// live incarnation a denial ended here. `authored` holds the records
     /// this caller already authored, which are not authored again, and gains
-    /// the ones authored now. A `JOINED` within
-    /// [`SPACE_DIRECTORY_JOIN_HEADROOM`] of the directory's bound of live
-    /// Spaces ([`SPACE_DIRECTORY_ROOMS`]) is not authored: the fold would
-    /// refuse the whole account view past it. A Space whose state or hints
+    /// the ones authored now. The owner of a deleted Space records its `LEFT`
+    /// and no `JOINED` (see the module doc). A Space whose state or hints
     /// cannot be read is logged and skipped, the others kept. Returns how
     /// many records it authored.
     pub(super) fn reconcile_space_directory(
@@ -328,21 +338,29 @@ impl ScopedRoomUseCases {
             };
             // An incarnation this device has not admitted ended nowhere it
             // knows of: the Space needs sync instead.
-            if !state.is_admitted(incarnation)
-                || state.membership(local_account_id) == Some(incarnation)
-            {
+            if !state.is_admitted(incarnation) {
                 continue;
             }
-            let reason = match self.incarnation_end(&state, incarnation) {
-                Ok(Some(reason)) => reason,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(
-                        room = ?room_id,
-                        ?error,
-                        "scoped rooms: reading how a Space membership ended failed; skipping it"
-                    );
+            let reason = if state.membership(local_account_id) == Some(incarnation) {
+                // Still a member here: only the owner of a deleted Space
+                // ends it.
+                if !owns_deleted_space(&state, local_account_id) {
                     continue;
+                }
+                SpaceDirectoryLeftReason::LEFT
+            } else {
+                match self.incarnation_end(&state, incarnation) {
+                    Ok(Some(reason)) => reason,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            room = ?room_id,
+                            ?error,
+                            "scoped rooms: reading how a Space membership ended failed; \
+                             skipping it"
+                        );
+                        continue;
+                    }
                 }
             };
             lefts.push(DirectoryRecord::Left(SpaceDirectoryLeft {
@@ -350,11 +368,9 @@ impl ScopedRoomUseCases {
                 room_id,
                 membership_operation_id: incarnation,
                 reason,
+                ext: Default::default(),
             }));
         }
-        let mut room_left = SPACE_DIRECTORY_ROOMS
-            .saturating_sub(SPACE_DIRECTORY_JOIN_HEADROOM)
-            .saturating_sub(live.len() - lefts.len());
         let mut joins = Vec::new();
         for room_id in store
             .room_scoped_known_rooms()
@@ -366,24 +382,23 @@ impl ScopedRoomUseCases {
             let Some(incarnation) = state.membership(local_account_id) else {
                 continue;
             };
-            if live.contains(&(room_id, incarnation)) || directory.has_left(room_id, incarnation) {
+            // A record names it already -- live, dropped past the
+            // directory's bound, or ended -- or it is the owner's deleted
+            // Space.
+            if live.contains(&(room_id, incarnation))
+                || directory.is_dropped(room_id, incarnation)
+                || directory.has_left(room_id, incarnation)
+                || owns_deleted_space(&state, local_account_id)
+            {
                 continue;
             }
-            if room_left == 0 {
-                tracing::warn!(
-                    room = ?room_id,
-                    "scoped rooms: the Space directory lists as many Spaces as it may; not \
-                     recording this one"
-                );
-                continue;
-            }
-            room_left -= 1;
             let bootstrap = self.bootstrap_hints(&state, incarnation, &recent_peers(room_id))?;
             joins.push(DirectoryRecord::Joined(SpaceDirectoryJoined {
                 version: WireVersion::new(),
                 room_id,
                 membership_operation_id: incarnation,
                 bootstrap,
+                ext: Default::default(),
             }));
         }
         let records: Vec<DirectoryRecord> = lefts
@@ -422,6 +437,7 @@ impl ScopedRoomUseCases {
             room_id,
             membership_operation_id: incarnation,
             reason: SpaceDirectoryLeftReason::LEFT,
+            ext: Default::default(),
         });
         self.author_directory_records(device, &[record], now_ms)
             .map(|_| ())

@@ -131,6 +131,11 @@ impl RoomJoinPreview {
         if self.member_count == 0 {
             return Err(RoomJoinPreviewShapeError::NoMembers);
         }
+        // The policy code is open in governance (P-FORWARD-COMPAT); a
+        // preview answers in this build's terms only.
+        if !self.join_policy.is_known() {
+            return Err(RoomJoinPreviewShapeError::UnknownJoinPolicy);
+        }
         if self
             .online_count
             .is_some_and(|online| online > self.member_count)
@@ -230,6 +235,8 @@ pub enum RoomJoinPreviewShapeError {
     EmptySpaceName,
     #[error("room join preview must count at least one member")]
     NoMembers,
+    #[error("room join preview join policy is unknown")]
+    UnknownJoinPolicy,
     #[error("room join preview counts more members online than it has")]
     OnlineOverMembers,
     #[error("room join preview inviter name must not be empty")]

@@ -483,8 +483,9 @@ impl FriendPacketIngress {
                 Err(error) => return Err(error),
             }
         };
-        // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
-        let _ = self.app.activity().publish_received(
+        // Receipt and envelope are durable; a failed derived publication stays queued and is
+        // recovered at the next network start or after the next failure.
+        self.app.activity().publish_received_or_recover(
             &self.recipient,
             &self.recipient_manifest,
             envelope,

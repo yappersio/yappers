@@ -1057,16 +1057,36 @@ enum RuntimeCommand {
 /// this without calling `shutdown` leaves the runtime's task running
 /// detached, exactly like [`super::ScopedSyncHandle`]'s own documented
 /// behaviour.
+///
+/// Everything the loop answers goes through its [`ScopedRoomSessionClient`],
+/// which this derefs to: a caller that must not borrow the runtime for the
+/// whole wait (an attachment transfer, R-DESK-2) clones the client instead.
 pub(crate) struct ScopedRoomSessionRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
-    commands: mpsc::Sender<RuntimeCommand>,
+    client: ScopedRoomSessionClient,
     /// Plan slice M07d: the task keeping the account's Space mailbox routes,
     /// once [`Self::keep_space_mailbox_routes`] started one.
     mailbox_routes: Option<JoinHandle<()>>,
     /// ADR 0055 plan slice PB-B: the task putting what these sessions admit
     /// on disk (`super::relayed_flush`).
     relayed_flush: JoinHandle<()>,
+}
+
+/// The requests a [`ScopedRoomSessionRuntime`]'s loop answers, as a cheap
+/// clone of its command channel. Every request fails or comes back empty
+/// once the runtime is shut down, as each method's doc says.
+#[derive(Clone)]
+pub(crate) struct ScopedRoomSessionClient {
+    commands: mpsc::Sender<RuntimeCommand>,
+}
+
+impl std::ops::Deref for ScopedRoomSessionRuntime {
+    type Target = ScopedRoomSessionClient;
+
+    fn deref(&self) -> &ScopedRoomSessionClient {
+        &self.client
+    }
 }
 
 impl ScopedRoomSessionRuntime {
@@ -1127,7 +1147,9 @@ impl ScopedRoomSessionRuntime {
         Self {
             cancel,
             join,
-            commands: commands_tx,
+            client: ScopedRoomSessionClient {
+                commands: commands_tx,
+            },
             mailbox_routes: None,
             relayed_flush,
         }
@@ -1157,7 +1179,9 @@ impl ScopedRoomSessionRuntime {
             .and(flush)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
+}
 
+impl ScopedRoomSessionClient {
     /// Redeems an out-of-band [`ScopedInviteTicket`] this account was
     /// handed (G15), joining the Space it names -- ADR 0055 plan slice S15,
     /// the piece nothing before it wired up: [`reconcile_targets`] only
@@ -1320,7 +1344,7 @@ impl ScopedRoomSessionRuntime {
     /// account's own devices (ADR 0055 plan slice S37d) are no member's.
     /// Empty, never an error, when this runtime's own loop is not available
     /// to ask (already shut down, or every handle dropped without calling
-    /// [`Self::shutdown`]): unlike
+    /// [`ScopedRoomSessionRuntime::shutdown`]): unlike
     /// every other method here, there is no meaningfully distinct failure
     /// to report for a request this simple, and "no peers reachable" is
     /// already the honest answer in that case.

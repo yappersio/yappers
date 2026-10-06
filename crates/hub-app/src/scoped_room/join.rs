@@ -190,9 +190,9 @@ use hub_core::{
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkDisplayName,
-        RoomScopedJoinLinkNote, RoomScopedJoinLinkRefusal, RoomScopedJoinLinkResult,
-        RoomScopedSessionRole,
+        JoinLinkRequestExt, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
+        RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, RoomScopedJoinLinkRefusal,
+        RoomScopedJoinLinkResult, RoomScopedSessionRole,
     },
     room_target_join::SignedRoomTargetJoinRequest,
     wire::WireVersion,
@@ -886,6 +886,9 @@ async fn finish_ticket_join(
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }
     let use_cases = app.scoped_rooms();
+    // R-SYNC-6: the joiner's authority, held in memory since its handshake,
+    // is stored now that its own acceptance is about to be admitted.
+    use_cases.persist_admitted_peer_authority(room_id, peer_account_id)?;
     // ADR 0055 plan slice S26: this session's own authenticated peer is
     // exactly who this acceptance arrived from, so it is attributed to it --
     // see `registry::ScopedLiveAdmission::origin`. ADR 0055 plan slice M11c:
@@ -1151,7 +1154,7 @@ async fn run_link_issuer_join(
 ) -> Result<LinkIssuerOutcome, ScopedJoinError> {
     let first_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
     let (display_name, note) = match first_frame.kind {
-        RoomScopedFrameKind::JoinLinkRequest { display_name, note } => (display_name, note),
+        RoomScopedFrameKind::JoinLinkRequest { display_name, ext } => (display_name, ext.note),
         RoomScopedFrameKind::Close {
             code,
             retry_after_ms,
@@ -1416,7 +1419,13 @@ async fn run_link_requester_join(
         send,
         &RoomScopedFrame {
             version: WireVersion::new(),
-            kind: RoomScopedFrameKind::JoinLinkRequest { display_name, note },
+            kind: RoomScopedFrameKind::JoinLinkRequest {
+                display_name,
+                ext: JoinLinkRequestExt {
+                    note,
+                    ..JoinLinkRequestExt::default()
+                },
+            },
         },
         SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
     )

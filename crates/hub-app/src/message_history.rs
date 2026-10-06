@@ -8,7 +8,7 @@ use hub_core::{
         DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
         DirectMessageReply, DirectMessageText,
     },
-    dm_history::DmHistoryEntry,
+    dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryMessage},
     ids::{AccountId, ContentId, DeliveryId, PacketId},
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
@@ -269,6 +269,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             version: WireVersion::new(),
             reply_to,
             text: DirectMessageText::new(text.to_owned())?,
+            ext: Default::default(),
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_REPLY_CONTENT_TYPE.to_owned())?,
@@ -297,6 +298,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             reply_to,
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
+            ext: Default::default(),
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
@@ -404,6 +406,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                     version: WireVersion::new(),
                     reply_to,
                     text: DirectMessageText::new(text)?,
+                    ext: Default::default(),
                 };
                 (
                     DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
@@ -415,9 +418,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 open_local_message_body(device, &binding, message.sealed())?,
             ),
         };
-        Ok(DmHistoryEntry::Message {
-            seq: history_seq,
-            peer: message.peer_account_id(),
+        let entry = DmHistoryMessage {
             direction: match message.direction() {
                 LocalMessageDirection::Outgoing => ActivityDirection::SENT,
                 LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
@@ -427,7 +428,13 @@ impl<'app> MessageHistoryUseCases<'app> {
             created_at_ms: message.created_at_ms(),
             content_type: ContentType::new(content_type.to_owned())?,
             body: BoundedBytes::new(body)?,
-        })
+            ext: Default::default(),
+        };
+        Ok(DmHistoryEntry::encode(
+            history_seq,
+            message.peer_account_id(),
+            &DecodedDmHistoryEntry::Message(entry),
+        )?)
     }
 
     pub fn mark_read_through(

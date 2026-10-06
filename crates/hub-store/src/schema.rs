@@ -195,6 +195,11 @@ pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const OUTBOX_USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
 pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_attempts");
+// R-DELIV-1 (schema 78): one empty row per terminal outbox delivery, keyed by
+// terminal time and delivery id, so pruning finds the oldest and the count
+// (the table's length) without reading the outbox.
+pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("outbox_terminal_index");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators");
 pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
@@ -237,6 +242,13 @@ pub(crate) const PROFILE_SEARCH_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("profile_search_index");
 pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_publications");
+// R-STORE-5 (schema 80): per device selector, its queued activity records' count, bytes, next
+// insertion order and drop count (`selector` -> usage), and the queue in insertion order
+// (`selector || order` -> record key), so a full queue drops its oldest record.
+pub(crate) const ACTIVITY_PUBLICATION_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("activity_publication_usage");
+pub(crate) const ACTIVITY_PUBLICATION_ORDER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("activity_publication_order");
 pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_retention_ready");
 pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
@@ -298,6 +310,11 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_usage");
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
+// R-SYNC-6 (schema 79): when each peer pair was last used, by a per-local-account logical
+// clock (`local account` -> last tick, `local account || peer` -> its tick), so a full room
+// budget evicts the least recently used closure first.
+pub(crate) const PEER_GOVERNANCE_ROOM_RECENCY: TableDefinition<&[u8], u64> =
+    TableDefinition::new("peer_governance_room_recency");
 pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("hub_card_current");
 pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
@@ -405,7 +422,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 168] = [
+pub(crate) const TABLE_NAMES: [&str; 172] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -456,6 +473,7 @@ pub(crate) const TABLE_NAMES: [&str; 168] = [
     "outbox_revisions",
     "outbox_usage",
     "outbox_attempts",
+    "outbox_terminal_index",
     "packet_allocators",
     "packet_nonces",
     "packet_sequences",
@@ -480,6 +498,8 @@ pub(crate) const TABLE_NAMES: [&str; 168] = [
     "profile_cache",
     "profile_search_index",
     "activity_publications",
+    "activity_publication_usage",
+    "activity_publication_order",
     "activity_retention_ready",
     "device_routes",
     "hub_cards",
@@ -511,6 +531,7 @@ pub(crate) const TABLE_NAMES: [&str; 168] = [
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
+    "peer_governance_room_recency",
     "hub_card_current",
     "content_transfers",
     "content_pins",

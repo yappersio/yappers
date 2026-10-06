@@ -360,6 +360,23 @@ impl AccountSyncUseCases {
                 last_contact_skip: adoption.last_contact_skip,
             });
         }
+        // R-SYNC-6: the sibling's relationships are reserved here first, as at pairing, so
+        // refreshing those peers draws on the relationship budget, never the room one, and their
+        // documents commit into the reservation. A relationship past a local limit stays
+        // unreserved and is skipped like any other peer.
+        match self
+            .app
+            .store()
+            .relationships()
+            .reserve_sibling_catalog(identity.account_id(), fetched.entries())
+        {
+            Ok(()) => {}
+            Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
+            Err(error) => tracing::warn!(
+                ?error,
+                "account sync: a sibling's relationships could not all be reserved"
+            ),
+        }
         let (refreshed_peer_governance, peer_refresh_failure) = self
             .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
             .await?;
@@ -831,6 +848,20 @@ impl AccountSyncUseCases {
                 }
                 Err(error) if is_remote_peer_governance_failure(&error) => {
                     (peer_governance_failure_detail(&error), Some(error))
+                }
+                // R-SYNC-6: a local quota skips this peer, retried on a later pass; the rest of
+                // the pass, the account core first, goes on and converges.
+                Err(error) if is_peer_governance_quota_failure(&error) => {
+                    if CONTACT_SKIP_WARNINGS
+                        .admit((requirement.peer_account, "local_quota"), Instant::now())
+                    {
+                        tracing::warn!(
+                            peer = ?requirement.peer_account,
+                            ?error,
+                            "account sync: peer authority exceeds a local quota, skipped"
+                        );
+                    }
+                    continue;
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -1683,6 +1714,16 @@ impl From<ManifestRefreshNetworkError> for AccountSyncError {
     fn from(error: ManifestRefreshNetworkError) -> Self {
         Self::ManifestRefresh(Box::new(error))
     }
+}
+
+fn is_peer_governance_quota_failure(error: &PeerGovernanceError) -> bool {
+    matches!(
+        error,
+        PeerGovernanceError::Store(hub_store::PeerGovernanceStoreError::QuotaExceeded)
+            | PeerGovernanceError::RefreshStore(
+                hub_store::PeerGovernanceRefreshStoreError::QuotaExceeded
+            )
+    )
 }
 
 fn is_remote_peer_governance_failure(error: &PeerGovernanceError) -> bool {

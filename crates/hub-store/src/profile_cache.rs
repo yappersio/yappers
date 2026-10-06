@@ -282,7 +282,10 @@ pub(crate) fn audit(store: &Store) -> Result<(), StoreError> {
 
 /// The repair after a failed [`audit`]: empties the cache and its index, but keeps each account's
 /// own card when it still decodes and verifies against its trusted manifest, so the account's
-/// own profile survives. Other people's cards are fetched again.
+/// own profile survives. Other people's cards are fetched again: the publication rows go too,
+/// so this device sends its card to every contact once more, and a contact that repaired its own
+/// cache -- as every device does when a card's layout changed (P-FORWARD-COMPAT) -- sends its
+/// card back.
 pub(crate) fn reset_keeping_own(store: &Store) -> Result<(), StoreError> {
     let mut own = Vec::new();
     {
@@ -317,6 +320,8 @@ pub(crate) fn reset_keeping_own(store: &Store) -> Result<(), StoreError> {
     let write = store.database().begin_write()?;
     write.delete_table(schema::PROFILE_CACHE)?;
     write.delete_table(schema::PROFILE_SEARCH_INDEX)?;
+    write.delete_table(schema::PROFILE_CARD_PUBLICATIONS)?;
+    write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
     {
         let mut cache = write.open_table(schema::PROFILE_CACHE)?;
         let mut index = write.open_table(schema::PROFILE_SEARCH_INDEX)?;
@@ -424,7 +429,7 @@ fn same_profile(left: &ProfileCard, right: &ProfileCard) -> bool {
         && left.about == right.about
         && left.status == right.status
         && left.small_avatar == right.small_avatar
-        && left.banner == right.banner
+        && left.ext.banner == right.ext.banner
 }
 
 fn enforce_quota(

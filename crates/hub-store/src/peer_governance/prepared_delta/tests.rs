@@ -752,6 +752,55 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
 
 /// R-SYNC-5: a peer without a relationship -- a Space member -- is no account-view evidence, so
 /// its governance advancing leaves the checkpoint current.
+/// R-SYNC-6: a closure past the per-peer room cap is refused for a peer without a relationship,
+/// and stored once a sibling's catalog reserves the peer as one, as account sync does before it
+/// refreshes a friend accepted on another device.
+#[test]
+fn sibling_catalog_reservation_lifts_the_room_cap_for_a_friend() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([75; 32]);
+    let closure = fixture.long_chain(usize::try_from(MAX_ROOM_RECORDS_PER_PEER).unwrap() + 1);
+    assert!(matches!(
+        store
+            .peer_governance()
+            .merge_verified_closure(local, fixture.peer_account(), &closure),
+        Err(PeerGovernanceStoreError::QuotaExceeded)
+    ));
+
+    let descriptor = hub_core::document::RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local,
+        peer_account: fixture.peer_account(),
+        generation: 1,
+    };
+    let entry = hub_core::device_catalog::CatalogEntry {
+        version: WireVersion::new(),
+        document_id: hub_core::document::derive_relationship_document_id(&descriptor).unwrap(),
+        descriptor: hub_core::document::SyncDocumentDescriptor::relationship(descriptor),
+        heads: hub_core::device_sync::SyncHeads::new(Vec::new()).unwrap(),
+    };
+    store
+        .relationships()
+        .reserve_sibling_catalog(local, &[entry])
+        .unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(local, fixture.peer_account(), &closure)
+        .unwrap();
+    assert_eq!(
+        store
+            .peer_governance()
+            .snapshot(local, fixture.peer_account())
+            .unwrap()
+            .unwrap()
+            .operations
+            .len(),
+        closure.len()
+    );
+}
+
 #[test]
 fn non_relationship_peer_advance_keeps_current_checkpoint() {
     let temp = tempfile::tempdir().unwrap();

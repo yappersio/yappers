@@ -137,9 +137,7 @@ pub use source::{
     MAX_SOURCE_OPERATIONS, MAX_SOURCE_TRAVERSAL_STEPS, RejectedSourceOperation, SourceBufferReason,
     SourceReduceError, SourceReduction, SourceRejectionReason, reduce_source_generation,
 };
-pub use space_directory::{
-    SpaceDirectoryReduceError, SpaceDirectoryReduction, reduce_space_directory,
-};
+pub use space_directory::{SpaceDirectoryReduction, reduce_space_directory};
 pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
     ValidatedGovernanceClosureUnionError,

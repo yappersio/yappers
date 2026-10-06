@@ -5,18 +5,21 @@
 //! Shape and context validation do not authenticate signatures, permissions,
 //! nonce entropy, document membership, or generation state.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     bounded::BoundedVec,
     channel_epoch_key_grant::ChannelEpochKeyGrant,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        decode_canonical_body, encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{ChannelKeyEpochId, RoomSegmentId},
-    limits::{ROOM_SCOPED_KEYS_SEALED_GRANTS, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES},
+    limits::{
+        ROOM_SCOPED_KEYS_SEALED_GRANTS, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
+        SMALL_EXTENSION_BYTES,
+    },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeKind, RoomScopedWriterLaneIdBody},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -64,6 +67,8 @@ impl RoomScopedSegmentIdBody {
     }
 }
 
+/// Open (P-FORWARD-COMPAT D3): any code decodes; an action of a kind this
+/// build does not know is unknown, never malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoomScopedWriterActionKind(u16);
 
@@ -79,14 +84,10 @@ impl RoomScopedWriterActionKind {
         self.0
     }
 
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedWriterShapeError> {
-        match code {
-            1 => Ok(Self::OPENED),
-            2 => Ok(Self::ROLLED),
-            3 => Ok(Self::REPAIRED),
-            4 => Ok(Self::KEYS_SEALED),
-            _ => Err(RoomScopedWriterShapeError::UnknownActionKind),
-        }
+    /// Whether this build knows the kind.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        matches!(self.0, 1..=4)
     }
 }
 
@@ -98,7 +99,7 @@ impl Serialize for RoomScopedWriterActionKind {
 
 impl<'de> Deserialize<'de> for RoomScopedWriterActionKind {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+        u16::deserialize(deserializer).map(Self)
     }
 }
 
@@ -107,6 +108,7 @@ pub struct RoomScopedWriterOpenedAction {
     pub version: WireVersion,
     pub kind: RoomScopedWriterActionKind,
     pub next_segment: RoomScopedSegmentIdBody,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomScopedWriterOpenedAction {
@@ -138,6 +140,7 @@ pub struct RoomScopedWriterKeysSealedAction {
     pub kind: RoomScopedWriterActionKind,
     pub epoch_id: ChannelKeyEpochId,
     pub grants: BoundedVec<ChannelEpochKeyGrant, ROOM_SCOPED_KEYS_SEALED_GRANTS>,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomScopedWriterKeysSealedAction {
@@ -250,7 +253,8 @@ pub fn decode_room_scoped_writer_keys_sealed(
 
 /// The action kind a `WRITER_LANE_CONTROL` operation's body names, read off
 /// its first fields alone: what tells an `OPENED` from a `KEYS_SEALED`
-/// before either is decoded in full.
+/// before either is decoded in full. A kind this build does not know is
+/// `UnknownActionKind`.
 pub fn room_scoped_writer_action_kind(
     operation: &SignedRoomScopedOperation,
 ) -> Result<RoomScopedWriterActionKind, RoomScopedWriterShapeError> {
@@ -266,7 +270,7 @@ pub fn room_scoped_writer_action_kind(
     }
     let (header, remainder) = postcard::take_from_bytes::<Header>(body.operation_body.as_slice())
         .map_err(|_| RoomScopedWriterShapeError::UnknownActionKind)?;
-    if header.version != WireVersion::new() || remainder.is_empty() {
+    if header.version != WireVersion::new() || remainder.is_empty() || !header.kind.is_known() {
         return Err(RoomScopedWriterShapeError::UnknownActionKind);
     }
     Ok(header.kind)
@@ -286,7 +290,12 @@ impl CanonicalBody for RoomScopedSegmentIdBody {
 impl private::Sealed for RoomScopedWriterOpenedAction {}
 impl CanonicalBody for RoomScopedWriterOpenedAction {
     const BODY_NAME: &'static str = "room-scoped-writer-opened-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES;
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomScopedWriterOpenedAction::validate_shape(self)
@@ -297,7 +306,13 @@ impl CanonicalBody for RoomScopedWriterOpenedAction {
 impl private::Sealed for RoomScopedWriterKeysSealedAction {}
 impl CanonicalBody for RoomScopedWriterKeysSealedAction {
     const BODY_NAME: &'static str = "room-scoped-writer-keys-sealed-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES;
+    const MAX_BODY_BYTES: usize =
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomScopedWriterKeysSealedAction::validate_shape(self).map_err(|_| {

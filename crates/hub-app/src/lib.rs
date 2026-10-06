@@ -1,5 +1,6 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_attachment_fetcher;
 mod account_backup;
 mod account_core_recovery;
 mod account_friendship;
@@ -13,6 +14,7 @@ mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
+mod account_scoped_sessions;
 mod account_short_codes;
 mod account_sync;
 mod account_sync_runtime;
@@ -100,6 +102,7 @@ mod shared_content;
 mod short_codes;
 mod state_invalidation;
 mod store_audits;
+mod store_work;
 mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
@@ -125,6 +128,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+pub use account_attachment_fetcher::AccountAttachmentFetcher;
 pub use account_backup::{
     AccountBackupError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
 };
@@ -157,7 +161,8 @@ pub use account_projection::{
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
-pub use account_short_codes::AccountShortCodeError;
+pub use account_scoped_sessions::AccountScopedSessions;
+pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError};
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
     AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
@@ -461,6 +466,7 @@ pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
     StateInvalidationPublishError, StateInvalidationScope,
 };
+pub use store_work::run_store_work;
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
 pub use stream_progress::{
     STREAM_PROGRESS_MAX_INTERVAL_MS, STREAM_PROGRESS_MIN_BYTES, StreamProgressError,

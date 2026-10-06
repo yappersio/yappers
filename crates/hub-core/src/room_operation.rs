@@ -1,6 +1,6 @@
 //! Room operation kinds, bodies and causal parents shared by scoped operations.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
@@ -12,6 +12,9 @@ pub type RoomOperationBody = BoundedBytes<ROOM_OPERATION_BODY_BYTES>;
 pub type RoomOperationCausalParents = BoundedVec<RoomOperationId, ROOM_OPERATION_CAUSAL_PARENTS>;
 
 /// Broad room document carrier. Typed payload validation belongs to `hub-room`.
+///
+/// Open (P-FORWARD-COMPAT D3): any code decodes, and an operation of a kind this
+/// build does not know is judged by its consumer, never refused as malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoomOperationKind(u16);
 
@@ -30,18 +33,10 @@ impl RoomOperationKind {
         self.0
     }
 
-    pub const fn from_code(code: u16) -> Result<Self, RoomOperationShapeError> {
-        match code {
-            1 => Ok(Self::GOVERNANCE),
-            2 => Ok(Self::CHANNEL),
-            3 => Ok(Self::MESSAGE),
-            4 => Ok(Self::MODERATION),
-            5 => Ok(Self::METADATA),
-            6 => Ok(Self::CORE_CONTROL),
-            7 => Ok(Self::WRITER_LANE_CONTROL),
-            8 => Ok(Self::GENERATION_CHECKPOINT),
-            _ => Err(RoomOperationShapeError::UnknownOperationKind),
-        }
+    /// Whether this build knows the kind.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        matches!(self.0, 1..=8)
     }
 }
 
@@ -59,7 +54,7 @@ impl<'de> Deserialize<'de> for RoomOperationKind {
     where
         D: Deserializer<'de>,
     {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+        u16::deserialize(deserializer).map(Self)
     }
 }
 
@@ -85,8 +80,6 @@ impl RoomAuthorityReference {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoomOperationShapeError {
-    #[error("room operation kind is unknown")]
-    UnknownOperationKind,
     #[error("room operation authority epoch/head pair is invalid")]
     InvalidAuthorityReference,
 }

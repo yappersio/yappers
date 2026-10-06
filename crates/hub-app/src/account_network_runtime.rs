@@ -24,22 +24,16 @@ use hub_net::{
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
 
+use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
-use crate::dm_attachments::{
-    DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
-    fetch_direct_message_attachment,
-};
+use crate::account_scoped_sessions::AccountScopedSessions;
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
-use crate::scoped_attachment_fetch::{
-    ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
-    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
-    fetch_scoped_space_avatar_ciphertext,
-};
+use crate::scoped_attachment_fetch::ScopedAttachmentFetchGuards;
 use crate::scoped_room::{
-    ScopedJoinPreviewCache, ScopedRoomSessionRuntime, SpaceMailboxRouteKeeper,
-    mailbox_fanout_runtime::SpaceMailboxFanoutRuntime,
+    ScopedJoinPreviewCache, ScopedRoomSessionClient, ScopedRoomSessionRuntime,
+    SpaceMailboxRouteKeeper, mailbox_fanout_runtime::SpaceMailboxFanoutRuntime,
 };
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
@@ -327,11 +321,12 @@ pub struct AccountNetworkRuntime {
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
     /// ADR 0055 plan slice S23c2b: per-content-id fetch mutual exclusion
-    /// for [`Self::fetch_scoped_attachment`] -- see
-    /// [`ScopedAttachmentFetchGuards`]'s own doc. One instance for this
-    /// account's whole runtime lifetime, exactly like every other
-    /// per-account registry this struct owns.
-    scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards,
+    /// for the attachment fetchers this runtime hands out
+    /// ([`Self::attachment_fetcher`]) -- see [`ScopedAttachmentFetchGuards`]'s
+    /// own doc. One instance for this account's whole runtime lifetime,
+    /// shared by every fetcher, exactly like every other per-account registry
+    /// this struct owns.
+    scoped_attachment_fetch_guards: Arc<ScopedAttachmentFetchGuards>,
     /// Test round 1, T8: the Space join previews and Space codes this
     /// runtime asked about lately (`crate::account_join_preview`), shared
     /// with the previewers it hands out.
@@ -560,7 +555,7 @@ impl AccountNetworkRuntime {
             relay_fallback,
             relay_status: config.relay_status,
             relays: config.relays,
-            scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards::default(),
+            scoped_attachment_fetch_guards: Arc::default(),
             scoped_join_previews: Arc::default(),
         })
     }
@@ -661,6 +656,13 @@ impl AccountNetworkRuntime {
             });
         }
         publish_known_peers(&app, &routes.known_endpoints);
+        // R-STORE-5: publish what failed or was queued before a crash, off the startup path.
+        {
+            let app = Arc::clone(&app);
+            let device = Arc::clone(&device);
+            let manifest = authority.manifest().clone();
+            tokio::task::spawn_blocking(move || app.activity().recover_all(&device, &manifest));
+        }
         let delivery_peers = routes.delivery_peers.clone();
         let manifest_routes = routes.manifest_refresh.clone();
         let route_publication_startup_targets = routes.route_publication_startup_targets.clone();
@@ -888,37 +890,13 @@ impl AccountNetworkRuntime {
             .map_err(Into::into)
     }
 
-    /// ADR 0055 plan slice S15: redeems an out-of-band scoped invite ticket
-    /// by dialing its issuer and running the join exchange, leaving the
-    /// established session in the scoped session runtime's own hands so it
-    /// keeps syncing afterwards. Explicit, and never retried on its own:
-    /// accepting an invite is a person's decision and its failure is theirs
-    /// to see, which is why this forwards a typed error rather than the
-    /// "try again later" every reconcile-driven dial reports.
-    pub async fn redeem_scoped_invite(
-        &self,
-        ticket: crate::ScopedInviteTicket,
-    ) -> Result<hub_core::ids::RoomId, crate::ScopedInviteRedemptionError> {
-        self.scoped_room_sessions.redeem_invite(ticket).await
-    }
-
-    /// ADR 0055 plan slice S25b2, owner decision 23: redeems a
-    /// [`crate::ScopedJoinLink`] by dialing its own device and asking to
-    /// join, leaving a joined session in the scoped session runtime's own
-    /// hands so it keeps syncing afterward -- the join-link counterpart of
-    /// [`Self::redeem_scoped_invite`], forwarded the same way. `display_name`
-    /// is this account's own bounded, self-asserted name, and `note` its
-    /// optional note, both shown to whichever member later decides the
-    /// request.
-    pub async fn redeem_scoped_join_link(
-        &self,
-        link: crate::ScopedJoinLink,
-        display_name: Option<String>,
-        note: Option<String>,
-    ) -> Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError> {
-        self.scoped_room_sessions
-            .redeem_join_link(link, display_name, note)
-            .await
+    /// R-DESK-2: the scoped session handle this runtime hands out, which
+    /// redeems invites and join links without borrowing the runtime (see
+    /// [`crate::AccountScopedSessions`]). Redeeming is explicit and never
+    /// retried on its own: accepting an invite is a person's decision and its
+    /// failure is theirs to see.
+    pub(crate) fn scoped_sessions(&self) -> AccountScopedSessions {
+        AccountScopedSessions::new(ScopedRoomSessionClient::clone(&self.scoped_room_sessions))
     }
 
     /// ADR 0055 plan slice S25b2, owner decision 23: builds a
@@ -984,7 +962,7 @@ impl AccountNetworkRuntime {
     /// own doc for the correlation, timeout and outstanding-request bound
     /// this enforces. `chunk_ranges` are exactly those of the Blob GET the
     /// caller is about to send. Forwarded the same way
-    /// [`Self::redeem_scoped_invite`] is.
+    /// [`Self::scoped_sessions`] redeems.
     pub async fn request_scoped_attachment_permit(
         &self,
         room_id: hub_core::ids::RoomId,
@@ -1010,118 +988,19 @@ impl AccountNetworkRuntime {
         self.scoped_room_sessions.connected_peers(room_id).await
     }
 
-    /// ADR 0055 plan slice S23c2b, owner decision 21: downloads one scoped
-    /// `ATTACHMENT` this device has not fetched yet -- `origin_operation_id`,
-    /// referenced from `create_operation_id`'s own decrypted payload in
-    /// `channel_id` -- turning its projection from
-    /// [`crate::ScopedAttachmentState::NotDownloaded`] to
-    /// [`crate::ScopedAttachmentState::Available`] on success. See
-    /// [`crate::scoped_attachment_fetch`]'s own module doc for the full
-    /// shape: the message's own decrypted reference is the sole local
-    /// authority for what is fetched and how the downloaded bytes are
-    /// verified, a peer's own permit grant is trusted only once it agrees
-    /// with that reference, and every connected peer in `room_id`
-    /// ([`Self::scoped_room_connected_peers`]) is tried in turn
-    /// ([`Self::request_scoped_attachment_permit`]) before this reports
-    /// failure. Resolves this account's own device and content blob store
-    /// the same way [`Self::signing_device`]/every other content-dependent
-    /// call here already does, rather than taking either from the caller.
-    pub async fn fetch_scoped_attachment(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-        create_operation_id: hub_core::ids::RoomOperationId,
-        origin_operation_id: hub_core::ids::RoomOperationId,
-        intent: &crate::AttachmentFetchIntent,
-    ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
-        let blobs = self
-            .content_blobs()
-            .ok_or(ScopedAttachmentFetchError::ContentUnavailable)?;
-        let device = self.signing_device();
-        fetch_scoped_attachment_ciphertext(
+    /// R-DESK-2: the attachment fetcher this runtime hands out, a cheap clone
+    /// of what a download needs, so the caller downloads without borrowing
+    /// the runtime (see [`crate::AccountAttachmentFetcher`]).
+    pub(crate) fn attachment_fetcher(&self) -> AccountAttachmentFetcher {
+        AccountAttachmentFetcher::new(
             Arc::clone(&self.app),
-            self.server.endpoint(),
-            blobs,
-            &self.scoped_room_sessions,
-            &self.scoped_attachment_fetch_guards,
-            &device,
-            room_id,
-            channel_id,
-            create_operation_id,
-            origin_operation_id,
-            intent,
-        )
-        .await
-    }
-
-    /// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s
-    /// current members-only Space avatar ciphertext -- the avatar
-    /// counterpart of [`Self::fetch_scoped_attachment`], turning its
-    /// projection from unavailable to available
-    /// (`crate::ScopedSpaceAvatarSummary::available`) on success. See
-    /// [`crate::scoped_attachment_fetch`]'s own module doc for the shared
-    /// machinery this reuses (the reference/avatar is the sole local
-    /// authority for what is fetched, every connected peer in `room_id` is
-    /// tried in turn). Resolves this account's own content blob store the
-    /// same way [`Self::fetch_scoped_attachment`] does; unlike that method,
-    /// no signing device is needed -- resolving the avatar's own current
-    /// ciphertext identity needs only this device's already-admitted local
-    /// state, never a channel epoch key.
-    pub async fn fetch_scoped_space_avatar(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
-        let blobs = self
-            .content_blobs()
-            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
-        fetch_scoped_space_avatar_ciphertext(
-            Arc::clone(&self.app),
-            self.server.endpoint(),
-            blobs,
-            &self.scoped_room_sessions,
-            &self.scoped_attachment_fetch_guards,
-            room_id,
-        )
-        .await
-    }
-
-    /// Test round 1, T29h: downloads one file of a DM this device received
-    /// -- `content_id` of the DM archived under `delivery_id` in the
-    /// conversation with `peer_account_id` -- from the sender's device that
-    /// holds it. See [`crate::dm_attachments`]'s module doc; the fetch shares
-    /// [`Self::fetch_scoped_attachment`]'s per-content-id guard.
-    pub async fn fetch_direct_message_attachment(
-        &self,
-        peer_account_id: AccountId,
-        delivery_id: hub_core::ids::DeliveryId,
-        content_id: hub_core::ids::ContentId,
-        intent: &crate::AttachmentFetchIntent,
-    ) -> Result<DirectMessageAttachmentFetchOutcome, DirectMessageAttachmentFetchError> {
-        let blobs = self
-            .content_blobs()
-            .ok_or(DirectMessageAttachmentFetchError::ContentUnavailable)?;
-        let device = self.signing_device();
-        fetch_direct_message_attachment(
-            &self.app,
-            self.server.endpoint(),
-            blobs,
-            &self.scoped_attachment_fetch_guards,
-            &device,
+            self.server.endpoint().clone(),
+            self.content.as_ref().map(|content| content.blobs.clone()),
+            ScopedRoomSessionClient::clone(&self.scoped_room_sessions),
+            Arc::clone(&self.scoped_attachment_fetch_guards),
+            self.signing_device(),
             self.server.identity().account_id(),
-            peer_account_id,
-            delivery_id,
-            content_id,
-            intent,
         )
-        .await
-    }
-
-    /// This account's own content blob store, if its content runtime is
-    /// active -- see [`AccountContentRuntimes::blobs`]'s own doc for why
-    /// this is the one place `content` is ever read back out after
-    /// startup.
-    fn content_blobs(&self) -> Option<&FilesystemBlobStore> {
-        self.content.as_ref().map(|content| &content.blobs)
     }
 
     #[must_use]
@@ -1667,7 +1546,7 @@ struct AccountContentRuntimes {
     /// held here (a cheap clone of the same handle every content
     /// sub-runtime above was already given at startup -- see
     /// `AccountContentRuntimeConfig::blobs`) so
-    /// `AccountNetworkRuntime::fetch_scoped_attachment` has one to fetch
+    /// `AccountNetworkRuntime::attachment_fetcher` has one to fetch
     /// into without this struct's own callers needing to supply it. Nothing
     /// before this slice ever read `content` back out of `AccountNetworkRuntime`
     /// after startup, so no other field here was ever retained this way.

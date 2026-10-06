@@ -11,12 +11,12 @@ use hub_app::{
     AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport,
     DeliveryRetryRuntimeReport, HubApp, MailboxPollRuntimeConfig, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError, ScopedInviteTicket,
+    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
 };
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, RoomId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
     pairing::PairingQrPayload,
 };
 use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
@@ -668,6 +668,15 @@ impl DesktopNetwork {
         }
     }
 
+    /// R-STORE-8: the optional subsystems the running full network runs
+    /// without; empty without one.
+    pub fn degraded_subsystems(&self) -> Vec<hub_app::AccountNetworkDegradation> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.degraded_subsystems(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn diagnostic_snapshot(&self) -> DesktopNetworkDiagnosticSnapshot {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => DesktopNetworkDiagnosticSnapshot {
@@ -1040,24 +1049,6 @@ impl DesktopNetwork {
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .cancel_delivery(peer_account, delivery_id, now_ms)
             .await
-            .map_err(Into::into)
-    }
-
-    /// Redeems an out-of-band scoped-room invite link (ADR 0055 plan slice
-    /// S7b1a): dials the ticket's issuer and runs the join exchange,
-    /// returning the joined Space's room id.
-    pub async fn redeem_scoped_invite(
-        &mut self,
-        app: Arc<HubApp>,
-        ticket: ScopedInviteTicket,
-    ) -> Result<RoomId, DesktopScopedInviteRedemptionNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopScopedInviteRedemptionNetworkError::Unconfigured);
-        }
-        self.full_supervisor()
-            .ok_or(DesktopScopedInviteRedemptionNetworkError::Unconfigured)?
-            .redeem_scoped_invite(ticket)
-            .await?
             .map_err(Into::into)
     }
 

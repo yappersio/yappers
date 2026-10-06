@@ -10,7 +10,10 @@ use hub_core::{
         AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
         RoomOperationId, RoomSegmentId,
     },
-    limits::{ROOM_SCOPED_KEYS_SEALED_GRANTS, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES},
+    limits::{
+        ROOM_SCOPED_KEYS_SEALED_GRANTS, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
+        SMALL_EXTENSION_BYTES,
+    },
     room_operation::RoomOperationKind,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody,
@@ -60,6 +63,7 @@ fn opened() -> RoomScopedWriterOpenedAction {
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment(1, Vec::new()),
+        ext: Default::default(),
     }
 }
 
@@ -280,6 +284,7 @@ fn opened_decoder_binds_kind_scope_and_writer_device_but_not_author_sequence_one
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment(2, vec![RoomSegmentId::from_bytes([1; 32])]),
+        ext: Default::default(),
     };
     let invalid_next = envelope(
         postcard::to_allocvec(&invalid_next).unwrap(),
@@ -370,19 +375,22 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
     })
     .unwrap();
     assert!(decode_canonical_body::<RoomScopedWriterOpenedAction>(&unknown).is_err());
-    assert!(RoomScopedWriterActionKind::from_code(0).is_err());
-    // 4 is KEYS_SEALED since ADR 0055 plan slice S46a; 5 is the first
+    // Both kinds are open: any code decodes, and only the known ones are
+    // known. 4 is KEYS_SEALED since ADR 0055 plan slice S46a; 5 is the first
     // unassigned code.
+    let writer_kind = |code: u8| postcard::from_bytes::<RoomScopedWriterActionKind>(&[code]);
+    assert!(!writer_kind(0).unwrap().is_known());
     assert_eq!(
-        RoomScopedWriterActionKind::from_code(4).unwrap(),
+        writer_kind(4).unwrap(),
         RoomScopedWriterActionKind::KEYS_SEALED
     );
-    assert!(RoomScopedWriterActionKind::from_code(5).is_err());
+    assert!(!writer_kind(5).unwrap().is_known());
+    let operation_kind = |code: u8| postcard::from_bytes::<RoomOperationKind>(&[code]);
     assert_eq!(
-        RoomOperationKind::from_code(7).unwrap(),
+        operation_kind(7).unwrap(),
         RoomOperationKind::WRITER_LANE_CONTROL
     );
-    assert!(RoomOperationKind::from_code(9).is_err());
+    assert!(!operation_kind(9).unwrap().is_known());
     #[derive(serde::Serialize)]
     struct UnboundedSegment {
         version: WireVersion,
@@ -413,7 +421,7 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
     assert!(matches!(
         decode_canonical_body::<RoomScopedWriterOpenedAction>(&vec![
             0;
-            ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES
+            ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES + SMALL_EXTENSION_BYTES
                 + 1
         ]),
         Err(CanonicalWireError::BodyTooLarge { .. })
@@ -444,9 +452,10 @@ fn scoped_writer_maximum_bodies_fit_frozen_bounds() {
     maximum_opened.next_segment.writer_lane.device_generation = u32::MAX;
     let encoded = encode_canonical_body(&maximum_opened).unwrap();
     assert_eq!(encoded.len(), 208);
+    // The bound holds the core and a whole extension region (P-FORWARD-COMPAT).
     assert_eq!(
         RoomScopedWriterOpenedAction::MAX_BODY_BYTES,
-        ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES
+        ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES + SMALL_EXTENSION_BYTES
     );
     assert_eq!(
         decode_canonical_body::<RoomScopedWriterOpenedAction>(&encoded).unwrap(),
@@ -478,6 +487,7 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: opened_segment.clone(),
+        ext: Default::default(),
     };
     let action_bytes = encode_canonical_body(&action).unwrap();
     assert_eq!(hex(&action_bytes), vectors["opened.action"]);
@@ -602,6 +612,7 @@ fn keys_sealed(grants: usize) -> RoomScopedWriterKeysSealedAction {
                 .collect(),
         )
         .unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -625,9 +636,10 @@ fn keys_sealed_round_trips_at_its_exact_bound_and_matches_an_assembled_body() {
     let encoded = encode_canonical_body(&maximum).unwrap();
     assert_eq!(encoded.len(), ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES);
     assert_eq!(ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES, 58_276);
+    // The bound holds the core and a whole extension region (P-FORWARD-COMPAT).
     assert_eq!(
         RoomScopedWriterKeysSealedAction::MAX_BODY_BYTES,
-        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
     );
     assert_eq!(
         decode_canonical_body::<RoomScopedWriterKeysSealedAction>(&encoded).unwrap(),

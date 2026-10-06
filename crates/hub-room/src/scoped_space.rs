@@ -246,7 +246,7 @@ pub struct ScopedSpaceAvatarState {
 /// `SPACE_MAILBOX_ROUTE` operation that set it, the membership incarnation
 /// it belongs to and ends with, and the hosted mailbox, inbox and Space
 /// intake secret it advertises.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceMailboxRoute {
     pub operation_id: RoomOperationId,
     pub membership_operation_id: RoomOperationId,

@@ -154,10 +154,9 @@ impl<'app> FriendPacketAuthoring<'app> {
         }?;
         crate::dm_attachment_audience::note_authored_dm(self.app, device, &delivery);
         // Activity is derived from durable outbox evidence and can be recovered after a crash.
-        let _ = self
-            .app
+        self.app
             .activity()
-            .publish_sent(device, &local.manifest, &delivery.envelope);
+            .publish_sent_or_recover(device, &local.manifest, &delivery.envelope);
         Ok(delivery)
     }
 
@@ -272,10 +271,9 @@ impl<'app> FriendPacketAuthoring<'app> {
                 )
             },
         )?;
-        let _ = self
-            .app
+        self.app
             .activity()
-            .publish_sent(&device, &local.manifest, &refreshed.envelope);
+            .publish_sent_or_recover(&device, &local.manifest, &refreshed.envelope);
         Ok(Some(refreshed))
     }
 }

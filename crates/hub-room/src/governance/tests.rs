@@ -1929,6 +1929,7 @@ impl<'a> Story<'a> {
             genesis,
             name: RoomName::new("Story Space".to_string()).unwrap(),
             default_member_permissions: member_bits,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_created(&action).unwrap();
         let draft = builder.space_draft(&control);
@@ -2010,6 +2011,7 @@ impl<'a> Story<'a> {
             target_account_id: target,
             invite_nonce: self.builder.nonce(),
             expires_at_ms: default_room_target_invite_expiry(self.builder.clock()).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2044,6 +2046,7 @@ impl<'a> Story<'a> {
             invite_operation_id: invite,
             target_account_id: requester.account,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
         self.space_record(device, &control, parents)
@@ -2059,6 +2062,7 @@ impl<'a> Story<'a> {
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id: invite,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2116,6 +2120,7 @@ impl<'a> Story<'a> {
             subject_account_id: subject,
             grant_operation_id: membership,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action).unwrap();
         let draft = self.builder.space_draft(&control);
@@ -2144,6 +2149,7 @@ impl<'a> Story<'a> {
             device_generation: lost.key.generation(),
             revoking_manifest_id: ManifestId::from_bytes([99; 32]),
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
         let draft = self.builder.space_draft(&control);
@@ -2175,6 +2181,7 @@ impl<'a> Story<'a> {
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         let draft = Draft {
@@ -2213,6 +2220,7 @@ impl<'a> Story<'a> {
             grantee,
             history: RoomHistoryEntitlement::ALL_RETAINED,
             mode: RoomChannelAccessMode::READ_WRITE,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2230,6 +2238,7 @@ impl<'a> Story<'a> {
             name: Some(RoomChannelName::new(format!("renamed {}", self.builder.step)).unwrap()),
             topic: None,
             icon: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_updated(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2250,6 +2259,7 @@ impl<'a> Story<'a> {
             name: None,
             topic: None,
             icon: Some(icon),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_updated(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2276,6 +2286,7 @@ impl<'a> Story<'a> {
             revocation_id: loss,
             subject_account_id: subject,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
         let draft = self.builder.channel_draft(channel, &control);
@@ -2307,6 +2318,7 @@ impl<'a> Story<'a> {
             color: look.color,
             badge: look.badge,
             hoist: look.hoist,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_defined(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2326,6 +2338,7 @@ impl<'a> Story<'a> {
             role_id: role,
             subject_account_id: subject,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_assigned(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2341,6 +2354,7 @@ impl<'a> Story<'a> {
         let action = RoomRoleUnassignedAction {
             version: WireVersion::new(),
             assignment_operation_id: assignment,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2356,6 +2370,7 @@ impl<'a> Story<'a> {
         let action = RoomRoleDeletedAction {
             version: WireVersion::new(),
             role_id: role,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_deleted(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2389,6 +2404,7 @@ impl<'a> Story<'a> {
             color: look.color,
             badge: look.badge,
             hoist: look.hoist,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2406,6 +2422,7 @@ impl<'a> Story<'a> {
             version: WireVersion::new(),
             subject_account_id: subject,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_appointed(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2421,6 +2438,7 @@ impl<'a> Story<'a> {
         let action = RoomAdminRemovedAction {
             version: WireVersion::new(),
             appointment_operation_id: appointment,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_removed(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2440,6 +2458,7 @@ impl<'a> Story<'a> {
             version: WireVersion::new(),
             new_owner_account_id: subject,
             new_owner_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2582,6 +2601,7 @@ fn forged_record_below_a_frontier_has_no_effect() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2706,6 +2726,7 @@ fn governance_chain_gap_is_rejected() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2716,6 +2737,7 @@ fn governance_chain_gap_is_rejected() {
         target_account_id: MEMBER,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2846,6 +2868,7 @@ fn forked_old_invite_stays_valid() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2877,6 +2900,7 @@ fn revoked_device_fork_and_gap_are_cut_as_today() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2889,6 +2913,7 @@ fn revoked_device_fork_and_gap_are_cut_as_today() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -3294,6 +3319,7 @@ fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
         device_generation: lost.key.generation(),
         revoking_manifest_id: ManifestId::from_bytes([98; 32]),
         cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::device_revoked(&action).unwrap();
     let draft = story.builder.space_draft(&control);

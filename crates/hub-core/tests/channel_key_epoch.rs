@@ -172,6 +172,7 @@ fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: None,
         key_commitment: [13; 32],
+        ext: Default::default(),
     };
     let bytes = encode_canonical_body(&initial).unwrap();
     assert!(bytes.len() <= CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES);
@@ -186,6 +187,7 @@ fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
         reason: ChannelKeyEpochReasonKind::ROTATED,
         previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
         key_commitment: [13; 32],
+        ext: Default::default(),
     };
     let bytes = encode_canonical_body(&rotated).unwrap();
     assert_eq!(bytes.len(), CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES);
@@ -203,6 +205,7 @@ fn channel_key_epoch_announcement_rejects_reason_previous_epoch_mismatch() {
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
         key_commitment: [13; 32],
+        ext: Default::default(),
     };
     // INITIAL must not name a previous epoch.
     assert!(encode_canonical_body(&action).is_err());
@@ -232,6 +235,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: None,
         key_commitment: [13; 32],
+        ext: Default::default(),
     };
     let room_id = action.epoch.room_id;
     let channel_id = action.epoch.channel_id;
@@ -330,6 +334,7 @@ fn rotated_from(
         reason: ChannelKeyEpochReasonKind::ROTATED,
         previous_epoch_id: Some(previous_id),
         key_commitment: [13; 32],
+        ext: Default::default(),
     }
 }
 
@@ -374,6 +379,7 @@ fn epoch_announcement_rejects_non_increasing_epoch() {
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: None,
         key_commitment: [13; 32],
+        ext: Default::default(),
     });
     validate_channel_key_epoch_context(&initial, Some(&previous_body)).unwrap();
 }

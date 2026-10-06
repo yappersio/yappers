@@ -12,34 +12,10 @@ use super::super::{
 use super::*;
 use crate::StoreTableState;
 
-/// Deletes the tables schema 77 added, as a store written before it lacks them.
-pub(super) fn delete_schema_77_tables(write: &redb::WriteTransaction) {
-    assert!(
-        write
-            .delete_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-            .unwrap()
-    );
-    assert!(
-        write
-            .delete_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-            .unwrap()
-    );
-    assert!(
-        write
-            .delete_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
-            .unwrap()
-    );
-}
-
 fn rewind_to_schema_76(path: &std::path::Path) {
     let database = redb::Database::open(path).unwrap();
     let write = database.begin_write().unwrap();
-    delete_schema_77_tables(&write);
-    write
-        .open_table(schema::META)
-        .unwrap()
-        .insert(schema::SCHEMA_VERSION_KEY, 76)
-        .unwrap();
+    crate::schema_init::rewind_in_write(&write, 76);
     write.commit().unwrap();
 }
 
@@ -357,7 +333,10 @@ fn schema_76_store_migrates_to_77_and_backfill_resumes() {
     rewind_to_schema_76(&path);
 
     let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 77);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
     // The own-message floor came back from the records: the outgoing DM at sequence 1.
     let page_after = store
         .message_archive()

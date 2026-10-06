@@ -186,8 +186,9 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("stream_resume_tickets", |store| {
         crate::stream_resume_ticket::audit(store.database()).map_err(reason)
     }),
-    // R-STORE-3: the repair rebuilds every table derived from the message records and keeps
-    // the records that do not decode aside, reported Degraded on their own.
+    // R-STORE-3, R-STORE-7: the repair fixes every table derived from the message records in
+    // resumable batches and keeps the records that do not decode aside, reported Degraded on
+    // their own; a repair that did not fix a failure is not run again for it.
     StoreCheck {
         table: "message_archive",
         check: |store| crate::message_archive::audit(store.database()).map_err(reason),
@@ -228,9 +229,28 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("outbox_delivery_history", |store| {
         crate::outbox::audit_delivery_history(store.database()).map_err(reason)
     }),
+    // Derived from the outbox rows: a bad index is rebuilt from them.
+    StoreCheck {
+        table: "outbox_terminal_index",
+        check: |store| crate::outbox::audit_terminal_index(store.database()).map_err(reason),
+        repair: Some(crate::outbox::rebuild_terminal_index),
+    },
     degraded("inbox", |store| {
         crate::inbox::audit_inbox(store.database()).map_err(reason)
     }),
+    // The usage rows and order index are derived from the queued records (R-STORE-5).
+    StoreCheck {
+        table: "activity_publications",
+        check: |store| crate::activity_publication::audit(store.database()).map_err(reason),
+        repair: Some(|store| {
+            crate::activity_publication::rebuild_index(store.database()).map_err(
+                |error| match error {
+                    crate::ActivityPublicationStoreError::Store(error) => error,
+                    _ => StoreError::Corrupt("activity publication index rebuild failed"),
+                },
+            )
+        }),
+    },
     degraded("mailbox_terminal", |store| {
         crate::mailbox_terminal::audit(store.database()).map_err(reason)
     }),
@@ -326,8 +346,12 @@ impl Store {
     /// budget, measured now.
     pub fn health(&self) -> Result<StoreHealthReport, PhysicalBlobStoreError> {
         let read = self.database().begin_read().map_err(StoreError::from)?;
-        let storage =
-            budget::status_in_read(&read, self.storage_budget(), self.content_lease_now_ms())?;
+        let storage = budget::status_in_read(
+            &read,
+            self.storage_budget(),
+            crate::db::unix_now_ms(),
+            self.content_lease_now_ms(),
+        )?;
         Ok(StoreHealthReport {
             tables: self.table_findings(),
             deferred_audits_done: self.store_health.deferred_done.load(Ordering::Acquire),
@@ -400,38 +424,48 @@ impl Store {
     /// exceed the budget. O(1) in the common case: with the free-space budget
     /// it scans only once the volume is down to its reserve, and then, as with
     /// the fallback budget, at most once a minute. The pass after open always
-    /// scans.
+    /// scans. A new copy of someone else's file (`cache`) is refused while the
+    /// volume is below its reserve; own content never is (R-STORE-6).
     pub(crate) fn make_room_in_write(
         &self,
         write: &redb::WriteTransaction,
         incoming_bytes: u64,
         now_ms: u64,
         keep: Option<PhysicalBlobKey>,
+        cache: bool,
     ) -> Result<(), PhysicalBlobStoreError> {
         let budget = self.storage_budget();
-        // Held fits a free-space budget exactly when free plus collectable space covers the
-        // reserve, so with room to spare no row needs reading.
-        if let StorageBudget::FreeSpace(free) = budget
-            && free.saturating_sub(incoming_bytes) >= CONTENT_STORAGE_FREE_RESERVE_BYTES
-        {
+        // Free space alone decides whether the disk is short: with room to spare no row needs
+        // reading.
+        let short = match budget {
+            StorageBudget::FreeSpace(free) => {
+                free.saturating_sub(incoming_bytes) < CONTENT_STORAGE_FREE_RESERVE_BYTES
+            }
+            StorageBudget::Fixed(_) => true,
+        };
+        if !short {
             return Ok(());
         }
         // Otherwise one scan a minute: a nearly full disk with nothing left to release must not
         // make every write read every blob.
         let lease_now_ms = self.content_lease_now_ms();
         let after = &self.store_health.budget_scan_after_ms;
-        if lease_now_ms < after.load(Ordering::Relaxed) {
-            return Ok(());
+        if lease_now_ms >= after.load(Ordering::Relaxed) {
+            after.store(
+                lease_now_ms.saturating_add(BUDGET_SCAN_INTERVAL_MS),
+                Ordering::Relaxed,
+            );
+            #[cfg(test)]
+            self.store_health
+                .budget_scans
+                .fetch_add(1, Ordering::Relaxed);
+            budget::enforce_in_write(write, budget, now_ms, lease_now_ms, keep)?;
         }
-        after.store(
-            lease_now_ms.saturating_add(BUDGET_SCAN_INTERVAL_MS),
-            Ordering::Relaxed,
-        );
-        #[cfg(test)]
-        self.store_health
-            .budget_scans
-            .fetch_add(1, Ordering::Relaxed);
-        budget::enforce_in_write(write, budget, now_ms, lease_now_ms, keep)?;
+        // Released copies free the disk only when collected; until the volume is back above its
+        // reserve, no new copy may fill it further.
+        if cache && matches!(budget, StorageBudget::FreeSpace(_)) {
+            return Err(PhysicalBlobStoreError::StorageFull);
+        }
         Ok(())
     }
 

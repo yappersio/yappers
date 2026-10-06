@@ -18,9 +18,18 @@
 //! Every session greets its peer once the peer reads the Space topic -- as
 //! the session starts, or as soon as the peer's topics grow to it
 //! (`gossip::PeerTopicsWatch`), as presence does -- with this device's card
-//! and, when this device holds no card of some other current member or has
-//! not asked in this Space since the app started, a `MemberProfilesRequest`
-//! (frame 32). A session answers one request, the first, with the stored
+//! and, when due, a `MemberProfilesRequest` (frame 32). A request is due
+//! once per Space after the app starts, and after that only when some other
+//! current member's card is missing here that was not missing at the last
+//! request, or whose back-off ran out: an account that stays missing after
+//! a request is not asked for again for [`MISSING_CARD_BACKOFF`], doubling
+//! up to [`MISSING_CARD_BACKOFF_CAP`], on the monotonic clock (plan
+//! P-SPACE-SCALE R-SPACE-10, an interim until a request can say what the
+//! asker holds). A member without a profile therefore never makes every
+//! session rotation fetch the whole Space's cards; a Space whose state
+//! cannot be read asks nothing.
+//!
+//! A session answers one request, the first, with the stored
 //! card of every current member but the asker, and this device's own, at
 //! most [`MEMBER_PROFILES_SNAPSHOT_MAX_CARDS`], in frames of eight. A peer
 //! that does not read the Space topic -- no member, or a removed one -- is
@@ -83,11 +92,12 @@
 //! kept summary, so a list reads no photo.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use hub_core::{
@@ -106,6 +116,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, ShortCode, verify_room_member_profile_card};
 use hub_room::GovernanceState;
 use hub_store::RoomScopedMemberProfilePut;
+use tokio::time::Instant;
 
 use crate::{HubApp, StateInvalidationScope};
 
@@ -115,13 +126,44 @@ use super::{
     voice_presence::presence_now_ms,
 };
 
-/// This app's member profile exchange (see the module doc): the Spaces it
-/// asked a peer for cards in since it started, what each Space's stored
-/// cards say, and the local account's profile its cards and member lists
-/// name it by.
+/// How long an account whose card stayed missing after a request is not
+/// asked for again, at first (see the module doc's "Sessions").
+const MISSING_CARD_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
+/// The longest [`MISSING_CARD_BACKOFF`] grows to by doubling.
+const MISSING_CARD_BACKOFF_CAP: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// When an account missing at a request may be asked for again, and the
+/// back-off that set it.
+#[derive(Clone, Copy, Debug)]
+struct MissingBackoff {
+    due: Instant,
+    interval: Duration,
+}
+
+impl MissingBackoff {
+    fn first(now: Instant) -> Self {
+        Self {
+            due: now + MISSING_CARD_BACKOFF,
+            interval: MISSING_CARD_BACKOFF,
+        }
+    }
+
+    fn next(self, now: Instant) -> Self {
+        let interval = (self.interval * 2).min(MISSING_CARD_BACKOFF_CAP);
+        Self {
+            due: now + interval,
+            interval,
+        }
+    }
+}
+
+/// This app's member profile exchange (see the module doc): per Space it
+/// asked a peer for cards in since it started, the accounts missing at its
+/// requests with their back-off, what each Space's stored cards say, and the
+/// local account's profile its cards and member lists name it by.
 #[derive(Default)]
 pub(super) struct ScopedMemberProfiles {
-    requested: Mutex<BTreeSet<RoomId>>,
+    requested: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, MissingBackoff>>>,
     /// Per Space, what its stored cards say of each account (see the module
     /// doc's "Reads"): read from the store once, dropped by
     /// [`Self::forget_held`] after every write of the Space's cards.
@@ -205,15 +247,45 @@ impl ScopedMemberProfiles {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Whether a greeting in `room_id` asks for cards, `missing` telling
-    /// whether this device lacks the card of some other current member;
-    /// notes the Space as asked when it does.
-    fn should_request(&self, room_id: RoomId, missing: bool) -> bool {
+    /// Whether a greeting in `room_id` asks for cards at `now`, `missing`
+    /// being the other current members whose cards this device lacks (see
+    /// the module doc's "Sessions"): the Space's first request since the app
+    /// started, else only for an account newly missing or whose back-off ran
+    /// out. Notes what it asks for.
+    fn should_request(&self, room_id: RoomId, missing: &BTreeSet<AccountId>, now: Instant) -> bool {
         let mut requested = self
             .requested
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        requested.insert(room_id) || missing
+        let asked = match requested.entry(room_id) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(
+                    missing
+                        .iter()
+                        .map(|account_id| (*account_id, MissingBackoff::first(now)))
+                        .collect(),
+                );
+                return true;
+            }
+            Entry::Occupied(occupied) => occupied.into_mut(),
+        };
+        asked.retain(|account_id, _| missing.contains(account_id));
+        let mut due = false;
+        for account_id in missing {
+            match asked.entry(*account_id) {
+                Entry::Vacant(vacant) => {
+                    vacant.insert(MissingBackoff::first(now));
+                    due = true;
+                }
+                Entry::Occupied(mut occupied) if occupied.get().due <= now => {
+                    let backoff = occupied.get().next(now);
+                    occupied.insert(backoff);
+                    due = true;
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+        due
     }
 }
 
@@ -249,6 +321,9 @@ pub(super) struct SessionMemberProfiles {
     device: Arc<DeviceKeyBundle>,
     /// Whether the session greeted its peer, every frame of it queued.
     greeted: AtomicBool,
+    /// Whether the greeting carries a request: once the Space's request book
+    /// granted one, a greeting the writer refused a frame of asks again.
+    requesting: AtomicBool,
     /// Whether the peer asked for cards.
     asked: AtomicBool,
     /// Whether the session answered its peer's request, a card of every
@@ -280,6 +355,7 @@ impl SessionMemberProfiles {
             local_account_id,
             device: Arc::clone(device),
             greeted: AtomicBool::new(false),
+            requesting: AtomicBool::new(false),
             asked: AtomicBool::new(false),
             answered: AtomicBool::new(false),
             answered_accounts: Mutex::default(),
@@ -318,13 +394,15 @@ impl SessionMemberProfiles {
         let mut frames = local_card(&self.app, self.room_id, &self.device)
             .map(|card| card_frames(self.topic, vec![card]))
             .unwrap_or_default();
-        let missing = self.missing_cards();
-        if self
-            .app
-            .scoped_room_runtime
-            .member_profiles()
-            .should_request(self.room_id, missing)
-        {
+        let request = self.requesting.load(Ordering::Acquire)
+            || self.missing_cards().is_some_and(|missing| {
+                self.app
+                    .scoped_room_runtime
+                    .member_profiles()
+                    .should_request(self.room_id, &missing, Instant::now())
+            });
+        if request {
+            self.requesting.store(true, Ordering::Release);
             frames.push(profile_frame(RoomScopedFrameKind::MemberProfilesRequest {
                 topic: self.topic,
             }));
@@ -344,16 +422,20 @@ impl SessionMemberProfiles {
         }
     }
 
-    /// Whether this device lacks the stored card of some current member but
-    /// itself; `true` when it cannot tell.
-    fn missing_cards(&self) -> bool {
-        let Ok(state) = governance::state(&self.app, self.room_id) else {
-            return true;
-        };
+    /// The current members but itself whose stored card this device lacks;
+    /// `None` when it cannot tell.
+    fn missing_cards(&self) -> Option<BTreeSet<AccountId>> {
+        let state = governance::state(&self.app, self.room_id).ok()?;
         let held = held(&self.app, self.room_id);
-        state.members().any(|(account_id, _)| {
-            account_id != self.local_account_id && !held.contains_key(&account_id)
-        })
+        Some(
+            state
+                .members()
+                .map(|(account_id, _)| account_id)
+                .filter(|account_id| {
+                    *account_id != self.local_account_id && !held.contains_key(account_id)
+                })
+                .collect(),
+        )
     }
 
     /// Takes the cards of a `MemberProfiles` frame the peer sent on `topic`
@@ -830,5 +912,93 @@ fn send_frames(queue: &WriterQueue, frames: Vec<RoomScopedFrame>) {
         if let Err(error) = queue.enqueue_live(frame) {
             tracing::debug!(?error, "scoped member profiles: a frame did not encode");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The request book on its own (plan P-SPACE-SCALE R-SPACE-10): when a
+    //! greeting asks for cards, on a hand-moved monotonic clock.
+
+    use super::*;
+
+    const ROOM: RoomId = RoomId::from_bytes([3; 32]);
+
+    fn account(byte: u8) -> AccountId {
+        AccountId::from_bytes([byte; 32])
+    }
+
+    fn missing(accounts: &[AccountId]) -> BTreeSet<AccountId> {
+        accounts.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_member_who_never_has_a_card_is_asked_for_once() {
+        let profiles = ScopedMemberProfiles::default();
+        let now = Instant::now();
+        let without_card = missing(&[account(1)]);
+        assert!(profiles.should_request(ROOM, &without_card, now));
+        for rotation in 1..=100_u64 {
+            let at = now + Duration::from_secs(75 * rotation);
+            assert!(
+                !profiles.should_request(ROOM, &without_card, at),
+                "session rotation {rotation} asked again"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_request_after_start_asks_with_nothing_missing() {
+        let profiles = ScopedMemberProfiles::default();
+        let now = Instant::now();
+        assert!(profiles.should_request(ROOM, &BTreeSet::new(), now));
+        assert!(!profiles.should_request(ROOM, &BTreeSet::new(), now));
+        let other_room = RoomId::from_bytes([4; 32]);
+        assert!(profiles.should_request(other_room, &BTreeSet::new(), now));
+    }
+
+    #[test]
+    fn a_newly_missing_member_asks_once_more() {
+        let profiles = ScopedMemberProfiles::default();
+        let now = Instant::now();
+        assert!(profiles.should_request(ROOM, &missing(&[account(1)]), now));
+        let joined = missing(&[account(1), account(2)]);
+        let later = now + Duration::from_secs(60);
+        assert!(profiles.should_request(ROOM, &joined, later));
+        assert!(!profiles.should_request(ROOM, &joined, later + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_member_missing_again_after_its_card_came_is_asked_for() {
+        let profiles = ScopedMemberProfiles::default();
+        let now = Instant::now();
+        assert!(profiles.should_request(ROOM, &missing(&[account(1)]), now));
+        assert!(!profiles.should_request(ROOM, &BTreeSet::new(), now));
+        assert!(profiles.should_request(ROOM, &missing(&[account(1)]), now));
+    }
+
+    #[test]
+    fn the_back_off_runs_out_doubling_up_to_its_cap() {
+        let profiles = ScopedMemberProfiles::default();
+        let start = Instant::now();
+        let without_card = missing(&[account(1)]);
+        assert!(profiles.should_request(ROOM, &without_card, start));
+
+        let hour = Duration::from_secs(60 * 60);
+        let first_due = start + 6 * hour;
+        assert!(!profiles.should_request(ROOM, &without_card, first_due - hour));
+        assert!(profiles.should_request(ROOM, &without_card, first_due));
+
+        let second_due = first_due + 12 * hour;
+        assert!(!profiles.should_request(ROOM, &without_card, second_due - hour));
+        assert!(profiles.should_request(ROOM, &without_card, second_due));
+
+        let third_due = second_due + 24 * hour;
+        assert!(!profiles.should_request(ROOM, &without_card, third_due - hour));
+        assert!(profiles.should_request(ROOM, &without_card, third_due));
+
+        let capped_due = third_due + 24 * hour;
+        assert!(!profiles.should_request(ROOM, &without_card, capped_due - hour));
+        assert!(profiles.should_request(ROOM, &without_card, capped_due));
     }
 }

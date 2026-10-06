@@ -1247,12 +1247,15 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().messages(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            ScopedMessagePageRequest { before, limit },
-        );
+        // R-DESK-1: a page reads and decrypts channel history on the store.
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().messages(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest { before, limit },
+            )
+        });
         device.lock();
         let page = result.map_err(map_scoped_projection_error)?;
         if let Some(newest) = page.messages.first() {
@@ -1287,13 +1290,15 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().messages_around(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            create_operation_id,
-            limit,
-        );
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().messages_around(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                limit,
+            )
+        });
         device.lock();
         let around = result
             .map_err(map_scoped_projection_error)?
@@ -1615,12 +1620,22 @@ impl DesktopState {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
-        let mut network = self.network.lock().await;
-        let room_id = network
-            .redeem_scoped_invite(Arc::clone(&self.app), ticket)
+        // R-DESK-2: the `network` lock is held only to take the session handle;
+        // the dial and the join exchange run without it.
+        let sessions = self
+            .network
+            .lock()
+            .await
+            .scoped_sessions(
+                Arc::clone(&self.app),
+                DesktopScopedInviteRedemptionNetworkError::Unconfigured,
+            )
             .await
             .map_err(map_scoped_invite_redemption_network_error)?;
-        drop(network);
+        let room_id = sessions
+            .redeem_invite(ticket)
+            .await
+            .map_err(|error| map_scoped_invite_redemption_network_error(error.into()))?;
         Ok(ScopedRedeemInviteLinkResponse {
             space_id: encode_id(room_id.as_bytes()),
         })

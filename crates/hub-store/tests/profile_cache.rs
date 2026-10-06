@@ -2,14 +2,16 @@ use hub_core::{
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    profile_card::ProfileCardUnsigned,
+    profile_card::{ProfileCardExt, ProfileCardUnsigned},
     wire::WireVersion,
 };
 use hub_crypto::{
     AccountMnemonic, CryptographicallyVerifiedProfileCard, DeviceKeyBundle, EntropyError,
     EntropySource, RootSigningKey, verify_profile_card,
 };
-use hub_store::{ProfileCachePutOutcome, ProfileCacheStoreError, Store, StoreTableState};
+use hub_store::{
+    ProfileCachePutOutcome, ProfileCacheStoreError, ProfileCardPublication, Store, StoreTableState,
+};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 use redb::{ReadableTable, TableDefinition};
 
@@ -95,7 +97,10 @@ impl Fixture {
                 status: None,
                 small_avatar: None,
                 issued_at_ms,
-                banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
+                ext: ProfileCardExt {
+                    banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
+                    ..ProfileCardExt::default()
+                },
             })
             .unwrap();
         let verified = verify_profile_card(&card, &manifest).unwrap();
@@ -179,9 +184,9 @@ fn profile_revision_rollback_and_same_revision_conflict_are_rejected() {
     ));
 }
 
-/// C25: a cached card without a banner -- stored before the banner existed,
-/// in the same bytes -- reopens as "no banner"; a banner card reopens with its
-/// banner and signature; one revision naming two banners is a conflict.
+/// A cached card without a banner reopens as "no banner"; a banner card
+/// reopens with its banner and signature; one revision naming two banners is
+/// a conflict.
 #[test]
 fn cached_cards_keep_their_banner_or_none_across_restarts() {
     let temp = tempfile::tempdir().unwrap();
@@ -202,7 +207,7 @@ fn cached_cards_keep_their_banner_or_none_across_restarts() {
         .unwrap()
         .unwrap();
     assert_eq!(cached.card(), core_only.card());
-    assert_eq!(cached.card().unsigned.banner, None);
+    assert_eq!(cached.card().unsigned.ext.banner, None);
 
     let (manifest, with_banner) = fixture.profile_with_banner(2, "Ada", 300, Some("abstract-01"));
     assert_eq!(
@@ -222,7 +227,7 @@ fn cached_cards_keep_their_banner_or_none_across_restarts() {
         .unwrap();
     assert_eq!(cached.card(), with_banner.card());
     let expected = ProfileBannerKey::new("abstract-01".to_owned()).unwrap();
-    assert_eq!(cached.card().unsigned.banner, Some(expected));
+    assert_eq!(cached.card().unsigned.ext.banner, Some(expected));
     for other in [None, Some("abstract-02")] {
         let (manifest, conflict) = fixture.profile_with_banner(2, "Ada", 500, other);
         assert!(matches!(
@@ -306,6 +311,71 @@ fn restart_rebuilds_a_corrupt_profile_cache_keeping_the_own_card() {
             .len(),
         1
     );
+}
+
+/// P-FORWARD-COMPAT: a card cached in the layout from before the extension region -- its device
+/// signature after the unsigned card -- is a cache in an old layout. The store opens, the checks
+/// after open drop it, and the publication rows go with it, so this device sends its card to every
+/// contact again; nothing of it is fatal.
+#[test]
+fn restart_drops_a_card_cached_in_the_old_layout_and_publishes_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let account_id = fixture.root.account_id();
+    let (manifest, profile) = fixture.profile(1, "Ada", 100);
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .profile_cache()
+        .put(account_id, &manifest, &profile, 200)
+        .unwrap();
+    let peer = AccountId::from_bytes([9; 32]);
+    store
+        .record_profile_card_publication(
+            peer,
+            ProfileCardPublication {
+                profile_revision: 1,
+                manifest_id: manifest.manifest().manifest_id,
+            },
+        )
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    // Today's value: version (2), cached time (8), length (4), then the card -- its version
+    // byte, its 64-byte signature and the unsigned card. The old layout put the signature last.
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut cache = write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new("profile_cache"))
+            .unwrap();
+        let (key, value) = {
+            let row = cache.iter().unwrap().next().unwrap().unwrap();
+            (row.0.value().to_vec(), row.1.value().to_vec())
+        };
+        let (header, card) = value.split_at(14);
+        let mut old = header.to_vec();
+        old.push(card[0]);
+        old.extend_from_slice(&card[65..]);
+        old.extend_from_slice(&card[1..65]);
+        cache.insert(key.as_slice(), old.as_slice()).unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let findings = reopened.run_deferred_audits();
+    assert!(findings.iter().any(|entry| {
+        entry.table == "profile_cache" && entry.state == StoreTableState::Repaired
+    }));
+    assert!(
+        reopened
+            .profile_cache()
+            .get(account_id, account_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(reopened.profile_card_publications().unwrap().is_empty());
 }
 
 fn device(marker: u8) -> DeviceKeyBundle {

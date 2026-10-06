@@ -76,6 +76,7 @@ fn view(
             packet_kind: PacketKind::GENERIC,
             content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             byte_count: u64::from(revision) + 100,
+            ext: Default::default(),
         },
     }
 }

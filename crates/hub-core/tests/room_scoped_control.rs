@@ -1,6 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     ids::{
         AccountId, CiphertextBlobHash, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId,
@@ -24,7 +24,7 @@ use hub_core::{
         ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
         ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
         ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
-        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_SET_ACTION_BYTES,
+        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
@@ -131,6 +131,7 @@ fn ban() -> RoomScopedDenialAction {
         subject_account_id: AccountId::from_bytes([8; 32]),
         grant_operation_id: None,
         cutoffs: cutoffs(vec![chain(None, 10, 3)]),
+        ext: Default::default(),
     }
 }
 
@@ -162,6 +163,7 @@ fn unban() -> RoomObservedUnbanAction {
             RoomOperationId::from_bytes([12; 32]),
         ])
         .unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -174,6 +176,7 @@ fn inherited() -> RoomRevocationCutoffAction {
         revocation_id: RoomOperationId::from_bytes([13; 32]),
         subject_account_id: AccountId::from_bytes([8; 32]),
         cutoffs: cutoffs(vec![chain(None, 10, 2), chain(Some(14), 10, 7)]),
+        ext: Default::default(),
     }
 }
 
@@ -183,6 +186,7 @@ fn target_invite() -> RoomTargetInviteAction {
         target_account_id: AccountId::from_bytes([8; 32]),
         invite_nonce: [9; 32],
         expires_at_ms: default_room_target_invite_expiry(1000).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -215,10 +219,12 @@ fn target_invite_decisions_match_linked_vectors_and_exact_payload_bounds() {
         invite_operation_id: invite.unsigned.operation_id,
         target_account_id: AccountId::from_bytes([8; 32]),
         request,
+        ext: Default::default(),
     };
     let cancelled = RoomTargetInviteCancellationAction {
         version: WireVersion::new(),
         invite_operation_id: invite.unsigned.operation_id,
+        ext: Default::default(),
     };
     assert_eq!(
         encode_canonical_body(&accepted).unwrap(),
@@ -307,7 +313,7 @@ fn target_invite_decision_context_rejects_substitution_and_signed_time_mismatch(
     validate_target_invite_acceptance_context(&invite, &acceptance).unwrap();
 
     for field in 0..2 {
-        let mut body = original;
+        let mut body = original.clone();
         match field {
             0 => body.invite_operation_id = RoomOperationId::from_bytes([22; 32]),
             _ => body.target_account_id = AccountId::from_bytes([22; 32]),
@@ -351,6 +357,7 @@ fn target_invite_decision_context_rejects_substitution_and_signed_time_mismatch(
         &RoomScopedControlAction::target_invite_cancelled(&RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id: RoomOperationId::from_bytes([22; 32]),
+            ext: Default::default(),
         })
         .unwrap(),
     );
@@ -526,14 +533,14 @@ fn target_invite_acceptance_time_is_strict_and_default_lifetime_is_not_a_limit()
     for expires in [1001, u64::MAX] {
         let custom = RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
             expires_at_ms: expires,
-            ..payload
+            ..payload.clone()
         })
         .unwrap();
         decode_room_scoped_control_action(&envelope(&custom, false)).unwrap();
     }
     let maximum = RoomTargetInviteAction {
         expires_at_ms: u64::MAX,
-        ..payload
+        ..payload.clone()
     };
     assert_eq!(
         encode_canonical_body(&maximum).unwrap().len(),
@@ -1148,11 +1155,18 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     nested.push(0);
     nested_trailing.body = BoundedBytes::new(nested).unwrap();
     assert!(encode_canonical_body(&nested_trailing).is_err());
-    for replacement in [0, 8] {
-        let mut invalid = bytes.clone();
-        invalid[1] = replacement;
-        assert!(decode_canonical_body::<RoomScopedControlAction>(&invalid).is_err());
-    }
+    let mut invalid = bytes.clone();
+    invalid[1] = 8;
+    assert!(decode_canonical_body::<RoomScopedControlAction>(&invalid).is_err());
+    // A kind this build does not know leaves the wrapper well formed, and its
+    // action unknown (P-FORWARD-COMPAT D3).
+    let mut unknown = bytes.clone();
+    unknown[1] = 0;
+    let wrapper = decode_canonical_body::<RoomScopedControlAction>(&unknown).unwrap();
+    assert!(matches!(
+        wrapper.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0)))
+    ));
     let mut trailing = bytes;
     trailing.push(0);
     assert!(decode_canonical_body::<RoomScopedControlAction>(&trailing).is_err());
@@ -1187,6 +1201,7 @@ fn access_granted(
         grantee,
         history,
         mode,
+        ext: Default::default(),
     }
 }
 
@@ -1224,6 +1239,7 @@ fn access_revoked() -> RoomChannelAccessRevokedAction {
     RoomChannelAccessRevokedAction {
         version: WireVersion::new(),
         grant_operation_id: RoomOperationId::from_bytes([14; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -1572,6 +1588,7 @@ fn space_avatar_set_round_trips_with_and_without_an_avatar_and_hits_its_exact_bo
     let with_avatar = RoomSpaceAvatarSetAction {
         version: WireVersion::new(),
         avatar: Some(avatar),
+        ext: Default::default(),
     };
     let bytes = encode_canonical_body(&with_avatar).unwrap();
     assert_eq!(bytes.len(), ROOM_SPACE_AVATAR_SET_ACTION_BYTES);
@@ -1584,6 +1601,7 @@ fn space_avatar_set_round_trips_with_and_without_an_avatar_and_hits_its_exact_bo
     let cleared = RoomSpaceAvatarSetAction {
         version: WireVersion::new(),
         avatar: None,
+        ext: Default::default(),
     };
     let cleared_bytes = encode_canonical_body(&cleared).unwrap();
     assert_eq!(
@@ -1667,6 +1685,7 @@ fn space_join_policy_set(policy: RoomScopedJoinPolicy) -> RoomSpaceJoinPolicySet
     RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy,
+        ext: Default::default(),
     }
 }
 
@@ -1709,7 +1728,10 @@ fn space_join_policy_set_rejects_unknown_policy_codes() {
     for invalid_code in [0u8, 4u8] {
         let mut invalid = bytes.clone();
         invalid[1] = invalid_code;
-        assert!(decode_canonical_body::<RoomSpaceJoinPolicySetAction>(&invalid).is_err());
+        assert!(matches!(
+            decode_canonical_body::<RoomSpaceJoinPolicySetAction>(&invalid),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(invalid_code)
+        ));
     }
 }
 
@@ -1727,22 +1749,27 @@ fn space_join_policy_set_kind_code_is_sixteen() {
 // the control code that carried them before is reserved.
 
 #[test]
-fn retired_channel_key_epoch_sealed_code_seventeen_is_refused() {
+fn retired_channel_key_epoch_sealed_code_seventeen_is_unknown() {
     assert!(matches!(
         RoomScopedControlKind::from_code(17),
-        Err(RoomScopedControlShapeError::UnknownKind)
+        Err(RoomScopedControlShapeError::UnknownKind(17))
     ));
-    // A control envelope naming 17, however well formed its body, does not
-    // decode: the kind is the envelope's second field, after its version.
+    // A control envelope naming 17, however well formed its body, decodes to
+    // no action: the kind is the envelope's second field, after its version.
     let action = RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy: RoomScopedJoinPolicy::OPEN,
+        ext: Default::default(),
     })
     .unwrap();
     let mut bytes = encode_canonical_body(&action).unwrap();
     assert_eq!(bytes[1], 16);
     bytes[1] = 17;
-    assert!(decode_canonical_body::<RoomScopedControlAction>(&bytes).is_err());
+    let wrapper = decode_canonical_body::<RoomScopedControlAction>(&bytes).unwrap();
+    assert!(matches!(
+        wrapper.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(17)))
+    ));
 }
 
 // ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin
@@ -1759,7 +1786,6 @@ fn moderator_permissions() -> RoomPermissions {
             | RoomPermissions::KICK.bits()
             | RoomPermissions::BAN.bits(),
     )
-    .unwrap()
 }
 
 fn role_badge(id: &str) -> RoomIconId {
@@ -1776,6 +1802,7 @@ fn role_defined() -> RoomRoleDefinedAction {
         color: Some(RoomRoleColor::new(0x3498DB).unwrap()),
         badge: Some(role_badge("crossed-swords")),
         hoist: true,
+        ext: Default::default(),
     }
 }
 
@@ -1790,6 +1817,7 @@ fn role_updated() -> RoomRoleUpdatedAction {
         color: None,
         badge: None,
         hoist: false,
+        ext: Default::default(),
     }
 }
 
@@ -1797,6 +1825,7 @@ fn role_deleted() -> RoomRoleDeletedAction {
     RoomRoleDeletedAction {
         version: WireVersion::new(),
         role_id: RoomOperationId::from_bytes([13; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -1808,6 +1837,7 @@ fn role_assigned() -> RoomRoleAssignedAction {
         role_id: RoomOperationId::from_bytes([13; 32]),
         subject_account_id: AccountId::from_bytes([8; 32]),
         subject_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -1815,6 +1845,7 @@ fn role_unassigned() -> RoomRoleUnassignedAction {
     RoomRoleUnassignedAction {
         version: WireVersion::new(),
         assignment_operation_id: RoomOperationId::from_bytes([14; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -1823,6 +1854,7 @@ fn admin_appointed() -> RoomAdminAppointedAction {
         version: WireVersion::new(),
         subject_account_id: AccountId::from_bytes([8; 32]),
         subject_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -1830,6 +1862,7 @@ fn admin_removed() -> RoomAdminRemovedAction {
     RoomAdminRemovedAction {
         version: WireVersion::new(),
         appointment_operation_id: RoomOperationId::from_bytes([15; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -1934,16 +1967,18 @@ fn role_and_admin_controls_hit_their_exact_bounds() {
     let longest = role_name(&"m".repeat(ROOM_CHANNEL_NAME_BYTES));
     let white = Some(RoomRoleColor::new(RoomRoleColor::MAX_RGB).unwrap());
     let widest = Some(role_badge(&"b".repeat(ROOM_ICON_ID_BYTES)));
+    // Every bit set, unknown ones included: a mask keeps them, so they count.
+    let full_mask = RoomPermissions::from_bits(u64::MAX);
     let defined = RoomRoleDefinedAction {
         name: longest.clone(),
-        permissions: RoomPermissions::ALL_ASSIGNABLE,
+        permissions: full_mask,
         color: white,
         badge: widest.clone(),
         ..role_defined()
     };
     let updated = RoomRoleUpdatedAction {
         name: longest,
-        permissions: RoomPermissions::ALL_ASSIGNABLE,
+        permissions: full_mask,
         color: white,
         badge: widest,
         hoist: true,
@@ -1994,9 +2029,9 @@ fn role_and_admin_controls_hit_their_exact_bounds() {
     // A name one byte longer is no bounded name at all, and nothing past a
     // bound decodes.
     assert!(RoomChannelName::new("m".repeat(ROOM_CHANNEL_NAME_BYTES + 1)).is_err());
-    let oversized = vec![1; ROOM_ROLE_DEFINED_ACTION_BYTES + 1];
+    let oversized = vec![1; ROOM_ROLE_DEFINED_ACTION_BYTES + SMALL_EXTENSION_BYTES + 1];
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&oversized).is_err());
-    let oversized = vec![1; ROOM_ROLE_UPDATED_ACTION_BYTES + 1];
+    let oversized = vec![1; ROOM_ROLE_UPDATED_ACTION_BYTES + SMALL_EXTENSION_BYTES + 1];
     assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&oversized).is_err());
 }
 
@@ -2082,16 +2117,21 @@ fn role_and_admin_controls_reject_malformed_shapes() {
         assert_eq!(invalid, Err(RoomScopedControlShapeError::ZeroIdentifier));
     }
 
-    // The mask closes the permission registry: bit 14 (0x4000, the
+    // The mask is open (P-FORWARD-COMPAT D8): bit 14 (0x4000, the
     // three-byte varint 80 80 01, in place of the vector's two-byte mask) is
-    // no permission. The mask follows the version and the length-prefixed
-    // name: "Moderators" in the definition, "Mods" after the role id in the
-    // update.
+    // no permission this build knows, so it is kept, re-encodes as received
+    // and grants nothing. The mask follows the version and the
+    // length-prefixed name: "Moderators" in the definition, "Mods" after the
+    // role id in the update.
     let defined = vector("role_define.payload");
     let mut unknown_bit = defined.clone();
     let mask_at = 1 + 1 + "Moderators".len();
     unknown_bit.splice(mask_at..mask_at + 2, [0x80, 0x80, 0x01]);
-    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&unknown_bit).is_err());
+    let read = decode_canonical_body::<RoomRoleDefinedAction>(&unknown_bit).unwrap();
+    assert_eq!(read.permissions.bits() & 0x4000, 0x4000);
+    assert!(!RoomPermissions::from_bits(0x4000).contains(RoomPermissions::VIEW_CHANNEL));
+    assert!(RoomPermissions::ALL_ASSIGNABLE.contains(read.permissions));
+    assert_eq!(encode_canonical_body(&read).unwrap(), unknown_bit);
     // `kick` (0x40) spelled as an overlong two-byte varint is noncanonical.
     let mut overlong = vector("role_update.payload");
     let mask_at = 1 + 32 + 1 + "Mods".len();
@@ -2106,8 +2146,9 @@ fn role_and_admin_controls_reject_malformed_shapes() {
     let mut trailing = defined.clone();
     trailing.push(0);
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&trailing).is_err());
-    // Cut before its appended look ends, a body reads the missing fields as empty (test round
-    // 1); cut into its core fields -- here inside the name -- it still fails.
+    // Cut before its frozen look ends, a body reads the missing fields as empty
+    // (P-FORWARD-COMPAT D5); cut into its core fields -- here inside the name -- it still
+    // fails.
     let inside_the_name = 1 + 1 + "Moderators".len() - 1;
     let truncated = &defined[..inside_the_name];
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(truncated).is_err());
@@ -2380,6 +2421,7 @@ fn mailbox_route() -> SpaceMailboxRouteAction {
         mailbox_endpoint_id: IrohEndpointId::from_bytes([0x41; 32]),
         inbox_id: MailboxInboxId::from_bytes([0x42; 32]),
         intake_secret: SpaceMailboxIntakeSecret::from_bytes([0x43; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -2497,6 +2539,7 @@ fn space_history_policy_set(history: RoomHistoryEntitlement) -> RoomSpaceHistory
     RoomSpaceHistoryPolicySetAction {
         version: WireVersion::new(),
         history,
+        ext: Default::default(),
     }
 }
 
@@ -2590,6 +2633,7 @@ fn channel_created(channel_type: RoomChannelType, name: &str) -> RoomChannelCrea
         },
         name: RoomChannelName::new(name.to_string()).unwrap(),
         icon: None,
+        ext: Default::default(),
     }
 }
 
@@ -2682,7 +2726,7 @@ fn channel_created_rejects_unknown_channel_type_codes() {
     for code in [0, 3, 127, u16::MAX] {
         assert_eq!(
             RoomChannelType::from_code(code),
-            Err(RoomScopedControlShapeError::UnknownKind)
+            Err(RoomScopedControlShapeError::UnknownKind(code))
         );
     }
     let payload = vector("channel_text.payload");
@@ -2690,13 +2734,17 @@ fn channel_created_rejects_unknown_channel_type_codes() {
     for code in [0, 3, 127] {
         let mut invalid = payload.clone();
         invalid[2] = code;
-        assert!(rejects(&invalid));
+        assert!(matches!(
+            decode_canonical_body::<RoomChannelCreatedAction>(&invalid),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(found))) if found == u16::from(code)
+        ));
     }
     let mut overlong = payload.clone();
     overlong[2] |= 0x80;
     overlong.insert(3, 0);
     assert!(rejects(&overlong));
-    // A control wrapper carrying an unknown type decodes to no action.
+    // A control wrapper carrying an unknown type decodes to no action, and
+    // stays well formed: it is kept as received.
     let mut unknown = payload;
     unknown[2] = 3;
     let wrapper = RoomScopedControlAction {
@@ -2704,8 +2752,11 @@ fn channel_created_rejects_unknown_channel_type_codes() {
         kind: RoomScopedControlKind::CHANNEL_CREATED,
         body: BoundedBytes::new(unknown).unwrap(),
     };
-    assert!(wrapper.decode().is_err());
-    assert!(encode_canonical_body(&wrapper).is_err());
+    assert!(matches!(
+        wrapper.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
+    assert!(encode_canonical_body(&wrapper).is_ok());
 }
 
 // ADR 0055 plan slice S41a: channel and Space names, topics, deletion and
@@ -2718,6 +2769,7 @@ fn channel_updated(name: Option<&str>, topic: Option<&str>) -> RoomChannelUpdate
         name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
         topic: topic.map(|topic| RoomChannelTopic::new(topic.to_string()).unwrap()),
         icon: None,
+        ext: Default::default(),
     }
 }
 
@@ -2733,18 +2785,21 @@ fn space_updated(name: &str) -> RoomSpaceUpdatedAction {
     RoomSpaceUpdatedAction {
         version: WireVersion::new(),
         name: RoomName::new(name.to_string()).unwrap(),
+        ext: Default::default(),
     }
 }
 
 fn channel_archived() -> RoomChannelArchivedAction {
     RoomChannelArchivedAction {
         version: WireVersion::new(),
+        ext: Default::default(),
     }
 }
 
 fn space_archived() -> RoomSpaceArchivedAction {
     RoomSpaceArchivedAction {
         version: WireVersion::new(),
+        ext: Default::default(),
     }
 }
 
@@ -2752,6 +2807,7 @@ fn message_pinned() -> RoomMessagePinnedAction {
     RoomMessagePinnedAction {
         version: WireVersion::new(),
         message_create_operation_id: RoomOperationId::from_bytes([0x21; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -2759,6 +2815,7 @@ fn message_unpinned(pin_operation_id: RoomOperationId) -> RoomMessageUnpinnedAct
     RoomMessageUnpinnedAction {
         version: WireVersion::new(),
         pin_operation_id,
+        ext: Default::default(),
     }
 }
 
@@ -2969,8 +3026,8 @@ fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_ze
             "{body:?}"
         );
     }
-    // Without its icon field, a body is one an older build signed before test round 1 appended
-    // it: it reads as "no icon change".
+    // Without its frozen icon field, a body is one an older build signed before the icon
+    // existed: it reads as "no icon change".
     assert_eq!(
         decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x01, 0x01, b'a', 0x00]).unwrap(),
         channel_updated(Some("a"), None)
@@ -3095,6 +3152,7 @@ fn device_revoked() -> RoomDeviceRevokedAction {
         device_generation: 1,
         revoking_manifest_id: ManifestId::from_bytes([12; 32]),
         cutoffs: cutoffs(vec![chain(None, 10, 3)]),
+        ext: Default::default(),
     }
 }
 
@@ -3311,6 +3369,7 @@ fn revocation_cutoff_context_binds_a_record_to_a_device_loss() {
             revocation_id: loss.unsigned.operation_id,
             subject_account_id: subject,
             cutoffs: cutoffs(entries),
+            ext: Default::default(),
         };
         envelope(
             &RoomScopedControlAction::revocation_cutoff(&record).unwrap(),
@@ -3362,6 +3421,7 @@ fn ownership_transferred() -> RoomOwnershipTransferredAction {
         version: WireVersion::new(),
         new_owner_account_id: AccountId::from_bytes([8; 32]),
         new_owner_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -3479,6 +3539,7 @@ fn ownership_transferred_lives_in_the_space_scope_and_names_another_owner() {
             revocation_id: transfer.unsigned.operation_id,
             subject_account_id: AccountId::from_bytes([subject; 32]),
             cutoffs: cutoffs(Vec::new()),
+            ext: Default::default(),
         };
         envelope(
             &RoomScopedControlAction::revocation_cutoff(&record).unwrap(),
@@ -3537,6 +3598,7 @@ fn word_filter_set() -> RoomWordFilterSetAction {
         ])
         .unwrap(),
         hold_days: 7,
+        ext: Default::default(),
     }
 }
 
@@ -3558,6 +3620,7 @@ fn word_filter_entries_set() -> RoomWordFilterEntriesSetAction {
             ),
         ])
         .unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -3565,6 +3628,7 @@ fn message_approved() -> RoomMessageApprovedAction {
     RoomMessageApprovedAction {
         version: WireVersion::new(),
         revision_operation_id: RoomOperationId::from_bytes([9; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -3649,6 +3713,7 @@ fn word_filter_controls_match_their_golden_vectors_at_their_exact_bounds() {
                 .collect(),
         )
         .unwrap(),
+        ext: Default::default(),
     };
     let widest_settings = RoomWordFilterSetAction {
         hold_days: 90,
@@ -3722,6 +3787,7 @@ fn word_filter_controls_reject_malformed_bodies() {
             version: WireVersion::new(),
             presets: BoundedVec::new(presets).unwrap(),
             hold_days,
+            ext: Default::default(),
         };
         assert_eq!(invalid.validate_shape(), Err(error));
         assert!(encode_canonical_body(&invalid).is_err());
@@ -3850,9 +3916,9 @@ fn word_filter_kind_codes_are_thirty_six_to_thirty_eight() {
     }
 }
 
-/// Bodies an older build signed before test round 1 appended fields to them -- the channel icon
-/// (T19) and the role look (T10) -- decode with those fields empty, so an update never makes what
-/// an older build signed unreadable (owner, 2026-09-30); a body cut short of every shape fails.
+/// P-FORWARD-COMPAT D5: bodies signed and stored before their frozen tail fields -- the channel
+/// icon and the role look -- decode with those fields empty, so an update never makes what an
+/// older build signed unreadable; a body cut short of every shape fails.
 #[test]
 fn bodies_from_before_their_appended_fields_decode_with_them_empty() {
     let created = channel_created(RoomChannelType::TEXT, "general");

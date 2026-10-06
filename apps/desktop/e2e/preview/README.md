@@ -309,7 +309,11 @@ included -- until released, for loading, pending and late-arrival shots
   (`recovery_words_invalid`). `__HUB_PREVIEW__.backend.invoke("preview_cancel_next_save")` makes the
   next dialog cancel; a failure comes from the harness's own `failNext(command)`. The same module
   answers the three diagnostics Settings > About reads (`get_desktop_build_provenance`,
-  `get_network_diagnostic`, `get_account_sync_diagnostic`) with a quiet, healthy device.
+  `get_network_diagnostic`, `get_account_sync_diagnostic`) with a quiet, healthy device, and
+  `get_app_health` (R-STORE-8) with nothing needing attention.
+  `__HUB_PREVIEW__.backend.invoke("preview_set_app_health", { attention: ["store_degraded"] })`
+  makes the next reads report a damaged table (also `storage_full`, `subsystem_stopped`); the
+  shell's health notice shows on the next window focus, or within three minutes.
 
 ### Wave 5: the deadhand and the word filter (T44, T34b)
 

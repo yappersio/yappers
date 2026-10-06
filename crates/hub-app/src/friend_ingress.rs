@@ -427,7 +427,7 @@ impl FriendRequestIngress {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
         }
-        let _ = self.app.activity().publish_received(
+        self.app.activity().publish_received_or_recover(
             &self.recipient,
             &self.recipient_manifest,
             envelope,

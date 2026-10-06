@@ -46,12 +46,15 @@ pub async fn enforce_content_custody(
         .begin_content_operation()
         .map_err(|_| ContentResourcePolicyError::ContentClosed)?;
     let _operation = app.acquire_physical_blob_operation().await;
-    let policy = app.store().content_resource_policy().get()?.policy;
-    let copies = copy_entries(app)?;
-    let (report, _, _) = walk_copies(copies, policy, now_ms, |blob, copy_owners| {
-        release(app, blob, copy_owners, now_ms).is_ok()
-    })?;
-    Ok(report)
+    // R-DESK-1: the walk reads every copy this device keeps and releases some.
+    crate::run_store_work(|| -> Result<_, ContentResourcePolicyError> {
+        let policy = app.store().content_resource_policy().get()?.policy;
+        let copies = copy_entries(app)?;
+        let (report, _, _) = walk_copies(copies, policy, now_ms, |blob, copy_owners| {
+            release(app, blob, copy_owners, now_ms).is_ok()
+        })?;
+        Ok(report)
+    })
 }
 
 /// Estimated custody released by a draft policy. Physical deletion happens later.

@@ -7,8 +7,8 @@ use hub_core::{
 };
 
 use super::repository::{
-    DeliveryBinding, InboxRecord, InboxStoreError, MAX_REPLAY_BINDINGS, PacketBinding,
-    ProcessingState, ReplayState, SenderSelector,
+    DeliveryBinding, InboxRecord, InboxStoreError, PacketBinding, ProcessingState, ReplayState,
+    SenderSelector,
 };
 
 const VALUE_VERSION: u16 = 1;
@@ -248,7 +248,7 @@ pub(super) fn decode_replay(bytes: &[u8]) -> Result<ReplayState, InboxStoreError
     }
     let highest_seen = u64::from_be_bytes(bytes[2..10].try_into().expect("fixed slice"));
     let binding_count = u64::from_be_bytes(bytes[10..18].try_into().expect("fixed slice"));
-    if highest_seen == 0 || binding_count == 0 || binding_count > MAX_REPLAY_BINDINGS {
+    if highest_seen == 0 || binding_count == 0 {
         return Err(InboxStoreError::Corrupt("replay bounds are invalid"));
     }
     Ok(ReplayState {

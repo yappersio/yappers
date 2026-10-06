@@ -1351,6 +1351,7 @@ async fn concurrent_signed_space_directory_converges_across_account_devices() {
         room_id: RoomId::from_bytes([201; 32]),
         membership_operation_id: RoomOperationId::from_bytes([202; 32]),
         bootstrap: BoundedVec::new(vec![hint]).unwrap(),
+        ext: Default::default(),
     };
     let operation_a = signed_space_directory_joined(
         &fixture.device_a,

@@ -139,6 +139,19 @@ pub(super) fn reverse_row_audience_key(
     Ok(Some(mirrored))
 }
 
+/// The reverse key that mirrors an audience key of the right length.
+pub(super) fn audience_row_reverse_key(key: &[u8]) -> Option<Vec<u8>> {
+    if key.len() != AUDIENCE_KEY_BYTES || key.first() != Some(&AUDIENCE_TAG) {
+        return None;
+    }
+    let hash_end = 1 + HASH_BYTES;
+    let mut mirrored = Vec::with_capacity(REVERSE_KEY_BYTES);
+    mirrored.push(REVERSE_TAG);
+    mirrored.extend_from_slice(&key[hash_end..]);
+    mirrored.extend_from_slice(&key[1..hash_end]);
+    Some(mirrored)
+}
+
 /// Writes the audience rows of one archived DM's files.
 pub(super) fn insert_attachment_rows_in_write(
     write: &redb::WriteTransaction,

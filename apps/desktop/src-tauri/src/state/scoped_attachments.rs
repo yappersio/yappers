@@ -721,13 +721,14 @@ impl DesktopState {
     /// `scoped_fetch_space_avatar` already applies to its own identical
     /// `AlreadyAvailable` case.
     ///
-    /// The transfer runs under the `network` lock, because hub-app hands the
-    /// desktop no fetch handle and the supervisor is reachable only through
-    /// it, but shutdown ends it (`until_shutdown`) instead of waiting for a
-    /// transfer that keeps making progress. The network start stays outside
-    /// that cut-off, since a start dropped half way skips its cleanup, and a
-    /// fetch that wins the lock only after shutdown began does not start the
-    /// network again. Ended by shutdown, this is `NetworkUnavailable`.
+    /// R-DESK-2: the `network` lock is held only to start the network and take
+    /// its attachment fetcher; the transfer runs with the lock released, so
+    /// other network commands never queue behind a download, and at most
+    /// [`super::MAX_CONCURRENT_ATTACHMENT_FETCHES`] downloads run at once
+    /// (`attachment_fetch_slot`). Shutdown ends the transfer (`until_shutdown`)
+    /// instead of letting it run on a stopping network. The network start
+    /// stays outside that cut-off, since a start dropped half way skips its
+    /// cleanup. Ended by shutdown, this is `NetworkUnavailable`.
     pub async fn scoped_fetch_attachment(
         &self,
         space_id: String,
@@ -779,6 +780,7 @@ impl DesktopState {
             if let Some(gate) = before_network {
                 gate.enter().await;
             }
+            let _slot = self.attachment_fetch_slot().await?;
             let mut network = self.network.lock().await;
             if network
                 .running_identity()
@@ -807,6 +809,10 @@ impl DesktopState {
             {
                 return Err(DesktopStateError::StateUnavailable);
             }
+            let fetcher = network
+                .attachment_fetcher(DesktopScopedAttachmentFetchNetworkError::Unconfigured)
+                .map_err(map_scoped_attachment_fetch_network_error)?;
+            drop(network);
             let fetched = self
                 .until_shutdown(async {
                     #[cfg(test)]
@@ -831,7 +837,7 @@ impl DesktopState {
                     )? {
                         return Ok(ScopedFetchAttachmentResponse::already_available());
                     }
-                    let result = network
+                    let result = fetcher
                         .fetch_scoped_attachment(
                             room_id,
                             channel_id,
@@ -852,14 +858,13 @@ impl DesktopState {
                                 .provider_account_id
                                 .map(|account_id| encode_id(account_id.as_bytes())),
                         }),
-                        Err(DesktopScopedAttachmentFetchNetworkError::Fetch(
-                            ScopedAttachmentFetchError::AlreadyAvailable,
-                        )) => Ok(ScopedFetchAttachmentResponse::already_available()),
-                        Err(other) => Err(map_scoped_attachment_fetch_network_error(other)),
+                        Err(ScopedAttachmentFetchError::AlreadyAvailable) => {
+                            Ok(ScopedFetchAttachmentResponse::already_available())
+                        }
+                        Err(other) => Err(map_scoped_attachment_fetch_network_error(other.into())),
                     }
                 })
                 .await;
-            drop(network);
             let Some(result) = fetched else {
                 return Err(DesktopStateError::Scoped(
                     ScopedErrorKind::NetworkUnavailable,
@@ -1543,6 +1548,41 @@ mod tests {
         state.create_account().await.unwrap();
         state.initialize_content_storage().await.unwrap();
         (directory, state)
+    }
+
+    /// The directories and the mailbox [`ready_networked_state`] keeps, and its state.
+    type NetworkedState = (
+        [tempfile::TempDir; 2],
+        hub_mailbox::MailboxService,
+        DesktopState,
+    );
+
+    /// A ready account whose network is configured on the local-only
+    /// transport, naming a local mailbox (R-DESK-2): a download then takes the
+    /// running network's fetcher and parks in its transfer. The directories
+    /// and the mailbox must outlive the state.
+    async fn ready_networked_state() -> NetworkedState {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = hub_mailbox::MailboxService::start(
+            hub_mailbox::MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(crate::network::DesktopNetworkConfig::local(route)),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+        state.initialize_content_storage().await.unwrap();
+        ([mailbox_directory, directory], mailbox, state)
     }
 
     /// Registers a selection through the same public
@@ -2468,13 +2508,13 @@ mod tests {
     }
 
     /// A scoped attachment fetch ends when shutdown begins. Parks a fetch at
-    /// its gate, where it holds the `network` lock the way a transfer does,
-    /// and shuts down meanwhile: shutdown takes that lock, so it would wait
-    /// on the parked fetch for good if the fetch did not end with it.
+    /// its gate, mid-transfer, and shuts down meanwhile: the transfer does
+    /// not hold the `network` lock (R-DESK-2), so shutdown proceeds, and the
+    /// parked fetch must end with it rather than run on a stopped network.
     #[tokio::test]
     async fn scoped_attachment_fetch_ends_when_shutdown_begins() {
         timeout(Duration::from_secs(60), async {
-            let (_directory, state) = ready_state().await;
+            let (_directories, _mailbox, state) = ready_networked_state().await;
             let (space, channel, create, origin) =
                 send_attachment_note(&state, b"fetch shutdown").await;
             let metadata = received_fetch_metadata(&state, &space, &channel).await;
@@ -2519,5 +2559,115 @@ mod tests {
         })
         .await
         .expect("attachment fetch shutdown test must not hang");
+    }
+
+    /// R-DESK-2: a download in progress leaves the `network` lock free, so
+    /// every other network command runs beside it instead of queueing behind
+    /// the transfer.
+    #[tokio::test]
+    async fn a_download_in_progress_leaves_the_network_lane_free() {
+        timeout(Duration::from_secs(60), async {
+            let (_directories, _mailbox, state) = ready_networked_state().await;
+            let (space, channel, create, origin) =
+                send_attachment_note(&state, b"download beside the lane").await;
+            let metadata = received_fetch_metadata(&state, &space, &channel).await;
+            release_scoped_fixture_custody(&state, &space, &channel, &origin);
+            let state = Arc::new(state);
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .during_scoped_attachment_fetch = Some(gate.clone());
+            let fetch_state = Arc::clone(&state);
+            let fetch = tokio::spawn(async move {
+                fetch_state
+                    .scoped_fetch_attachment(
+                        space,
+                        channel,
+                        create,
+                        origin,
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        metadata,
+                    )
+                    .await
+            });
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("the attachment fetch must reach its transfer");
+
+            let network = timeout(SHORT_WAIT, state.network.lock())
+                .await
+                .expect("a download in progress must not hold the network lock");
+            assert!(network.is_running());
+            drop(network);
+            timeout(SHORT_WAIT, state.network_diagnostic_snapshot())
+                .await
+                .expect("a network command must not wait for a download");
+            assert!(!fetch.is_finished());
+
+            timeout(COMMAND_WAIT, state.shutdown_network())
+                .await
+                .expect("shutdown must not wait for the download");
+            assert!(timeout(SHORT_WAIT, fetch).await.unwrap().unwrap().is_err());
+        })
+        .await
+        .expect("network lane test must not hang");
+    }
+
+    /// R-DESK-2: at most four downloads run at once; the next waits for a
+    /// slot before it takes the network, and starts once one frees.
+    #[tokio::test]
+    async fn downloads_beyond_the_concurrency_bound_wait_for_a_slot() {
+        timeout(Duration::from_secs(60), async {
+            let (_directories, _mailbox, state) = ready_networked_state().await;
+            let (space, channel, create, origin) =
+                send_attachment_note(&state, b"download past the bound").await;
+            let metadata = received_fetch_metadata(&state, &space, &channel).await;
+            release_scoped_fixture_custody(&state, &space, &channel, &origin);
+            let state = Arc::new(state);
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .during_scoped_attachment_fetch = Some(gate.clone());
+            let busy = state
+                .attachment_fetch_slots
+                .acquire_many(4)
+                .await
+                .expect("the slots are open");
+            let fetch_state = Arc::clone(&state);
+            let fetch = tokio::spawn(async move {
+                fetch_state
+                    .scoped_fetch_attachment(
+                        space,
+                        channel,
+                        create,
+                        origin,
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        metadata,
+                    )
+                    .await
+            });
+            assert!(
+                timeout(Duration::from_millis(100), gate.wait_until_entered())
+                    .await
+                    .is_err(),
+                "a fifth download must wait for a slot"
+            );
+            assert!(!fetch.is_finished());
+            drop(busy);
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("a freed slot must let the download start");
+
+            timeout(COMMAND_WAIT, state.shutdown_network())
+                .await
+                .expect("shutdown must not wait for the download");
+            assert!(timeout(SHORT_WAIT, fetch).await.unwrap().unwrap().is_err());
+        })
+        .await
+        .expect("download bound test must not hang");
     }
 }

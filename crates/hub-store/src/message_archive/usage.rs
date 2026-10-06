@@ -43,11 +43,7 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
 pub(super) fn load_global_usage(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<GlobalUsage, MessageArchiveStoreError> {
-    if table.len().map_err(StoreError::from)? != 1 {
-        return Err(MessageArchiveStoreError::Corrupt(
-            "archive global usage row count is invalid",
-        ));
-    }
+    // The table also holds the archive repair's progress row (`super::rebuild`).
     let value = table
         .get(GLOBAL_USAGE_KEY)
         .map_err(StoreError::from)?

@@ -311,6 +311,7 @@ fn device_loss_provenance_binds_a_revoked_device_and_the_manifest_revoking_it() 
             device_generation: lost.generation(),
             revoking_manifest_id: revoking,
             cutoffs: BoundedVec::new(vec![]).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
         f.operation_with(key, signed_under, governance_body(&control))
@@ -436,6 +437,7 @@ fn device_loss_provenance_needs_a_manifest_descending_from_the_revocation() {
             device_generation: f.first.generation(),
             revoking_manifest_id: f.current.manifest_id,
             cutoffs: BoundedVec::new(vec![]).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
         f.operation_with(&third, signed_under, governance_body(&control))

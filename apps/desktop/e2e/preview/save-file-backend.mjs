@@ -69,6 +69,30 @@ const SYNC_DIAGNOSTIC = {
 
 const WORD_COUNTS = [12, 24];
 
+/** The app's health (R-STORE-8) answering `attention`: a quiet device for none. */
+function appHealth(attention) {
+  const degraded = attention.includes("store_degraded");
+  return {
+    store: {
+      tables: degraded
+        ? [{ table: "peer_governance", state: "degraded", reason: "a row does not decode" }]
+        : [],
+      deferredAuditsDone: true,
+      storage: {
+        budgetBytes: 16 * 1024 ** 3,
+        ownBytes: attention.includes("storage_full") ? 17 * 1024 ** 3 : 512 * 1024 ** 2,
+        cacheBytes: 0,
+        pendingBytes: 0,
+        full: attention.includes("storage_full"),
+      },
+    },
+    subsystems: attention.includes("subsystem_stopped")
+      ? [{ subsystem: "mailbox_poll", error: "the mailbox stopped answering", retrying: false }]
+      : [],
+    attention,
+  };
+}
+
 /** The wait of a dialog, on the harness's clock. */
 function dialog(context, value) {
   return new Promise((resolve) => context.later(() => resolve(value), DIALOG_MS));
@@ -76,6 +100,7 @@ function dialog(context, value) {
 
 export function saveFileHandlers(context) {
   let cancelNext = false;
+  let healthAttention = [];
 
   function answer(fileName) {
     if (cancelNext) {
@@ -100,6 +125,17 @@ export function saveFileHandlers(context) {
     },
     get_account_sync_diagnostic() {
       return structuredClone(SYNC_DIAGNOSTIC);
+    },
+    get_app_health() {
+      return appHealth([...healthAttention]);
+    },
+    /**
+     * From the console: what the next health reads need attention for, any of
+     * `store_degraded`, `storage_full` and `subsystem_stopped` in that order.
+     */
+    preview_set_app_health(args) {
+      healthAttention = Array.isArray(args.attention) ? args.attention : [];
+      return null;
     },
     save_logs(args) {
       if (typeof args.diagnostics !== "string") throw { code: "save_file_write_failed" };

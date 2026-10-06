@@ -1,20 +1,29 @@
 // The startup states in the pre-product frame (design-system 10.14):
 // loading (the look's stage with the wordmark and a spinner, no card, shown
 // only after 300 ms so a fast start never flashes it), the startup error
-// card (a title per code, the explanation, the diagnostic code and Retry,
-// which a schema reset never offers), and the account recovery gate with
+// card (a title per code, the explanation, the diagnostic code, Retry and
+// Save logs, none of which a schema reset offers, and for a damaged store the
+// typed-confirmed move of the data aside), and the account recovery gate with
 // the health row above it.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
+import { commandErrorCode, moveDataAsideAndRestart } from "../bridge/backend";
 import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { OnboardingCard } from "../features/onboarding/OnboardingCard";
 import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
+import { diagnosticsReport, readDiagnostics } from "../features/settings/diagnosticsModel";
+import { runSaveLogs, saveLogsNotice } from "../features/settings/saveLogs";
 import { useI18n } from "../i18n/I18nProvider";
+import type { MessageCatalog } from "../i18n/types";
+import { useSingleFlight } from "../shared/hooks/singleFlight";
 import { useDecor } from "../shared/theme/decorSlots";
 import { AlertIcon } from "../shared/ui/icons/HubIcons";
-import { HubButton } from "../shared/ui/primitive/HubButton";
+import type { ConfirmActionResult } from "../shared/ui/overlay/confirmQueue";
+import { toast } from "../shared/ui/overlay/toast";
+import { useConfirm } from "../shared/ui/overlay/useConfirm";
+import { HubButton, type HubButtonState } from "../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../shared/ui/primitive/HubSpinner";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
 import { useCanonicalStore, type LoadState } from "../state/canonical/canonicalStore";
@@ -81,24 +90,77 @@ function LoadingState() {
   );
 }
 
+/** The title and the line of a startup failure code (R-DESK-3 adds the store's own). */
+function startupCopy(code: string, messages: MessageCatalog): { title: string; detail: string } {
+  const text = messages.recovery;
+  switch (code) {
+    case "store_schema_reset_required":
+      return { title: text.startupSchemaTitle, detail: messages.app.schemaResetRequired };
+    case "store_unavailable":
+      return { title: text.startupStoreTitle, detail: messages.app.localDataUnavailable };
+    case "store_io_failed":
+      return { title: text.startupIoTitle, detail: text.startupIoDetail };
+    case "store_corrupt":
+      return { title: text.startupCorruptTitle, detail: text.startupCorruptDetail };
+    case "pairing_journal_failed":
+      return { title: text.startupPairingTitle, detail: text.startupPairingDetail };
+    case "store_open_failed":
+      return { title: text.startupOpenTitle, detail: text.startupOpenDetail };
+    default:
+      return { title: text.startupBackendTitle, detail: messages.app.backendUnavailable };
+  }
+}
+
+/** The failures only a fresh store gets past: the screen offers to move the data aside. */
+const FRESH_START_CODES: ReadonlySet<string> = new Set(["store_corrupt", "store_open_failed"]);
+
 function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages } = useI18n();
+  const confirm = useConfirm();
   const [retrying, setRetrying] = useState(false);
+  const [saveState, setSaveState] = useState<HubButtonState>("idle");
   // Any new startup answer (the same failure again included) ends the busy state.
   const load = useCanonicalStore((state) => state.loadState);
   useEffect(() => setRetrying(false), [load]);
   const diagnosticCode = safeDiagnosticCode(code);
   const schema = code === "store_schema_reset_required";
-  const title = schema
-    ? messages.recovery.startupSchemaTitle
-    : code === "store_unavailable"
-      ? messages.recovery.startupStoreTitle
-      : messages.recovery.startupBackendTitle;
-  const detail = schema
-    ? messages.app.schemaResetRequired
-    : code === "store_unavailable"
-      ? messages.app.localDataUnavailable
-      : messages.app.backendUnavailable;
+  const { title, detail } = startupCopy(code, messages);
+  // The logs hold the full open error (`startup_recovery.rs`); the parts of the report that need
+  // the open state say they could not be read.
+  const saveLogs = useSingleFlight(
+    useCallback(async () => {
+      setSaveState("busy");
+      try {
+        const result = await runSaveLogs(async () => diagnosticsReport(await readDiagnostics([])));
+        const notice = saveLogsNotice(result, messages.diagnostics);
+        if (notice !== null) toast.show(notice);
+      } finally {
+        setSaveState("idle");
+      }
+    }, [messages.diagnostics]),
+  );
+  const startFresh = () => {
+    const text = messages.recovery;
+    void confirm({
+      title: text.freshStartTitle,
+      description: text.freshStartDetail,
+      confirmLabel: text.freshStartConfirm,
+      tone: "danger",
+      typeToConfirm: {
+        expected: text.freshStartWord,
+        prompt: text.freshStartTypePrompt(text.freshStartWord),
+      },
+      // The app restarts once the folder moved; a refusal shows in the dialog.
+      action: async (): Promise<ConfirmActionResult<void>> => {
+        try {
+          await moveDataAsideAndRestart();
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, message: text.freshStartFailed(commandErrorCode(error)) };
+        }
+      },
+    });
+  };
   return (
     <OnboardingCard
       title={title}
@@ -112,17 +174,32 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       }
       actions={
         schema ? undefined : (
-          <HubButton
-            variant="primary"
-            size="lg"
-            busy={retrying}
-            onClick={() => {
-              setRetrying(true);
-              onRetry();
-            }}
-          >
-            {messages.common.retry}
-          </HubButton>
+          <>
+            <HubButton
+              variant="primary"
+              size="lg"
+              busy={retrying}
+              onClick={() => {
+                setRetrying(true);
+                onRetry();
+              }}
+            >
+              {messages.common.retry}
+            </HubButton>
+            <HubButton
+              variant="secondary"
+              size="lg"
+              state={saveState}
+              onClick={() => void saveLogs()}
+            >
+              {messages.diagnostics.saveLogs}
+            </HubButton>
+            {FRESH_START_CODES.has(code) && (
+              <HubButton variant="danger" size="lg" onClick={startFresh}>
+                {messages.recovery.freshStart}
+              </HubButton>
+            )}
+          </>
         )
       }
     >

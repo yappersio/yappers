@@ -135,7 +135,7 @@ pub(super) fn load_log_meta(
     decode_log_meta(value.value())
 }
 
-fn persist_log_meta(
+pub(super) fn persist_log_meta(
     write: &redb::WriteTransaction,
     meta: LogMeta,
 ) -> Result<(), MessageArchiveStoreError> {

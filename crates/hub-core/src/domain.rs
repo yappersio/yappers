@@ -4,16 +4,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        decode_canonical_body, private,
+    },
     ids::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
         RoomOperationId,
     },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
-        DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES, PROFILE_SMALL_AVATAR_BYTES,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
-        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
+        DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES,
+        PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
+        SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
@@ -75,7 +78,10 @@ pub type SpaceDirectoryBootstrap =
 /// Explicit tagged carrier encoded inside `SignedOp.id_body.payload`.
 ///
 /// The owning operation id is unavailable while this body is decoded, so the
-/// reducer additionally verifies that `causal_parents` excludes that id.
+/// reducer additionally verifies that `causal_parents` excludes that id. Every
+/// operation body ends with its extension region; an operation of a kind this
+/// build does not know, or whose body holds a critical field it does not
+/// know, decodes as unknown (P-FORWARD-COMPAT).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountOperationPayload {
     pub version: WireVersion,
@@ -93,8 +99,10 @@ pub struct ProfileSet {
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
     pub small_avatar: Option<ProfileSmallAvatar>,
-    /// Appended in C25 (`CanonicalBody::APPENDED_FIELDS`): `None` shows the default banner.
+    /// `None` shows the default banner. A frozen tail field (P-FORWARD-COMPAT D5): always
+    /// encoded, and read as `None` from a body stored before it.
     pub banner: Option<ProfileBannerKey>,
+    pub ext: OpaqueExtensions,
 }
 
 /// The reducer verifies that `peer_account` differs from the owning account.
@@ -103,6 +111,7 @@ pub struct ContactRequested {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
+    pub ext: OpaqueExtensions,
 }
 
 /// The reducer validates every referenced operation's owner, peer, request and kind.
@@ -112,6 +121,7 @@ pub struct ContactAccepted {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +130,7 @@ pub struct AccountRequestIgnored {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +138,7 @@ pub struct AccountContactBlocked {
     pub version: WireVersion,
     pub peer_account: AccountId,
     pub request_id: Option<FriendRequestId>,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +146,7 @@ pub struct AccountContactUnblocked {
     pub version: WireVersion,
     pub peer_account: AccountId,
     pub blocked_operation_id: OperationId,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +155,7 @@ pub struct RequestWithdrawn {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +165,7 @@ pub struct AccountRequestExpired {
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
     pub ignored_operation_id: Option<OperationId>,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +174,7 @@ pub struct ContactRemoved {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub accepted_operation_id: OperationId,
+    pub ext: OpaqueExtensions,
 }
 
 /// Shared packet summary only; retry and delivery state remain store-owned.
@@ -174,6 +190,7 @@ pub struct PacketActivity {
     pub packet_kind: PacketKind,
     pub content_type: ContentType,
     pub byte_count: u64,
+    pub ext: OpaqueExtensions,
 }
 
 /// Cumulative lower bound for retained activity document coordinates.
@@ -182,6 +199,7 @@ pub struct ActivityRetentionCheckpoint {
     pub version: WireVersion,
     pub minimum_partition: u32,
     pub minimum_generation: u32,
+    pub ext: OpaqueExtensions,
 }
 
 /// One Space membership incarnation of the owning account, recorded in its
@@ -200,6 +218,7 @@ pub struct SpaceDirectoryJoined {
     /// Up to four members' device endpoints known when this was authored,
     /// for a device that holds no state of the Space yet. Hints only.
     pub bootstrap: SpaceDirectoryBootstrap,
+    pub ext: OpaqueExtensions,
 }
 
 /// Ends one incarnation a `SPACE_DIRECTORY_JOINED` record named. A later
@@ -211,6 +230,7 @@ pub struct SpaceDirectoryLeft {
     pub room_id: RoomId,
     pub membership_operation_id: RoomOperationId,
     pub reason: SpaceDirectoryLeftReason,
+    pub ext: OpaqueExtensions,
 }
 
 pub(crate) fn activity_retention_coordinates_are_valid(
@@ -223,6 +243,8 @@ pub(crate) fn activity_retention_coordinates_are_valid(
 }
 
 impl AccountOperationPayload {
+    /// The body must decode as its kind's. A kind this build does not know, or a body it does not
+    /// know, leaves the payload unknown.
     fn validate_selected_body(&self) -> Result<(), CanonicalShapeError> {
         let bytes = self.operation_body.as_slice();
         let valid = if self.operation_kind == AccountOperationKind::PROFILE_SET {
@@ -252,9 +274,12 @@ impl AccountOperationPayload {
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
             decode_canonical_body::<SpaceDirectoryLeft>(bytes).map(|_| ())
         } else {
-            return Err(CanonicalShapeError::new("unknown account operation kind"));
+            return Err(CanonicalShapeError::unknown(self.operation_kind.code()));
         };
-        valid.map_err(|_| CanonicalShapeError::new("operation body does not match its kind"))
+        valid.map_err(|error| match error {
+            CanonicalWireError::Unknown(part) => CanonicalShapeError::from_unknown(part),
+            _ => CanonicalShapeError::new("operation body does not match its kind"),
+        })
     }
 }
 
@@ -281,9 +306,13 @@ impl private::Sealed for ProfileSet {}
 impl CanonicalBody for ProfileSet {
     const BODY_NAME: &'static str = "profile-set-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
-    // `banner` was appended in C25.
-    const APPENDED_FIELDS: usize = 1;
-    const OMITS_EMPTY_APPENDED: bool = true;
+    const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
+    // `banner`.
+    const FROZEN_TAIL_FIELDS: usize = 1;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.revision == 0 {
@@ -308,6 +337,11 @@ macro_rules! canonical_domain_body {
             impl CanonicalBody for $type {
                 const BODY_NAME: &'static str = $name;
                 const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+                const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+                fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+                    Some(&self.ext)
+                }
             }
         )+
     };
@@ -336,7 +370,12 @@ fn space_directory_selectors_are_valid(
 impl private::Sealed for SpaceDirectoryJoined {}
 impl CanonicalBody for SpaceDirectoryJoined {
     const BODY_NAME: &'static str = "space-directory-joined-v1";
-    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_JOINED_BYTES;
+    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_JOINED_BYTES + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id) {
@@ -351,7 +390,12 @@ impl CanonicalBody for SpaceDirectoryJoined {
 impl private::Sealed for SpaceDirectoryLeft {}
 impl CanonicalBody for SpaceDirectoryLeft {
     const BODY_NAME: &'static str = "space-directory-left-v1";
-    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_LEFT_BYTES;
+    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_LEFT_BYTES + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id) {
@@ -388,6 +432,11 @@ impl private::Sealed for PacketActivity {}
 impl CanonicalBody for PacketActivity {
     const BODY_NAME: &'static str = "packet-activity-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.byte_count == 0 {
@@ -403,6 +452,11 @@ impl private::Sealed for ActivityRetentionCheckpoint {}
 impl CanonicalBody for ActivityRetentionCheckpoint {
     const BODY_NAME: &'static str = "activity-retention-checkpoint-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !activity_retention_coordinates_are_valid(

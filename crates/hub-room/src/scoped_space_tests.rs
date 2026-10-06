@@ -414,6 +414,7 @@ fn opened_payload(writer: RoomScopeIdBody, author: &Author, branch_nonce: [u8; 3
             predecessor_segment_ids: BoundedVec::new(vec![]).unwrap(),
             branch_nonce,
         },
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -829,6 +830,7 @@ impl HistoryBuilder<'_> {
             version: WireVersion::new(),
             new_owner_account_id: target,
             new_owner_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -845,6 +847,7 @@ impl HistoryBuilder<'_> {
             target_account_id: target,
             invite_nonce: self.nonce(),
             expires_at_ms: default_room_target_invite_expiry(self.clock()).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -905,6 +908,7 @@ impl HistoryBuilder<'_> {
             invite_operation_id: invite_id,
             target_account_id: target,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -930,6 +934,7 @@ impl HistoryBuilder<'_> {
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id: invite_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -958,6 +963,7 @@ impl HistoryBuilder<'_> {
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         // A channel's founding operation names no dependency and carries no
@@ -1027,6 +1033,7 @@ impl HistoryBuilder<'_> {
             grantee,
             history: RoomHistoryEntitlement::ALL_RETAINED,
             mode,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
@@ -1064,6 +1071,7 @@ impl HistoryBuilder<'_> {
         let action = RoomChannelAccessRevokedAction {
             version: WireVersion::new(),
             grant_operation_id: grant_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);
@@ -1123,6 +1131,7 @@ impl HistoryBuilder<'_> {
             reason,
             previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
             key_commitment: self.nonce(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
@@ -1191,6 +1200,7 @@ impl HistoryBuilder<'_> {
             kind: RoomScopedWriterActionKind::KEYS_SEALED,
             epoch_id,
             grants: BoundedVec::new(grants).unwrap(),
+            ext: Default::default(),
         };
         let draft = Draft {
             scope: writer_scope(self.room, channel_id, sealer, sealer_membership),
@@ -1221,6 +1231,7 @@ impl HistoryBuilder<'_> {
             category,
             name: RoomChannelName::new("Lobby".to_string()).unwrap(),
             order_key: OrderKey::first(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_created(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1241,6 +1252,7 @@ impl HistoryBuilder<'_> {
             category_id,
             name: Some(name),
             order_key: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_updated(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1259,6 +1271,7 @@ impl HistoryBuilder<'_> {
         let action = RoomCategoryArchivedAction {
             version: WireVersion::new(),
             category_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_archived(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1283,6 +1296,7 @@ impl HistoryBuilder<'_> {
             version: WireVersion::new(),
             category_id,
             order_key: OrderKey::first(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_placement_set(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
@@ -1296,6 +1310,7 @@ impl HistoryBuilder<'_> {
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
             avatar,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1312,6 +1327,7 @@ impl HistoryBuilder<'_> {
         let action = RoomSpaceJoinPolicySetAction {
             version: WireVersion::new(),
             policy,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1583,6 +1599,7 @@ impl HistoryBuilder<'_> {
             subject_account_id: subject,
             grant_operation_id: membership,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1623,6 +1640,7 @@ impl HistoryBuilder<'_> {
             device_generation: chain.1,
             revoking_manifest_id: ManifestId::from_bytes([99; 32]),
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1659,6 +1677,7 @@ impl HistoryBuilder<'_> {
             version: WireVersion::new(),
             subject_account_id: subject,
             observed_ban_ids: BoundedVec::new(observed.clone()).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::observed_unban(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1799,6 +1818,7 @@ impl HistoryBuilder<'_> {
             revocation_id,
             subject_account_id: subject,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);
@@ -1827,8 +1847,8 @@ impl HistoryBuilder<'_> {
 
     /// A random mask of assignable bits.
     fn random_mask(&mut self) -> RoomPermissions {
-        let bits = self.rng.next_u64() as u16 & RoomPermissions::ALL_ASSIGNABLE.bits();
-        RoomPermissions::from_bits(bits).unwrap()
+        let bits = self.rng.next_u64() & RoomPermissions::ALL_ASSIGNABLE.bits();
+        RoomPermissions::from_bits(bits)
     }
 
     /// Every role whose definition the fold admitted with effect, deleted or
@@ -1847,6 +1867,7 @@ impl HistoryBuilder<'_> {
             color: None,
             badge: None,
             hoist: false,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_defined(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1871,6 +1892,7 @@ impl HistoryBuilder<'_> {
             color: None,
             badge: None,
             hoist: false,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1892,6 +1914,7 @@ impl HistoryBuilder<'_> {
         let action = RoomRoleDeletedAction {
             version: WireVersion::new(),
             role_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_deleted(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1925,6 +1948,7 @@ impl HistoryBuilder<'_> {
             role_id,
             subject_account_id: subject,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_assigned(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1968,6 +1992,7 @@ impl HistoryBuilder<'_> {
         let action = RoomRoleUnassignedAction {
             version: WireVersion::new(),
             assignment_operation_id: assignment_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -1989,6 +2014,7 @@ impl HistoryBuilder<'_> {
             version: WireVersion::new(),
             subject_account_id: subject,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_appointed(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -2009,6 +2035,7 @@ impl HistoryBuilder<'_> {
         let action = RoomAdminRemovedAction {
             version: WireVersion::new(),
             appointment_operation_id: appointment_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_removed(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -2232,13 +2259,14 @@ fn random_mixed_history(
     if denials {
         member_bits |= RoomPermissions::INVITE.bits() | RoomPermissions::KICK.bits();
     }
-    let default_member_permissions = RoomPermissions::from_bits(member_bits).unwrap();
+    let default_member_permissions = RoomPermissions::from_bits(member_bits);
     let action = RoomSpaceCreatedAction {
         version: WireVersion::new(),
         kind: RoomSpaceCreatedKind::GENESIS,
         genesis,
         name: RoomName::new("Mixed Space".to_string()).unwrap(),
         default_member_permissions,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::space_created(&action).unwrap();
     // The first operation in the Space scope: no head to name yet.
@@ -2300,6 +2328,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         genesis,
         name: RoomName::new("Role Space".to_string()).unwrap(),
         default_member_permissions: RoomPermissions::VIEW_CHANNEL,
+        ext: Default::default(),
     };
     let draft = builder.space_draft(&RoomScopedControlAction::space_created(&action).unwrap());
     let genesis_id = sign(&mut builder, 0, draft, Vec::new());
@@ -2310,6 +2339,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         target_account_id: MEMBER,
         invite_nonce: builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = builder.space_draft(&control);
@@ -2336,6 +2366,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         invite_operation_id: invite,
         target_account_id: MEMBER,
         request,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
     let draft = builder.space_draft(&control);
@@ -2349,6 +2380,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         color: None,
         badge: None,
         hoist: false,
+        ext: Default::default(),
     };
     let draft = builder.space_draft(&RoomScopedControlAction::role_defined(&action).unwrap());
     let role = sign(&mut builder, 0, draft, vec![member]);
@@ -2359,6 +2391,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         role_id: role,
         subject_account_id: MEMBER,
         subject_membership_operation_id: member,
+        ext: Default::default(),
     };
     let draft = builder.space_draft(&RoomScopedControlAction::role_assigned(&action).unwrap());
     sign(&mut builder, 0, draft, vec![role, member]);
@@ -2377,6 +2410,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         channel,
         name: RoomChannelName::new("readers".to_string()).unwrap(),
         icon: None,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_created(&action).unwrap();
     let draft = Draft {
@@ -2395,6 +2429,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         grantee: RoomChannelAccessGrantee::Role { role_id: role },
         history: RoomHistoryEntitlement::ALL_RETAINED,
         mode: RoomChannelAccessMode::READ_WRITE,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
     let draft = builder.channel_draft(channel_id, &control);

@@ -449,6 +449,7 @@ impl ScopedRoomUseCases {
             reason,
             previous_epoch_id,
             key_commitment: derive_channel_epoch_key_commitment(epoch_id, &epoch_key),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action)?;
         let announcement = governance::sign(

@@ -54,20 +54,14 @@ pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS 
 
 /// G5: members get view and send, (plan milestone M12) join and speak in
 /// voice channels and (ADR 0055 plan slice S42c, owner decision 75) react to
-/// messages, beside whatever their roles add. Computed at compile time
-/// so an invalid bit pattern is a build failure, never a runtime `Result`
-/// this authoring code would otherwise have to thread through every genesis
-/// call for a combination that can never actually be wrong.
-pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = match RoomPermissions::from_bits(
+/// messages, beside whatever their roles add.
+pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = RoomPermissions::from_bits(
     RoomPermissions::VIEW_CHANNEL.bits()
         | RoomPermissions::SEND_MESSAGE.bits()
         | RoomPermissions::JOIN_VOICE.bits()
         | RoomPermissions::SPEAK.bits()
         | RoomPermissions::ADD_REACTIONS.bits(),
-) {
-    Ok(permissions) => permissions,
-    Err(_) => panic!("default scoped member permission bits must be valid"),
-};
+);
 
 pub(super) fn space_scope(room_id: RoomId) -> RoomScopeIdBody {
     RoomScopeIdBody {
@@ -845,6 +839,7 @@ pub(super) fn sign_writer_opened(
             predecessor_segment_ids: BoundedVec::new(Vec::new())?,
             branch_nonce,
         },
+        ext: Default::default(),
     };
     sign_writer_control(device, author, writer, step, &action, now_ms)
 }
@@ -920,6 +915,7 @@ pub(super) fn author_keys_sealed_operations(
             kind: RoomScopedWriterActionKind::KEYS_SEALED,
             epoch_id: first.unsigned.aad.epoch_id,
             grants: BoundedVec::new(chunk)?,
+            ext: Default::default(),
         };
         let step = next_step_after(store, writer, account_id, device, &chain)?;
         let signed = sign_writer_control(device, author, writer, step, &action, now_ms)?;

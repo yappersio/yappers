@@ -651,10 +651,12 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 /// loses both rows, and the next read of its view rebuilds them. A row whose key names no
 /// account is dropped on its own. Valid accounts are untouched.
 pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), StoreError> {
+    // Picked and deleted in one write transaction, so a checkpoint published meanwhile is
+    // judged as it is when deleted (R-STORE-9).
+    let write = database.begin_write()?;
     let mut stale_keys = std::collections::BTreeSet::<Vec<u8>>::new();
     {
-        let read = database.begin_read()?;
-        let checkpoints = read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
+        let checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
         let mut hashes = std::collections::BTreeMap::new();
         for entry in checkpoints.iter()? {
             let (key, value) = entry?;
@@ -683,7 +685,7 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
                 }
             }
         }
-        let evidence = read.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
+        let evidence = write.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
         let mut evidenced = std::collections::BTreeSet::new();
         for entry in evidence.iter()? {
             let (key, value) = entry?;
@@ -711,9 +713,9 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
         }
     }
     if stale_keys.is_empty() {
+        write.abort()?;
         return Ok(());
     }
-    let write = database.begin_write()?;
     {
         let mut checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
         let mut evidence = write.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;

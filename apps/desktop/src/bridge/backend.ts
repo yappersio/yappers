@@ -444,6 +444,24 @@ export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
 }
 
+/**
+ * After a failed start, opens the local data again without restarting (`startup_recovery.rs`).
+ * A refusal is `{ code }`, the startup failure `get_app_snapshot` reports from then on.
+ */
+export async function retryStartupOpen(): Promise<void> {
+  await invoke<unknown>("retry_startup_open");
+}
+
+/**
+ * Renames the data folder to a time-named sibling, deleting nothing, and restarts the app, which
+ * then opens on onboarding; the promise settles only on a refusal. Only after `store_corrupt` or
+ * `store_open_failed`; a refusal is `{ code }`: `startup_fresh_start_unavailable` or
+ * `startup_fresh_start_failed`.
+ */
+export async function moveDataAsideAndRestart(): Promise<void> {
+  await invoke<unknown>("move_data_aside_and_restart");
+}
+
 /** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
 export function createAccount(password?: string): Promise<AccountBackupResponse> {
   return password === undefined

@@ -267,6 +267,17 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
         pending[0].note.as_deref(),
         Some("Grace sent me.\nSee you there")
     );
+    // R-SYNC-6: a requester's handshake stores none of its governance.
+    assert!(
+        owner
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(owner.account_id(), requester_account)
+            .expect("owner reads its peer governance")
+            .is_none(),
+        "a requester's handshake must persist nothing"
+    );
 
     owner
         .app
@@ -287,6 +298,17 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
     assert!(
         requester_state.is_member(requester_account),
         "requester's own store must consider it a Space member after joining"
+    );
+    // R-SYNC-6: admitting the join stored the new member's governance.
+    assert!(
+        owner
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(owner.account_id(), requester_account)
+            .expect("owner reads its peer governance")
+            .is_some(),
+        "an admitted joiner's governance must be stored"
     );
 
     let _ = owner_runtime.shutdown().await;

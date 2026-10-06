@@ -20,9 +20,10 @@ pub async fn reconcile_content_pins(
     now_ms: u64,
 ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
     let _operation = app.acquire_physical_blob_operation().await;
-    app.store().content_gc().refresh_eligibility(now_ms)?;
+    // R-DESK-1: both walk every durable pin record on the store.
+    crate::run_store_work(|| app.store().content_gc().refresh_eligibility(now_ms))?;
     let pins = blobs.list_content_pins().await?;
-    let records = app.store().content_pins().list()?;
+    let records = crate::run_store_work(|| app.store().content_pins().list())?;
     let durable_keys = records
         .iter()
         .map(|record| PhysicalBlobKey::from_bytes(*record.hash.as_bytes()))

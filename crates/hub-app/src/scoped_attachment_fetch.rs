@@ -7,7 +7,7 @@
 //! [`crate::ScopedAttachmentState::Available`] the next time the projection
 //! is read.
 //!
-//! Reached through [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]
+//! Reached through [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]
 //! -- the layer that already owns the three things this needs: the account's
 //! own [`hub_net::IrohEndpoint`], its content blob store
 //! (`crate::AccountContentRuntimeConfig::blobs`), and its
@@ -48,9 +48,9 @@
 //!
 //! [`fetch_from_a_connected_peer`] lists this account's currently live
 //! scoped sessions in the attachment's own room
-//! ([`crate::scoped_room::ScopedRoomSessionRuntime::connected_peers`]) and
+//! ([`crate::scoped_room::ScopedRoomSessionClient::connected_peers`]) and
 //! asks each in turn
-//! ([`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`])
+//! ([`crate::scoped_room::ScopedRoomSessionClient::request_attachment_permit`])
 //! until one grants a permit whose own claims agree with the local
 //! reference and then actually delivers a verified transfer. Each peer's
 //! GET is planned afresh *before* its permit is requested, and the request
@@ -182,7 +182,7 @@ use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata, HubApp,
     ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError, ScopedAttachmentState,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedProjectionError,
-    StateInvalidationScope, scoped_room::ScopedRoomSessionRuntime,
+    StateInvalidationScope, scoped_room::ScopedRoomSessionClient,
 };
 
 /// Result of a successful [`fetch_scoped_attachment_ciphertext`]: the exact
@@ -271,7 +271,7 @@ pub enum ScopedAttachmentFetchError {
     #[error("this attachment's reference does not resolve to a usable origin")]
     AttachmentInvalid,
     /// This account holds no live scoped session with any peer in this
-    /// room at all ([`ScopedRoomSessionRuntime::connected_peers`] returned
+    /// room at all ([`ScopedRoomSessionClient::connected_peers`] returned
     /// empty), and the blob was not already locally complete either.
     #[error("this account holds no live scoped session with any peer in this room")]
     NoConnectedPeer,
@@ -580,7 +580,7 @@ impl Drop for ScopedAttachmentFetchGuard<'_> {
 
 /// ADR 0055 plan slice S23c2b, owner decision 21: downloads one attachment
 /// this device has not fetched yet. See this module's own doc for the full
-/// shape; `pub(crate)` because only [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]
+/// shape; `pub(crate)` because only [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]
 /// -- the one caller that shares `guards` correctly across every fetch this
 /// account ever runs -- is a sanctioned way in.
 // Every parameter is a distinct piece `AccountNetworkRuntime` owns, none of
@@ -591,7 +591,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     app: Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     guards: &ScopedAttachmentFetchGuards,
     device: &DeviceKeyBundle,
     room_id: RoomId,
@@ -797,13 +797,13 @@ fn resolve_reviewed_reference(
 /// (the avatar's own local-authority resolution, no referencing message to
 /// decrypt) rather than a message's own attachment reference. `pub(crate)`
 /// for the identical reason [`fetch_scoped_attachment_ciphertext`] is: only
-/// [`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`] shares
+/// [`crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`] shares
 /// `guards` correctly across every fetch this account ever runs.
 pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
     app: Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     guards: &ScopedAttachmentFetchGuards,
     room_id: RoomId,
 ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
@@ -892,7 +892,7 @@ fn resolve_undownloaded_space_avatar(
 /// permit but the transfer itself then failed: a different, unrelated
 /// problem a second peer would not fix), asks `holder_account_id` -- if
 /// this call's own caller could resolve one -- to be dialed
-/// ([`ScopedRoomSessionRuntime::ensure_session_with`]), then retries
+/// ([`ScopedRoomSessionClient::ensure_session_with`]), then retries
 /// exactly once more through the ordinary per-peer loop, which, once that
 /// session is live, now also tries `holder_account_id` alongside whichever
 /// peers were already connected. A bounded device (this slice's own fan-out
@@ -910,7 +910,7 @@ fn resolve_undownloaded_space_avatar(
 async fn fetch_with_targeted_retry(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: &ExpectedScopedCiphertext,
@@ -956,7 +956,7 @@ async fn fetch_with_targeted_retry(
 async fn fetch_from_a_connected_peer(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: &ExpectedScopedCiphertext,

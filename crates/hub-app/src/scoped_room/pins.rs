@@ -83,6 +83,7 @@ impl ScopedRoomUseCases {
         let action = RoomMessagePinnedAction {
             version: WireVersion::new(),
             message_create_operation_id: target,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::message_pinned(&action)?;
         let pin = governance::sign(
@@ -149,6 +150,7 @@ impl ScopedRoomUseCases {
             let action = RoomMessageUnpinnedAction {
                 version: WireVersion::new(),
                 pin_operation_id,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::message_unpinned(&action)?;
             let unpin = governance::sign(

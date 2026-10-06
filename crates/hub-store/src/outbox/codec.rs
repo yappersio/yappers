@@ -110,10 +110,8 @@ pub(super) fn decode_allocator(bytes: &[u8]) -> Result<u64, OutboxStoreError> {
         return Err(OutboxStoreError::Corrupt("packet allocator is invalid"));
     }
     let last_seq = u64::from_be_bytes(bytes[2..].try_into().expect("fixed slice"));
-    if last_seq == 0 || last_seq > MAX_PACKET_SEQUENCES {
-        return Err(OutboxStoreError::Corrupt(
-            "packet allocator is outside quota",
-        ));
+    if last_seq == 0 {
+        return Err(OutboxStoreError::Corrupt("packet allocator is zero"));
     }
     Ok(last_seq)
 }
@@ -127,6 +125,7 @@ pub(super) fn encode_nonce_evidence(packet_seq: u64, packet_id: PacketId) -> [u8
 }
 
 pub(super) fn decode_nonce_evidence(bytes: &[u8]) -> Result<(u64, PacketId), OutboxStoreError> {
+    note_history_row_read();
     if bytes.len() != 42 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
         return Err(OutboxStoreError::Corrupt(
             "packet nonce evidence is invalid",
@@ -155,6 +154,7 @@ pub(super) fn encode_sequence_evidence(nonce: &[u8; 24], packet_id: PacketId) ->
 pub(super) fn decode_sequence_evidence(
     bytes: &[u8],
 ) -> Result<([u8; 24], PacketId), OutboxStoreError> {
+    note_history_row_read();
     if bytes.len() != 58 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
         return Err(OutboxStoreError::Corrupt(
             "packet sequence evidence is invalid",
@@ -201,13 +201,9 @@ pub(super) fn decode_evidence_usage(bytes: &[u8]) -> Result<u64, OutboxStoreErro
             "packet evidence usage is invalid",
         ));
     }
-    let count = u64::from_be_bytes(bytes[2..].try_into().expect("fixed evidence usage"));
-    if count > MAX_PACKET_SEQUENCES {
-        return Err(OutboxStoreError::Corrupt(
-            "packet evidence usage exceeds quota",
-        ));
-    }
-    Ok(count)
+    Ok(u64::from_be_bytes(
+        bytes[2..].try_into().expect("fixed evidence usage"),
+    ))
 }
 
 pub(super) fn encode_meta(meta: DeliveryMeta) -> [u8; META_BYTES] {
@@ -263,6 +259,7 @@ pub(super) fn decode_optional_time(
 }
 
 pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError> {
+    note_history_row_read();
     if bytes.len() != META_BYTES || bytes[..2] != VALUE_VERSION.to_be_bytes() {
         return Err(OutboxStoreError::Corrupt("outbox metadata is invalid"));
     }
@@ -375,6 +372,7 @@ pub(super) fn encode_revision(canonical: &[u8]) -> Result<Vec<u8>, OutboxStoreEr
 }
 
 pub(super) fn decode_revision(bytes: &[u8]) -> Result<PacketEnvelope, OutboxStoreError> {
+    note_history_row_read();
     if bytes.len() < 6 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
         return Err(OutboxStoreError::Corrupt(
             "outbox revision header is invalid",

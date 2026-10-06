@@ -109,6 +109,8 @@ pub mod voice_link;
 pub mod voice_state;
 pub mod wire;
 
+pub use limits::FORMAT_LEVEL;
+
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
 
 pub const ALPN_FRIEND_REQUEST: &[u8] = b"/hub/friend-request/1";

@@ -3,7 +3,7 @@ use hub_core::{
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
     },
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
@@ -327,14 +327,14 @@ fn join_link_display_name(byte: u8) -> RoomScopedJoinLinkDisplayName {
 fn join_link_request_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::JoinLinkRequest {
         display_name: Some(join_link_display_name(b'A')),
-        note: None,
+        ext: JoinLinkRequestExt::default(),
     }
 }
 
 fn join_link_request_anonymous_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::JoinLinkRequest {
         display_name: None,
-        note: None,
+        ext: JoinLinkRequestExt::default(),
     }
 }
 
@@ -347,7 +347,10 @@ fn join_link_note(text: &str) -> RoomScopedJoinLinkNote {
 fn join_link_request_with_note_kind(display_name: bool) -> RoomScopedFrameKind {
     RoomScopedFrameKind::JoinLinkRequest {
         display_name: display_name.then(|| join_link_display_name(b'A')),
-        note: Some(join_link_note(JOIN_LINK_NOTE)),
+        ext: JoinLinkRequestExt {
+            note: Some(join_link_note(JOIN_LINK_NOTE)),
+            ..JoinLinkRequestExt::default()
+        },
     }
 }
 
@@ -1073,6 +1076,7 @@ fn frame_round_trips_every_tag() {
         RoomScopedFrameKind::TopicPull(topic_pull_continuation()),
         RoomScopedFrameKind::TopicPull(topic_pull_objects()),
         topic_pull_end_kind(),
+        RoomScopedFrameKind::Unsupported { kind: 99 },
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1091,17 +1095,26 @@ fn frame_round_trips_every_tag() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn frame_rejects_unknown_tag_and_trailing_bytes() {
+fn frame_reports_an_unknown_tag_and_rejects_trailing_bytes() {
     let value = frame(RoomScopedFrameKind::Close {
         code: RoomScopedCloseCode::DONE,
         retry_after_ms: None,
     });
     let encoded = encode_canonical_body(&value).unwrap();
 
-    // `version` is the first byte; the frame-kind tag is the next one.
+    // `version` is the first byte; the frame-kind tag is the next one. A tag
+    // this build does not know is unknown, never malformed, whatever follows
+    // it (P-FORWARD-COMPAT D3).
     let mut unknown_tag = encoded.clone();
     unknown_tag[1] = 99;
-    assert!(decode_canonical_body::<RoomScopedFrame>(&unknown_tag).is_err());
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedFrame>(&unknown_tag),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
+    ));
+    // No build writes a frame of a tag it does not know.
+    assert!(encode_canonical_body(&frame(RoomScopedFrameKind::Unknown { tag: 99 })).is_err());
+    // An `Unsupported` answer names the kind it does not serve.
+    assert!(encode_canonical_body(&frame(RoomScopedFrameKind::Unsupported { kind: 0 })).is_err());
 
     let mut trailing = encoded;
     trailing.push(0);
@@ -1549,7 +1562,7 @@ fn join_link_display_name_rejects_empty_long_and_control_characters() {
 
     let empty = RoomScopedFrameKind::JoinLinkRequest {
         display_name: Some(RoomScopedJoinLinkDisplayName::new(String::new()).unwrap()),
-        note: None,
+        ext: JoinLinkRequestExt::default(),
     };
     assert!(matches!(
         empty.validate_shape(),
@@ -1558,7 +1571,7 @@ fn join_link_display_name_rejects_empty_long_and_control_characters() {
 
     let control_character = RoomScopedFrameKind::JoinLinkRequest {
         display_name: Some(RoomScopedJoinLinkDisplayName::new("a\u{0007}b".to_owned()).unwrap()),
-        note: None,
+        ext: JoinLinkRequestExt::default(),
     };
     assert!(matches!(
         control_character.validate_shape(),
@@ -1574,14 +1587,14 @@ fn join_link_display_name_rejects_empty_long_and_control_characters() {
     let exact = "a".repeat(hub_core::limits::ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES);
     RoomScopedFrameKind::JoinLinkRequest {
         display_name: Some(RoomScopedJoinLinkDisplayName::new(exact).unwrap()),
-        note: None,
+        ext: JoinLinkRequestExt::default(),
     }
     .validate_shape()
     .unwrap();
 }
 
-/// What every build from before the note wrote: version 1, tag 14, then the
-/// optional display name.
+/// A request without a note: version 1, tag 14, then the optional display
+/// name, and no extension region.
 const JOIN_LINK_REQUEST_ANONYMOUS_GOLDEN: [u8; 3] = [0x01, 0x0e, 0x00];
 const JOIN_LINK_REQUEST_NAMED_GOLDEN: [u8; 8] = [0x01, 0x0e, 0x01, 0x04, b'A', b'A', b'A', b'A'];
 
@@ -1599,12 +1612,11 @@ fn join_link_request_without_a_note_keeps_its_golden_bytes() {
     ] {
         let value = frame(kind);
         assert_eq!(encode_canonical_body(&value).unwrap(), golden);
-        // What an older build sent decodes with no note.
         assert_eq!(
             decode_canonical_body::<RoomScopedFrame>(golden).unwrap(),
             value
         );
-        // An empty note written out in full is a second encoding, refused.
+        // An empty region written out is a second encoding, refused.
         let mut full = golden.to_vec();
         full.push(0);
         assert!(matches!(
@@ -1619,12 +1631,14 @@ fn join_link_request_with_a_note_round_trips_at_the_body_end() {
     for display_name in [true, false] {
         let value = frame(join_link_request_with_note_kind(display_name));
         let encoded = encode_canonical_body(&value).unwrap();
-        // `Some`, the length, then the note's bytes end the body.
+        // The region ends the body: its length, field 2, the value's length,
+        // then the note as a string -- its own length and bytes.
         let note = JOIN_LINK_NOTE.as_bytes();
+        let len = note.len() as u8;
         assert!(encoded.ends_with(note));
         assert_eq!(
-            encoded[encoded.len() - note.len() - 2..encoded.len() - note.len()],
-            [1, note.len() as u8]
+            encoded[encoded.len() - note.len() - 4..encoded.len() - note.len()],
+            [len + 3, 2, len + 1, len]
         );
         assert_eq!(
             decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
@@ -1634,25 +1648,14 @@ fn join_link_request_with_a_note_round_trips_at_the_body_end() {
 }
 
 #[test]
-fn only_a_join_link_request_reads_a_missing_last_field_as_empty() {
-    // A frame of another kind whose last byte is zero (`complete: false`)
-    // keeps it, and is refused without it.
-    let value = frame(topic_pull_end_kind());
-    let encoded = encode_canonical_body(&value).unwrap();
-    assert_eq!(encoded.last(), Some(&0));
-    assert_eq!(
-        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
-        value
-    );
-    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded[..encoded.len() - 1]).is_err());
-}
-
-#[test]
 fn join_link_note_bounds_and_shape() {
     let accepts = |text: &str| {
         RoomScopedFrameKind::JoinLinkRequest {
             display_name: None,
-            note: Some(join_link_note(text)),
+            ext: JoinLinkRequestExt {
+                note: Some(join_link_note(text)),
+                ..JoinLinkRequestExt::default()
+            },
         }
         .validate_shape()
         .is_ok()
@@ -1680,7 +1683,10 @@ fn join_link_note_bounds_and_shape() {
     assert!(!is_join_link_note(""));
     let empty = RoomScopedFrameKind::JoinLinkRequest {
         display_name: None,
-        note: Some(join_link_note("")),
+        ext: JoinLinkRequestExt {
+            note: Some(join_link_note("")),
+            ..JoinLinkRequestExt::default()
+        },
     };
     assert!(matches!(
         empty.validate_shape(),
@@ -1941,7 +1947,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 35;
+        unknown[1] = 99;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2254,7 +2260,7 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 35;
+        unknown[1] = 99;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2405,7 +2411,7 @@ fn ops_admitted_frame_tag_is_twenty_six() {
         value
     );
     let mut unknown = encoded;
-    unknown[1] = 35;
+    unknown[1] = 99;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2512,7 +2518,7 @@ fn presence_and_typing_frame_tags_are_twenty_seven_to_twenty_nine() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 35;
+        unknown[1] = 99;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2537,7 +2543,7 @@ fn join_already_member_frame_is_tag_thirty_with_no_body() {
     trailing.push(0);
     assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
     let mut unknown = encoded;
-    unknown[1] = 35;
+    unknown[1] = 99;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2780,7 +2786,7 @@ fn member_profile_frame_tags_are_thirty_one_and_thirty_two() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 35;
+        unknown[1] = 99;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 
@@ -3005,7 +3011,7 @@ fn topic_pull_frame_tags_are_thirty_three_and_thirty_four() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 35;
+        unknown[1] = 99;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 

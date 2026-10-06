@@ -37,6 +37,25 @@ pub struct SyncedRelationshipCommit {
 }
 
 impl RelationshipRepository<'_> {
+    /// Reserves every relationship of `account_id` a sibling's catalog names that this device
+    /// holds none of yet, in one durable write (R-SYNC-6,
+    /// `reservation::reserve_sibling_catalog_in_write`).
+    pub fn reserve_sibling_catalog(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        entries: &[hub_core::device_catalog::CatalogEntry],
+    ) -> Result<(), RelationshipStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        reservation::reserve_sibling_catalog_in_write(&write, account_id, entries)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
     pub fn prepare_sync_usage_guard(
         &self,
         account_id: hub_core::ids::AccountId,

@@ -218,6 +218,7 @@ fn route(account: &TestAccount, index: usize) -> RoomScopedControlAction {
         mailbox_endpoint_id: IrohEndpointId::from_bytes([0x61; 32]),
         inbox_id: MailboxInboxId::from_bytes(*account.account_id().as_bytes()),
         intake_secret: SpaceMailboxIntakeSecret::from_bytes(secret),
+        ext: Default::default(),
     };
     RoomScopedControlAction::space_mailbox_route(&action).expect("encode the route")
 }
@@ -231,6 +232,7 @@ fn role(index: usize) -> RoomScopedControlAction {
         color: None,
         badge: None,
         hoist: false,
+        ext: Default::default(),
     };
     RoomScopedControlAction::role_defined(&action).expect("encode the role")
 }
@@ -637,6 +639,7 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
             version: WireVersion::new(),
             new_owner_account_id: target.account_id(),
             new_owner_membership_operation_id: membership,
+            ext: Default::default(),
         })
         .expect("encode the transfer");
     let honest = sign_space(&owner, room_id, &[transfer], 1_100)
@@ -938,6 +941,7 @@ fn a_record_omitting_a_seen_head_is_only_concurrent_with_it() {
         name: None,
         topic: Some(RoomChannelTopic::new("the Admin's topic".to_owned()).expect("a topic")),
         icon: None,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_updated(&action).expect("encode the update");
     let author = member

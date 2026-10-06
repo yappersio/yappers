@@ -37,9 +37,21 @@ const MAX_ENQUEUE_PREFLIGHT_ATTEMPTS: usize = 8;
 const MAX_REVISIONS_PER_DELIVERY: u32 = 8;
 const PAYLOAD_SOURCE_REVISION: u32 = u32::MAX;
 const MAX_PAYLOAD_SOURCE_BYTES: usize = hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 256;
-const MAX_PACKET_SEQUENCES: u64 = 1_000_000;
 const USAGE_KEY: &str = "pending";
 const EVIDENCE_USAGE_KEY: &str = "count";
+
+#[cfg(test)]
+thread_local! {
+    /// Rows this thread decoded from the outbox tables that grow with history: delivery
+    /// metadata, revisions, packet evidence, terminal index rows and archived receipts.
+    static HISTORY_ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one decoded history row for the per-operation cost tests; nothing outside tests.
+fn note_history_row_read() {
+    #[cfg(test)]
+    HISTORY_ROWS_READ.set(HISTORY_ROWS_READ.get() + 1);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SenderSelector {
@@ -184,10 +196,13 @@ mod audit;
 mod codec;
 mod repository;
 mod support;
+mod terminal;
 
 pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
 use support::*;
+pub(crate) use terminal::{audit_terminal_index, migrate_to_78_in_write, rebuild_terminal_index};
+use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_key};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
@@ -243,7 +258,7 @@ pub enum OutboxStoreError {
     InvalidQueryLimit,
     #[error("outbox attempt-history limit exceeds 50")]
     InvalidAttemptLimit,
-    #[error("outbox sender generation reached its packet sequence quota")]
+    #[error("outbox sender generation exhausted its 64-bit packet sequence space")]
     SequenceQuotaExceeded,
     #[error("outbox delivery id collided repeatedly")]
     DeliveryIdCollision,
@@ -325,16 +340,48 @@ mod tests {
     }
 
     #[test]
-    fn packet_sequence_quota_boundary_is_exact() {
+    fn packet_sequence_space_has_no_lifetime_cap() {
         assert_eq!(next_packet_seq(0).unwrap(), 1);
-        assert_eq!(
-            next_packet_seq(MAX_PACKET_SEQUENCES - 1).unwrap(),
-            MAX_PACKET_SEQUENCES
-        );
+        assert_eq!(next_packet_seq(1_000_000).unwrap(), 1_000_001);
+        assert_eq!(next_packet_seq(u64::MAX - 1).unwrap(), u64::MAX);
         assert!(matches!(
-            next_packet_seq(MAX_PACKET_SEQUENCES),
+            next_packet_seq(u64::MAX),
             Err(OutboxStoreError::SequenceQuotaExceeded)
         ));
+        assert_eq!(next_evidence_count(1_000_000).unwrap(), 1_000_001);
+        assert!(matches!(
+            next_evidence_count(u64::MAX),
+            Err(OutboxStoreError::SequenceQuotaExceeded)
+        ));
+        assert_eq!(
+            decode_allocator(&encode_allocator(1_000_001)).unwrap(),
+            1_000_001
+        );
+        assert_eq!(
+            decode_evidence_usage(&encode_evidence_usage(1_000_001)).unwrap(),
+            1_000_001
+        );
+    }
+
+    fn terminal_meta(
+        sender: SenderSelector,
+        to_account: AccountId,
+        state: OutboxState,
+        terminal_at_ms: u64,
+    ) -> DeliveryMeta {
+        DeliveryMeta {
+            state,
+            sender,
+            to_account,
+            active_revision: 0,
+            created_at_ms: terminal_at_ms,
+            attempt_count: 0,
+            next_retry_at_ms: 0,
+            envelope_bytes: 0,
+            last_attempt_at_ms: None,
+            terminal_at_ms: Some(terminal_at_ms),
+            mailbox_copy: None,
+        }
     }
 
     #[test]
@@ -343,44 +390,46 @@ mod tests {
         let store = Store::open(Some(temp.path())).unwrap();
         let write = durable_write(store.database()).unwrap();
         let delivered_id = DeliveryId::from_bytes(1_u128.to_be_bytes());
+        let sender = SenderSelector {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+        };
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
             for sequence in 0..MAX_TERMINAL_DELIVERIES {
                 let delivery_id = DeliveryId::from_bytes((sequence as u128 + 1).to_be_bytes());
-                let meta = DeliveryMeta {
-                    state: if sequence == 0 {
-                        OutboxState::Delivered
-                    } else {
-                        OutboxState::Cancelled
-                    },
-                    sender: SenderSelector {
-                        account_id: AccountId::from_bytes([1; 32]),
-                        device_id: DeviceId::from_bytes([2; 32]),
-                        device_generation: 1,
-                    },
-                    to_account: AccountId::from_bytes([3; 32]),
-                    active_revision: 0,
-                    created_at_ms: sequence as u64,
-                    attempt_count: 0,
-                    next_retry_at_ms: 0,
-                    envelope_bytes: 0,
-                    last_attempt_at_ms: None,
-                    terminal_at_ms: Some(sequence as u64),
-                    mailbox_copy: None,
+                let state = if sequence == 0 {
+                    OutboxState::Delivered
+                } else {
+                    OutboxState::Cancelled
                 };
+                let meta = terminal_meta(
+                    sender,
+                    AccountId::from_bytes([3; 32]),
+                    state,
+                    sequence as u64,
+                );
                 let encoded = encode_meta(meta);
                 outbox
                     .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                     .unwrap();
+                insert_terminal_index(&mut terminal_index, sequence as u64, delivery_id).unwrap();
                 if sequence + 1 == MAX_TERMINAL_DELIVERIES - 1 {
                     prune_terminal_history(
                         &mut outbox,
+                        &mut terminal_index,
                         &mut write.open_table(schema::OUTBOX_RECEIPTS).unwrap(),
                         &mut write.open_table(schema::OUTBOX_ATTEMPTS).unwrap(),
                         &write.open_table(schema::OUTBOX_REVISIONS).unwrap(),
                     )
                     .unwrap();
                     assert_eq!(outbox.len().unwrap(), (MAX_TERMINAL_DELIVERIES - 1) as u64);
+                    assert_eq!(
+                        terminal_index.len().unwrap(),
+                        (MAX_TERMINAL_DELIVERIES - 1) as u64
+                    );
                     assert!(
                         outbox
                             .get(delivered_id.as_bytes().as_slice())
@@ -415,7 +464,14 @@ mod tests {
                 .unwrap();
             let mut attempts = write.open_table(schema::OUTBOX_ATTEMPTS).unwrap();
             let revisions = write.open_table(schema::OUTBOX_REVISIONS).unwrap();
-            prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions).unwrap();
+            prune_terminal_history(
+                &mut outbox,
+                &mut terminal_index,
+                &mut receipts,
+                &mut attempts,
+                &revisions,
+            )
+            .unwrap();
             assert_eq!(outbox.len().unwrap(), (MAX_TERMINAL_DELIVERIES - 1) as u64);
             assert!(
                 outbox
@@ -429,8 +485,292 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+            assert_eq!(
+                terminal_index.len().unwrap(),
+                (MAX_TERMINAL_DELIVERIES - 1) as u64
+            );
+            let (oldest, _) = terminal_index.first().unwrap().unwrap();
+            assert_eq!(
+                oldest.value(),
+                terminal::terminal_index_key(1, DeliveryId::from_bytes(2_u128.to_be_bytes()))
+                    .as_slice()
+            );
         }
         write.commit().unwrap();
+        audit_terminal_index(store.database()).unwrap();
+    }
+
+    /// Adds `terminal_rows` cancelled deliveries older than any the test makes, and
+    /// `evidence_rows` packet allocations, to `sender`'s outbox history in one write.
+    fn seed_history(
+        store: &Store,
+        sender: SenderSelector,
+        to_account: AccountId,
+        terminal_rows: u64,
+        evidence_rows: u64,
+    ) {
+        let write = durable_write(store.database()).unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+            for row in 0..terminal_rows {
+                let delivery_id = DeliveryId::from_bytes(u128::from(row + 1).to_be_bytes());
+                let meta = terminal_meta(sender, to_account, OutboxState::Cancelled, row);
+                outbox
+                    .insert(
+                        delivery_id.as_bytes().as_slice(),
+                        encode_meta(meta).as_slice(),
+                    )
+                    .unwrap();
+                insert_terminal_index(&mut terminal_index, row, delivery_id).unwrap();
+            }
+            let mut allocators = write.open_table(schema::PACKET_ALLOCATORS).unwrap();
+            let mut sequences = write.open_table(schema::PACKET_SEQUENCES).unwrap();
+            let mut nonces = write.open_table(schema::PACKET_NONCES).unwrap();
+            let mut evidence_usage = write.open_table(schema::PACKET_EVIDENCE_USAGE).unwrap();
+            let last_seq = {
+                let allocator = allocators.get(sender_key(sender).as_slice()).unwrap();
+                decode_allocator(allocator.unwrap().value()).unwrap()
+            };
+            let evidence_count = {
+                let usage = evidence_usage.get(EVIDENCE_USAGE_KEY).unwrap();
+                decode_evidence_usage(usage.unwrap().value()).unwrap()
+            };
+            let packet_id = PacketId::from_bytes([0xef; 32]);
+            for packet_seq in last_seq + 1..=last_seq + evidence_rows {
+                let mut nonce = [0xee_u8; 24];
+                nonce[16..].copy_from_slice(&packet_seq.to_be_bytes());
+                sequences
+                    .insert(
+                        sequence_key(sender, packet_seq).as_slice(),
+                        encode_sequence_evidence(&nonce, packet_id).as_slice(),
+                    )
+                    .unwrap();
+                nonces
+                    .insert(
+                        nonce_key(sender, &nonce).as_slice(),
+                        encode_nonce_evidence(packet_seq, packet_id).as_slice(),
+                    )
+                    .unwrap();
+            }
+            allocators
+                .insert(
+                    sender_key(sender).as_slice(),
+                    encode_allocator(last_seq + evidence_rows).as_slice(),
+                )
+                .unwrap();
+            evidence_usage
+                .insert(
+                    EVIDENCE_USAGE_KEY,
+                    encode_evidence_usage(evidence_count + evidence_rows).as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+    }
+
+    /// R-DELIV-1: an enqueue and a terminal transition read the same number of history rows with
+    /// two deliveries behind them as with ten thousand terminal deliveries and ten thousand
+    /// packet allocations, pruning included.
+    #[test]
+    fn enqueue_and_terminal_transition_read_rows_independent_of_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        // One enqueue and cancel: the rows each read, and the delivery's terminal time.
+        let cycle = |seed: u8, cancelled_at_ms: u64| {
+            HISTORY_ROWS_READ.set(0);
+            let queued = store
+                .outbox()
+                .enqueue_new(
+                    sender,
+                    peer_account,
+                    &mut PatternEntropy(seed),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms: cancelled_at_ms,
+                                expires_at_ms: None,
+                                kind: PacketKind::GENERIC,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"history cost",
+                            entropy,
+                        )
+                    },
+                )
+                .unwrap();
+            let enqueue_rows = HISTORY_ROWS_READ.get();
+            HISTORY_ROWS_READ.set(0);
+            store
+                .outbox()
+                .cancel(queued.envelope.delivery_id, cancelled_at_ms)
+                .unwrap();
+            (enqueue_rows, HISTORY_ROWS_READ.get())
+        };
+
+        // The first enqueue of a sender generation has no allocator yet.
+        cycle(100, 1_000_000);
+        let (small_enqueue, small_cancel) = cycle(120, 1_000_001);
+        seed_history(
+            &store,
+            sender,
+            peer_account,
+            MAX_TERMINAL_DELIVERIES as u64 - 2,
+            10_000,
+        );
+        let terminal_count = |store: &Store| {
+            let read = store.database().begin_read().unwrap();
+            let terminal_index = read.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+            terminal_index.len().unwrap()
+        };
+        assert_eq!(terminal_count(&store), MAX_TERMINAL_DELIVERIES as u64);
+
+        // At the bound a terminal transition also reads the oldest index row and its delivery.
+        let (large_enqueue, large_cancel) = cycle(140, 1_000_002);
+        assert_eq!(large_enqueue, small_enqueue);
+        assert_eq!(large_cancel, small_cancel + 2);
+        assert_eq!(cycle(160, 1_000_003), (large_enqueue, large_cancel));
+        assert_eq!(terminal_count(&store), MAX_TERMINAL_DELIVERIES as u64);
+
+        audit_terminal_index(store.database()).unwrap();
+        audit_delivery_history(store.database()).unwrap();
+        audit_packet_evidence(store.database()).unwrap();
+    }
+
+    fn insert_terminal_rows(store: &Store, rows: &[(u64, u64)], indexed: &[(u64, u64)]) {
+        let sender = SenderSelector {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+        };
+        let write = durable_write(store.database()).unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            for &(id, terminal_at_ms) in rows {
+                let meta = terminal_meta(
+                    sender,
+                    AccountId::from_bytes([3; 32]),
+                    OutboxState::Cancelled,
+                    terminal_at_ms,
+                );
+                outbox
+                    .insert(
+                        u128::from(id).to_be_bytes().as_slice(),
+                        encode_meta(meta).as_slice(),
+                    )
+                    .unwrap();
+            }
+            let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+            for &(id, terminal_at_ms) in indexed {
+                let delivery_id = DeliveryId::from_bytes(u128::from(id).to_be_bytes());
+                insert_terminal_index(&mut terminal_index, terminal_at_ms, delivery_id).unwrap();
+            }
+        }
+        write.commit().unwrap();
+    }
+
+    fn terminal_index_keys(store: &Store) -> Vec<Vec<u8>> {
+        let read = store.database().begin_read().unwrap();
+        let terminal_index = read.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+        terminal_index
+            .iter()
+            .unwrap()
+            .map(|entry| entry.unwrap().0.value().to_vec())
+            .collect()
+    }
+
+    fn expected_index_keys(rows: &[(u64, u64)]) -> Vec<Vec<u8>> {
+        let mut keys = Vec::with_capacity(rows.len());
+        for &(id, terminal_at_ms) in rows {
+            let delivery_id = DeliveryId::from_bytes(u128::from(id).to_be_bytes());
+            keys.push(terminal::terminal_index_key(terminal_at_ms, delivery_id).to_vec());
+        }
+        keys
+    }
+
+    /// Schema 78 builds the terminal index from the terminal rows of a schema-77 store; an
+    /// outbox row that does not decode is skipped, the open succeeds, and the delivery-history
+    /// audit reports the row.
+    #[test]
+    fn schema_78_migration_indexes_terminal_rows_and_skips_unreadable_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let rows = [(1, 30), (2, 10), (3, 20)];
+        insert_terminal_rows(&store, &rows, &[]);
+        let write = durable_write(store.database()).unwrap();
+        write
+            .open_table(schema::OUTBOX)
+            .unwrap()
+            .insert([0xaa_u8; 16].as_slice(), [0xff_u8; 3].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 77);
+        write.commit().unwrap();
+        drop(database);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            terminal_index_keys(&store),
+            expected_index_keys(&[(2, 10), (3, 20), (1, 30)])
+        );
+        store.run_deferred_audits();
+        assert_eq!(
+            store.table_state("outbox_delivery_history"),
+            Some(crate::StoreTableState::Degraded)
+        );
+        assert_eq!(store.table_state("outbox_terminal_index"), None);
+    }
+
+    /// A terminal index that misses a terminal delivery or holds a row of none is rebuilt from
+    /// the outbox rows by the deferred audit and reported Repaired.
+    #[test]
+    fn damaged_terminal_index_is_rebuilt_by_the_deferred_audit() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let rows = [(1, 10), (2, 20)];
+        insert_terminal_rows(&store, &rows, &[(1, 10), (7, 5)]);
+        assert!(audit_terminal_index(store.database()).is_err());
+
+        store.run_deferred_audits();
+        assert_eq!(
+            store.table_state("outbox_terminal_index"),
+            Some(crate::StoreTableState::Repaired)
+        );
+        assert_eq!(store.table_state("outbox_delivery_history"), None);
+        assert_eq!(terminal_index_keys(&store), expected_index_keys(&rows));
+        audit_terminal_index(store.database()).unwrap();
     }
 
     #[test]

@@ -148,10 +148,9 @@ impl<'app> AudioControlAuthoring<'app> {
                 )
             },
         )?;
-        let _ = self
-            .app
+        self.app
             .activity()
-            .publish_sent(&device, &local.manifest, &delivery.envelope);
+            .publish_sent_or_recover(&device, &local.manifest, &delivery.envelope);
         Ok(delivery)
     }
 }

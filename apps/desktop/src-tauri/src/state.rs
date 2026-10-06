@@ -24,7 +24,7 @@ use hub_core::{
 use hub_crypto::{CryptoError, VaultError};
 use hub_mailbox::{MailboxConfigError, MailboxService, MailboxServiceConfig, MailboxServiceError};
 use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
-use hub_store::{LocalIdentity, StoreError, VaultAccessError};
+use hub_store::{LocalIdentity, StoreError, StoreFailureKind, VaultAccessError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
@@ -42,6 +42,8 @@ const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
 const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
+/// R-DESK-2: how many attachment downloads run at once.
+const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
@@ -76,6 +78,8 @@ pub use content::{
 };
 mod device_revocation;
 pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};
+mod app_health;
+pub use app_health::AppHealthResponse;
 mod app_lock;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
@@ -213,6 +217,11 @@ pub struct DesktopState {
     embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
+    /// R-DESK-2: the attachment downloads (scoped files, Space avatars, DM
+    /// files) that may run at once; the others wait for a slot, showing their
+    /// own progress unchanged. Taken before the `network` lock, held for the
+    /// whole download, which runs with that lock released.
+    attachment_fetch_slots: tokio::sync::Semaphore,
     lifecycle_serialization: AsyncMutex<()>,
     terminal_shutdown_outcome: Mutex<Option<DesktopShutdownOutcome>>,
     shutdown_failure: Mutex<Option<DesktopNetworkFailure>>,
@@ -869,25 +878,51 @@ pub enum DesktopOpenError {
     Deadhand(#[from] hub_app::DeadhandError),
 }
 
-/// Startup can show a schema error without constructing a replacement account.
+/// Why the desktop state did not open (R-DESK-3): every open error is one of these, so a failed
+/// start always opens the window on the startup error screen with a stable code, and never
+/// constructs a replacement account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopStartupFailure {
     SchemaResetRequired,
     /// A deadhand wipe could not finish before the store opens (test round 1,
     /// T44): nothing opens, and the next start tries again.
     WipeUnfinished,
+    /// The data folder could not be read or written: a full disk, a permission, another program
+    /// holding it.
+    StoreIo,
+    /// The stored data failed a check at open.
+    StoreCorrupt,
+    /// A device pairing left a journal this start cannot finish.
+    PairingJournal,
+    /// Anything else that stopped the open.
+    StoreOpen,
 }
 
 impl DesktopStartupFailure {
-    pub(crate) fn from_open_error(error: &DesktopOpenError) -> Option<Self> {
+    pub(crate) fn from_open_error(error: &DesktopOpenError) -> Self {
         match error {
-            DesktopOpenError::Store(
-                StoreError::UnsupportedSchema { .. }
-                | StoreError::MissingSchema
-                | StoreError::TableSetMismatch,
-            ) => Some(Self::SchemaResetRequired),
-            DesktopOpenError::Deadhand(_) => Some(Self::WipeUnfinished),
-            _ => None,
+            DesktopOpenError::Store(error) => Self::from_store_error(error),
+            // A disk that fails while the journal is read is the disk's failure, not the journal's.
+            DesktopOpenError::PairingRecovery(hub_app::PairingRecoveryError::Store(error))
+                if error.failure_kind() == StoreFailureKind::Io =>
+            {
+                Self::StoreIo
+            }
+            DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
+            DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
+            DesktopOpenError::NetworkConfig(_)
+            | DesktopOpenError::MailboxConfig(_)
+            | DesktopOpenError::MailboxService(_)
+            | DesktopOpenError::ContentStorage(_) => Self::StoreOpen,
+        }
+    }
+
+    fn from_store_error(error: &StoreError) -> Self {
+        match error.failure_kind() {
+            StoreFailureKind::Schema => Self::SchemaResetRequired,
+            StoreFailureKind::Io => Self::StoreIo,
+            StoreFailureKind::Corrupt => Self::StoreCorrupt,
+            StoreFailureKind::Other => Self::StoreOpen,
         }
     }
 
@@ -895,7 +930,17 @@ impl DesktopStartupFailure {
         match self {
             Self::SchemaResetRequired => "store_schema_reset_required",
             Self::WipeUnfinished => "deadhand_wipe_unfinished",
+            Self::StoreIo => "store_io_failed",
+            Self::StoreCorrupt => "store_corrupt",
+            Self::PairingJournal => "pairing_journal_failed",
+            Self::StoreOpen => "store_open_failed",
         }
+    }
+
+    /// Whether the startup error screen may offer to move the data folder aside and start fresh:
+    /// only where nothing but a fresh store (and a restore from the recovery words) gets past it.
+    pub(crate) const fn allows_fresh_start(self) -> bool {
+        matches!(self, Self::StoreCorrupt | Self::StoreOpen)
     }
 }
 
@@ -1150,6 +1195,7 @@ impl DesktopState {
             embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
+            attachment_fetch_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_ATTACHMENT_FETCHES),
             lifecycle_serialization: AsyncMutex::new(()),
             terminal_shutdown_outcome: Mutex::new(None),
             shutdown_failure: Mutex::new(None),
@@ -1217,7 +1263,10 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        self.build_snapshot(account, self.revision.load(Ordering::Acquire))
+        // R-DESK-1: the account projection may rebuild the account view.
+        hub_app::run_store_work(|| {
+            self.build_snapshot(account, self.revision.load(Ordering::Acquire))
+        })
     }
 
     pub(crate) async fn initialize_content_storage(
@@ -2124,6 +2173,16 @@ impl DesktopState {
             () = shutdown => None,
             output = call => Some(output),
         }
+    }
+
+    /// R-DESK-2: one of the attachment download slots, for the whole download.
+    async fn attachment_fetch_slot(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, DesktopStateError> {
+        self.attachment_fetch_slots
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)
     }
 
     /// Captures the session/generation/identity binding a transport command must stay

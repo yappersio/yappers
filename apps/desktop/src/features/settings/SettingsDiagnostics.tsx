@@ -195,6 +195,7 @@ export function DiagnosticsView({
           <BuildGroup snapshot={snapshot} />
           <NetworkGroup snapshot={snapshot} />
           <SyncGroup snapshot={snapshot} />
+          <HealthGroup snapshot={snapshot} />
         </>
       )}
     </>
@@ -324,4 +325,48 @@ function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
     );
   }
   return <SettingsGroup title={text.syncTitle}>{rows}</SettingsGroup>;
+}
+
+/** R-STORE-8: what the store's checks found, the storage limit and the stopped services. */
+function HealthGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const text = useI18n().messages.diagnostics;
+  const health = snapshot.health;
+  if (health.kind === "unavailable") {
+    return (
+      <SettingsGroup title={text.healthTitle}>
+        <Unreadable errorCode={health.errorCode} />
+      </SettingsGroup>
+    );
+  }
+  const { store, subsystems } = health.value;
+  const stopped = subsystems.filter((subsystem) => !subsystem.retrying);
+  return (
+    <SettingsGroup title={text.healthTitle}>
+      {store === null ? (
+        <Unreadable errorCode="store_unavailable" />
+      ) : (
+        <>
+          <SettingsRow label={text.healthData}>
+            <Value>
+              {text.healthDataValue(
+                store.tables.filter((table) => table.state === "degraded").length,
+                store.tables.filter((table) => table.state === "repaired").length,
+                !store.deferredAuditsDone,
+              )}
+            </Value>
+          </SettingsRow>
+          <SettingsRow label={text.healthStorage}>
+            <Value>{store.storage.full ? text.healthStorageFull : text.healthStorageOk}</Value>
+          </SettingsRow>
+        </>
+      )}
+      <SettingsRow label={text.healthStopped}>
+        <Value>
+          {stopped.length === 0
+            ? text.healthStoppedNone
+            : stopped.map((subsystem) => subsystem.subsystem).join(", ")}
+        </Value>
+      </SettingsRow>
+    </SettingsGroup>
+  );
 }

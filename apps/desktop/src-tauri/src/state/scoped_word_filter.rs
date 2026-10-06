@@ -212,6 +212,7 @@ fn parse_word_filter_rule(
         version: WireVersion::new(),
         presets: BoundedVec::new(presets.clone()).map_err(|_| scoped_invalid_input())?,
         hold_days,
+        ext: Default::default(),
     };
     settings
         .validate_shape()

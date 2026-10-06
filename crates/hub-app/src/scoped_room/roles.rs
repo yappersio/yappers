@@ -172,6 +172,7 @@ impl ScopedRoomUseCases {
             color: look.color,
             badge: look.badge,
             hoist: look.hoist,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_defined(&action)?;
         self.author_role_operation(device, author, &control, now_ms)
@@ -209,6 +210,7 @@ impl ScopedRoomUseCases {
             color: look.color,
             badge: look.badge,
             hoist: look.hoist,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_updated(&action)?;
         if permissions.contains(role.permissions) {
@@ -238,6 +240,7 @@ impl ScopedRoomUseCases {
         let action = RoomRoleDeletedAction {
             version: WireVersion::new(),
             role_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_deleted(&action)?;
         self.author_role_revocation(device, author, &state, &control, now_ms)
@@ -280,6 +283,7 @@ impl ScopedRoomUseCases {
             role_id,
             subject_account_id,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_assigned(&action)?;
         let keys = GrantedKeys::GainedChannels;
@@ -331,6 +335,7 @@ impl ScopedRoomUseCases {
             let action = RoomRoleUnassignedAction {
                 version: WireVersion::new(),
                 assignment_operation_id,
+                ext: Default::default(),
             };
             controls.push(RoomScopedControlAction::role_unassigned(&action)?);
         }
@@ -376,6 +381,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             subject_account_id,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_appointed(&action)?;
         let keys = GrantedKeys::RetainedHistory;
@@ -426,6 +432,7 @@ impl ScopedRoomUseCases {
             let action = RoomAdminRemovedAction {
                 version: WireVersion::new(),
                 appointment_operation_id,
+                ext: Default::default(),
             };
             controls.push(RoomScopedControlAction::admin_removed(&action)?);
         }
@@ -470,6 +477,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             new_owner_account_id,
             new_owner_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::ownership_transferred(&action)?;
 

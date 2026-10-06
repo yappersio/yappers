@@ -1,25 +1,21 @@
 //! Scoped-room network-backed desktop commands (ADR 0055 plan slice S7b1b):
-//! a scoped Space's approval join link (create/redeem), this device's own
-//! dialable address for an invite link it shares (ADR 0055 plan slice
-//! S17b), and fetching a Space's avatar ciphertext from a connected peer,
-//! beside `DesktopNetwork`'s own scoped invite redemption
-//! (`redeem_scoped_invite`, ADR 0055 plan slice S7b1a) in the parent module
-//! rather than duplicating its shape. Each method here is the same `if
-//! !self.ensure_running(app).await? { Unconfigured }` then
-//! `self.full_supervisor().ok_or(Unconfigured)?.<call>(...)` shape
-//! `redeem_scoped_invite` already uses; see that method's own doc. Only the
-//! avatar fetch leaves the first step to its caller, so that a shutdown can
-//! drop it (see its own doc). As this file is a child module of `network`,
-//! it can reach that private `full_supervisor` the same way
-//! `redeem_scoped_invite` itself does.
+//! a scoped Space's approval join link, this device's own dialable address
+//! for an invite link it shares (ADR 0055 plan slice S17b), and the scoped
+//! session handle that redeems invite links (S7b1a) and join links. Each
+//! method starts the network first when it is not running (`ensure_running`)
+//! and then reaches the private `full_supervisor`, as this file is a child
+//! module of `network`. Redeeming dials a peer, so the session handle is
+//! handed back and the caller redeems after releasing this network
+//! (R-DESK-2), as `join_preview.rs` hands back a previewer. A Space's avatar
+//! downloads through `scoped_attachment.rs`'s fetcher; only its error lives
+//! here.
 
 use std::sync::Arc;
 
 use hub_app::{
-    AccountNetworkSupervisorError, HubApp, ScopedEndpointHint, ScopedEndpointHintError,
-    ScopedJoinLink, ScopedJoinLinkCreateError, ScopedJoinLinkRedemption,
+    AccountNetworkSupervisorError, AccountScopedSessions, HubApp, ScopedEndpointHint,
+    ScopedEndpointHintError, ScopedJoinLink, ScopedJoinLinkCreateError,
     ScopedJoinLinkRedemptionError, ScopedLinkDisplayHint, ScopedSpaceAvatarFetchError,
-    ScopedSpaceAvatarFetchOutcome,
 };
 use hub_core::ids::RoomId;
 
@@ -79,44 +75,24 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
-    /// Redeems a scoped-room approval join link (ADR 0055 plan slice
-    /// S25b2/S7b1b): dials the link's own device and runs the join
-    /// exchange, either joining at once or leaving a pending request behind
-    /// -- see [`ScopedJoinLinkRedemption`]'s own doc for the two outcomes.
-    pub async fn redeem_scoped_join_link(
+    /// The running network's scoped session handle, started first when it
+    /// is not running, which redeems an invite link (ADR 0055 plan slice
+    /// S7b1a) or an approval join link (S25b2/S7b1b) -- dialing the link's
+    /// device and running the join exchange -- after the caller released this
+    /// network (R-DESK-2). `unconfigured` is the caller's own error for a
+    /// network that is not configured.
+    pub async fn scoped_sessions<E: From<AccountNetworkSupervisorError>>(
         &mut self,
         app: Arc<HubApp>,
-        link: ScopedJoinLink,
-        display_name: Option<String>,
-        note: Option<String>,
-    ) -> Result<ScopedJoinLinkRedemption, DesktopScopedJoinLinkRedemptionNetworkError> {
+        unconfigured: E,
+    ) -> Result<AccountScopedSessions, E> {
         if !self.ensure_running(app).await? {
-            return Err(DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured);
+            return Err(unconfigured);
         }
-        self.full_supervisor()
-            .ok_or(DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured)?
-            .redeem_scoped_join_link(link, display_name, note)
-            .await?
-            .map_err(Into::into)
-    }
-
-    /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
-    /// plan slice S24b/S7b1b). Needs a running network, which the caller
-    /// starts first with [`Self::ensure_running`]: without one this is
-    /// `Unconfigured`. It starts and recovers nothing itself, so a caller may
-    /// drop this future half way -- the desktop does when shutdown begins --
-    /// without cutting a lifecycle step short, the same contract as
-    /// `fetch_scoped_attachment`. Takes `&mut self` like every network call
-    /// of this type, though it changes nothing.
-    pub async fn fetch_scoped_space_avatar(
-        &mut self,
-        room_id: RoomId,
-    ) -> Result<ScopedSpaceAvatarFetchOutcome, DesktopScopedSpaceAvatarFetchNetworkError> {
-        self.full_supervisor()
-            .ok_or(DesktopScopedSpaceAvatarFetchNetworkError::Unconfigured)?
-            .fetch_scoped_space_avatar(room_id)
-            .await?
-            .map_err(Into::into)
+        Ok(self
+            .full_supervisor()
+            .ok_or(unconfigured)?
+            .scoped_sessions()?)
     }
 }
 

@@ -277,8 +277,7 @@ fn genesis_operation(
 ) -> (SignedRoomScopedOperation, RoomId) {
     let default_permissions = RoomPermissions::from_bits(
         RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
-    )
-    .unwrap();
+    );
     genesis_operation_with_member_permissions(owner_key, nonce, default_permissions)
 }
 
@@ -304,6 +303,7 @@ fn genesis_operation_with_member_permissions(
         },
         name: RoomName::new("Test Space".to_string()).unwrap(),
         default_member_permissions,
+        ext: Default::default(),
     };
     let room = derive_room_scoped_room_id(&action.genesis).unwrap();
     let control = RoomScopedControlAction::space_created(&action).unwrap();
@@ -366,6 +366,7 @@ fn typed_channel_created_operation(
         channel: channel_body,
         name: RoomChannelName::new("general".to_string()).unwrap(),
         icon: None,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_created(&action).unwrap();
     let operation = build_operation(
@@ -449,6 +450,7 @@ fn invite_operation_by(
         target_account_id: target,
         invite_nonce: nonce,
         expires_at_ms: default_room_target_invite_expiry(issued_at_ms).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     build_operation(
@@ -477,6 +479,7 @@ fn cancellation_operation(
     let action = RoomTargetInviteCancellationAction {
         version: WireVersion::new(),
         invite_operation_id,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
     // `previous` is expected to be the same device's invite operation (its
@@ -603,6 +606,7 @@ fn acceptance_operation_at(
         invite_operation_id,
         target_account_id: target,
         request,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
     build_operation(
@@ -641,6 +645,7 @@ fn grant_operation(
         grantee: member_grantee(subject, subject_membership_operation_id),
         history: RoomHistoryEntitlement::ALL_RETAINED,
         mode: RoomChannelAccessMode::READ_WRITE,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
     build_operation(
@@ -702,6 +707,7 @@ fn channel_key_epoch_operation(
         reason,
         previous_epoch_id,
         key_commitment: [13; 32],
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
     build_operation(
@@ -744,6 +750,7 @@ fn category_created_operation(
         category: category_body,
         name: RoomChannelName::new(name.to_string()).unwrap(),
         order_key,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::category_created(&action).unwrap();
     let operation = build_operation(
@@ -780,6 +787,7 @@ fn category_updated_operation(
         category_id,
         name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
         order_key,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::category_updated(&action).unwrap();
     build_operation(
@@ -814,6 +822,7 @@ fn category_archived_operation(
     let action = RoomCategoryArchivedAction {
         version: WireVersion::new(),
         category_id,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::category_archived(&action).unwrap();
     build_operation(
@@ -848,6 +857,7 @@ fn channel_placement_set_operation(
         version: WireVersion::new(),
         category_id,
         order_key,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_placement_set(&action).unwrap();
     build_operation(
@@ -912,6 +922,7 @@ fn space_avatar_set_operation(
     let action = RoomSpaceAvatarSetAction {
         version: WireVersion::new(),
         avatar,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
     build_operation(
@@ -943,6 +954,7 @@ fn space_join_policy_set_operation(
     let action = RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
     build_operation(
@@ -1026,6 +1038,7 @@ fn keys_sealed_operation(
         kind: RoomScopedWriterActionKind::KEYS_SEALED,
         epoch_id,
         grants: BoundedVec::new(grants).unwrap(),
+        ext: Default::default(),
     };
     build_operation(
         writer_scope(room, channel, author_account, membership),
@@ -1075,6 +1088,7 @@ fn opened_operation(
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment,
+        ext: Default::default(),
     };
     build_operation(
         writer_scope(room, channel, account, membership),
@@ -1405,6 +1419,7 @@ fn denial_operation(
         subject_account_id: subject,
         grant_operation_id: membership,
         cutoffs: sorted_cutoffs(cutoffs),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::denial(&action).unwrap();
     build_operation(
@@ -1442,6 +1457,7 @@ fn unban_operation(
         version: WireVersion::new(),
         subject_account_id: subject,
         observed_ban_ids: BoundedVec::new(observed_bans).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::observed_unban(&action).unwrap();
     build_operation(
@@ -1485,6 +1501,7 @@ fn revocation_record_operation(
         revocation_id: revocation,
         subject_account_id: subject,
         cutoffs: sorted_cutoffs(cutoffs),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
     build_operation(
@@ -2028,8 +2045,7 @@ fn genesis_sets_owner_and_default_permissions() {
     );
     let expected_default = RoomPermissions::from_bits(
         RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
-    )
-    .unwrap();
+    );
     assert_eq!(state.default_member_permissions(), Some(expected_default));
     assert_eq!(
         state.permission_of(OWNER),
@@ -2602,6 +2618,7 @@ fn governance_depending_on_content_is_never_admitted() {
         target_account_id: THIRD,
         invite_nonce: [23; 32],
         expires_at_ms: default_room_target_invite_expiry(1_090).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     // OWNER's own Space chain continues past `category_op`, its last
@@ -3996,6 +4013,7 @@ fn space_avatar_set_rejects_non_space_scope() {
     let action = RoomSpaceAvatarSetAction {
         version: WireVersion::new(),
         avatar: Some(space_avatar_fixture(21, 256)),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
     let wrong_scope = build_operation(
@@ -4179,8 +4197,7 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         RoomPermissions::VIEW_CHANNEL.bits()
             | RoomPermissions::SEND_MESSAGE.bits()
             | RoomPermissions::DELETE_OTHERS_MESSAGES.bits(),
-    )
-    .unwrap();
+    );
     let (genesis_op, room) =
         genesis_operation_with_member_permissions(&owner_key, [9; 32], permissions_with_delete);
     let (channel_op, channel) =
@@ -4667,6 +4684,7 @@ fn join_policy_set_rejects_non_space_scope() {
     let action = RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy: RoomScopedJoinPolicy::OPEN,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
     let wrong_scope = build_operation(
@@ -6608,11 +6626,10 @@ impl SmallSpace {
 }
 
 /// The default member permissions, view and send, plus `extra_bits`.
-fn member_permissions(extra_bits: u16) -> RoomPermissions {
+fn member_permissions(extra_bits: u64) -> RoomPermissions {
     RoomPermissions::from_bits(
         RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits() | extra_bits,
     )
-    .unwrap()
 }
 
 fn build_small_space(permissions: RoomPermissions) -> SmallSpace {
@@ -8092,6 +8109,7 @@ fn role_defined_control(name: &str, permissions: RoomPermissions) -> RoomScopedC
         color: None,
         badge: None,
         hoist: false,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8109,6 +8127,7 @@ fn role_updated_control(
         color: None,
         badge: None,
         hoist: false,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8117,6 +8136,7 @@ fn role_deleted_control(role_id: RoomOperationId) -> RoomScopedControlAction {
     RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
         version: WireVersion::new(),
         role_id,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8131,6 +8151,7 @@ fn role_assigned_control(
         role_id,
         subject_account_id: subject,
         subject_membership_operation_id: membership,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8139,6 +8160,7 @@ fn role_unassigned_control(assignment: RoomOperationId) -> RoomScopedControlActi
     RoomScopedControlAction::role_unassigned(&RoomRoleUnassignedAction {
         version: WireVersion::new(),
         assignment_operation_id: assignment,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8151,6 +8173,7 @@ fn admin_appointed_control(
         version: WireVersion::new(),
         subject_account_id: subject,
         subject_membership_operation_id: membership,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8159,6 +8182,7 @@ fn admin_removed_control(appointment: RoomOperationId) -> RoomScopedControlActio
     RoomScopedControlAction::admin_removed(&RoomAdminRemovedAction {
         version: WireVersion::new(),
         appointment_operation_id: appointment,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -8167,6 +8191,7 @@ fn join_policy_control(policy: RoomScopedJoinPolicy) -> RoomScopedControlAction 
     RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -9097,6 +9122,7 @@ fn placement_operation_by(
         version: WireVersion::new(),
         category_id: None,
         order_key: OrderKey::first(),
+        ext: Default::default(),
     })
     .unwrap();
     build_operation(
@@ -9958,6 +9984,7 @@ fn access_grant_operation_by(
         grantee,
         history: RoomHistoryEntitlement::ALL_RETAINED,
         mode,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
     channel_control_operation(
@@ -9990,6 +10017,7 @@ fn access_revocation_operation_by(
     let action = RoomChannelAccessRevokedAction {
         version: WireVersion::new(),
         grant_operation_id: grant,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
     channel_control_operation(
@@ -10960,7 +10988,7 @@ fn a_channel_access_revocation_binds_a_grant_of_its_own_channel_it_follows() {
 // who may join and speak, and no content in a voice channel yet.
 
 /// Both voice bits, `join_voice` and `speak`.
-fn voice_bits() -> u16 {
+fn voice_bits() -> u64 {
     RoomPermissions::JOIN_VOICE
         .union(RoomPermissions::SPEAK)
         .bits()
@@ -11083,7 +11111,7 @@ fn voice_standing_follows_roles_and_the_admin_class() {
         Some(ScopedVoiceStanding::Speak)
     );
 
-    let voice = space.define_role("Voice", RoomPermissions::from_bits(voice_bits()).unwrap());
+    let voice = space.define_role("Voice", RoomPermissions::from_bits(voice_bits()));
     let voice_id = voice.unsigned.operation_id;
     let assign = space.owner_control(
         &role_assigned_control(voice_id, MEMBER, member_accept_id),
@@ -11339,6 +11367,7 @@ fn a_channels_type_is_fixed_by_its_creation() {
         },
         name: RoomChannelName::new("general".to_string()).unwrap(),
         icon: None,
+        ext: Default::default(),
     })
     .unwrap();
     let later = build_operation(
@@ -11408,6 +11437,7 @@ fn mailbox_route_action(fill: u8) -> SpaceMailboxRouteAction {
         mailbox_endpoint_id: IrohEndpointId::from_bytes([fill; 32]),
         inbox_id: MailboxInboxId::from_bytes([fill; 32]),
         intake_secret: SpaceMailboxIntakeSecret::from_bytes([fill; 32]),
+        ext: Default::default(),
     }
 }
 
@@ -11747,6 +11777,7 @@ fn history_policy_control(history: RoomHistoryEntitlement) -> RoomScopedControlA
     RoomScopedControlAction::space_history_policy_set(&RoomSpaceHistoryPolicySetAction {
         version: WireVersion::new(),
         history,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -11761,6 +11792,7 @@ fn history_grant_control(
         grantee,
         history,
         mode: RoomChannelAccessMode::READ_WRITE,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -12420,6 +12452,7 @@ fn channel_updated_control(name: Option<&str>, topic: Option<&str>) -> RoomScope
         name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
         topic: topic.map(|topic| RoomChannelTopic::new(topic.to_string()).unwrap()),
         icon: None,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -12427,6 +12460,7 @@ fn channel_updated_control(name: Option<&str>, topic: Option<&str>) -> RoomScope
 fn channel_archived_control() -> RoomScopedControlAction {
     RoomScopedControlAction::channel_archived(&RoomChannelArchivedAction {
         version: WireVersion::new(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -12435,6 +12469,7 @@ fn space_updated_control(name: &str) -> RoomScopedControlAction {
     RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
         version: WireVersion::new(),
         name: RoomName::new(name.to_string()).unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -12442,6 +12477,7 @@ fn space_updated_control(name: &str) -> RoomScopedControlAction {
 fn space_archived_control() -> RoomScopedControlAction {
     RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
         version: WireVersion::new(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -12450,6 +12486,7 @@ fn pin_control(message: RoomOperationId) -> RoomScopedControlAction {
     RoomScopedControlAction::message_pinned(&RoomMessagePinnedAction {
         version: WireVersion::new(),
         message_create_operation_id: message,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -12458,6 +12495,7 @@ fn unpin_control(pin: RoomOperationId) -> RoomScopedControlAction {
     RoomScopedControlAction::message_unpinned(&RoomMessageUnpinnedAction {
         version: WireVersion::new(),
         pin_operation_id: pin,
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -13616,6 +13654,7 @@ fn device_loss_operation(
         device_generation: revoked.generation(),
         revoking_manifest_id: ManifestId::from_bytes([99; 32]),
         cutoffs: sorted_cutoffs(cutoffs),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::device_revoked(&action).unwrap();
     space_control_operation(

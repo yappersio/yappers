@@ -13,8 +13,8 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        UnknownPart, decode_canonical_body, encode_canonical_body, private,
     },
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     domains::IdentifierDomain,
@@ -46,7 +46,7 @@ use crate::{
         ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
         ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_MAX_HOLD_DAYS,
         ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
-        ROOM_WORD_FILTER_SET_ACTION_BYTES,
+        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -61,15 +61,24 @@ use crate::{
     wire::{SpaceMailboxIntakeSecret, WireVersion},
 };
 
-macro_rules! closed_kind {
+// P-FORWARD-COMPAT D3: every kind and value code here is open. Any code decodes, and the shape
+// check of a body naming one this build does not know reports `UnknownKind`, which the codec
+// turns into `CanonicalWireError::Unknown`: never a malformed body.
+macro_rules! open_kind {
     ($name:ident, $($variant:ident = $code:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct $name(u16);
         impl $name {
             $(pub const $variant: Self = Self($code);)+
             pub const fn code(self) -> u16 { self.0 }
+            pub const fn is_known(self) -> bool { matches!(self.0, $($code)|+) }
+            /// This code, or `UnknownKind` when this build does not know it.
+            pub const fn known(self) -> Result<Self, RoomScopedControlShapeError> {
+                if self.is_known() { Ok(self) } else { Err(RoomScopedControlShapeError::UnknownKind(self.0)) }
+            }
+            /// The value `code` names, when this build knows it.
             pub const fn from_code(code: u16) -> Result<Self, RoomScopedControlShapeError> {
-                match code { $($code => Ok(Self::$variant),)+ _ => Err(RoomScopedControlShapeError::UnknownKind) }
+                Self(code).known()
             }
         }
         impl Serialize for $name {
@@ -77,13 +86,13 @@ macro_rules! closed_kind {
         }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+                u16::deserialize(deserializer).map(Self)
             }
         }
     };
 }
 
-closed_kind!(
+open_kind!(
     RoomScopedControlKind,
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
@@ -121,8 +130,8 @@ closed_kind!(
     // Code 17 (CHANNEL_KEY_EPOCH_SEALED, plan slices S27b1-S27b2) is retired
     // and reserved: sealed epoch keys travel in the sealer's own writer lane
     // (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED`,
-    // ADR 0055 plan slice S46a, decision 95), and a control naming 17 fails
-    // to decode as an unknown kind.
+    // ADR 0055 plan slice S46a, decision 95), and a control naming 17 is
+    // unknown.
     // ADR 0055 plan slice S33a, owner decision 30: Space roles and the system
     // Admin class. All seven live in SPACE_GOVERNANCE: a role is Space-wide
     // and names no channel, and an Admin reads every channel without any
@@ -181,18 +190,18 @@ closed_kind!(
 // word's start, for suffixed forms -- and what a match does: masks the
 // matched text, holds the message for review, or holds it and has an honest
 // sender refuse to send it.
-closed_kind!(RoomWordFilterMatch, WORD = 1, PREFIX = 2);
-closed_kind!(RoomWordFilterAction, MASK = 1, HOLD = 2, BLOCK = 3);
+open_kind!(RoomWordFilterMatch, WORD = 1, PREFIX = 2);
+open_kind!(RoomWordFilterAction, MASK = 1, HOLD = 2, BLOCK = 3);
 // Test round 1, T34 and T37: the built-in word lists a Space may switch on.
 // A rule names a list and never carries its words.
-closed_kind!(RoomWordFilterPresetList, ENGLISH = 1, TURKISH = 2);
+open_kind!(RoomWordFilterPresetList, ENGLISH = 1, TURKISH = 2);
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
 // of its grants is `READ_WRITE`; an announcement channel is a grant to
 // everyone `READ_ONLY` beside a role's `READ_WRITE`.
-closed_kind!(RoomChannelAccessMode, READ_WRITE = 1, READ_ONLY = 2);
-// ADR 0055 plan slice S25a, owner decision 23: the Space join policy. Closed
-// today at the three values the owner decided on; a future policy (such as a
+open_kind!(RoomChannelAccessMode, READ_WRITE = 1, READ_ONLY = 2);
+// ADR 0055 plan slice S25a, owner decision 23: the Space join policy, today
+// the three values the owner decided on; a future policy (such as a
 // password-gated join) gets its own code without a wire-breaking change to
 // the enclosing `RoomSpaceJoinPolicySetAction`. `INVITE_ONLY` is also the
 // implicit default a Space with no admitted `SPACE_JOIN_POLICY_SET` reads as
@@ -201,7 +210,7 @@ closed_kind!(RoomChannelAccessMode, READ_WRITE = 1, READ_ONLY = 2);
 // way around. This slice (S25a) defines and reduces the policy value only;
 // what an `APPROVAL`/`OPEN` policy actually lets a non-member do (the join
 // link, request intake and approval) is S25b.
-closed_kind!(
+open_kind!(
     RoomScopedJoinPolicy,
     INVITE_ONLY = 1,
     APPROVAL = 2,
@@ -212,27 +221,27 @@ closed_kind!(
 // authored by its own subject, needing no permission bit, ending the named
 // membership incarnation with a cutoff of the subject's own chains like a
 // kick does, and never a ban.
-closed_kind!(
+open_kind!(
     RoomScopedDenialKind,
     GRANT_REVOKED = 1,
     ACCOUNT_BANNED = 2,
     MEMBER_LEFT = 3
 );
-// Single closed variant today; a future authority scheme gets its own code
+// A single variant today; a future authority scheme gets its own code
 // without a wire-breaking change to the enclosing action.
-closed_kind!(RoomSpaceCreatedKind, GENESIS = 1);
-closed_kind!(RoomChannelCreatedKind, GENESIS = 1);
+open_kind!(RoomSpaceCreatedKind, GENESIS = 1);
+open_kind!(RoomChannelCreatedKind, GENESIS = 1);
 // Plan milestone M12: what a channel carries, fixed by its CHANNEL_CREATED
 // and changed by no later operation. A text channel carries messages and
 // attachments, a voice channel live voice for the members who may read it;
 // who sees either follows its channel access (ADR 0055 owner decision 32).
-closed_kind!(RoomChannelType, TEXT = 1, VOICE = 2);
-// Mirrors RoomChannelCreatedKind: single closed variant today, room to add
-// one without breaking RoomCategoryCreatedAction's own wire shape.
-closed_kind!(RoomCategoryCreatedKind, GENESIS = 1);
+open_kind!(RoomChannelType, TEXT = 1, VOICE = 2);
+// Mirrors RoomChannelCreatedKind: a single variant today, room to add one
+// without breaking RoomCategoryCreatedAction's own wire shape.
+open_kind!(RoomCategoryCreatedKind, GENESIS = 1);
 // Why this epoch replaced the previous one (ADR 0055 owner decision 20).
 // MEMBERSHIP_CHANGED/ROTATED name the previous epoch; INITIAL does not.
-closed_kind!(
+open_kind!(
     ChannelKeyEpochReasonKind,
     INITIAL = 1,
     MEMBERSHIP_CHANGED = 2,
@@ -330,6 +339,7 @@ pub struct RoomScopedDenialAction {
     /// `TARGET_INVITE_ACCEPTED` operation.
     pub grant_operation_id: Option<RoomOperationId>,
     pub cutoffs: RoomScopedChainCutoffs,
+    pub ext: OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +347,7 @@ pub struct RoomObservedUnbanAction {
     pub version: WireVersion,
     pub subject_account_id: AccountId,
     pub observed_ban_ids: BoundedVec<RoomOperationId, ROOM_SCOPED_OBSERVED_BANS>,
+    pub ext: OpaqueExtensions,
 }
 
 /// One channel's cutoff record of a revocation for one of its subjects (ADR
@@ -353,6 +364,7 @@ pub struct RoomRevocationCutoffAction {
     pub revocation_id: RoomOperationId,
     pub subject_account_id: AccountId,
     pub cutoffs: RoomScopedChainCutoffs,
+    pub ext: OpaqueExtensions,
 }
 
 /// A device loss (ADR 0055 plan slice S37g, owner decision 88): the Space-scope
@@ -372,6 +384,7 @@ pub struct RoomDeviceRevokedAction {
     pub device_generation: u32,
     pub revoking_manifest_id: ManifestId,
     pub cutoffs: RoomScopedChainCutoffs,
+    pub ext: OpaqueExtensions,
 }
 
 /// Whom one channel access grant names (ADR 0055 plan slice S34c, owner
@@ -379,8 +392,9 @@ pub struct RoomDeviceRevokedAction {
 /// `TARGET_INVITE_ACCEPTED`, the Space genesis for the owner -- with which the
 /// grant ends, every holder of a role, or every member. Manually tagged with
 /// the closed codes 1, 2 and 3 followed by the variant's own fields, the shape
-/// `RoomScopedAttachmentPermitResult` already uses, so an unknown grantee
-/// fails closed like an unknown control kind.
+/// `RoomScopedAttachmentPermitResult` already uses. The tag stays closed: the
+/// variant's fields sit inside the action's core, so a grantee this build does
+/// not know cannot be skipped, and fails to decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomChannelAccessGrantee {
     Member {
@@ -489,12 +503,13 @@ impl<'de> Deserialize<'de> for RoomChannelAccessGrantee {
 /// [`RoomChannelAccessRevokedAction`] names to end it. It assigns no
 /// permission bit and exempts nobody from a denial; the owner and the Admin
 /// class read and write every channel without one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelAccessGrantedAction {
     pub version: WireVersion,
     pub grantee: RoomChannelAccessGrantee,
     pub history: RoomHistoryEntitlement,
     pub mode: RoomChannelAccessMode,
+    pub ext: OpaqueExtensions,
 }
 
 /// Revokes one channel access grant of its own channel (ADR 0055 plan slice
@@ -502,20 +517,22 @@ pub struct RoomChannelAccessGrantedAction {
 /// grant of the same grantee concurrent with it has no effect; what the
 /// grant's subjects did in the channel is decided by this revocation's cutoff
 /// records there, as for every other loss (owner decision 33).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelAccessRevokedAction {
     pub version: WireVersion,
     pub grant_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 /// The enclosing scoped operation supplies room, issuer and permission proof.
 /// Its signed created_at_ms is the invitation's issued_at_ms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomTargetInviteAction {
     pub version: WireVersion,
     pub target_account_id: AccountId,
     pub invite_nonce: [u8; 32],
     pub expires_at_ms: u64,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomTargetInviteAction {
@@ -541,12 +558,13 @@ pub fn default_room_target_invite_expiry(issued_at_ms: u64) -> Option<u64> {
 /// The inline request lets every replica verify requester identity and
 /// signature without a side channel; `target_account_id` is denormalized so
 /// admission can filter without decoding the nested signed request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomTargetInviteAcceptanceAction {
     pub version: WireVersion,
     pub invite_operation_id: RoomOperationId,
     pub target_account_id: AccountId,
     pub request: SignedRoomTargetJoinRequest,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomTargetInviteAcceptanceAction {
@@ -563,10 +581,11 @@ impl RoomTargetInviteAcceptanceAction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomTargetInviteCancellationAction {
     pub version: WireVersion,
     pub invite_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomTargetInviteCancellationAction {
@@ -624,10 +643,12 @@ pub struct RoomSpaceCreatedAction {
     /// Owner-only actions (`appoint_admin`, `transfer_ownership`) have no bit
     /// in `RoomPermissions`, so this mask cannot misassign them.
     pub default_member_permissions: RoomPermissions,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceCreatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.kind.known()?;
         self.genesis.validate_shape()?;
         let name = self.name.as_str();
         if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
@@ -640,8 +661,9 @@ impl RoomSpaceCreatedAction {
 /// The channel's founding record; its context checker binds it to a fresh
 /// channel-authority scope carrying no existing channel proof. Its
 /// `channel_type` is the channel's for good: no other operation carries one.
-/// `icon`, `None` for none, is the icon shown before its name (test round 1,
-/// T10), which a [`RoomChannelUpdatedAction`] may change or clear.
+/// `icon`, `None` for none, is the icon shown before its name, which a
+/// [`RoomChannelUpdatedAction`] may change or clear; it is a frozen tail field
+/// (P-FORWARD-COMPAT D5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelCreatedAction {
     pub version: WireVersion,
@@ -650,10 +672,13 @@ pub struct RoomChannelCreatedAction {
     pub channel: RoomChannelIdBody,
     pub name: RoomChannelName,
     pub icon: Option<RoomIconId>,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomChannelCreatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.kind.known()?;
+        self.channel_type.known()?;
         RoomChannelIdBody::validate_shape(self.channel)
             .map_err(|_| RoomScopedControlShapeError::InvalidChannel)?;
         let name = self.name.as_str();
@@ -686,10 +711,12 @@ pub struct RoomCategoryCreatedAction {
     pub category: RoomCategoryIdBody,
     pub name: RoomChannelName,
     pub order_key: OrderKey,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomCategoryCreatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.kind.known()?;
         RoomCategoryIdBody::validate_shape(self.category)
             .map_err(|_| RoomScopedControlShapeError::InvalidCategory)?;
         let name = self.name.as_str();
@@ -720,6 +747,7 @@ pub struct RoomCategoryUpdatedAction {
     pub category_id: RoomCategoryId,
     pub name: Option<RoomChannelName>,
     pub order_key: Option<OrderKey>,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomCategoryUpdatedAction {
@@ -752,10 +780,11 @@ impl RoomCategoryUpdatedAction {
 /// disappear too, so the reducer leaves every existing `CHANNEL_PLACEMENT_SET`
 /// exactly as admitted and the read side treats a placement naming an
 /// archived category as uncategorised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomCategoryArchivedAction {
     pub version: WireVersion,
     pub category_id: RoomCategoryId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomCategoryArchivedAction {
@@ -787,6 +816,7 @@ pub struct RoomChannelPlacementSetAction {
     pub version: WireVersion,
     pub category_id: Option<RoomCategoryId>,
     pub order_key: OrderKey,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomChannelPlacementSetAction {
@@ -814,17 +844,19 @@ impl RoomChannelPlacementSetAction {
 /// reader keeps a sealed key only when it matches. Its context checker binds
 /// it to the exact issuer and, when a previous epoch is named, checks that
 /// the named epoch strictly increases.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelKeyEpochAnnouncementAction {
     pub version: WireVersion,
     pub epoch: ChannelKeyEpochIdBody,
     pub reason: ChannelKeyEpochReasonKind,
     pub previous_epoch_id: Option<ChannelKeyEpochId>,
     pub key_commitment: [u8; 32],
+    pub ext: OpaqueExtensions,
 }
 
 impl ChannelKeyEpochAnnouncementAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.reason.known()?;
         self.epoch
             .validate_shape()
             .map_err(|_| RoomScopedControlShapeError::InvalidChannelKeyEpoch)?;
@@ -925,6 +957,7 @@ impl RoomScopedSpaceAvatar {
 pub struct RoomSpaceAvatarSetAction {
     pub version: WireVersion,
     pub avatar: Option<RoomScopedSpaceAvatar>,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceAvatarSetAction {
@@ -948,20 +981,18 @@ impl RoomSpaceAvatarSetAction {
 /// `hub_room::scoped_space`'s reducer for the exact fold. This slice (S25a)
 /// defines and reduces the policy value only; the join link, request intake
 /// and approval that give `APPROVAL`/`OPEN` their actual effect are S25b.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSpaceJoinPolicySetAction {
     pub version: WireVersion,
     pub policy: RoomScopedJoinPolicy,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceJoinPolicySetAction {
-    /// Every [`RoomScopedJoinPolicy`] value is already a complete, valid
-    /// policy, so there is nothing beyond its own `Deserialize` for this to
-    /// reject: an unknown policy code fails to decode at that step, before
-    /// shape validation ever runs, exactly as an unknown
-    /// `RoomScopedControlKind` code fails to decode before its own body's
-    /// shape is ever checked.
+    /// Every [`RoomScopedJoinPolicy`] value this build knows is already a
+    /// complete, valid policy; one it does not know is unknown.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.policy.known()?;
         Ok(())
     }
 }
@@ -976,24 +1007,30 @@ impl RoomSpaceJoinPolicySetAction {
 /// [`RoomChannelAccessGrantedAction::history`] instead. Concurrent sets fold
 /// like [`RoomSpaceJoinPolicySetAction`]'s: a plain overwrite in the
 /// reducer's canonical operation order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSpaceHistoryPolicySetAction {
     pub version: WireVersion,
     pub history: RoomHistoryEntitlement,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceHistoryPolicySetAction {
-    /// Every [`RoomHistoryEntitlement`] value is already a complete, valid
-    /// policy: an unknown code fails to decode before shape validation runs,
-    /// exactly as [`RoomSpaceJoinPolicySetAction::validate_shape`] explains
-    /// for its own closed code.
+    /// Every [`RoomHistoryEntitlement`] value this build knows is already a
+    /// complete, valid policy, as [`RoomSpaceJoinPolicySetAction::validate_shape`]
+    /// explains for its own code.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if !self.history.is_known() {
+            return Err(RoomScopedControlShapeError::UnknownKind(
+                self.history.code(),
+            ));
+        }
         Ok(())
     }
 }
 
 /// Renames a channel and/or sets its topic and/or its icon (ADR 0055 plan
-/// slice S41a; the icon since test round 1, T10), in the channel's own
+/// slice S41a; `icon` is a frozen tail field, P-FORWARD-COMPAT D5), in the
+/// channel's own
 /// `CHANNEL_AUTHORITY` scope, so only its readers ever learn any of them. At
 /// least one field is present. A present name is a display name bounded like
 /// the channel's own; a present empty topic clears the topic, and a nonempty
@@ -1007,6 +1044,7 @@ pub struct RoomChannelUpdatedAction {
     pub name: Option<RoomChannelName>,
     pub topic: Option<RoomChannelTopic>,
     pub icon: Option<Option<RoomIconId>>,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomChannelUpdatedAction {
@@ -1037,9 +1075,10 @@ impl RoomChannelUpdatedAction {
 /// Deletes a channel for everyone (ADR 0055 plan slice S41a): terminal, with
 /// no restore, like [`RoomCategoryArchivedAction`]. It carries nothing but
 /// its version: the enclosing `CHANNEL_AUTHORITY` scope names the channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelArchivedAction {
     pub version: WireVersion,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomChannelArchivedAction {
@@ -1057,6 +1096,7 @@ impl RoomChannelArchivedAction {
 pub struct RoomSpaceUpdatedAction {
     pub version: WireVersion,
     pub name: RoomName,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceUpdatedAction {
@@ -1072,9 +1112,10 @@ impl RoomSpaceUpdatedAction {
 /// Deletes the Space for everyone (ADR 0055 plan slice S41a): owner-only and
 /// terminal. It carries nothing but its version: the enclosing
 /// `SPACE_GOVERNANCE` scope names the Space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSpaceArchivedAction {
     pub version: WireVersion,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceArchivedAction {
@@ -1089,10 +1130,11 @@ impl RoomSpaceArchivedAction {
 /// the pin, which a [`RoomMessageUnpinnedAction`] names to end it.
 /// `message_create_operation_id` names the message's `MESSAGE_CREATED`,
 /// which governance cannot read and so never resolves; the read side does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomMessagePinnedAction {
     pub version: WireVersion,
     pub message_create_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomMessagePinnedAction {
@@ -1106,10 +1148,11 @@ impl RoomMessagePinnedAction {
 
 /// Ends one pin of its own channel (ADR 0055 plan slice S41a), naming the
 /// `MESSAGE_PINNED` it saw; a pin concurrent with it stays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomMessageUnpinnedAction {
     pub version: WireVersion,
     pub pin_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomMessageUnpinnedAction {
@@ -1136,6 +1179,8 @@ pub struct RoomWordFilterEntry {
 
 impl RoomWordFilterEntry {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.match_mode.known()?;
+        self.action.known()?;
         let text = self.text.as_str();
         let forbidden = |character: char| character.is_control() || character == '*';
         if text.trim() != text
@@ -1168,11 +1213,16 @@ pub struct RoomWordFilterSetAction {
     pub version: WireVersion,
     pub presets: BoundedVec<RoomWordFilterPreset, ROOM_WORD_FILTER_PRESETS>,
     pub hold_days: u8,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomWordFilterSetAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         let presets = self.presets.as_slice();
+        for preset in presets {
+            preset.list.known()?;
+            preset.action.known()?;
+        }
         if presets
             .windows(2)
             .any(|pair| pair[0].list.code() >= pair[1].list.code())
@@ -1197,6 +1247,7 @@ pub struct RoomWordFilterEntriesSetAction {
     pub version: WireVersion,
     pub page: u8,
     pub entries: BoundedVec<RoomWordFilterEntry, ROOM_WORD_FILTER_PAGE_ENTRIES>,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomWordFilterEntriesSetAction {
@@ -1217,10 +1268,11 @@ impl RoomWordFilterEntriesSetAction {
 /// `MESSAGE_CREATED`, or the `MESSAGE_EDITED` whose text is current, so an
 /// edit after the approval is judged again. Governance cannot read the
 /// message and never resolves it; the read side does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomMessageApprovedAction {
     pub version: WireVersion,
     pub revision_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomMessageApprovedAction {
@@ -1348,6 +1400,7 @@ pub struct RoomRoleDefinedAction {
     pub color: Option<RoomRoleColor>,
     pub badge: Option<RoomIconId>,
     pub hoist: bool,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomRoleDefinedAction {
@@ -1373,6 +1426,7 @@ pub struct RoomRoleUpdatedAction {
     pub color: Option<RoomRoleColor>,
     pub badge: Option<RoomIconId>,
     pub hoist: bool,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomRoleUpdatedAction {
@@ -1388,10 +1442,11 @@ impl RoomRoleUpdatedAction {
 /// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): terminal,
 /// ending every assignment of it, and an assignment concurrent with the
 /// deletion has no effect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRoleDeletedAction {
     pub version: WireVersion,
     pub role_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomRoleDeletedAction {
@@ -1407,12 +1462,13 @@ impl RoomRoleDeletedAction {
 /// plan slice S33a, owner decision 30): the subject's `TARGET_INVITE_ACCEPTED`
 /// operation, as a channel access grant names it. The assignment ends with
 /// that incarnation, so a rejoin needs a new one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRoleAssignedAction {
     pub version: WireVersion,
     pub role_id: RoomOperationId,
     pub subject_account_id: AccountId,
     pub subject_membership_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomRoleAssignedAction {
@@ -1431,10 +1487,11 @@ impl RoomRoleAssignedAction {
 /// 30), naming the assignment it saw. It ends every assignment of that role
 /// to that subject it does not causally precede, so an assignment concurrent
 /// with it has no effect and only a later one, which follows it, stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRoleUnassignedAction {
     pub version: WireVersion,
     pub assignment_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomRoleUnassignedAction {
@@ -1450,11 +1507,12 @@ impl RoomRoleUnassignedAction {
 /// plan slice S33a, owner decision 30): every assignable permission and
 /// every channel's retained history. Owner-only; the appointment ends with
 /// the incarnation it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomAdminAppointedAction {
     pub version: WireVersion,
     pub subject_account_id: AccountId,
     pub subject_membership_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomAdminAppointedAction {
@@ -1472,10 +1530,11 @@ impl RoomAdminAppointedAction {
 /// naming the appointment it saw; like [`RoomRoleUnassignedAction`] it ends
 /// every appointment of that subject it does not causally precede.
 /// Owner-only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomAdminRemovedAction {
     pub version: WireVersion,
     pub appointment_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomAdminRemovedAction {
@@ -1494,11 +1553,12 @@ impl RoomAdminRemovedAction {
 /// never to itself, and it stays a member. The enclosing operation's id
 /// names the new owner's ownership, which the new owner's records name as
 /// their authority and a later transfer by it names in turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomOwnershipTransferredAction {
     pub version: WireVersion,
     pub new_owner_account_id: AccountId,
     pub new_owner_membership_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
 }
 
 impl RoomOwnershipTransferredAction {
@@ -1520,12 +1580,13 @@ impl RoomOwnershipTransferredAction {
 /// operation's author is the member it routes to, so a member only ever
 /// authors its own route. Which of a member's routes is current is the
 /// reducer's rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceMailboxRouteAction {
     pub version: WireVersion,
     pub mailbox_endpoint_id: IrohEndpointId,
     pub inbox_id: MailboxInboxId,
     pub intake_secret: SpaceMailboxIntakeSecret,
+    pub ext: OpaqueExtensions,
 }
 
 impl SpaceMailboxRouteAction {
@@ -1589,9 +1650,15 @@ pub enum DecodedRoomScopedControlAction {
 }
 
 impl RoomChannelAccessGrantedAction {
-    /// The grantee's identifiers are nonzero; the history entitlement and the
-    /// mode are closed codes, so an unknown one already fails to decode.
+    /// The grantee's identifiers are nonzero, and this build knows the
+    /// history entitlement and the mode.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if !self.history.is_known() {
+            return Err(RoomScopedControlShapeError::UnknownKind(
+                self.history.code(),
+            ));
+        }
+        self.mode.known()?;
         self.grantee.validate_shape()
     }
 }
@@ -1611,6 +1678,7 @@ impl RoomScopedDenialAction {
     /// Space-scope denial names a writer lane is a partition question
     /// [`decode_room_scoped_control_action`] answers, not a shape one.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.kind.known()?;
         if self.subject_account_id.as_bytes() == &[0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
@@ -1939,7 +2007,7 @@ impl RoomScopedControlAction {
             }
             RoomScopedControlKind::MESSAGE_APPROVED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageApproved),
-            _ => unreachable!("closed control kind"),
+            kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
 }
@@ -2529,25 +2597,45 @@ pub fn validate_message_unpin_context(
     Ok(())
 }
 
+/// Maps a shape error to the codec's: an unknown kind or value code makes the
+/// body unknown, anything else malformed.
+fn control_shape_error(
+    error: RoomScopedControlShapeError,
+    reason: &'static str,
+) -> CanonicalShapeError {
+    match error {
+        RoomScopedControlShapeError::UnknownKind(code) => CanonicalShapeError::unknown(code),
+        _ => CanonicalShapeError::new(reason),
+    }
+}
+
+/// A governance action: its own core, then its extension region. `frozen`
+/// counts D5's shipped tail fields, which a body stored before them reads as
+/// empty.
 macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident) => {
-        canonical!($body, $name, $limit, appended 0);
-    };
-    // `appended`: the fields added at the body's end since its first release (see
-    // `CanonicalBody::APPENDED_FIELDS`); a body signed before them reads them as empty.
-    ($body:ty, $name:literal, $limit:ident, appended $appended:literal) => {
+    ($body:ty, $name:literal, $limit:ident, frozen $frozen:literal, $reason:literal) => {
         impl private::Sealed for $body {}
         impl CanonicalBody for $body {
             const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            const APPENDED_FIELDS: usize = $appended;
+            const MAX_BODY_BYTES: usize = $limit + SMALL_EXTENSION_BYTES;
+            const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+            const FROZEN_TAIL_FIELDS: usize = $frozen;
+            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+                Some(&self.ext)
+            }
             fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self)
-                    .map_err(|_| CanonicalShapeError::new("invalid scoped control body"))
+                <$body>::validate_shape(self).map_err(|error| control_shape_error(error, $reason))
             }
         }
     };
+    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
+        canonical!($body, $name, $limit, frozen 0, $reason);
+    };
+    ($body:ty, $name:literal, $limit:ident) => {
+        canonical!($body, $name, $limit, frozen 0, "invalid scoped control body");
+    };
 }
+
 canonical!(
     RoomScopedDenialAction,
     "room-scoped-denial-action-v1",
@@ -2558,33 +2646,16 @@ canonical!(
     "room-observed-unban-action-v1",
     ROOM_OBSERVED_UNBAN_ACTION_BYTES
 );
-impl private::Sealed for RoomTargetInviteAction {}
-impl CanonicalBody for RoomTargetInviteAction {
-    const BODY_NAME: &'static str = "room-target-invite-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_TARGET_INVITE_BODY_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid target invite"))
-    }
-}
-impl private::Sealed for RoomTargetInviteAcceptanceAction {}
-impl CanonicalBody for RoomTargetInviteAcceptanceAction {
-    const BODY_NAME: &'static str = "room-target-invite-acceptance-v1";
-    const MAX_BODY_BYTES: usize = ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid target invite acceptance"))
-    }
-}
-impl private::Sealed for RoomTargetInviteCancellationAction {}
-impl CanonicalBody for RoomTargetInviteCancellationAction {
-    const BODY_NAME: &'static str = "room-target-invite-cancellation-v1";
-    const MAX_BODY_BYTES: usize = ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid target invite cancellation"))
-    }
-}
+canonical!(
+    RoomRevocationCutoffAction,
+    "room-revocation-cutoff-action-v1",
+    ROOM_REVOCATION_CUTOFF_ACTION_BYTES
+);
+canonical!(
+    RoomDeviceRevokedAction,
+    "room-device-revoked-action-v1",
+    ROOM_DEVICE_REVOKED_ACTION_BYTES
+);
 canonical!(
     RoomChannelAccessGrantedAction,
     "room-channel-access-granted-action-v1",
@@ -2596,156 +2667,89 @@ canonical!(
     ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES
 );
 canonical!(
-    RoomRevocationCutoffAction,
-    "room-revocation-cutoff-action-v1",
-    ROOM_REVOCATION_CUTOFF_ACTION_BYTES
-);
-impl private::Sealed for RoomScopedGenesisIdBody {}
-impl CanonicalBody for RoomScopedGenesisIdBody {
-    const BODY_NAME: &'static str = "room-scoped-genesis-id-body-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SCOPED_GENESIS_ID_BODY_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid space genesis id body"))
-    }
-}
-impl private::Sealed for RoomSpaceCreatedAction {}
-impl CanonicalBody for RoomSpaceCreatedAction {
-    const BODY_NAME: &'static str = "room-space-created-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SPACE_CREATED_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid space created action"))
-    }
-}
-impl private::Sealed for RoomChannelCreatedAction {}
-impl CanonicalBody for RoomChannelCreatedAction {
-    const BODY_NAME: &'static str = "room-channel-created-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_CHANNEL_CREATED_ACTION_BYTES;
-    // `icon` was appended in test round 1 (T19).
-    const APPENDED_FIELDS: usize = 1;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid channel created action"))
-    }
-}
-impl private::Sealed for ChannelKeyEpochAnnouncementAction {}
-impl CanonicalBody for ChannelKeyEpochAnnouncementAction {
-    const BODY_NAME: &'static str = "channel-key-epoch-announcement-action-v1";
-    const MAX_BODY_BYTES: usize = CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid channel key epoch announcement"))
-    }
-}
-impl private::Sealed for RoomCategoryCreatedAction {}
-impl CanonicalBody for RoomCategoryCreatedAction {
-    const BODY_NAME: &'static str = "room-category-created-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_CATEGORY_CREATED_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid category created action"))
-    }
-}
-impl private::Sealed for RoomCategoryUpdatedAction {}
-impl CanonicalBody for RoomCategoryUpdatedAction {
-    const BODY_NAME: &'static str = "room-category-updated-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_CATEGORY_UPDATED_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid category updated action"))
-    }
-}
-impl private::Sealed for RoomCategoryArchivedAction {}
-impl CanonicalBody for RoomCategoryArchivedAction {
-    const BODY_NAME: &'static str = "room-category-archived-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_CATEGORY_ARCHIVED_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid category archived action"))
-    }
-}
-impl private::Sealed for RoomChannelPlacementSetAction {}
-impl CanonicalBody for RoomChannelPlacementSetAction {
-    const BODY_NAME: &'static str = "room-channel-placement-set-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid channel placement set action"))
-    }
-}
-impl private::Sealed for RoomSpaceAvatarSetAction {}
-impl CanonicalBody for RoomSpaceAvatarSetAction {
-    const BODY_NAME: &'static str = "room-space-avatar-set-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SPACE_AVATAR_SET_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid space avatar set action"))
-    }
-}
-impl private::Sealed for RoomSpaceJoinPolicySetAction {}
-impl CanonicalBody for RoomSpaceJoinPolicySetAction {
-    const BODY_NAME: &'static str = "room-space-join-policy-set-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid space join policy set action"))
-    }
-}
-// `color`, `badge` and `hoist` were appended in test round 1 (T10).
-canonical!(
-    RoomRoleDefinedAction,
-    "room-role-defined-action-v1",
-    ROOM_ROLE_DEFINED_ACTION_BYTES,
-    appended 3
+    RoomTargetInviteAction,
+    "room-target-invite-action-v1",
+    ROOM_TARGET_INVITE_BODY_BYTES,
+    "invalid target invite"
 );
 canonical!(
-    RoomRoleUpdatedAction,
-    "room-role-updated-action-v1",
-    ROOM_ROLE_UPDATED_ACTION_BYTES,
-    appended 3
+    RoomTargetInviteAcceptanceAction,
+    "room-target-invite-acceptance-v1",
+    ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+    "invalid target invite acceptance"
 );
 canonical!(
-    RoomRoleDeletedAction,
-    "room-role-deleted-action-v1",
-    ROOM_ROLE_DELETED_ACTION_BYTES
+    RoomTargetInviteCancellationAction,
+    "room-target-invite-cancellation-v1",
+    ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+    "invalid target invite cancellation"
 );
 canonical!(
-    RoomRoleAssignedAction,
-    "room-role-assigned-action-v1",
-    ROOM_ROLE_ASSIGNED_ACTION_BYTES
+    RoomSpaceCreatedAction,
+    "room-space-created-action-v1",
+    ROOM_SPACE_CREATED_ACTION_BYTES,
+    "invalid space created action"
 );
 canonical!(
-    RoomRoleUnassignedAction,
-    "room-role-unassigned-action-v1",
-    ROOM_ROLE_UNASSIGNED_ACTION_BYTES
+    RoomChannelCreatedAction,
+    "room-channel-created-action-v1",
+    ROOM_CHANNEL_CREATED_ACTION_BYTES,
+    frozen 1,
+    "invalid channel created action"
 );
 canonical!(
-    RoomAdminAppointedAction,
-    "room-admin-appointed-action-v1",
-    ROOM_ADMIN_APPOINTED_ACTION_BYTES
+    RoomCategoryCreatedAction,
+    "room-category-created-action-v1",
+    ROOM_CATEGORY_CREATED_ACTION_BYTES,
+    "invalid category created action"
 );
 canonical!(
-    RoomAdminRemovedAction,
-    "room-admin-removed-action-v1",
-    ROOM_ADMIN_REMOVED_ACTION_BYTES
+    RoomCategoryUpdatedAction,
+    "room-category-updated-action-v1",
+    ROOM_CATEGORY_UPDATED_ACTION_BYTES,
+    "invalid category updated action"
 );
 canonical!(
-    SpaceMailboxRouteAction,
-    "space-mailbox-route-action-v1",
-    ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES
+    RoomCategoryArchivedAction,
+    "room-category-archived-action-v1",
+    ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
+    "invalid category archived action"
+);
+canonical!(
+    RoomChannelPlacementSetAction,
+    "room-channel-placement-set-action-v1",
+    ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
+    "invalid channel placement set action"
+);
+canonical!(
+    ChannelKeyEpochAnnouncementAction,
+    "channel-key-epoch-announcement-action-v1",
+    CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES,
+    "invalid channel key epoch announcement"
+);
+canonical!(
+    RoomSpaceAvatarSetAction,
+    "room-space-avatar-set-action-v1",
+    ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+    "invalid space avatar set action"
+);
+canonical!(
+    RoomSpaceJoinPolicySetAction,
+    "room-space-join-policy-set-action-v1",
+    ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+    "invalid space join policy set action"
 );
 canonical!(
     RoomSpaceHistoryPolicySetAction,
     "room-space-history-policy-set-action-v1",
     ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES
 );
-// `icon` was appended in test round 1 (T19).
 canonical!(
     RoomChannelUpdatedAction,
     "room-channel-updated-action-v1",
     ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-    appended 1
+    frozen 1,
+    "invalid scoped control body"
 );
 canonical!(
     RoomChannelArchivedAction,
@@ -2773,16 +2777,6 @@ canonical!(
     ROOM_MESSAGE_UNPINNED_ACTION_BYTES
 );
 canonical!(
-    RoomDeviceRevokedAction,
-    "room-device-revoked-action-v1",
-    ROOM_DEVICE_REVOKED_ACTION_BYTES
-);
-canonical!(
-    RoomOwnershipTransferredAction,
-    "room-ownership-transferred-action-v1",
-    ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES
-);
-canonical!(
     RoomWordFilterSetAction,
     "room-word-filter-set-action-v1",
     ROOM_WORD_FILTER_SET_ACTION_BYTES
@@ -2797,21 +2791,82 @@ canonical!(
     "room-message-approved-action-v1",
     ROOM_MESSAGE_APPROVED_ACTION_BYTES
 );
+canonical!(
+    RoomRoleDefinedAction,
+    "room-role-defined-action-v1",
+    ROOM_ROLE_DEFINED_ACTION_BYTES,
+    frozen 3,
+    "invalid scoped control body"
+);
+canonical!(
+    RoomRoleUpdatedAction,
+    "room-role-updated-action-v1",
+    ROOM_ROLE_UPDATED_ACTION_BYTES,
+    frozen 3,
+    "invalid scoped control body"
+);
+canonical!(
+    RoomRoleDeletedAction,
+    "room-role-deleted-action-v1",
+    ROOM_ROLE_DELETED_ACTION_BYTES
+);
+canonical!(
+    RoomRoleAssignedAction,
+    "room-role-assigned-action-v1",
+    ROOM_ROLE_ASSIGNED_ACTION_BYTES
+);
+canonical!(
+    RoomRoleUnassignedAction,
+    "room-role-unassigned-action-v1",
+    ROOM_ROLE_UNASSIGNED_ACTION_BYTES
+);
+canonical!(
+    RoomAdminAppointedAction,
+    "room-admin-appointed-action-v1",
+    ROOM_ADMIN_APPOINTED_ACTION_BYTES
+);
+canonical!(
+    RoomAdminRemovedAction,
+    "room-admin-removed-action-v1",
+    ROOM_ADMIN_REMOVED_ACTION_BYTES
+);
+canonical!(
+    RoomOwnershipTransferredAction,
+    "room-ownership-transferred-action-v1",
+    ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES
+);
+canonical!(
+    SpaceMailboxRouteAction,
+    "space-mailbox-route-action-v1",
+    ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES
+);
+impl private::Sealed for RoomScopedGenesisIdBody {}
+impl CanonicalBody for RoomScopedGenesisIdBody {
+    const BODY_NAME: &'static str = "room-scoped-genesis-id-body-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_GENESIS_ID_BODY_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid space genesis id body"))
+    }
+}
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_CONTROL_BODY_BYTES + 8;
+    /// An action this build does not know leaves the wrapper well formed:
+    /// [`RoomScopedControlAction::decode`] reports it.
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.decode()
-            .map(|_| ())
-            .map_err(|_| CanonicalShapeError::new("invalid scoped control wrapper"))
+        match self.decode() {
+            Ok(_) | Err(CanonicalWireError::Unknown(_)) => Ok(()),
+            Err(_) => Err(CanonicalShapeError::new("invalid scoped control wrapper")),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoomScopedControlShapeError {
-    #[error("unknown scoped control kind")]
-    UnknownKind,
+    #[error("scoped control kind or value {0} is unknown to this build")]
+    UnknownKind(u16),
     #[error("zero scoped control identifier")]
     ZeroIdentifier,
     #[error("denial grant does not match its kind")]

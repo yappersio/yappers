@@ -116,6 +116,7 @@ fn header_minimal() -> GovernanceHeader {
 fn action_space_archived() -> RoomScopedControlAction {
     RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
         version: WireVersion::new(),
+        ext: Default::default(),
     })
     .unwrap()
 }

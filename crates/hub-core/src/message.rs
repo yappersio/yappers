@@ -1,4 +1,5 @@
-//! Closed message-type registry for Hub wire frames.
+//! Message-type registry for Hub wire frames. The header code is open: a code this build does
+//! not know reads as unknown (`FrameError::UnknownMessageType`), never as a malformed frame.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 

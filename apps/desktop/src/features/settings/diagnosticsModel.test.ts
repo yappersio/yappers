@@ -5,6 +5,7 @@ import type {
   DesktopBuildProvenance,
   NetworkDiagnostic,
 } from "../../bridge/diagnosticsBridge";
+import type { AppHealth } from "../../bridge/appHealthBridge";
 import type { RelaySettings } from "../../bridge/relaySettingsBridge";
 import type { ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import {
@@ -178,6 +179,16 @@ const PRESENCE_B: ScopedSpacePresence = {
 
 const READ_AT = Date.UTC(2026, 8, 29, 12, 34, 56);
 
+const HEALTHY: AppHealth = {
+  store: {
+    tables: [],
+    deferredAuditsDone: true,
+    storage: { budgetBytes: 1000, ownBytes: 10, cacheBytes: 20, pendingBytes: 0, full: false },
+  },
+  subsystems: [],
+  attention: [],
+};
+
 function snapshot(overrides: Partial<DiagnosticsSnapshot> = {}): DiagnosticsSnapshot {
   return {
     readAtMs: READ_AT,
@@ -193,6 +204,7 @@ function snapshot(overrides: Partial<DiagnosticsSnapshot> = {}): DiagnosticsSnap
       ],
       1,
     ),
+    health: { kind: "ready", value: HEALTHY },
     ...overrides,
   };
 }
@@ -283,6 +295,7 @@ describe("readDiagnostics", () => {
       network: async () => NETWORK,
       sync: async () => SYNC,
       presence: async (spaceId) => (spaceId === SPACE_A ? PRESENCE_A : PRESENCE_B),
+      health: async () => HEALTHY,
       ...overrides,
     };
   }
@@ -424,6 +437,47 @@ describe("diagnosticsReport", () => {
     expect(report).toContain("first ambiguous: #3 session 2");
     expect(report).toContain("FIRST AMBIGUOUS");
     expect(report.endsWith("\n")).toBe(true);
+  });
+
+  it("lists what the app's health needs attention for, by code, without the errors' text", () => {
+    const report = diagnosticsReport(
+      snapshot({
+        health: {
+          kind: "ready",
+          value: {
+            store: {
+              tables: [
+                { table: "peer_governance", state: "degraded", reason: "row 7 does not decode" },
+                { table: "profile_cache", state: "repaired", reason: "dropped" },
+              ],
+              deferredAuditsDone: false,
+              storage: { budgetBytes: 100, ownBytes: 120, cacheBytes: 0, pendingBytes: 5, full: true },
+            },
+            subsystems: [{ subsystem: "inbox_processing", error: "fatal: key", retrying: false }],
+            attention: ["store_degraded", "storage_full", "subsystem_stopped"],
+          },
+        },
+      }),
+    );
+    const lines = report.split("\n");
+    for (const line of [
+      "Health",
+      "  attention: store_degraded, storage_full, subsystem_stopped",
+      "  store checks: running, 2 tables found wrong",
+      "    peer_governance: degraded",
+      "    profile_cache: repaired",
+      "  storage: 120 own, 0 cache, 5 pending of 100 bytes, FULL",
+      "  subsystems down: 1",
+      "    inbox_processing: stopped",
+    ]) {
+      expect(lines).toContain(line);
+    }
+    expect(report).not.toContain("does not decode");
+    expect(report).not.toContain("fatal: key");
+    const unread = diagnosticsReport(
+      snapshot({ health: { kind: "unavailable", errorCode: "read_timed_out" } }),
+    );
+    expect(unread.split("\n")).toContain("  health: unavailable (read_timed_out)");
   });
 
   it("says what could not be read, and what has not happened yet", () => {

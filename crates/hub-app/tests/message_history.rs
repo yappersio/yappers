@@ -318,6 +318,7 @@ fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
         version: WireVersion::new(),
         reply_to,
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -470,6 +471,7 @@ fn picture_body(fixture: &Fixture) -> Vec<u8> {
             provider_device_generation: fixture.peer.device.generation(),
         }])
         .unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }

@@ -2205,7 +2205,11 @@ async fn handle_inbound_frame(
         // arriving late, and so is a `JoinAlreadyMember`, which only answers
         // a join this side asked for there.
         | RoomScopedFrameKind::JoinLinkResponse { .. }
-        | RoomScopedFrameKind::JoinAlreadyMember => Err(ScopedSyncError::Protocol(
+        | RoomScopedFrameKind::JoinAlreadyMember
+        // P-FORWARD-COMPAT: no request of this loop is ever answered
+        // `Unsupported` today, and a frame of an unknown kind never decodes.
+        | RoomScopedFrameKind::Unsupported { .. }
+        | RoomScopedFrameKind::Unknown { .. } => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
     }

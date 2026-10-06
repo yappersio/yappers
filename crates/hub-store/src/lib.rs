@@ -207,7 +207,7 @@ pub use documents::{
     PeerSyncStateUpdate, RelationshipDocumentDescriptor, RelationshipDocumentPeerCommit,
     RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
 };
-pub use error::{StoreError, StoreResult};
+pub use error::{StoreError, StoreFailureKind, StoreResult};
 pub use governance::{
     GovernanceDeltaApplyError, GovernanceDeltaApplyOutcome, GovernanceDeltaPrepareError,
     GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
@@ -380,7 +380,7 @@ pub use account_view::{
 pub use activity_publication::{
     ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
     ActivityPublicationPayload, ActivityPublicationRecord, ActivityPublicationRepository,
-    ActivityPublicationSelector, ActivityPublicationStoreError,
+    ActivityPublicationSelector, ActivityPublicationStoreError, ActivityPublicationUsage,
     MAX_ACTIVITY_PUBLICATION_BYTES_PER_SELECTOR, MAX_ACTIVITY_PUBLICATION_RECORD_BYTES,
     MAX_ACTIVITY_PUBLICATIONS_PER_SELECTOR,
 };

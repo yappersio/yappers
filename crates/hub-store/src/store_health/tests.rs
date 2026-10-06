@@ -360,12 +360,72 @@ fn a_write_with_ample_free_space_does_not_scan_the_blobs() {
             .add_owner(
                 PhysicalBlobKey::from_bytes([marker; 32]),
                 100,
-                copy_owner([marker + 1; 32]),
+                own_owner([marker + 1; 32]),
                 NOW_MS,
             )
             .unwrap();
     }
     assert_eq!(scans(&store), 1);
+}
+
+fn own_owner(content: [u8; 32]) -> PhysicalBlobOwner {
+    PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::ScopedAttachment(ContentId::from_bytes(content)),
+    }
+}
+
+/// R-STORE-6: with the volume below its reserve, eviction releases only what the shortfall needs,
+/// due for collection at once; copies still in their collection grace count as used, so repeated
+/// writes release no more; and no new copy is kept until the disk recovers. Own content is still
+/// kept.
+#[test]
+fn repeated_evictions_under_a_short_volume_release_only_the_shortfall() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    seed_copies(&store, 4, 50);
+    let shortfall = 100;
+    let budget = StorageBudget::FreeSpace(CONTENT_STORAGE_FREE_RESERVE_BYTES - shortfall);
+    let evicted = |store: &Store| {
+        (0..4)
+            .filter(|index| {
+                !store
+                    .physical_blobs()
+                    .is_held(PhysicalBlobKey::from_bytes(indexed(3, *index)))
+                    .unwrap()
+            })
+            .count()
+    };
+
+    for marker in [40_u8, 42] {
+        store.set_storage_budget(budget);
+        store
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes([marker; 32]),
+                1,
+                own_owner([marker + 1; 32]),
+                NOW_MS,
+            )
+            .unwrap();
+        assert_eq!(evicted(&store), 2, "only the shortfall is released, once");
+    }
+    let due = store
+        .physical_blobs()
+        .get(PhysicalBlobKey::from_bytes(indexed(3, 0)))
+        .unwrap()
+        .unwrap();
+    assert!(due.eligible_after_ms.is_some_and(|at| at <= NOW_MS));
+
+    store.set_storage_budget(budget);
+    assert!(matches!(
+        store.physical_blobs().add_owner(
+            PhysicalBlobKey::from_bytes([50; 32]),
+            1,
+            copy_owner([51; 32]),
+            NOW_MS,
+        ),
+        Err(crate::PhysicalBlobStoreError::StorageFull)
+    ));
 }
 
 /// A checkpoint is derived from the account's sources: a bad one is dropped

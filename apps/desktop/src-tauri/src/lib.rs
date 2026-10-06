@@ -1,3 +1,4 @@
+mod app_health_commands;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
@@ -41,6 +42,7 @@ mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod startup_notice_commands;
+mod startup_recovery;
 mod state;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system_notification;
@@ -63,17 +65,24 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let context = tauri::generate_context!();
+    // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
+    // the store open below meets the same failure and the startup error screen names it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_guard = single_instance::prepare_context(&mut context)
-        .expect("desktop instance scope must initialize before startup");
+        .inspect_err(|error| tracing::error!(%error, "desktop data folder could not be prepared"))
+        .ok();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let startup_data_dir = Some(startup_guard.data_dir().to_path_buf());
+    let startup_data_dir = startup_guard
+        .as_ref()
+        .map(|guard| guard.data_dir().to_path_buf());
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let startup_data_dir: Option<std::path::PathBuf> = None;
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
-        startup_guard.store_notice(),
+        startup_guard
+            .as_ref()
+            .and_then(single_instance::StartupGuard::store_notice),
     ));
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
@@ -116,44 +125,28 @@ pub fn run() {
             register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
-            let opened = state::DesktopState::open_embedded(
-                startup_data_dir.as_deref(),
-                resource_dir.as_deref(),
-            );
-            let state = match tauri::async_runtime::block_on(opened) {
-                Ok(state) => state,
-                Err(error) => {
-                    if let Some(failure) = state::DesktopStartupFailure::from_open_error(&error) {
-                        app.manage(failure);
-                        window_lifecycle::install(app)?;
-                        return Ok(());
-                    }
-                    return Err(error.into());
-                }
-            };
-            app.manage(state);
+            let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
+            // R-DESK-3: a failed open never fails setup; the window opens on the startup error
+            // screen, whose Retry opens the state again (`startup_recovery.rs`).
+            let opened = tauri::async_runtime::block_on(startup.open());
+            app.manage(startup);
             window_lifecycle::install(app)?;
-            invalidation::spawn(app.handle().clone());
-            scoped_voice_commands::spawn_events(app.handle().clone());
-            dm_call_commands::spawn_events(app.handle().clone());
-            relay_commands::spawn_events(app.handle().clone());
-            typing_events::spawn_events(app.handle().clone());
-            screen_share_commands::spawn_events(app.handle().clone());
-            screen_share_commands::install_capture_guard(app);
-            deadhand_commands::install(app.handle());
-            spawn_network_start(app.handle().clone());
-            spawn_content_storage_start(app.handle().clone());
-            spawn_content_gc(app.handle().clone());
-            content_signals::spawn(app.handle().clone());
+            if let Ok(state) = opened {
+                app.manage(state);
+                start_services(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
+            startup_recovery::retry_startup_open,
+            startup_recovery::move_data_aside_and_restart,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
             commands::get_network_diagnostic,
+            app_health_commands::get_app_health,
             commands::get_connected_peers,
             commands::create_account,
             commands::resume_account_backup,
@@ -399,7 +392,9 @@ pub fn run() {
         .build(context)
         .expect("desktop runtime build failed");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    app.manage(startup_guard);
+    if let Some(startup_guard) = startup_guard {
+        app.manage(startup_guard);
+    }
     app.run(|app, event| {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let ready = matches!(&event, tauri::RunEvent::Ready);
@@ -423,6 +418,23 @@ fn register_appimage_deep_links(app: &tauri::App) {
     if let Err(error) = app.deep_link().register_all() {
         eprintln!("Hub desktop deep link registration failed: {error}");
     }
+}
+
+/// Everything that runs once the desktop state is managed: at setup after a good open, or when the
+/// startup error screen's Retry opened it (`startup_recovery.rs`).
+fn start_services(app: &AppHandle) {
+    invalidation::spawn(app.clone());
+    scoped_voice_commands::spawn_events(app.clone());
+    dm_call_commands::spawn_events(app.clone());
+    relay_commands::spawn_events(app.clone());
+    typing_events::spawn_events(app.clone());
+    screen_share_commands::spawn_events(app.clone());
+    screen_share_commands::install_capture_guard(app);
+    deadhand_commands::install(app);
+    spawn_network_start(app.clone());
+    spawn_content_storage_start(app.clone());
+    spawn_content_gc(app.clone());
+    content_signals::spawn(app.clone());
 }
 
 fn spawn_network_start(app: AppHandle) {

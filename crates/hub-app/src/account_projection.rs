@@ -283,7 +283,11 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .as_ref()
             .map(|value| value.as_str().to_owned()),
         has_avatar: profile.small_avatar.is_some(),
-        banner: profile.banner.as_ref().map(|key| key.as_str().to_owned()),
+        banner: profile
+            .ext
+            .banner
+            .as_ref()
+            .map(|key| key.as_str().to_owned()),
         revision: Some(profile.profile_revision),
     }
 }

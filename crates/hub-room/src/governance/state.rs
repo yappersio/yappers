@@ -812,7 +812,7 @@ impl GovernanceState {
                     ScopedSpaceMailboxRoute {
                         operation_id: graph.nodes[route].id(),
                         membership_operation_id: membership,
-                        route: *action,
+                        route: action.clone(),
                     },
                 );
             }

@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 168] = [
+const EXPECTED_TABLES: [&str; 172] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -121,6 +121,7 @@ const EXPECTED_TABLES: [&str; 168] = [
     "outbox_revisions",
     "outbox_usage",
     "outbox_attempts",
+    "outbox_terminal_index",
     "packet_allocators",
     "packet_nonces",
     "packet_sequences",
@@ -145,6 +146,8 @@ const EXPECTED_TABLES: [&str; 168] = [
     "profile_cache",
     "profile_search_index",
     "activity_publications",
+    "activity_publication_usage",
+    "activity_publication_order",
     "activity_retention_ready",
     "device_routes",
     "hub_cards",
@@ -176,6 +179,7 @@ const EXPECTED_TABLES: [&str; 168] = [
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
+    "peer_governance_room_recency",
     "hub_card_current",
     "content_transfers",
     "content_pins",
@@ -243,7 +247,7 @@ const EXPECTED_TABLES: [&str; 168] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 77);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 80);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -1366,14 +1370,19 @@ fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
 }
 
 #[test]
-fn replay_quota_admission_uses_usage_point_load_without_table_scans() {
+fn replay_admission_uses_point_loads_and_a_sender_range_without_table_scans() {
     let source = include_str!("../src/inbox/persistence.rs");
-    let body = brace_bounded_function(source, "pub(super) fn enforce_replay_quota(");
-    assert!(body.contains("load_replay_usage_in_write(write)?"));
-    assert!(body.contains("open_table(schema::REPLAY)"));
-    assert!(body.contains(".get(state_key)"));
-    assert!(!body.contains(".iter()"));
-    assert!(!body.contains("schema::REPLAY_BINDINGS"));
+    let record = brace_bounded_function(source, "pub(super) fn record_replay_in_write(");
+    assert!(record.contains("load_replay_usage_in_write(write)?"));
+    assert!(record.contains("load_replay_state(write, &state_key)?"));
+    assert!(!record.contains(".iter()"));
+    let load = brace_bounded_function(source, "fn load_replay_state(");
+    assert!(load.contains(".get(state_key)"));
+    assert!(!load.contains(".iter()"));
+    // R-FRIEND-5: pruning reads only the sender's own out-of-window bindings.
+    let prune = brace_bounded_function(source, "fn prune_compacted_bindings(");
+    assert!(prune.contains(".range(start.as_slice()..=end.as_slice())"));
+    assert!(!prune.contains(".iter()"));
 }
 
 #[test]

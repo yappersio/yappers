@@ -197,6 +197,7 @@ impl ScopedRoomUseCases {
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
             avatar: Some(encrypted.avatar),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_avatar_set(&action)?;
         let space = authoring::space_scope(room_id);
@@ -255,6 +256,7 @@ impl ScopedRoomUseCases {
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
             avatar: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_avatar_set(&action)?;
         let signed = governance::sign(
@@ -285,7 +287,7 @@ impl ScopedRoomUseCases {
     /// plan slice S24b, owner decision 22): `Ok(None)` when the Space has no
     /// avatar set, [`ScopedRoomError::SpaceAvatarNotDownloaded`] when one is
     /// set but this device has not fetched its ciphertext yet
-    /// (`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`), else the
+    /// (`crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`), else the
     /// exact bytes [`hub_crypto::open_space_avatar`] verifies. Refuses with
     /// [`ScopedRoomError::NotSpaceMember`] for a local account that is not
     /// (or is no longer) a Space member, the same standing check

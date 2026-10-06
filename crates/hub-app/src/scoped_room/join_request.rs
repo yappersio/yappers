@@ -147,6 +147,7 @@ impl ScopedRoomUseCases {
         let action = RoomSpaceJoinPolicySetAction {
             version: WireVersion::new(),
             policy,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_join_policy_set(&action)?;
         let signed = governance::sign(

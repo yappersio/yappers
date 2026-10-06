@@ -479,6 +479,7 @@ mod tests {
             status: None,
             small_avatar: None,
             banner: None,
+            ext: Default::default(),
         }
     }
 
@@ -555,6 +556,7 @@ mod tests {
             content_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
                 .unwrap(),
             byte_count: 42,
+            ext: Default::default(),
         };
         let accepted = operation(
             document_id,

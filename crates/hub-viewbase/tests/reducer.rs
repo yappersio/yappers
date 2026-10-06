@@ -710,6 +710,55 @@ fn space_directory_folds_both_devices_records_in_any_input_order() {
     assert!(directory.has_left(second.0, second.1));
 }
 
+/// P-SPACE-SCALE R-SPACE-4: more live directory entries than the bound, which
+/// devices of the account recording at once can reach together, reduce the
+/// account view anyway: the directory keeps the newest and reports the rest.
+#[test]
+fn account_view_reduces_with_more_than_the_directory_bound() {
+    let fixture = Fixture::new();
+    let incarnation = |seq: u64| {
+        let mut bytes = [0; 32];
+        bytes[..8].copy_from_slice(&seq.to_be_bytes());
+        (
+            RoomId::from_bytes(bytes),
+            RoomOperationId::from_bytes([1; 32]),
+        )
+    };
+    let mut operations: Vec<SignedOp> = Vec::new();
+    for seq in 1..=1_100 {
+        let previous = operations.last().map(operation_id);
+        operations.push(fixture.space_directory_joined_operation(
+            &fixture.device_a,
+            seq,
+            previous,
+            incarnation(seq),
+            &[],
+        ));
+    }
+    let source = fixture.source(&fixture.device_a, &operations);
+    let reduction = fixture
+        .reduce(std::slice::from_ref(&source), &fixture.documents)
+        .expect("the account view reduces past the directory bound");
+
+    let directory = reduction.space_directory();
+    assert_eq!(directory.entries().len(), 1_024);
+    assert_eq!(directory.dropped(), 76);
+    assert_eq!(
+        reduction.snapshot().id_body.space_directory.as_slice(),
+        directory.entries()
+    );
+    // Every record was signed one second after the previous one: the
+    // newest 1,024 are kept, sorted by incarnation.
+    let kept: Vec<_> = directory
+        .entries()
+        .iter()
+        .map(|entry| (entry.room_id, entry.membership_operation_id))
+        .collect();
+    assert_eq!(kept, (77..=1_100).map(incarnation).collect::<Vec<_>>());
+    let (oldest_room, oldest_incarnation) = incarnation(1);
+    assert!(directory.is_dropped(oldest_room, oldest_incarnation));
+}
+
 struct Fixture {
     root: RootSigningKey,
     account_id: AccountId,
@@ -814,6 +863,7 @@ impl Fixture {
             status: None,
             small_avatar: None,
             banner: None,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -839,6 +889,7 @@ impl Fixture {
             version: WireVersion::new(),
             request_id,
             peer_account,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -867,6 +918,7 @@ impl Fixture {
             request_id,
             peer_account,
             requested_operation_id,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -892,6 +944,7 @@ impl Fixture {
             version: WireVersion::new(),
             peer_account,
             request_id,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -917,6 +970,7 @@ impl Fixture {
             version: WireVersion::new(),
             peer_account,
             blocked_operation_id,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -943,6 +997,7 @@ impl Fixture {
             room_id,
             membership_operation_id,
             bootstrap: BoundedVec::new(bootstrap.to_vec()).unwrap(),
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -968,6 +1023,7 @@ impl Fixture {
             room_id,
             membership_operation_id,
             reason: SpaceDirectoryLeftReason::LEFT,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,
@@ -1051,6 +1107,7 @@ impl Fixture {
             packet_kind: PacketKind::GENERIC,
             content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             byte_count: 512,
+            ext: Default::default(),
         };
         self.domain_operation_at_generation(
             device,
@@ -1078,6 +1135,7 @@ impl Fixture {
             version: WireVersion::new(),
             minimum_partition,
             minimum_generation,
+            ext: Default::default(),
         };
         self.domain_operation(
             device,

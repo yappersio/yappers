@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 
+import { windowAttention } from "../../app/notifications/windowAttention";
 import { useStageComposer } from "../../app/shell/StageFrame";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -191,9 +192,11 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
   // The divider fades once something newer than what the channel opened
   // with has been read: until then the reader is still going through the
-  // backlog it marks.
+  // backlog it marks. Only while the reader looks at the window (focused and
+  // visible): a message that arrives while it is minimised, in the
+  // background or hidden stays unread until the reader comes back.
   const markRead = useCallback(() => {
-    if (document.visibilityState !== "visible") return;
+    if (!windowAttention.attended()) return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
@@ -215,12 +218,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   useEffect(() => {
     if (!settled) return undefined;
     markRead();
-    // A window that comes back into view reads what arrived meanwhile.
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") markRead();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    // A reader who comes back to the window reads what arrived meanwhile.
+    return windowAttention.onAttended(markRead);
   }, [markRead, settled]);
 
   const loadOlder = useCallback(() => {

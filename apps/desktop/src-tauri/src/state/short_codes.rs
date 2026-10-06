@@ -8,12 +8,17 @@
 //! carries. `scratchpad/friendcodes-contract.md` holds the commands' contract.
 //!
 //! Like `scoped_redeem_invite_link`, no method holds `self.operations`
-//! across a network call.
+//! across a network call, and none holds the `network` lock across the
+//! registry's round trips (R-DESK-2): it takes the short-code client under
+//! that lock and publishes or resolves after releasing it.
 
 use std::sync::Arc;
 
-use hub_app::{AccountShortCodeError, ResolvedShortCode, ShortCodeUseError, SpaceShortCode};
-use hub_core::limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+use hub_app::{
+    AccountShortCodeClient, AccountShortCodeError, ResolvedShortCode, ShortCodeUseError,
+    SpaceShortCode,
+};
+use hub_core::{friend_invite::FriendInvite, limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS};
 use hub_crypto::ShortCode;
 use serde::Serialize;
 
@@ -116,6 +121,10 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
     }
 }
 
+fn map_short_code_client_error(error: AccountShortCodeError) -> DesktopStateError {
+    map_short_code_error(DesktopShortCodeNetworkError::ShortCode(error))
+}
+
 fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
     match error {
         ShortCodeUseError::Malformed => DesktopStateError::CodeMalformed,
@@ -157,16 +166,39 @@ impl DesktopState {
         self.ready_account().map(|_| ())
     }
 
-    /// The personal friend code, created and published the first time, with
-    /// a fresh friend invite published under it every time.
-    pub async fn friend_short_code(&self) -> Result<FriendShortCodeResponse, DesktopStateError> {
+    /// The running network's short-code client, once an account is ready;
+    /// the `network` lock is held only while it is taken.
+    async fn short_code_client(&self) -> Result<AccountShortCodeClient, DesktopStateError> {
+        self.require_ready_account().await?;
+        let mut network = self.network.lock().await;
+        network
+            .short_code_client(Arc::clone(&self.app))
+            .await
+            .map_err(map_short_code_error)
+    }
+
+    /// A fresh friend invite and the client that publishes it under the
+    /// personal friend code, taken under the `network` lock.
+    async fn friend_code_publication(
+        &self,
+    ) -> Result<(FriendInvite, AccountShortCodeClient), DesktopStateError> {
         self.require_ready_account().await?;
         let now = now_ms()?;
         let mut network = self.network.lock().await;
-        let code = network
-            .friend_short_code(Arc::clone(&self.app), now)
+        network
+            .friend_code_publication(Arc::clone(&self.app), now)
             .await
-            .map_err(map_short_code_error)?;
+            .map_err(map_short_code_error)
+    }
+
+    /// The personal friend code, created and published the first time, with
+    /// a fresh friend invite published under it every time.
+    pub async fn friend_short_code(&self) -> Result<FriendShortCodeResponse, DesktopStateError> {
+        let (invite, client) = self.friend_code_publication().await?;
+        let code = client
+            .friend_code(&invite)
+            .await
+            .map_err(map_short_code_client_error)?;
         Ok(FriendShortCodeResponse {
             code: code.display(),
         })
@@ -177,13 +209,11 @@ impl DesktopState {
     pub async fn rotate_friend_short_code(
         &self,
     ) -> Result<FriendShortCodeResponse, DesktopStateError> {
-        self.require_ready_account().await?;
-        let now = now_ms()?;
-        let mut network = self.network.lock().await;
-        let code = network
-            .rotate_friend_short_code(Arc::clone(&self.app), now)
+        let (invite, client) = self.friend_code_publication().await?;
+        let code = client
+            .rotate_friend_code(&invite)
             .await
-            .map_err(map_short_code_error)?;
+            .map_err(map_short_code_client_error)?;
         Ok(FriendShortCodeResponse {
             code: code.display(),
         })
@@ -209,12 +239,11 @@ impl DesktopState {
         let expires_at_ms = issued_at
             .checked_add(SPACE_JOIN_CODE_LIFETIME_MS)
             .ok_or(DesktopStateError::ShortCodeFailed)?;
-        let now = now_ms()?;
-        let mut network = self.network.lock().await;
-        let code = network
-            .create_space_short_code(Arc::clone(&self.app), &link_text, expires_at_ms, now)
+        let client = self.short_code_client().await?;
+        let code = client
+            .create_space_code(&link_text, expires_at_ms, now_ms()?)
             .await
-            .map_err(map_short_code_error)?;
+            .map_err(map_short_code_client_error)?;
         Ok(space_short_code_dto(code))
     }
 
@@ -249,13 +278,11 @@ impl DesktopState {
     }
 
     async fn resolve_code(&self, code: &str) -> Result<ResolvedShortCode, DesktopStateError> {
-        self.require_ready_account().await?;
-        let now = now_ms()?;
-        let mut network = self.network.lock().await;
-        network
-            .resolve_short_code(Arc::clone(&self.app), code, now)
+        let client = self.short_code_client().await?;
+        client
+            .resolve(code, now_ms()?)
             .await
-            .map_err(map_short_code_error)
+            .map_err(map_short_code_client_error)
     }
 
     /// What the code `code` stands for, without acting on it.
@@ -306,15 +333,11 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let account_id = parse_scoped_account_id(&account_id)?;
         let display_name = parse_friend_display_name(display_name)?;
-        self.require_ready_account().await?;
-        let now = now_ms()?;
-        let invite = {
-            let mut network = self.network.lock().await;
-            network
-                .member_friend_invite(Arc::clone(&self.app), room_id, account_id, now)
-                .await
-                .map_err(map_short_code_error)?
-        };
+        let client = self.short_code_client().await?;
+        let invite = client
+            .member_friend_invite(room_id, account_id, now_ms()?)
+            .await
+            .map_err(map_short_code_client_error)?;
         self.request_friend_with_invite(invite, display_name).await
     }
 

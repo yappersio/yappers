@@ -12,8 +12,20 @@
 //! the latest by `(created_at_ms, operation_id)` supplies its bootstrap hints
 //! and the earliest `created_at_ms` its join time: when the account first
 //! recorded it.
+//!
+//! The fold never fails (P-SPACE-SCALE R-SPACE-4): past
+//! [`SPACE_DIRECTORY_ROOMS`] live incarnations, which devices of the account
+//! recording at once can reach together, it keeps the newest by `(join time
+//! descending, room_id, membership_operation_id)` and drops the rest. That
+//! order reads only signed record times and ids, so every device keeps the
+//! same ones. A dropped incarnation loses only its "needs sync" on a device
+//! that does not hold its Space: a held Space is listed from its own
+//! governance.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use hub_core::{
     domain::SpaceDirectoryBootstrap,
@@ -34,10 +46,12 @@ type JoinedRank = (u64, OperationId);
 pub struct SpaceDirectoryReduction {
     entries: Vec<SpaceDirectoryView>,
     left: BTreeSet<Incarnation>,
+    dropped: BTreeSet<Incarnation>,
 }
 
 impl SpaceDirectoryReduction {
-    /// Every live incarnation, sorted and unique by `(room_id,
+    /// The live incarnations the directory keeps, at most
+    /// [`SPACE_DIRECTORY_ROOMS`], sorted and unique by `(room_id,
     /// membership_operation_id)`.
     #[must_use]
     pub fn entries(&self) -> &[SpaceDirectoryView] {
@@ -49,6 +63,21 @@ impl SpaceDirectoryReduction {
     #[must_use]
     pub fn has_left(&self, room_id: RoomId, membership_operation_id: RoomOperationId) -> bool {
         self.left.contains(&(room_id, membership_operation_id))
+    }
+
+    /// How many live incarnations the fold dropped past
+    /// [`SPACE_DIRECTORY_ROOMS`] (see the module doc).
+    #[must_use]
+    pub fn dropped(&self) -> usize {
+        self.dropped.len()
+    }
+
+    /// Whether `membership_operation_id` of `room_id` is live but dropped
+    /// past [`SPACE_DIRECTORY_ROOMS`]: a joined record names it, so another
+    /// one would change nothing.
+    #[must_use]
+    pub fn is_dropped(&self, room_id: RoomId, membership_operation_id: RoomOperationId) -> bool {
+        self.dropped.contains(&(room_id, membership_operation_id))
     }
 }
 
@@ -66,12 +95,13 @@ enum DirectoryRecord {
 }
 
 /// Folds `account_id`'s own directory records among `operations` into its
-/// live Space directory, refusing more than [`SPACE_DIRECTORY_ROOMS`] live
-/// incarnations rather than truncating.
+/// live Space directory, keeping the newest [`SPACE_DIRECTORY_ROOMS`] live
+/// incarnations (see the module doc).
+#[must_use]
 pub fn reduce_space_directory(
     account_id: AccountId,
     operations: &[DecodedDomainOperation],
-) -> Result<SpaceDirectoryReduction, SpaceDirectoryReduceError> {
+) -> SpaceDirectoryReduction {
     fold_directory(operations.iter().filter_map(|operation| {
         let unsigned = &operation.operation().unsigned;
         if unsigned.id_body.account_id != account_id {
@@ -91,9 +121,7 @@ pub fn reduce_space_directory(
     }))
 }
 
-fn fold_directory(
-    records: impl IntoIterator<Item = DirectoryRecord>,
-) -> Result<SpaceDirectoryReduction, SpaceDirectoryReduceError> {
+fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDirectoryReduction {
     let mut joined = BTreeMap::<Incarnation, (JoinedRank, SpaceDirectoryBootstrap)>::new();
     let mut first_joined = BTreeMap::<Incarnation, u64>::new();
     let mut left = BTreeSet::new();
@@ -131,19 +159,32 @@ fn fold_directory(
             joined_at_ms: first_joined.get(&incarnation).copied().unwrap_or_default(),
         });
     }
+    let mut dropped = BTreeSet::new();
     if entries.len() > SPACE_DIRECTORY_ROOMS {
-        return Err(SpaceDirectoryReduceError::RoomLimit {
-            actual: entries.len(),
-            limit: SPACE_DIRECTORY_ROOMS,
-        });
+        // The kept ones first, in no particular order, then the dropped.
+        entries.select_nth_unstable_by(SPACE_DIRECTORY_ROOMS, newest_first);
+        dropped = entries
+            .split_off(SPACE_DIRECTORY_ROOMS)
+            .into_iter()
+            .map(|entry| (entry.room_id, entry.membership_operation_id))
+            .collect();
+        entries.sort_unstable_by_key(|entry| (entry.room_id, entry.membership_operation_id));
     }
-    Ok(SpaceDirectoryReduction { entries, left })
+    SpaceDirectoryReduction {
+        entries,
+        left,
+        dropped,
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SpaceDirectoryReduceError {
-    #[error("space directory exceeds its live incarnation limit: {actual} > {limit}")]
-    RoomLimit { actual: usize, limit: usize },
+/// The order the fold keeps live incarnations in past its bound: the latest
+/// join time first, then by `(room_id, membership_operation_id)`, unique per
+/// incarnation, so it is total.
+fn newest_first(first: &SpaceDirectoryView, second: &SpaceDirectoryView) -> Ordering {
+    second.joined_at_ms.cmp(&first.joined_at_ms).then_with(|| {
+        (first.room_id, first.membership_operation_id)
+            .cmp(&(second.room_id, second.membership_operation_id))
+    })
 }
 
 #[cfg(test)]
@@ -206,15 +247,15 @@ mod tests {
             joined(3, 1, 40, 4),
             left(4, 1),
         ];
-        let expected = fold_directory(records.clone()).unwrap();
+        let expected = fold_directory(records.clone());
         assert_eq!(live(&expected), vec![incarnation(1, 1), incarnation(3, 1)]);
         // Every rotation of the records, and its reversal, reduces identically.
         for shift in 0..records.len() {
             let mut rotated = records.to_vec();
             rotated.rotate_left(shift);
-            assert_eq!(fold_directory(rotated.clone()).unwrap(), expected);
+            assert_eq!(fold_directory(rotated.clone()), expected);
             rotated.reverse();
-            assert_eq!(fold_directory(rotated).unwrap(), expected);
+            assert_eq!(fold_directory(rotated), expected);
         }
     }
 
@@ -225,7 +266,7 @@ mod tests {
             joined(1, 1, 10, 1),
             joined(1, 1, 20, 2),
         ];
-        let reduction = fold_directory(records).unwrap();
+        let reduction = fold_directory(records);
         assert_eq!(reduction.entries().len(), 1);
         let entry = &reduction.entries()[0];
         assert_eq!(entry.joined_at_ms, 10);
@@ -235,48 +276,91 @@ mod tests {
     #[test]
     fn a_left_incarnation_stays_left_and_a_rejoin_is_a_new_incarnation() {
         let records = [left(1, 1), joined(1, 1, 10, 0), joined(1, 1, 30, 0)];
-        let reduction = fold_directory(records).unwrap();
+        let reduction = fold_directory(records);
         assert!(reduction.entries().is_empty());
         let first = RoomOperationId::from_bytes([1; 32]);
         assert!(reduction.has_left(room(1), first));
 
         let records = [joined(1, 1, 10, 0), left(1, 1), joined(1, 2, 40, 0)];
-        let rejoined = fold_directory(records).unwrap();
+        let rejoined = fold_directory(records);
         assert_eq!(live(&rejoined), vec![incarnation(1, 2)]);
         let second = RoomOperationId::from_bytes([2; 32]);
         assert!(!rejoined.has_left(room(1), second));
 
         // Two live incarnations of one room are both listed until one ends.
         let both = [joined(1, 1, 10, 0), joined(1, 2, 40, 0)];
-        let both = fold_directory(both).unwrap();
+        let both = fold_directory(both);
         assert_eq!(live(&both), vec![incarnation(1, 1), incarnation(1, 2)]);
     }
 
+    /// `count` joined records, one per room marker `1..=count`, each joined
+    /// at `at_ms(marker)`.
+    fn joined_rooms(count: u32, at_ms: impl Fn(u32) -> u64) -> Vec<DirectoryRecord> {
+        (1..=count)
+            .map(|marker| joined(marker, 1, at_ms(marker), 0))
+            .collect()
+    }
+
     #[test]
-    fn room_limit_fails_closed_without_truncation() {
-        let at_limit = (1..=SPACE_DIRECTORY_ROOMS)
-            .map(|marker| joined(u32::try_from(marker).unwrap(), 1, 1, 0))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            fold_directory(at_limit.clone()).unwrap().entries().len(),
-            SPACE_DIRECTORY_ROOMS
-        );
+    fn room_limit_keeps_the_newest_and_never_fails() {
+        let limit = u32::try_from(SPACE_DIRECTORY_ROOMS).unwrap();
+        let at_limit = fold_directory(joined_rooms(limit, u64::from));
+        assert_eq!(at_limit.entries().len(), SPACE_DIRECTORY_ROOMS);
+        assert_eq!(at_limit.dropped(), 0);
 
-        let mut over_limit = at_limit;
-        over_limit.push(joined(u32::MAX, 1, 1, 0));
-        assert_eq!(
-            fold_directory(over_limit.clone()),
-            Err(SpaceDirectoryReduceError::RoomLimit {
-                actual: SPACE_DIRECTORY_ROOMS + 1,
-                limit: SPACE_DIRECTORY_ROOMS,
-            })
-        );
+        // 1,100 live Spaces, the later room joined later: the 1,024 newest
+        // are kept, still sorted by incarnation, and the 76 oldest dropped.
+        let mut records = joined_rooms(1_100, u64::from);
+        let over = fold_directory(records.clone());
+        let newest = (77..=1_100).map(|marker| incarnation(marker, 1));
+        assert_eq!(live(&over), newest.collect::<Vec<_>>());
+        assert_eq!(over.dropped(), 76);
+        let first = RoomOperationId::from_bytes([1; 32]);
+        assert!(over.is_dropped(room(76), first));
+        assert!(!over.is_dropped(room(77), first));
+        assert!(!over.has_left(room(76), first));
 
-        // A left record brings the directory back under the limit.
-        over_limit.push(left(1, 1));
-        assert_eq!(
-            fold_directory(over_limit).unwrap().entries().len(),
-            SPACE_DIRECTORY_ROOMS
-        );
+        // A leave makes room for the newest dropped one.
+        records.push(left(1_100, 1));
+        let after_leave = fold_directory(records);
+        assert_eq!(after_leave.entries().len(), SPACE_DIRECTORY_ROOMS);
+        assert_eq!(after_leave.dropped(), 75);
+        assert!(!after_leave.is_dropped(room(76), first));
+        assert_eq!(live(&after_leave)[0], incarnation(76, 1));
+
+        // Equal join times keep the lowest incarnations.
+        let tied = fold_directory(joined_rooms(1_100, |_| 1));
+        let lowest = (1..=limit).map(|marker| incarnation(marker, 1));
+        assert_eq!(live(&tied), lowest.collect::<Vec<_>>());
+        assert_eq!(tied.dropped(), 76);
+    }
+
+    #[test]
+    fn truncation_is_order_independent() {
+        // Ties in join time, a later duplicate that must not move a join
+        // time, and leaves on both sides of the bound.
+        let mut records = joined_rooms(1_100, |marker| u64::from(marker % 300));
+        records.extend((1..=40).map(|marker| joined(marker, 1, 5_000, 7)));
+        records.extend((290..=310).map(|marker| left(marker, 1)));
+        let expected = fold_directory(records.clone());
+        assert_eq!(expected.entries().len(), SPACE_DIRECTORY_ROOMS);
+        assert_eq!(expected.dropped(), 1_100 - 21 - SPACE_DIRECTORY_ROOMS);
+
+        let mut reversed = records.clone();
+        reversed.reverse();
+        assert_eq!(fold_directory(reversed), expected);
+        // A deterministic shuffle (Fisher-Yates over a fixed LCG).
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        for round in 0..4 {
+            let mut shuffled = records.clone();
+            for index in (1..shuffled.len()).rev() {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407 + round);
+                let other = usize::try_from(state >> 33).unwrap() % (index + 1);
+                shuffled.swap(index, other);
+            }
+            assert_eq!(fold_directory(shuffled), expected);
+        }
     }
 }

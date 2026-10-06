@@ -1,6 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
@@ -14,7 +14,7 @@ use hub_core::{
     },
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_BANNER_KEY_BYTES,
-        PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
         SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
         SPACE_DIRECTORY_ROOMS,
     },
@@ -80,11 +80,20 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
-        assert_eq!(AccountOperationKind::from_code(code).unwrap(), kind);
+        assert!(kind.is_known());
+        assert_eq!(
+            postcard::from_bytes::<AccountOperationKind>(&[code as u8]).unwrap(),
+            kind
+        );
     }
-    // 12-14 are the retired legacy room-membership records, reserved.
-    for code in [0, 12, 13, 14, 17] {
-        assert!(AccountOperationKind::from_code(code).is_err());
+    // 12-14 are the retired legacy room-membership records, reserved. The
+    // registry is open: an unknown code decodes, and is not known.
+    for code in [0_u8, 12, 13, 14, 17] {
+        assert!(
+            !postcard::from_bytes::<AccountOperationKind>(&[code])
+                .unwrap()
+                .is_known()
+        );
     }
 
     assert_eq!(SpaceDirectoryLeftReason::LEFT.code(), 1);
@@ -130,6 +139,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             status: None,
             small_avatar: None,
             banner: None,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -138,6 +148,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             version: WireVersion::new(),
             request_id,
             peer_account: peer,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -147,6 +158,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -156,6 +168,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -164,6 +177,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             version: WireVersion::new(),
             peer_account: peer,
             request_id: Some(request_id),
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -172,6 +186,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             version: WireVersion::new(),
             peer_account: peer,
             blocked_operation_id: reference,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -181,6 +196,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -191,6 +207,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             peer_account: peer,
             requested_operation_id: reference,
             ignored_operation_id: Some(operation_id(10)),
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -200,6 +217,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             request_id,
             peer_account: peer,
             accepted_operation_id: reference,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -214,6 +232,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             packet_kind: PacketKind::GENERIC,
             content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             byte_count: 1,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -222,6 +241,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             version: WireVersion::new(),
             minimum_partition: 202607,
             minimum_generation: 2,
+            ext: Default::default(),
         },
     );
     assert_carrier_roundtrip(
@@ -235,16 +255,18 @@ fn every_kind_accepts_its_selected_canonical_body() {
             room_id: RoomId::from_bytes([16; 32]),
             membership_operation_id: RoomOperationId::from_bytes([17; 32]),
             reason: SpaceDirectoryLeftReason::REMOVED,
+            ext: Default::default(),
         },
     );
 }
 
 #[test]
-fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
+fn carrier_reports_an_unknown_kind_and_rejects_a_wrong_selected_body() {
     let requested = ContactRequested {
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(2),
+        ext: Default::default(),
     };
     let wrong = carrier(AccountOperationKind::PROFILE_SET, &requested);
     assert!(matches!(
@@ -256,6 +278,7 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
         version: WireVersion::new(),
         minimum_partition: 202_607,
         minimum_generation: 1,
+        ext: Default::default(),
     };
     let wrong = carrier(AccountOperationKind::ACTIVITY_PACKET, &retention);
     assert!(matches!(
@@ -268,7 +291,7 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
     encoded[1] = 12;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
-        Err(CanonicalWireError::Decode(_))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(12)))
     ));
 }
 
@@ -283,6 +306,7 @@ fn space_directory_joined(room: u8, incarnation: u8, hints: u8) -> SpaceDirector
         room_id: RoomId::from_bytes([room; 32]),
         membership_operation_id: RoomOperationId::from_bytes([incarnation; 32]),
         bootstrap: BoundedVec::new((1..=hints).map(bootstrap_hint).collect()).unwrap(),
+        ext: Default::default(),
     }
 }
 
@@ -318,6 +342,7 @@ fn space_directory_shapes_fail_closed() {
         room_id: RoomId::from_bytes([room; 32]),
         membership_operation_id: RoomOperationId::from_bytes([incarnation; 32]),
         reason: SpaceDirectoryLeftReason::LEFT,
+        ext: Default::default(),
     };
     assert_eq!(
         encode_canonical_body(&left(1, 2)).unwrap().len(),
@@ -337,6 +362,7 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(2),
+        ext: Default::default(),
     };
     let mut outer = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
     outer.causal_parents = BoundedVec::new(vec![operation_id(2), operation_id(1)]).unwrap();
@@ -353,6 +379,7 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
         status: None,
         small_avatar: None,
         banner: None,
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&profile).is_err());
 }
@@ -368,6 +395,7 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
         status: None,
         small_avatar: None,
         banner: None,
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&profile).is_err());
 
@@ -381,6 +409,7 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
         packet_kind: PacketKind::GENERIC,
         content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         byte_count: 0,
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&activity).is_err());
 }
@@ -392,6 +421,7 @@ fn activity_retention_checkpoint_requires_valid_partition_and_generation() {
             version: WireVersion::new(),
             minimum_partition,
             minimum_generation: 1,
+            ext: Default::default(),
         };
         assert!(encode_canonical_body(&checkpoint).is_err());
     }
@@ -400,6 +430,7 @@ fn activity_retention_checkpoint_requires_valid_partition_and_generation() {
         version: WireVersion::new(),
         minimum_partition: 202_607,
         minimum_generation: 0,
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&checkpoint).is_err());
 
@@ -408,6 +439,7 @@ fn activity_retention_checkpoint_requires_valid_partition_and_generation() {
             version: WireVersion::new(),
             minimum_partition,
             minimum_generation: u32::MAX,
+            ext: Default::default(),
         };
         let encoded = encode_canonical_body(&checkpoint).unwrap();
         assert_eq!(
@@ -418,7 +450,7 @@ fn activity_retention_checkpoint_requires_valid_partition_and_generation() {
 }
 
 #[test]
-fn maximal_profile_fills_the_exact_account_payload_budget() {
+fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
     let profile_parents = (0..ACCOUNT_OPERATION_CAUSAL_REFS)
         .map(|index| operation_id(index as u8))
         .collect();
@@ -430,10 +462,15 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
         about: Some(BoundedString::new("a".repeat(4_096)).unwrap()),
         status: Some(BoundedString::new("s".repeat(4_096)).unwrap()),
         small_avatar: Some(BoundedBytes::new(vec![0; PROFILE_SMALL_AVATAR_BYTES]).unwrap()),
-        banner: None,
+        banner: Some(ProfileBannerKey::new("k".repeat(PROFILE_BANNER_KEY_BYTES)).unwrap()),
+        ext: Default::default(),
     };
+    // The bound leaves room for a whole extension region.
     let profile_bytes = encode_canonical_body(&profile).unwrap();
-    assert_eq!(profile_bytes.len(), ACCOUNT_OPERATION_BODY_BYTES);
+    assert_eq!(
+        profile_bytes.len() + PROFILE_EXTENSION_BYTES,
+        ACCOUNT_OPERATION_BODY_BYTES
+    );
 
     let causal_parents = (32..64).map(|index| operation_id(index as u8)).collect();
     let payload = AccountOperationPayload {
@@ -442,8 +479,12 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
         causal_parents: BoundedVec::new(causal_parents).unwrap(),
         operation_body: AccountOperationBody::new(profile_bytes).unwrap(),
     };
+    // A known kind's code is one byte of the three an open kind may take.
     let encoded = encode_canonical_body(&payload).unwrap();
-    assert_eq!(encoded.len(), SIGNED_OP_DOMAIN_PAYLOAD_BYTES);
+    assert_eq!(
+        encoded.len() + PROFILE_EXTENSION_BYTES + 2,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES
+    );
     assert_eq!(
         decode_canonical_body::<AccountOperationPayload>(&encoded).unwrap(),
         payload
@@ -520,24 +561,26 @@ fn minimal_profile(banner: Option<&str>) -> ProfileSet {
         status: None,
         small_avatar: None,
         banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
+        ext: Default::default(),
     }
 }
 
-/// C25: a profile without a banner encodes exactly as before the banner was
-/// appended, so stored and older profiles read as "no banner" and older
-/// builds read new ones; a banner follows the core fields, and the explicit
-/// empty form would be a second encoding, refused.
+/// P-FORWARD-COMPAT D5: the banner is a frozen tail field, always encoded in
+/// full; a profile stored before it, without the byte, still reads as "no
+/// banner"; and the empty extension region written out is a second encoding,
+/// refused.
 #[test]
-fn profile_banner_is_an_appended_field_omitted_when_empty() {
+fn profile_banner_is_a_frozen_tail_field_encoded_in_full() {
     let core_only = minimal_profile(None);
-    assert_eq!(
-        encode_canonical_body(&core_only).unwrap(),
-        minimal_profile_bytes()
-    );
-    assert_eq!(
-        decode_canonical_body::<ProfileSet>(&minimal_profile_bytes()).unwrap(),
-        core_only
-    );
+    let mut full = minimal_profile_bytes();
+    full.push(0);
+    assert_eq!(encode_canonical_body(&core_only).unwrap(), full);
+    for stored in [minimal_profile_bytes(), full.clone()] {
+        assert_eq!(
+            decode_canonical_body::<ProfileSet>(&stored).unwrap(),
+            core_only
+        );
+    }
 
     let with_banner = minimal_profile(Some("region-anatolia"));
     let mut expected = minimal_profile_bytes();
@@ -549,10 +592,10 @@ fn profile_banner_is_an_appended_field_omitted_when_empty() {
         with_banner
     );
 
-    let mut explicit_none = minimal_profile_bytes();
-    explicit_none.push(0);
+    let mut explicit_region = full;
+    explicit_region.push(0);
     assert!(matches!(
-        decode_canonical_body::<ProfileSet>(&explicit_none),
+        decode_canonical_body::<ProfileSet>(&explicit_region),
         Err(CanonicalWireError::NonCanonical)
     ));
 
@@ -573,6 +616,7 @@ fn account_payload_wire_order_is_explicit_not_a_serde_enum() {
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(2),
+        ext: Default::default(),
     };
     let payload = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
     let encoded = encode_canonical_body(&payload).unwrap();

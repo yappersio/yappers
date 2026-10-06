@@ -116,9 +116,9 @@ impl Drop for DialogGuard {
 
 // -- Time --
 
-/// A UTC calendar time.
+/// A UTC calendar time; the startup screen's fresh start names the moved data folder with it.
 #[derive(Debug, PartialEq, Eq)]
-struct Utc {
+pub(crate) struct Utc {
     year: i64,
     month: i64,
     day: i64,
@@ -129,7 +129,7 @@ struct Utc {
 
 impl Utc {
     /// The time of a Unix time in seconds.
-    fn of(seconds: u64) -> Self {
+    pub(crate) fn of(seconds: u64) -> Self {
         let days = i64::try_from(seconds / 86_400).unwrap_or(0);
         let of_day = seconds % 86_400;
         // Days since 1970-01-01 to a civil date: Howard Hinnant's algorithm, with the year
@@ -165,7 +165,7 @@ impl Utc {
     }
 
     /// `20260930-103015`, for a file name.
-    fn file_stamp(&self) -> String {
+    pub(crate) fn file_stamp(&self) -> String {
         format!(
             "{:04}{:02}{:02}-{:02}{:02}{:02}",
             self.year, self.month, self.day, self.hour, self.minute, self.second

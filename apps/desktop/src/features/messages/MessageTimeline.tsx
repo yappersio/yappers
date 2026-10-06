@@ -14,6 +14,7 @@ import {
   type MutableRefObject,
 } from "react";
 
+import { windowAttention } from "../../app/notifications/windowAttention";
 import type {
   ActivityItemSnapshot,
   ConversationMessageSnapshot,
@@ -342,32 +343,33 @@ export function MessageTimeline({
     [dayDetailFormat, dayFormat, text.today, text.yesterday],
   );
 
-  // Reading marks only while the window is visible; reaching the newest
-  // while hidden marks as soon as the window shows again.
+  // Reading marks only while the reader looks at the window (focused and
+  // visible); reaching the newest while minimised, in the background or
+  // hidden marks as soon as the reader comes back.
   const latest = useRef({ history, onVisibleIncoming });
   latest.current = { history, onVisibleIncoming };
-  const reachedWhileHidden = useRef(false);
+  const reachedWhileAway = useRef(false);
   const markNewest = useCallback(() => {
     const archiveSeq = highestIncomingArchiveSequence(latest.current.history);
     if (archiveSeq !== null) latest.current.onVisibleIncoming(archiveSeq);
   }, []);
   const reachNewest = useCallback(() => {
-    if (document.visibilityState !== "visible") {
-      reachedWhileHidden.current = true;
+    if (!windowAttention.attended()) {
+      reachedWhileAway.current = true;
       return;
     }
-    reachedWhileHidden.current = false;
+    reachedWhileAway.current = false;
     markNewest();
   }, [markNewest]);
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible" || !reachedWhileHidden.current) return;
-      reachedWhileHidden.current = false;
-      markNewest();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [markNewest]);
+  useEffect(
+    () =>
+      windowAttention.onAttended(() => {
+        if (!reachedWhileAway.current) return;
+        reachedWhileAway.current = false;
+        markNewest();
+      }),
+    [markNewest],
+  );
 
   const announce = useCallback(
     (count: number) => text.newMessagesFrom(peer.name, count),

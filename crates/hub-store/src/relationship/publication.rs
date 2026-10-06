@@ -1045,11 +1045,17 @@ impl RelationshipRepository<'_> {
                             envelope.to_account,
                             envelope.from_account,
                         )?;
-                    staging_disposition = Some(if admitted {
+                    let disposition = if admitted {
                         stage_in_write(write, staging).map_err(InboxStoreError::from)?
                     } else {
                         RelationshipStagingDisposition::Muted
-                    });
+                    };
+                    staging_disposition = Some(disposition);
+                    if disposition == RelationshipStagingDisposition::Muted {
+                        // R-FRIEND-5: acknowledged, and nothing of the stranger kept -- no
+                        // replay state and no activity record.
+                        return crate::inbox::forget_refused_delivery_in_write(write, envelope);
+                    }
                 } else {
                     debug_assert!(checked_hub_card.is_none());
                 }

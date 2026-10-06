@@ -1452,6 +1452,7 @@ fn activity_operation(
         packet_kind: PacketKind::GENERIC,
         content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         byte_count: 42,
+        ext: Default::default(),
     };
     let payload = AccountOperationPayload {
         version: WireVersion::new(),

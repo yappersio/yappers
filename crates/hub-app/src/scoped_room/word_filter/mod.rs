@@ -512,6 +512,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             presets: BoundedVec::new(presets)?,
             hold_days: rule.hold_days,
+            ext: Default::default(),
         };
         settings.validate_shape()?;
 
@@ -564,6 +565,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 page,
                 entries: BoundedVec::new(wanted.to_vec())?,
+                ext: Default::default(),
             };
             controls.push(RoomScopedControlAction::word_filter_entries_set(&action)?);
         }
@@ -682,6 +684,7 @@ impl ScopedRoomUseCases {
         let action = RoomMessageApprovedAction {
             version: WireVersion::new(),
             revision_operation_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::message_approved(&action)?;
         let approval = governance::sign(

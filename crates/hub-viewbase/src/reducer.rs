@@ -19,7 +19,7 @@ use crate::{
     governance::CompleteGovernance,
     profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external_causal},
     source::SourceReduction,
-    space_directory::{SpaceDirectoryReduceError, SpaceDirectoryReduction, reduce_space_directory},
+    space_directory::{SpaceDirectoryReduction, reduce_space_directory},
 };
 
 pub const MAX_ACCOUNT_SOURCE_OPERATIONS: usize = 1_000_000;
@@ -125,8 +125,6 @@ pub enum AccountReduceError {
     Profile(#[from] ProfileReduceError),
     #[error(transparent)]
     Contacts(#[from] ContactProjectionError),
-    #[error(transparent)]
-    SpaceDirectory(#[from] SpaceDirectoryReduceError),
     #[error("account snapshot exceeds a bounded vector limit")]
     SnapshotLimit,
     #[error("account view identifier encoding failed")]
@@ -210,7 +208,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
-    let space_directory = reduce_space_directory(input.account_id, &domain.decoded)?;
+    let space_directory = reduce_space_directory(input.account_id, &domain.decoded);
     domain
         .decoded
         .retain(|operation| activity.retains(operation));

@@ -39,10 +39,25 @@ const RESPONSE_PAGE_RECORDS: u16 = 512;
 const RESPONSE_PAGE_FIXED_MARGIN_BYTES: usize = 16 * 1024;
 const MAX_MANIFEST_REFRESH_BLOCKING_JOBS: usize = 4;
 
+/// The blocking jobs of this process's own refreshes (the initiator side).
 static MANIFEST_REFRESH_BLOCKING_JOBS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-static MANIFEST_REFRESH_ACTIVE_PEERS: OnceLock<Mutex<BTreeSet<IrohEndpointId>>> = OnceLock::new();
-static MANIFEST_REFRESH_ACTIVE_ACCOUNTS: OnceLock<Mutex<BTreeSet<hub_core::ids::AccountId>>> =
+/// The blocking jobs answering peers' refreshes, apart from the initiator's
+/// own: a device busy refreshing from its peers still answers theirs.
+static MANIFEST_REFRESH_RESPONDER_JOBS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+/// The guards below are per app (`app_key`): two apps of one process -- a
+/// test's devices, which may share an account -- never refuse each other's
+/// work.
+static MANIFEST_REFRESH_ACTIVE_PEERS: OnceLock<Mutex<BTreeSet<(usize, IrohEndpointId)>>> =
     OnceLock::new();
+static MANIFEST_REFRESH_ACTIVE_ACCOUNTS: OnceLock<
+    Mutex<BTreeSet<(usize, hub_core::ids::AccountId)>>,
+> = OnceLock::new();
+
+/// The key the work guards scope an app's work by: its address, stable while
+/// any guard holds the app.
+fn app_key(app: &Arc<HubApp>) -> usize {
+    Arc::as_ptr(app) as usize
+}
 
 mod public_bootstrap;
 mod use_cases;
@@ -160,7 +175,7 @@ impl ManifestRefreshIngress {
             request,
         )?;
         let _account_guard = same_account
-            .then(|| ManifestRefreshAccountGuard::acquire(unsigned.requester_account))
+            .then(|| ManifestRefreshAccountGuard::acquire(&self.app, unsigned.requester_account))
             .transpose()?;
         if !same_account {
             let snapshot = self
@@ -337,7 +352,8 @@ impl ManifestRefreshIngress {
                     }
                 }
                 authenticate_requester(request, &current)?;
-                let guard = ManifestRefreshAccountGuard::acquire(unsigned.requester_account)?;
+                let guard =
+                    ManifestRefreshAccountGuard::acquire(&self.app, unsigned.requester_account)?;
                 if let Some(card) = card_snapshot.as_ref()
                     && card.manifest_id() == current.manifest_id
                     && card
@@ -395,7 +411,7 @@ impl ManifestRefreshIngress {
             });
         }
         authenticate_requester(request, card_snapshot.manifest())?;
-        let guard = ManifestRefreshAccountGuard::acquire(unsigned.requester_account)?;
+        let guard = ManifestRefreshAccountGuard::acquire(&self.app, unsigned.requester_account)?;
         let card = card_snapshot
             .cards()
             .iter()
@@ -527,9 +543,17 @@ impl ManifestRefreshService for ManifestRefreshIngress {
     ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshServiceError> {
         let requester_account = request.unsigned.requester_account;
         let requester_manifest = request.unsigned.requester_manifest_id;
-        let peer_guard = ManifestRefreshPeerGuard::acquire(peer.endpoint_id())
-            .map_err(|_| ManifestRefreshServiceError::Rejected)?;
-        let permit = try_acquire_manifest_refresh_blocking_permit()
+        let peer_guard =
+            ManifestRefreshPeerGuard::acquire(&self.app, peer.endpoint_id()).map_err(|error| {
+                tracing::debug!(
+                    ?error,
+                    "manifest refresh: the peer's last request still runs"
+                );
+                ManifestRefreshServiceError::Rejected
+            })?;
+        // Waits for a responder slot; the handler's deadline bounds the wait.
+        let permit = acquire_manifest_refresh_responder_permit()
+            .await
             .map_err(|_| ManifestRefreshServiceError::Rejected)?;
         let ingress = Self {
             app: Arc::clone(&self.app),
@@ -562,9 +586,17 @@ impl ManifestRefreshService for ManifestRefreshIngress {
         peer: AuthenticatedTransportPeer,
         request: hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapRequest,
     ) -> Result<PreparedHubCardGovernanceBootstrapResponse, ManifestRefreshServiceError> {
-        let peer_guard = ManifestRefreshPeerGuard::acquire(peer.endpoint_id())
-            .map_err(|_| ManifestRefreshServiceError::Rejected)?;
-        let permit = try_acquire_manifest_refresh_blocking_permit()
+        let peer_guard =
+            ManifestRefreshPeerGuard::acquire(&self.app, peer.endpoint_id()).map_err(|error| {
+                tracing::debug!(
+                    ?error,
+                    "manifest refresh: the peer's last request still runs"
+                );
+                ManifestRefreshServiceError::Rejected
+            })?;
+        // Waits for a responder slot; the handler's deadline bounds the wait.
+        let permit = acquire_manifest_refresh_responder_permit()
+            .await
             .map_err(|_| ManifestRefreshServiceError::Rejected)?;
         let ingress = Self {
             app: Arc::clone(&self.app),
@@ -589,19 +621,23 @@ impl ManifestRefreshService for ManifestRefreshIngress {
 }
 
 struct ManifestRefreshPeerGuard {
-    endpoint_id: IrohEndpointId,
+    key: (usize, IrohEndpointId),
 }
 
 impl ManifestRefreshPeerGuard {
-    fn acquire(endpoint_id: IrohEndpointId) -> Result<Self, ManifestRefreshNetworkError> {
+    fn acquire(
+        app: &Arc<HubApp>,
+        endpoint_id: IrohEndpointId,
+    ) -> Result<Self, ManifestRefreshNetworkError> {
+        let key = (app_key(app), endpoint_id);
         let mut active = MANIFEST_REFRESH_ACTIVE_PEERS
             .get_or_init(|| Mutex::new(BTreeSet::new()))
             .lock()
             .map_err(|_| ManifestRefreshNetworkError::Unavailable)?;
-        if !active.insert(endpoint_id) {
+        if !active.insert(key) {
             return Err(ManifestRefreshNetworkError::Unavailable);
         }
-        Ok(Self { endpoint_id })
+        Ok(Self { key })
     }
 }
 
@@ -611,25 +647,29 @@ impl Drop for ManifestRefreshPeerGuard {
             .get_or_init(|| Mutex::new(BTreeSet::new()))
             .lock()
         {
-            active.remove(&self.endpoint_id);
+            active.remove(&self.key);
         }
     }
 }
 
 struct ManifestRefreshAccountGuard {
-    account_id: hub_core::ids::AccountId,
+    key: (usize, hub_core::ids::AccountId),
 }
 
 impl ManifestRefreshAccountGuard {
-    fn acquire(account_id: hub_core::ids::AccountId) -> Result<Self, ManifestRefreshNetworkError> {
+    fn acquire(
+        app: &Arc<HubApp>,
+        account_id: hub_core::ids::AccountId,
+    ) -> Result<Self, ManifestRefreshNetworkError> {
+        let key = (app_key(app), account_id);
         let mut active = MANIFEST_REFRESH_ACTIVE_ACCOUNTS
             .get_or_init(|| Mutex::new(BTreeSet::new()))
             .lock()
             .map_err(|_| ManifestRefreshNetworkError::Unavailable)?;
-        if !active.insert(account_id) {
+        if !active.insert(key) {
             return Err(ManifestRefreshNetworkError::Unavailable);
         }
-        Ok(Self { account_id })
+        Ok(Self { key })
     }
 }
 
@@ -639,7 +679,7 @@ impl Drop for ManifestRefreshAccountGuard {
             .get_or_init(|| Mutex::new(BTreeSet::new()))
             .lock()
         {
-            active.remove(&self.account_id);
+            active.remove(&self.key);
         }
     }
 }
@@ -656,14 +696,15 @@ async fn acquire_manifest_refresh_blocking_permit()
     .map_err(|_| ManifestRefreshNetworkError::Unavailable)
 }
 
-fn try_acquire_manifest_refresh_blocking_permit()
+async fn acquire_manifest_refresh_responder_permit()
 -> Result<tokio::sync::OwnedSemaphorePermit, ManifestRefreshNetworkError> {
-    Arc::clone(MANIFEST_REFRESH_BLOCKING_JOBS.get_or_init(|| {
+    Arc::clone(MANIFEST_REFRESH_RESPONDER_JOBS.get_or_init(|| {
         Arc::new(tokio::sync::Semaphore::new(
             MAX_MANIFEST_REFRESH_BLOCKING_JOBS,
         ))
     }))
-    .try_acquire_owned()
+    .acquire_owned()
+    .await
     .map_err(|_| ManifestRefreshNetworkError::Unavailable)
 }
 
@@ -1405,21 +1446,34 @@ mod tests {
         fixture.assert_old_governance_kept();
     }
 
+    fn two_apps() -> (Arc<HubApp>, Arc<HubApp>, [tempfile::TempDir; 2]) {
+        let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let first = Arc::new(HubApp::open(Some(directories[0].path())).unwrap());
+        let second = Arc::new(HubApp::open(Some(directories[1].path())).unwrap());
+        (first, second, directories)
+    }
+
     #[test]
     fn one_authenticated_peer_cannot_queue_duplicate_refresh_work() {
+        let (app, other_app, _directories) = two_apps();
         let endpoint_id = IrohEndpointId::from_bytes([249; 32]);
-        let first = ManifestRefreshPeerGuard::acquire(endpoint_id).unwrap();
-        assert!(ManifestRefreshPeerGuard::acquire(endpoint_id).is_err());
-        drop(first);
-        assert!(ManifestRefreshPeerGuard::acquire(endpoint_id).is_ok());
+        let first = ManifestRefreshPeerGuard::acquire(&app, endpoint_id).unwrap();
+        assert!(ManifestRefreshPeerGuard::acquire(&app, endpoint_id).is_err());
+        // Another app of the process answers the same peer on its own.
+        let other = ManifestRefreshPeerGuard::acquire(&other_app, endpoint_id).unwrap();
+        drop((first, other));
+        assert!(ManifestRefreshPeerGuard::acquire(&app, endpoint_id).is_ok());
     }
 
     #[test]
     fn one_account_cannot_fill_workers_through_multiple_endpoints() {
+        let (app, other_app, _directories) = two_apps();
         let account_id = hub_core::ids::AccountId::from_bytes([248; 32]);
-        let first = ManifestRefreshAccountGuard::acquire(account_id).unwrap();
-        assert!(ManifestRefreshAccountGuard::acquire(account_id).is_err());
-        drop(first);
-        assert!(ManifestRefreshAccountGuard::acquire(account_id).is_ok());
+        let first = ManifestRefreshAccountGuard::acquire(&app, account_id).unwrap();
+        assert!(ManifestRefreshAccountGuard::acquire(&app, account_id).is_err());
+        // Two devices of one account in one process never refuse each other.
+        let other = ManifestRefreshAccountGuard::acquire(&other_app, account_id).unwrap();
+        drop((first, other));
+        assert!(ManifestRefreshAccountGuard::acquire(&app, account_id).is_ok());
     }
 }

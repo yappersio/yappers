@@ -22,8 +22,8 @@
 //! fetcher) never serves anything in either test, so it needs no content
 //! server of its own; it runs a raw bound endpoint driving its own real
 //! [`crate::scoped_room::ScopedRoomSessionRuntime`] directly -- the exact
-//! layer [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]/
-//! [`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`] depend on in
+//! layer [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]/
+//! [`crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`] depend on in
 //! production, reached here without paying for every other background
 //! runtime `AccountNetworkRuntime` also owns (mailbox polling, delivery
 //! retry, route publication, ...), none of which either fetch use case
@@ -79,7 +79,7 @@
 //! [`crate::ScopedAttachmentFetchError::MessageDeleted`], never treated as
 //! "already available".
 //!
-//! Does not prove: `AccountNetworkRuntime::fetch_scoped_attachment` itself
+//! Does not prove: `AccountAttachmentFetcher::fetch_scoped_attachment` itself
 //! (a five-line forwarder resolving `self.content_blobs()`/`self.signing_device()`
 //! before calling the exact same free function this test calls directly --
 //! see this module's own "Two different transports" section for why); more
@@ -101,7 +101,7 @@
 //! T9) the owner clears the avatar, and the same session brings the member
 //! a Space with no avatar: no reference, no image, none in its Space list.
 //!
-//! Does not prove: `AccountNetworkRuntime::fetch_scoped_space_avatar` itself
+//! Does not prove: `AccountAttachmentFetcher::fetch_scoped_space_avatar` itself
 //! (the same kind of thin forwarder the attachment test's own "does not
 //! prove" section already excludes, for the same reason); a replaced or
 //! cleared avatar's stale operation being refused `NOT_LIVE` over a real

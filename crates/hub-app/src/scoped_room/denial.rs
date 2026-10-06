@@ -336,6 +336,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             subject_account_id,
             observed_ban_ids: BoundedVec::new(observed)?,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::observed_unban(&action)?;
         let space = authoring::space_scope(room_id);
@@ -408,6 +409,7 @@ impl ScopedRoomUseCases {
             subject_account_id,
             grant_operation_id,
             cutoffs: chain_cutoffs(space_heads)?,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action)?;
         let denial = governance::sign(
@@ -559,6 +561,7 @@ impl ScopedRoomUseCases {
                 device_generation: generation,
                 revoking_manifest_id: author.current_manifest().manifest_id,
                 cutoffs: chain_cutoffs(heads)?,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::device_revoked(&action)?;
             match governance::sign(&self.app, device, space, author, &control, &losses, now_ms) {
@@ -896,6 +899,7 @@ impl ScopedRoomUseCases {
                     revocation_id,
                     subject_account_id,
                 )?,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::revocation_cutoff(&action)?;
             let record = match governance::sign(

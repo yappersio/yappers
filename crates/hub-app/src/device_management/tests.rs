@@ -216,6 +216,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
         status: None,
         small_avatar: None,
         banner: None,
+        ext: Default::default(),
     };
     let payload = AccountOperationPayload {
         version: WireVersion::new(),

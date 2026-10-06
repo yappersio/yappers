@@ -6,10 +6,10 @@
 //! a copy of someone else's file ([`PhysicalBlobOwnerKind::ScopedAttachmentCopy`]
 //! only), or pending (held by an operation in flight alone). Only a copy is
 //! ever evicted, the least recently used first and never while a lease holds
-//! it, exactly as releasing it in the contribution settings does: its copy
-//! owners go and the blob waits for the ordinary collection. Own content is
-//! always accepted; when it alone exceeds the budget the status says storage
-//! is full.
+//! it: its copy owners go and, since nothing holds it, it is due for the next
+//! collection at once, without the grace an ordinary release waits (R-STORE-6).
+//! Own content is always accepted; when it alone exceeds the budget the status
+//! says storage is full.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,7 @@ use super::{
         decode_record_key, encode_record, record_key,
     },
     model::{PhysicalBlobKey, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobStoreError},
-    transaction::{grace_after, next_revision, validate_record, validate_time},
+    transaction::{next_revision, validate_record, validate_time},
 };
 use crate::{StorageBudgetStatus, StoreError, store_health::CONTENT_STORAGE_FREE_RESERVE_BYTES};
 
@@ -30,9 +30,11 @@ use crate::{StorageBudgetStatus, StoreError, store_health::CONTENT_STORAGE_FREE_
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StorageBudget {
     Fixed(u64),
-    /// What the held and collectable blobs take plus this much free space on
-    /// the data folder's volume, less [`CONTENT_STORAGE_FREE_RESERVE_BYTES`]:
-    /// the store may fill the disk up to that reserve.
+    /// What the held blobs and those due for collection now take, plus this
+    /// much free space on the data folder's volume, less
+    /// [`CONTENT_STORAGE_FREE_RESERVE_BYTES`]: the store may fill the disk up to
+    /// that reserve. A blob still in its collection grace stays on disk, so it
+    /// counts as used (R-STORE-6).
     FreeSpace(u64),
 }
 
@@ -42,7 +44,7 @@ impl StorageBudget {
             Self::Fixed(bytes) => bytes,
             Self::FreeSpace(free) => usage
                 .held_bytes()
-                .saturating_add(usage.collectable_bytes)
+                .saturating_add(usage.due_bytes)
                 .saturating_add(free)
                 .saturating_sub(CONTENT_STORAGE_FREE_RESERVE_BYTES),
         }
@@ -54,8 +56,9 @@ struct StorageUsage {
     own_bytes: u64,
     cache_bytes: u64,
     pending_bytes: u64,
-    /// Blobs nothing holds any more, waiting for collection.
-    collectable_bytes: u64,
+    /// Blobs nothing holds any more whose collection is due now: the next
+    /// collection frees their bytes.
+    due_bytes: u64,
 }
 
 impl StorageUsage {
@@ -94,6 +97,7 @@ fn scan(
     records: &impl ReadableTable<&'static [u8], &'static [u8]>,
     owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
     leases: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    now_ms: u64,
     lease_now_ms: u64,
 ) -> Result<(StorageUsage, Vec<EvictableCopy>), PhysicalBlobStoreError> {
     let mut holders = BTreeMap::<PhysicalBlobKey, Holders>::new();
@@ -124,8 +128,11 @@ fn scan(
         let (key, value) = row.map_err(StoreError::from)?;
         let record = decode_record(decode_record_key(key.value())?, value.value())?;
         let bytes = record.exact_bytes;
-        let total = if record.eligible_after_ms.is_some() {
-            &mut usage.collectable_bytes
+        let total = if let Some(eligible_after_ms) = record.eligible_after_ms {
+            if eligible_after_ms > now_ms {
+                continue;
+            }
+            &mut usage.due_bytes
         } else {
             match holders.remove(&record.key) {
                 Some(held) if held.own => &mut usage.own_bytes,
@@ -149,12 +156,14 @@ fn scan(
 pub(crate) fn status_in_read(
     read: &redb::ReadTransaction,
     budget: StorageBudget,
+    now_ms: u64,
     lease_now_ms: u64,
 ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
     let (usage, _) = scan(
         &read.open_table(RECORDS).map_err(StoreError::from)?,
         &read.open_table(OWNERS).map_err(StoreError::from)?,
         &read.open_table(LEASES).map_err(StoreError::from)?,
+        now_ms,
         lease_now_ms,
     )?;
     Ok(usage.status(budget.bytes(&usage)))
@@ -176,6 +185,7 @@ pub(crate) fn enforce_in_write(
         &write.open_table(RECORDS).map_err(StoreError::from)?,
         &write.open_table(OWNERS).map_err(StoreError::from)?,
         &write.open_table(LEASES).map_err(StoreError::from)?,
+        now_ms,
         lease_now_ms,
     )?;
     let budget_bytes = budget.bytes(&usage);
@@ -202,7 +212,9 @@ pub(crate) fn enforce_in_write(
         record.serve_class = None;
         record.revision = next_revision(record.revision)?;
         record.last_used_at_ms = effective_now_ms;
-        record.eligible_after_ms = Some(grace_after(effective_now_ms)?.max(record.retain_until_ms));
+        // Nothing holds an evicted copy, so it skips the collection grace.
+        let eligible_after_ms = effective_now_ms.max(record.retain_until_ms);
+        record.eligible_after_ms = Some(eligible_after_ms);
         validate_record(&record)?;
         records
             .insert(
@@ -211,7 +223,9 @@ pub(crate) fn enforce_in_write(
             )
             .map_err(StoreError::from)?;
         usage.cache_bytes = usage.cache_bytes.saturating_sub(record.exact_bytes);
-        usage.collectable_bytes = usage.collectable_bytes.saturating_add(record.exact_bytes);
+        if eligible_after_ms <= now_ms {
+            usage.due_bytes = usage.due_bytes.saturating_add(record.exact_bytes);
+        }
     }
     Ok(usage.status(budget_bytes))
 }

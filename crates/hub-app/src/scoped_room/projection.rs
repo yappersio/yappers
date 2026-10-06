@@ -1458,7 +1458,7 @@ impl ScopedRoomUseCases {
         }
         Ok(state
             .mailbox_routes()
-            .map(|(account_id, route)| (account_id, *route))
+            .map(|(account_id, route)| (account_id, route.clone()))
             .collect())
     }
 
@@ -1696,7 +1696,7 @@ impl ScopedRoomUseCases {
     /// method's own newest-first list to find one specific message. This is
     /// what lets the attachment fetch use case
     /// (`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`,
-    /// reached through `AccountNetworkRuntime::fetch_scoped_attachment`)
+    /// reached through `AccountAttachmentFetcher::fetch_scoped_attachment`)
     /// treat "the message's own decrypted payload, via the projection" as
     /// the sole local authority for one attachment reference: it resolves
     /// this exact view, then reads the matching entry out of

@@ -293,7 +293,7 @@ async fn run(
     config: RelationshipPublicationRuntimeConfig,
     worker: Arc<dyn RecoveryWorker>,
     clock: Arc<dyn MonotonicClock>,
-    _owner: RelationshipPublicationOwnerClaim,
+    owner: RelationshipPublicationOwnerClaim,
     wake: Arc<RelationshipPublicationWakeHandle>,
     _wake_registration: RelationshipPublicationWakeRegistration,
     mut commands: mpsc::Receiver<RuntimeCommand>,
@@ -301,7 +301,7 @@ async fn run(
     startup: oneshot::Sender<RelationshipPublicationRuntimeSnapshot>,
     cancel: CancellationToken,
 ) {
-    let mut finalizer = RuntimeFinalizer::new(snapshots);
+    let mut finalizer = RuntimeFinalizer::new(snapshots, owner);
     let mut state = RuntimeState::default();
     let mut startup_snapshot = sweep(
         local_account,
@@ -837,16 +837,24 @@ impl MonotonicClock for TokioMonotonicClock {
     }
 }
 
+/// Publishes the runtime's snapshots, and holds its owner claim so the stopped snapshot goes out
+/// only after the claim is released: a caller that sees the runtime stopped can start the next
+/// owner at once.
 struct RuntimeFinalizer {
     snapshots: watch::Sender<Option<RelationshipPublicationRuntimeSnapshot>>,
+    _owner: Option<RelationshipPublicationOwnerClaim>,
     last: RelationshipPublicationRuntimeSnapshot,
     finished: bool,
 }
 
 impl RuntimeFinalizer {
-    fn new(snapshots: watch::Sender<Option<RelationshipPublicationRuntimeSnapshot>>) -> Self {
+    fn new(
+        snapshots: watch::Sender<Option<RelationshipPublicationRuntimeSnapshot>>,
+        owner: RelationshipPublicationOwnerClaim,
+    ) -> Self {
         Self {
             snapshots,
+            _owner: Some(owner),
             last: RelationshipPublicationRuntimeSnapshot {
                 trigger: RelationshipPublicationRuntimeTrigger::Startup,
                 report: RelationshipPublicationRuntimeReport::default(),
@@ -871,6 +879,7 @@ impl RuntimeFinalizer {
     }
 
     fn finish(&mut self) {
+        self._owner = None;
         self.last.running = false;
         self.snapshots.send_replace(Some(self.last.clone()));
         self.finished = true;
@@ -880,6 +889,7 @@ impl RuntimeFinalizer {
 impl Drop for RuntimeFinalizer {
     fn drop(&mut self) {
         if !self.finished {
+            self._owner = None;
             self.last.running = false;
             self.last.degraded = true;
             if self.last.last_error.is_none() {

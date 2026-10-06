@@ -299,6 +299,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
             BoundedBytes::new(vec![35, 36, 37]).expect("fixture small avatar must fit"),
         ),
         banner: None,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -313,6 +314,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         request_id,
         peer_account,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -328,6 +330,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         requested_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -343,6 +346,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         requested_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -357,6 +361,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         peer_account,
         request_id: Some(request_id),
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -371,6 +376,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         peer_account,
         blocked_operation_id: decision_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -386,6 +392,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         requested_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -402,6 +409,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         peer_account,
         requested_operation_id,
         ignored_operation_id: Some(decision_operation_id),
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -417,6 +425,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         accepted_operation_id: decision_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -437,6 +446,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         packet_kind: PacketKind::GENERIC,
         content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         byte_count: 512,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -451,6 +461,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         minimum_partition: 202607,
         minimum_generation: 2,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -468,6 +479,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         room_id: RoomId::from_bytes([40; 32]),
         membership_operation_id: RoomOperationId::from_bytes([41; 32]),
         bootstrap: BoundedVec::new(vec![hint]).expect("fixture bootstrap hints must fit"),
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -493,6 +505,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         room_id: RoomId::from_bytes([44; 32]),
         membership_operation_id: RoomOperationId::from_bytes([45; 32]),
         reason: SpaceDirectoryLeftReason::REMOVED,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,

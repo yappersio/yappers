@@ -64,8 +64,8 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     channel_object::ChannelObjectCommitment,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
-        private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, WireBody,
+        encode_canonical_body, extensions, private,
     },
     content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
     governance::RootGovernanceEnvelope,
@@ -77,15 +77,16 @@ use crate::{
         ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
         ROOM_SCOPED_JOIN_LINK_NOTE_CHARS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
-        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
-        ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
-        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
+        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
+        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -140,6 +141,14 @@ pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DIS
 /// [`ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`] characters and free of control characters other than a
 /// line break.
 pub type RoomScopedJoinLinkNote = BoundedString<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>;
+
+extensions! {
+    /// A [`RoomScopedFrameKind::JoinLinkRequest`]'s extension region (P-FORWARD-COMPAT).
+    pub struct JoinLinkRequestExt {
+        /// The requester's note, ignorable: an older issuer shows the request without it.
+        2 => note: RoomScopedJoinLinkNote,
+    }
+}
 
 /// One detached-object push: a commitment plus its exact inline ciphertext.
 /// Up to 16 KiB per owner decision item 10 ("the author grants keys to every
@@ -1251,9 +1260,12 @@ impl RoomScopedTopicPull {
     }
 }
 
-/// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
-/// are never relied on -- the manual tagged-tuple encoding below matches the
-/// one `room_scoped_support_fetch`'s request/response kinds already use.
+/// Session-frame tags. Serde enum ordinals are never relied on -- the manual
+/// tagged-tuple encoding below matches the one `room_scoped_support_fetch`'s
+/// request/response kinds already use. The tag is open (P-FORWARD-COMPAT D3,
+/// D6): a frame naming a tag this build does not know decodes as
+/// `CanonicalWireError::Unknown`, which a responder answers with
+/// [`Self::Unsupported`] when it was a request and drops when it was a notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // Session carriers stay inline; boxing would allocate for bounded protocol responses.
 #[allow(clippy::large_enum_variant)]
@@ -1335,14 +1347,11 @@ pub enum RoomScopedFrameKind {
     /// holder's first frame on the join stream, alongside (or instead of)
     /// [`Self::JoinRequest`] -- see `hub_app::scoped_room::join`'s own module
     /// doc for exactly which peers may send this and how the issuer answers.
-    /// `display_name` and `note` are entirely self-asserted and unverified.
-    /// `note` was appended after this frame's first release
-    /// (`CanonicalBody::APPENDED_FIELDS`): it is this frame's last field, so a
-    /// request without one encodes exactly as before, and an older build reads
-    /// such a request as it always did and refuses only one with a note.
+    /// `display_name` and the note in `ext` are entirely self-asserted and
+    /// unverified. `ext` ends the frame.
     JoinLinkRequest {
         display_name: Option<RoomScopedJoinLinkDisplayName>,
-        note: Option<RoomScopedJoinLinkNote>,
+        ext: JoinLinkRequestExt,
     },
     /// The answer to one `JoinLinkRequest`.
     JoinLinkResponse {
@@ -1515,6 +1524,18 @@ pub enum RoomScopedFrameKind {
         sent: u16,
         complete: bool,
     },
+    /// P-FORWARD-COMPAT D6: the answer to a request whose tag `kind` this
+    /// responder does not know, as HTTP answers 501. The session goes on.
+    Unsupported {
+        kind: u16,
+    },
+    /// A tag this build does not know. Only decoding produces it, and the
+    /// codec reports such a frame as `CanonicalWireError::Unknown` without
+    /// reading past the tag, so no decoded frame carries it and no build
+    /// sends it.
+    Unknown {
+        tag: u16,
+    },
 }
 
 impl RoomScopedFrameKind {
@@ -1660,14 +1681,14 @@ impl RoomScopedFrameKind {
                     .validate_shape()
                     .map_err(|_| RoomScopedSessionShapeError::InvalidAttachmentPermitResponse)
             }
-            Self::JoinLinkRequest { display_name, note } => {
+            Self::JoinLinkRequest { display_name, ext } => {
                 if let Some(display_name) = display_name {
                     let display_name = display_name.as_str();
                     if display_name.is_empty() || display_name.chars().any(char::is_control) {
                         return Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName);
                     }
                 }
-                if let Some(note) = note
+                if let Some(note) = &ext.note
                     && !is_join_link_note(note.as_str())
                 {
                     return Err(RoomScopedSessionShapeError::InvalidJoinLinkNote);
@@ -1801,6 +1822,21 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::Unsupported { kind } => {
+                if *kind == 0 {
+                    return Err(RoomScopedSessionShapeError::InvalidUnsupportedKind);
+                }
+                Ok(())
+            }
+            Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
+        }
+    }
+
+    /// The frame's extension region, for the shapes that carry one.
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        match self {
+            Self::JoinLinkRequest { ext, .. } => Some(ext),
+            _ => None,
         }
     }
 }
@@ -1925,10 +1961,10 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(result)?;
                 tuple.serialize_element(&())?;
             }
-            Self::JoinLinkRequest { display_name, note } => {
+            Self::JoinLinkRequest { display_name, ext } => {
                 tuple.serialize_element(&14_u16)?;
                 tuple.serialize_element(display_name)?;
-                tuple.serialize_element(note)?;
+                tuple.serialize_element(ext)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2099,6 +2135,20 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(sent)?;
                 tuple.serialize_element(complete)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Unsupported { kind } => {
+                tuple.serialize_element(&35_u16)?;
+                tuple.serialize_element(kind)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Unknown { tag } => {
+                tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -2344,7 +2394,7 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         let display_name = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let note = sequence
+                        let ext = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
                         sequence
@@ -2353,7 +2403,7 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         sequence
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinLinkRequest { display_name, note }
+                        RoomScopedFrameKind::JoinLinkRequest { display_name, ext }
                     }
                     15 => {
                         let result = sequence
@@ -2669,7 +2719,20 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             complete,
                         }
                     }
-                    _ => return Err(de::Error::custom("unknown room scoped frame tag")),
+                    35 => {
+                        let kind = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::Unsupported { kind }
+                    }
+                    // Not this build's to read past: the frame stops here,
+                    // and the codec reports it unknown.
+                    tag => RoomScopedFrameKind::Unknown { tag },
                 };
                 Ok(value)
             }
@@ -2752,20 +2815,17 @@ impl private::Sealed for RoomScopedFrame {}
 impl CanonicalBody for RoomScopedFrame {
     const BODY_NAME: &'static str = "room-scoped-frame-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_BYTES;
-    // `JoinLinkRequest`'s `note`, the last field of that kind only.
-    const APPENDED_FIELDS: usize = 1;
-    const OMITS_EMPTY_APPENDED: bool = true;
+    const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES;
 
-    fn appended_fields(&self) -> usize {
-        usize::from(matches!(
-            self.kind,
-            RoomScopedFrameKind::JoinLinkRequest { .. }
-        ))
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        self.kind.extensions()
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        RoomScopedFrame::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid room scoped frame"))
+        RoomScopedFrame::validate_shape(self).map_err(|error| match error {
+            RoomScopedSessionShapeError::UnknownFrameKind(tag) => CanonicalShapeError::unknown(tag),
+            _ => CanonicalShapeError::new("invalid room scoped frame"),
+        })
     }
 }
 
@@ -2923,6 +2983,10 @@ pub enum RoomScopedSessionShapeError {
     InvalidTopicPullObjectsRange,
     #[error("room scoped topic pull end counts more operations than a window holds")]
     InvalidTopicPullEnd,
+    #[error("room scoped unsupported answer names no frame kind")]
+    InvalidUnsupportedKind,
+    #[error("room scoped frame kind {0} is unknown to this build")]
+    UnknownFrameKind(u16),
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

@@ -4,12 +4,18 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
+/// Schema 80 (R-FRIEND-5, R-STORE-5): every queued activity publication carries its insertion
+/// order, and each device selector a usage row and an order index, so the queue is counted
+/// without a scan and drops its oldest record when full.
+/// Schema 79 (R-SYNC-6): peer governance records when each pair was last used, so a full room
+/// budget evicts the least recently used closure.
+/// Schema 78 (R-DELIV-1): the outbox indexes its terminal deliveries by terminal time.
 /// Schema 77 (R-STORE-1, R-FRIEND-3): the message archive keeps all history and gains its stored
 /// DM file audience, own-message floors and quarantine. Schema 76 (P-MULTI-DEVICE-DM, MD2a)
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
-/// edits and deletes. Both migrate in place (`MIGRATIONS`). A store at any version without a
+/// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 77;
+pub const CURRENT_SCHEMA_VERSION: u64 = 80;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -20,7 +26,7 @@ struct Migration {
     apply: fn(&redb::WriteTransaction) -> StoreResult<()>,
 }
 
-static MIGRATIONS: [Migration; 2] = [
+static MIGRATIONS: [Migration; 5] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -43,6 +49,25 @@ static MIGRATIONS: [Migration; 2] = [
         ],
         apply: crate::message_archive::migrate_to_77_in_write,
     },
+    Migration {
+        from: 77,
+        added_tables: &["outbox_terminal_index"],
+        apply: crate::outbox::migrate_to_78_in_write,
+    },
+    // Every existing pair starts with no tick, which counts as the oldest.
+    Migration {
+        from: 78,
+        added_tables: &["peer_governance_room_recency"],
+        apply: |write| {
+            write.open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?;
+            Ok(())
+        },
+    },
+    Migration {
+        from: 79,
+        added_tables: &["activity_publication_usage", "activity_publication_order"],
+        apply: crate::activity_publication::migrate_to_80_in_write,
+    },
 ];
 
 #[cfg(test)]
@@ -54,6 +79,29 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn fail_next_migration() {
     FAIL_NEXT_MIGRATION.with(|fail| fail.set(true));
+}
+
+/// Rewrites a store written by today's code into the shape of schema `version` for a migration
+/// test: deletes every table the steps from `version` on add, and stores `version`.
+#[cfg(test)]
+pub(crate) fn rewind_in_write(write: &redb::WriteTransaction, version: u64) {
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|migration| migration.from >= version)
+    {
+        for name in migration.added_tables {
+            assert!(
+                write
+                    .delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))
+                    .unwrap()
+            );
+        }
+    }
+    write
+        .open_table(schema::META)
+        .unwrap()
+        .insert(schema::SCHEMA_VERSION_KEY, version)
+        .unwrap();
 }
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
@@ -126,6 +174,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::OUTBOX_REVISIONS)?;
     write.open_table(schema::OUTBOX_USAGE)?;
     write.open_table(schema::OUTBOX_ATTEMPTS)?;
+    write.open_table(schema::OUTBOX_TERMINAL_INDEX)?;
     write.open_table(schema::PACKET_ALLOCATORS)?;
     write.open_table(schema::PACKET_NONCES)?;
     write.open_table(schema::PACKET_SEQUENCES)?;
@@ -149,6 +198,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PROFILE_CACHE)?;
     write.open_table(schema::PROFILE_SEARCH_INDEX)?;
     write.open_table(schema::ACTIVITY_PUBLICATIONS)?;
+    write.open_table(schema::ACTIVITY_PUBLICATION_USAGE)?;
+    write.open_table(schema::ACTIVITY_PUBLICATION_ORDER)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
@@ -162,6 +213,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
     }
+    write.open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?;
     write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
     write.open_table(schema::CONTENT_TRANSFERS)?;
     write.open_table(schema::CONTENT_PINS)?;

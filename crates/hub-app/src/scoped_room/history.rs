@@ -53,6 +53,7 @@ impl ScopedRoomUseCases {
         let action = RoomSpaceHistoryPolicySetAction {
             version: WireVersion::new(),
             history,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_history_policy_set(&action)?;
         let signed = governance::sign(

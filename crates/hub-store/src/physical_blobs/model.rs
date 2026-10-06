@@ -213,4 +213,8 @@ pub enum PhysicalBlobStoreError {
     InvalidLimit,
     #[error("physical blob revision overflow")]
     RevisionOverflow,
+    /// R-STORE-6: the volume is below its free-space reserve, so no new copy of someone
+    /// else's file is kept until released copies are collected.
+    #[error("content storage is full; no new copy is kept")]
+    StorageFull,
 }

@@ -269,15 +269,18 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
-        let delivery = enqueue_friend_packet_for_retry(
-            &self.app,
-            device.signing_device(),
-            binding.account_id,
-            binding.peer_account,
-            content_type,
-            &payload,
-            authored_at_ms,
-        );
+        // R-DESK-1: the enqueue writes the outbox and its index on the store.
+        let delivery = hub_app::run_store_work(|| {
+            enqueue_friend_packet_for_retry(
+                &self.app,
+                device.signing_device(),
+                binding.account_id,
+                binding.peer_account,
+                content_type,
+                &payload,
+                authored_at_ms,
+            )
+        });
         device.lock();
         let delivery = delivery.map_err(|_| DesktopStateError::PacketDelivery)?;
         Ok(self.packet_delivery_response(binding.account_id, account, delivery))

@@ -277,6 +277,7 @@ impl<'store> ContentPinRepository<'store> {
             ciphertext_bytes,
             record.last_used_at_ms,
             Some(physical_key(hash)),
+            false,
         )?;
         write.commit()?;
         Ok(record)
@@ -396,6 +397,7 @@ impl<'store> ContentPinRepository<'store> {
             ciphertext_bytes,
             now_ms,
             Some(physical_key(hash)),
+            false,
         )?;
         write.commit()?;
         Ok(lease)

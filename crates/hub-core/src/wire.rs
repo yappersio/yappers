@@ -701,10 +701,59 @@ closed_u16_registry!(
         ROOM_GENESIS = 2,
     }
 );
-closed_u16_registry!(
+/// An open registry (P-FORWARD-COMPAT D3): any code decodes, and the body that names one this
+/// build does not know is unknown, never malformed.
+macro_rules! open_u16_registry {
+    (
+        $(#[$meta:meta])*
+        $name:ident {
+            $($constant:ident = $code:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u16);
+
+        impl $name {
+            $(pub const $constant: Self = Self($code);)+
+
+            #[must_use]
+            pub const fn code(self) -> u16 {
+                self.0
+            }
+
+            /// Whether this build knows the code.
+            #[must_use]
+            pub const fn is_known(self) -> bool {
+                matches!(self.0, $($code)|+)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                serializer.serialize_u16(self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                u16::deserialize(deserializer).map(Self)
+            }
+        }
+    };
+}
+
+open_u16_registry!(
     /// Account-domain operation registry. Codes 12-14, the retired legacy
     /// room-membership navigation records, are reserved and never reused
-    /// (ADR 0055 plan slice S37a, owner decision 61).
+    /// (ADR 0055 plan slice S37a, owner decision 61). An operation from a
+    /// newer device of the account may name a kind this build does not know.
     AccountOperationKind {
         PROFILE_SET = 1,
         CONTACT_REQUESTED = 2,

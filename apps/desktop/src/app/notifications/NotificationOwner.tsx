@@ -20,7 +20,7 @@ import { createDesktopNotificationEngine } from "./notificationRuntime";
 import { installAudioPriming, soundPlayer } from "./notificationSounds";
 import { openConversationOf } from "./openConversation";
 import { useNoticeTargetOpener } from "./useNoticeTargetOpener";
-import { documentAttended } from "./windowAttention";
+import { windowAttention } from "./windowAttention";
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
@@ -34,7 +34,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     () =>
       createDesktopNotificationEngine({
         now: () => Date.now(),
-        windowFocused: () => documentAttended(),
+        windowFocused: () => windowAttention.attended(),
         openConversation: () => openConversationOf(latest.current.pathname),
         appLocked: () => locked.current,
         onWindowShown: (handler) => {

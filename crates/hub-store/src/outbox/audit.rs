@@ -21,9 +21,6 @@ pub(crate) fn audit_packet_evidence(database: &redb::Database) -> Result<(), Sto
         total_sequences = total_sequences
             .checked_add(last_seq)
             .ok_or(StoreError::Corrupt("packet evidence count overflow"))?;
-        if total_sequences > MAX_PACKET_SEQUENCES {
-            return Err(StoreError::Corrupt("packet evidence global quota exceeded"));
-        }
         for packet_seq in 1..=last_seq {
             let mut sequence_key = sender_key.to_vec();
             sequence_key.extend_from_slice(&packet_seq.to_be_bytes());
@@ -56,11 +53,6 @@ pub(crate) fn audit_packet_evidence(database: &redb::Database) -> Result<(), Sto
             return Err(StoreError::Corrupt("packet sequence key length is invalid"));
         }
         observed_sequences += 1;
-        if observed_sequences > MAX_PACKET_SEQUENCES {
-            return Err(StoreError::Corrupt(
-                "packet sequence evidence exceeds quota",
-            ));
-        }
         let allocator = allocators
             .get(&key[..68])?
             .ok_or(StoreError::Corrupt("packet sequence has no allocator"))?;
@@ -84,9 +76,6 @@ pub(crate) fn audit_packet_evidence(database: &redb::Database) -> Result<(), Sto
             return Err(StoreError::Corrupt("packet nonce key length is invalid"));
         }
         observed_nonces += 1;
-        if observed_nonces > MAX_PACKET_SEQUENCES {
-            return Err(StoreError::Corrupt("packet nonce evidence exceeds quota"));
-        }
         let (packet_seq, packet_id) = decode_nonce_evidence(value.value())
             .map_err(|_| StoreError::Corrupt("packet nonce evidence is invalid"))?;
         let mut sequence_key = key[..68].to_vec();

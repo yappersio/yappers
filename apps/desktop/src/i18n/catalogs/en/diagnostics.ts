@@ -99,4 +99,24 @@ export const diagnosticsMessages = {
   syncLastFailure: "Last device sync failure",
   syncSkippedContacts: "Contacts skipped",
   syncLastGovernanceFailure: "Last peer governance failure",
+  // The app's health (R-STORE-8): the diagnostics group and the shell's notice.
+  healthTitle: "Health",
+  healthData: "Local data",
+  healthDataValue: (damaged: number, repaired: number, checking: boolean): string => {
+    const running = checking ? "; checks still running" : "";
+    if (damaged === 0 && repaired === 0) return `No problems found${running}`;
+    return `${damaged} damaged, ${repaired} repaired${running}`;
+  },
+  healthStorage: "Storage",
+  healthStorageFull: "Full",
+  healthStorageOk: "Within its limit",
+  healthStopped: "Stopped services",
+  healthStoppedNone: "None",
+  healthNoticeDamagedTitle: "Some local data is damaged",
+  healthNoticeDamaged:
+    "Parts of Hub may not work. Restoring your account from its recovery words fixes it.",
+  healthNoticeFullTitle: "Storage is full",
+  healthNoticeFull: "Free some space so new files can be kept.",
+  healthNoticeStoppedTitle: "A background service stopped",
+  healthNoticeStopped: "Messages may arrive late until Hub restarts.",
 } as const;

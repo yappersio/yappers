@@ -55,9 +55,11 @@ const KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 24;
 // known, and how many such addresses a router keeps.
 const KNOWN_PEER_ADDRESS_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_KNOWN_PEER_ADDRESSES: usize = 256;
-// The application close code of an inbound connection past its protocol's
-// connection limits: a refusal the dialer sees at once.
-const INBOUND_REFUSED_CLOSE_CODE: u32 = 1;
+// The application close code of an inbound connection a router ends itself:
+// past its protocol's connection limits, or after its handler failed. Zero,
+// the code dialers read as "try again later" (a nonzero code is a protocol's
+// own refusal); the close reason says which.
+const INBOUND_ENDED_CLOSE_CODE: u32 = 0;
 
 /// How many new QUIC handshakes a router admits per one-second window, in
 /// total and per source (a direct IP address, or the relayed sender's
@@ -543,13 +545,21 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             Ok(permit) => permit,
             Err(error) => {
                 // R-NET-1: refused with a reason the dialer sees at once.
+                tracing::debug!(
+                    protocol = self.protocol.label(),
+                    remote = %connection.remote_id().fmt_short(),
+                    ?error,
+                    "hub router: inbound connection refused"
+                );
                 connection.close(
-                    iroh::endpoint::VarInt::from_u32(INBOUND_REFUSED_CLOSE_CODE),
+                    iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
                     b"inbound connection limit",
                 );
                 return Err(iroh::protocol::AcceptError::from_err(error));
             }
         };
+        // Kept to close the connection with a reason when the handler fails.
+        let ended = connection.clone();
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_bi_streams as u32,
         ));
@@ -572,15 +582,32 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             permit,
             self.authority_transfer_resources.clone(),
         );
-        if let Some(handler_timeout) = self.runtime.limits().handler_timeout {
+        let handled = if let Some(handler_timeout) = self.runtime.limits().handler_timeout {
             timeout(handler_timeout, self.inner.accept(connection))
                 .await
                 .map_err(|_| {
                     iroh::protocol::AcceptError::from_err(ProtocolResourceError::ConnectionTimeout)
-                })?
+                })
+                .and_then(|handled| handled)
         } else {
             self.inner.accept(connection).await
+        };
+        if let Err(error) = &handled {
+            // A failed handler used to end the connection by dropping it,
+            // leaving the dialer an empty close; it now says it failed, and
+            // why at debug level.
+            tracing::debug!(
+                protocol = self.protocol.label(),
+                remote = %ended.remote_id().fmt_short(),
+                ?error,
+                "hub router: inbound handler failed"
+            );
+            ended.close(
+                iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
+                b"inbound handler failed",
+            );
         }
+        handled
     }
 
     async fn shutdown(&self) {

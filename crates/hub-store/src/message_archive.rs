@@ -9,6 +9,7 @@ mod history;
 mod keys;
 mod model;
 mod rebuild;
+mod repair;
 mod repository;
 mod usage;
 
@@ -26,7 +27,8 @@ pub(crate) use admission::{apply_prepared_in_write_default, prepare_insert};
 pub(crate) use attachments::dm_source_revision;
 pub(crate) use audit::audit;
 pub(crate) use history::migrate_to_76_in_write;
-pub(crate) use rebuild::{migrate_to_77_in_write, repair};
+pub(crate) use rebuild::migrate_to_77_in_write;
+pub(crate) use repair::repair;
 pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]

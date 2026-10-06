@@ -337,7 +337,7 @@ fn profile_banner_is_set_kept_signed_removed_and_read_after_reopening() {
         .unwrap()
         .card;
     assert_eq!(card.unsigned.profile_revision, renamed.profile.revision);
-    assert_eq!(card.unsigned.banner.as_ref(), Some(&key));
+    assert_eq!(card.unsigned.ext.banner.as_ref(), Some(&key));
 
     let removed = authoring
         .set(device, with_banner(ProfileBannerUpdate::Remove), 6)

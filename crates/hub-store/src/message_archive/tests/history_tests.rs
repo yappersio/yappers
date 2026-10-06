@@ -20,20 +20,12 @@ const SCHEMA_76_TABLES: [redb::TableDefinition<'static, &'static [u8], &'static 
     schema::MESSAGE_ARCHIVE_PENDING,
 ];
 
-/// Rewrites a store written by today's code into the schema-75 shape: none of the schema-76
-/// and schema-77 tables, and version 75.
+/// Rewrites a store written by today's code into the schema-75 shape: none of the tables later
+/// schemas added, and version 75.
 fn rewind_to_schema_75(path: &std::path::Path) {
     let database = redb::Database::open(path).unwrap();
     let write = database.begin_write().unwrap();
-    for table in SCHEMA_76_TABLES {
-        assert!(write.delete_table(table).unwrap());
-    }
-    super::unbounded_tests::delete_schema_77_tables(&write);
-    write
-        .open_table(schema::META)
-        .unwrap()
-        .insert(schema::SCHEMA_VERSION_KEY, 75)
-        .unwrap();
+    crate::schema_init::rewind_in_write(&write, 75);
     write.commit().unwrap();
 }
 
@@ -193,7 +185,10 @@ fn schema_75_store_migrates_to_76_and_keeps_every_record() {
     assert_eq!(version_and_new_tables(&path), (75, false));
 
     let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 77);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
     let pages_after = [peer, other_peer].map(|conversation| {
         store
             .message_archive()
@@ -271,7 +266,10 @@ fn failed_migration_keeps_version_75_and_retries() {
     assert_eq!(version_and_new_tables(&path), (75, false));
 
     let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 77);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
     assert_eq!(logged(&store, account), [(1, 1), (2, 2), (3, 3), (4, 4)]);
     drop(store);
     assert!(version_and_new_tables(&path).1);

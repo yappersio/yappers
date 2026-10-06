@@ -4,16 +4,30 @@ use crate::message::MessageType;
 
 pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
+/// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
+/// field an older one parked as unknown, so the parked rows run again once at startup.
+pub const FORMAT_LEVEL: u32 = 1;
+/// The most fields one extension region holds, known and unknown together.
+pub const MAX_EXTENSION_ENTRIES: usize = 32;
+/// The extension region cap of a governance action, an account operation, a writer action and a
+/// DM history entry payload, its length prefix included. Like every body bound it may be
+/// lowered but never raised after v1; a field that does not fit needs a new kind.
+pub const SMALL_EXTENSION_BYTES: usize = 256;
+/// The extension region cap of a profile body.
+pub const PROFILE_EXTENSION_BYTES: usize = 512;
+/// The extension region cap of a session frame and a DM content body.
+pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
 pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 /// One DM history page's encoded bound: a whole frame body.
 pub const DM_HISTORY_PAGE_BODY_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
-/// V1 byte + 16-byte log id + maximum u64 varint.
-pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27;
-/// V1 byte + 16-byte log id + maximum u64 varint + one-byte entry count (at most 64).
-pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28;
+/// V1 byte + 16-byte log id + maximum u64 varint + the extension region.
+pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27 + FRAME_EXTENSION_BYTES;
+/// V1 byte + 16-byte log id + maximum u64 varint + one-byte entry count (at most 64) + the
+/// extension region.
+pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28 + FRAME_EXTENSION_BYTES;
 /// V1 byte + four fixed 32-byte selectors + maximum u64 varint.
 pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139;
 pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293;
@@ -85,8 +99,16 @@ pub const QR_HUB_CARD_PAYLOAD_BYTES: usize = 2_048;
 pub const INLINE_PLAINTEXT_PAYLOAD_BYTES: usize = 262_144;
 pub const PAYLOAD_CIPHERTEXT_BYTES: usize = 262_160;
 pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
-pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
-pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_506;
+/// A maximal account operation payload: version (1), kind (a `u16` varint, 3: the registry is
+/// open), 32 causal parents (1 + 32 * 32) and the body (a three-byte length and
+/// `ACCOUNT_OPERATION_BODY_BYTES`) = 66,092.
+pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize =
+    1 + 3 + 1 + ACCOUNT_OPERATION_CAUSAL_REFS * 32 + 3 + ACCOUNT_OPERATION_BODY_BYTES;
+/// The largest account operation body, a maximal `ProfileSet`: version (1), revision (10), 32
+/// profile parents (1 + 32 * 32), display name (2 + 128), about and status (1 + 2 + 4,096 each),
+/// small avatar (1 + 3 + `PROFILE_SMALL_AVATAR_BYTES`) and banner (1 + 1 + 40), 64,548 bytes,
+/// then its extension region (`PROFILE_EXTENSION_BYTES`) = 65,060.
+pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_548 + PROFILE_EXTENSION_BYTES;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 /// Test round 1, T9: the most pixels a small profile photo may have a side
 /// (`crate::profile_avatar`).
@@ -175,25 +197,28 @@ const _: () = assert!(
     "a chain cutoff list's length prefix must stay one Postcard varint byte"
 );
 const _: () = assert!(
-    ROOM_DEVICE_REVOKED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_DEVICE_REVOKED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a device loss must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_SCOPED_DENIAL_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_SCOPED_DENIAL_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "denial action must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_REVOCATION_CUTOFF_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_REVOCATION_CUTOFF_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "revocation cutoff record must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_OBSERVED_UNBAN_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_OBSERVED_UNBAN_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "observed unban action must fit the scoped control body budget"
 );
 /// V1 byte + two fixed 32-byte selectors + maximum u32 varint + 32-byte nonce.
 pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
-/// V1 byte + kind byte + genesis id body + bounded Space name + permission mask.
-pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize = 237;
+/// V1 byte + kind byte + genesis id body + bounded Space name (two-byte
+/// length prefix and `ROOM_NAME_BYTES`) + permission mask = 1 + 1 + 102 +
+/// 130 + 10 = 244.
+pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize =
+    1 + 1 + ROOM_SCOPED_GENESIS_ID_BODY_BYTES + 2 + ROOM_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
 /// V1 byte + kind byte + channel type byte + fixed channel id body (V1 byte,
 /// 32-byte room, 32-byte nonce) + bounded channel name (one-byte length
 /// prefix and `ROOM_CHANNEL_NAME_BYTES`) + the optional icon (Option tag,
@@ -260,18 +285,14 @@ pub const ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES: usize = 1
     + ROOM_SCOPED_KEYS_SEALED_GRANTS
         * crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_BYTES;
 const _: () = assert!(
-    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES <= ROOM_OPERATION_BODY_BYTES,
+    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_OPERATION_BODY_BYTES,
     "a KEYS_SEALED action must fit one scoped operation's body"
 );
 /// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
-/// plan slice S33a): `ALL_ASSIGNABLE` (0x3fff) is a two-byte Postcard varint,
-/// and a mask with any other bit fails to decode.
-pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 2;
-const _: () = assert!(
-    crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() >= 1 << 7
-        && crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() < 1 << 14,
-    "a full permission mask must be exactly a two-byte Postcard varint"
-);
+/// plan slice S33a): a maximum u64 Postcard varint. A mask keeps the bits a
+/// newer build sets (P-FORWARD-COMPAT D8), so they count in full.
+pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 10;
 /// Bound on the id of an icon of the app's built-in set, kebab-case ASCII:
 /// a role's badge or a channel's icon (test round 1, T10).
 pub const ROOM_ICON_ID_BYTES: usize = 48;
@@ -291,11 +312,11 @@ const _: () = assert!(
 /// owner decision 30): V1 byte + a role name bounded like a channel's (a
 /// one-byte Postcard varint length prefix, `ROOM_CHANNEL_NAME_BYTES` being
 /// under 128, then at most that many bytes) + the permission mask + the
-/// role's look (`ROOM_ROLE_LOOK_BYTES`) = 1 + 1 + 100 + 2 + 56 = 160.
+/// role's look (`ROOM_ROLE_LOOK_BYTES`) = 1 + 1 + 100 + 10 + 56 = 168.
 pub const ROOM_ROLE_DEFINED_ACTION_BYTES: usize =
     1 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES + ROOM_ROLE_LOOK_BYTES;
 /// Exact maximum canonical `ROLE_UPDATED` body: V1 byte + 32-byte role id +
-/// the same bounded name, mask and look = 1 + 32 + 1 + 100 + 2 + 56 = 192.
+/// the same bounded name, mask and look = 1 + 32 + 1 + 100 + 10 + 56 = 200.
 pub const ROOM_ROLE_UPDATED_ACTION_BYTES: usize =
     1 + 32 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES + ROOM_ROLE_LOOK_BYTES;
 /// Exact canonical `ROLE_DELETED` body: V1 byte + 32-byte role id = 33.
@@ -391,7 +412,7 @@ const _: () = assert!(
     "a full topic's and Space name's length prefix must be exactly two Postcard varint bytes"
 );
 const _: () = assert!(
-    ROOM_CHANNEL_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_CHANNEL_UPDATED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the largest channel metadata action must fit the scoped control body budget"
 );
 // --- Test round 1, T34: the Space's word filter and its review queue. ---
@@ -429,7 +450,8 @@ const _: () = assert!(
     "an entry's and a page's length prefixes must be one Postcard varint byte, a page a u8"
 );
 const _: () = assert!(
-    ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a full word-filter page must fit the scoped control body budget"
 );
 // --- ADR 0055 plan slice S46j: the governance record header (wire only), ---
@@ -540,8 +562,14 @@ pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 /// this only bounds and shapes it.
 pub const ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES: usize = 64;
 /// A join-link requester's optional, self-asserted note to whoever decides the request
-/// (`JoinLinkRequest`, appended after its first release): its UTF-8 byte bound.
+/// (`JoinLinkRequest`, field 2 of its extension region): its UTF-8 byte bound.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
+/// The extension region cap of a session frame: [`FRAME_EXTENSION_BYTES`] beside its largest
+/// known field, a join-link note's whole entry -- field (1), value length (2), the note's own
+/// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- so a full note still leaves a
+/// newer build the frame cap = 1,024 + 1,029 = 2,053.
+pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize =
+    FRAME_EXTENSION_BYTES + 1 + 2 + 2 + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 

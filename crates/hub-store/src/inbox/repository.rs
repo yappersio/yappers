@@ -35,7 +35,6 @@ use super::{
         load_processing_cursor_in_write, processing_index_key, processing_index_through_key,
         store_processing_cursor_in_write,
     },
-    replay_usage::store_usage_in_write as store_replay_usage_in_write,
     usage::{
         InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
         store_usage_in_write,
@@ -56,9 +55,9 @@ pub(super) const REPLAY_BINDING_KEY_BYTES: usize = 32 + 32 + 4 + 8;
 
 pub const MAX_INBOX_PACKETS: u64 = 10_000;
 pub const MAX_INBOX_BYTES: u64 = 512 * 1024 * 1024;
-pub const MAX_REPLAY_SENDERS: u64 = 10_000;
-pub const MAX_REPLAY_BINDINGS: u64 = 1_000_000;
-pub const MAX_REPLAY_BYTES: u64 = 128 * 1024 * 1024;
+/// How many sequence numbers below a sender's highest seen packet keep their replay binding
+/// (R-FRIEND-5). Replay state has no global count: it is bounded per sender instead.
+pub const REPLAY_WINDOW: u64 = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InboxReceiveKind {
@@ -404,6 +403,76 @@ fn validate_prepared_sender_authority(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Keeps nothing of a new delivery its caller refused in the same transaction -- a friend
+/// request muted at a limit (R-FRIEND-5, R-STORE-5): its inbox packet and delivery rows, its
+/// replay binding and its queued activity publication go, and only its receipt and the receipt
+/// sequence stay, so a repeat of the packet is still answered from the receipt index.
+pub(crate) fn forget_refused_delivery_in_write(
+    write: &WriteTransaction,
+    envelope: &PacketEnvelope,
+) -> Result<(), InboxStoreError> {
+    let packet_key = packet_key(envelope.packet_id);
+    let delivery_key = delivery_key(envelope.delivery_id);
+    let (record, removed_bytes) = {
+        let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let (record, packet_bytes) = inbox
+            .remove(packet_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| {
+                decode_inbox_record(value.value()).map(|record| (record, value.value().len()))
+            })
+            .transpose()?
+            .ok_or(InboxStoreError::Corrupt("refused inbox packet is missing"))?;
+        let delivery = inbox
+            .remove(delivery_key.as_slice())
+            .map_err(StoreError::from)?
+            .map_or(0, |value| value.value().len());
+        (record, packet_bytes + delivery)
+    };
+    if record.envelope != *envelope {
+        return Err(InboxStoreError::PacketConflict);
+    }
+    match record.processing {
+        ProcessingState::Pending => {
+            write
+                .open_table(schema::INBOX_PROCESSING)
+                .map_err(StoreError::from)?
+                .remove(processing_index_key(0, envelope.packet_id).as_slice())
+                .map_err(StoreError::from)?;
+        }
+        ProcessingState::Processed => {
+            let received_at_ms = record.receipt.unsigned.received_at_ms;
+            write
+                .open_table(schema::INBOX_COMPACTION)
+                .map_err(StoreError::from)?
+                .remove(compaction_index_key(received_at_ms, envelope.packet_id).as_slice())
+                .map_err(StoreError::from)?;
+        }
+        ProcessingState::Claimed { .. } => {
+            return Err(InboxStoreError::Corrupt("refused inbox packet is claimed"));
+        }
+    }
+    let usage = apply_usage_delta(
+        load_usage_in_write(write)?,
+        0,
+        1,
+        0,
+        u64::try_from(removed_bytes).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+    )?;
+    store_usage_in_write(write, usage)?;
+    forget_replay_in_write(write, envelope)?;
+    crate::activity_publication::remove_incoming_in_write(
+        write,
+        crate::ActivityPublicationSelector {
+            account_id: record.receipt.unsigned.receiver_account,
+            device_id: record.receipt.unsigned.receiving_device,
+            device_generation: record.receipt.unsigned.receiving_device_generation,
+        },
+        envelope,
+    )?;
+    Ok(())
+}
+
 pub(crate) fn require_sender_authority_guard(
     write: &WriteTransaction,
     authority_guard: &crate::PeerGovernanceFrontierGuard,
@@ -1637,6 +1706,16 @@ impl<'store> InboxRepository<'store> {
                 kind: InboxReceiveKind::DuplicateDelivery,
             });
         }
+        // A packet whose binding was pruned, or never kept because it was refused, still answers
+        // from its permanent receipt.
+        if let Some(receipt) = lookup_indexed_receipt(write, envelope)? {
+            validate_receipt(envelope, receiver, None, &receipt)?;
+            let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
+            return Ok(InboxReceiveOutcome {
+                receipt,
+                kind: InboxReceiveKind::DuplicateDelivery,
+            });
+        }
 
         let delivery_key = delivery_key(envelope.delivery_id);
         let prior_delivery = {
@@ -1661,7 +1740,6 @@ impl<'store> InboxRepository<'store> {
             InboxReceiveKind::NewDelivery
         };
         let prepared_effect = prepare_effect(write, kind)?;
-        let replay = prepare_replay_update(write, envelope, packet_binding)?;
         let receipt_seq = next_receipt_sequence(write, receiver)?;
         let verified_receipt = build_receipt(InboxReceiveContext {
             envelope,
@@ -1713,13 +1791,6 @@ impl<'store> InboxRepository<'store> {
             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
         let usage =
             reserve_inbox_usage_for_new_rows(write, 1, added_bytes, disposition.capacity_class())?;
-        let encoded_replay = encode_replay(&replay)?;
-        let replay_usage = enforce_replay_quota(
-            write,
-            replay_key(sender).as_slice(),
-            u64::try_from(encoded_replay.len())
-                .map_err(|_| InboxStoreError::ReplayByteQuotaExceeded)?,
-        )?;
 
         {
             let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
@@ -1753,23 +1824,7 @@ impl<'store> InboxRepository<'store> {
                 ));
             }
         }
-        {
-            let encoded = encode_packet_binding(packet_binding);
-            let mut bindings = write
-                .open_table(schema::REPLAY_BINDINGS)
-                .map_err(StoreError::from)?;
-            bindings
-                .insert(sequence_key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
-        }
-        {
-            let key = replay_key(sender);
-            let mut states = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
-            states
-                .insert(key.as_slice(), encoded_replay.as_slice())
-                .map_err(StoreError::from)?;
-        }
-        store_replay_usage_in_write(write, replay_usage)?;
+        record_replay_in_write(write, envelope, packet_binding)?;
         persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded_receipt)?;
         persist_receipt_sequence(write, receiver, receipt_seq)?;
         store_usage_in_write(write, usage)?;
@@ -2384,6 +2439,9 @@ impl<'store> InboxRepository<'store> {
                 }
             }
         }
+        for (_, _, _, _, envelope, _) in &candidates {
+            prune_compacted_binding_in_write(&write, envelope)?;
+        }
         {
             let mut index = write
                 .open_table(schema::INBOX_COMPACTION)
@@ -2450,12 +2508,6 @@ pub enum InboxStoreError {
     CountQuotaExceeded,
     #[error("inbox byte quota exceeded")]
     ByteQuotaExceeded,
-    #[error("replay sender count quota exceeded")]
-    ReplayCountQuotaExceeded,
-    #[error("replay binding count quota exceeded")]
-    ReplayBindingQuotaExceeded,
-    #[error("replay byte quota exceeded")]
-    ReplayByteQuotaExceeded,
     #[error("inbox query limit is outside 1..=100")]
     InvalidQueryLimit,
     #[error("inbox processing lease must end after now")]

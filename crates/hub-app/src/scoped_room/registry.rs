@@ -56,6 +56,11 @@ use crate::HubApp;
 /// fails the whole call (ADR 0055 plan slice S37d).
 pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
 
+/// R-SYNC-6: how many not-yet-admitted peers' authorities this app holds in memory at once
+/// ([`ScopedRoomRuntime::hold_unadmitted`]): a requester's authority waits there through its
+/// one join session, so this bounds the requesters this device serves at a time.
+const MAX_UNADMITTED_AUTHORITIES: usize = 256;
+
 /// ADR 0055 plan slice S37d: how many operations, per room, an admission
 /// remembers dropping because their author's manifest never arrived
 /// ([`ScopedRoomRuntime::note_stale_expired`]), the oldest forgotten first.
@@ -423,6 +428,9 @@ pub(super) struct ScopedLiveAdmission {
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
+    /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
+    /// once their account is admitted; see [`Self::hold_unadmitted`].
+    unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
     /// ADR 0055 plan slice P3: every authority this app resolved from the
     /// store, local or a peer's, while its inputs are unchanged; see
     /// [`Self::authority_cache`].
@@ -593,6 +601,40 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|entry| *entry != (account, room));
+    }
+
+    /// R-SYNC-6: holds the authority a `Requester` or `Invitee` handshake brought, in memory
+    /// only, until its account is admitted ([`Self::take_unadmitted`]). Bounded by
+    /// [`MAX_UNADMITTED_AUTHORITIES`], the oldest dropped first: a stranger flood costs no store
+    /// space, and an evicted requester only handshakes again.
+    pub(super) fn hold_unadmitted(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
+        let mut unadmitted = self
+            .unadmitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        unadmitted.retain(|held| {
+            (held.room_id(), held.account_id()) != (authority.room_id(), authority.account_id())
+        });
+        if unadmitted.len() >= MAX_UNADMITTED_AUTHORITIES {
+            unadmitted.pop_front();
+        }
+        unadmitted.push_back(authority);
+    }
+
+    /// The authority held for `account_id` in `room_id`, removed from the book.
+    pub(super) fn take_unadmitted(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
+        let mut unadmitted = self
+            .unadmitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let index = unadmitted
+            .iter()
+            .position(|held| (held.room_id(), held.account_id()) == (room_id, account_id))?;
+        unadmitted.remove(index)
     }
 
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {

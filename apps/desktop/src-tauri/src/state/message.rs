@@ -133,13 +133,16 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::MessageHistory);
         }
-        let page = self.app.message_history().page(
-            device.signing_device(),
-            device.identity().account_id(),
-            peer_account_id,
-            before_seq.as_deref(),
-            CONVERSATION_PAGE_MESSAGES,
-        );
+        // R-DESK-1: a page opens and decrypts archived DMs on the store.
+        let page = hub_app::run_store_work(|| {
+            self.app.message_history().page(
+                device.signing_device(),
+                device.identity().account_id(),
+                peer_account_id,
+                before_seq.as_deref(),
+                CONVERSATION_PAGE_MESSAGES,
+            )
+        });
         device.lock();
         let page = page.map_err(|error| match error {
             MessageHistoryError::InvalidCursor => DesktopStateError::InvalidArchiveSequence,
@@ -174,13 +177,15 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::MessageHistory);
         }
-        let around = self.app.message_history().page_around(
-            device.signing_device(),
-            device.identity().account_id(),
-            peer_account_id,
-            delivery_id,
-            CONVERSATION_PAGE_MESSAGES,
-        );
+        let around = hub_app::run_store_work(|| {
+            self.app.message_history().page_around(
+                device.signing_device(),
+                device.identity().account_id(),
+                peer_account_id,
+                delivery_id,
+                CONVERSATION_PAGE_MESSAGES,
+            )
+        });
         device.lock();
         let around = around
             .map_err(|_| DesktopStateError::MessageHistory)?
@@ -266,11 +271,13 @@ impl DesktopState {
         let StartupAccount::Ready(identity) = self.ready_account()? else {
             unreachable!("ready_account returned a non-ready account")
         };
-        let removed = self
-            .app
-            .message_history()
-            .clear_conversation(identity.account_id(), peer_account_id)
-            .map_err(|_| DesktopStateError::MessageHistory)?;
+        // R-DESK-1: clearing removes every archived DM of the conversation.
+        let removed = hub_app::run_store_work(|| {
+            self.app
+                .message_history()
+                .clear_conversation(identity.account_id(), peer_account_id)
+        })
+        .map_err(|_| DesktopStateError::MessageHistory)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         drop(_operation);
         if let Ok((device, binding)) = self

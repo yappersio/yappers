@@ -359,6 +359,7 @@ fn build_operation(
         status: update.status.clone(),
         small_avatar,
         banner,
+        ext: Default::default(),
     };
     let payload = AccountOperationPayload {
         version: WireVersion::new(),

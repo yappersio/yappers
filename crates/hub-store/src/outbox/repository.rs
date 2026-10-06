@@ -475,9 +475,6 @@ impl<'store> OutboxRepository<'store> {
                 .ok_or(OutboxStoreError::Corrupt(
                     "packet evidence usage is missing",
                 ))?;
-            if evidence_count >= MAX_PACKET_SEQUENCES {
-                return Err(OutboxStoreError::SequenceQuotaExceeded);
-            }
             let allocator_key = sender_key(sender);
             let persisted_allocator = allocators
                 .get(allocator_key.as_slice())
@@ -737,7 +734,7 @@ impl<'store> OutboxRepository<'store> {
             sequences
                 .insert(sequence_key.as_slice(), sequence_evidence.as_slice())
                 .map_err(StoreError::from)?;
-            let evidence_usage_value = encode_evidence_usage(evidence_count + 1);
+            let evidence_usage_value = encode_evidence_usage(next_evidence_count(evidence_count)?);
             evidence_usage
                 .insert(EVIDENCE_USAGE_KEY, evidence_usage_value.as_slice())
                 .map_err(StoreError::from)?;
@@ -1105,10 +1102,7 @@ impl<'store> OutboxRepository<'store> {
                 ))?
                 .value()
                 .to_vec();
-            let evidence_count = decode_evidence_usage(&evidence_bytes)?;
-            if evidence_count >= MAX_PACKET_SEQUENCES {
-                return Err(OutboxStoreError::SequenceQuotaExceeded);
-            }
+            let evidence_count = next_evidence_count(decode_evidence_usage(&evidence_bytes)?)?;
             let allocator_key = sender_key(meta.sender);
             let allocator_bytes = allocators
                 .get(allocator_key.as_slice())
@@ -1216,7 +1210,7 @@ impl<'store> OutboxRepository<'store> {
             sequences
                 .insert(sequence_key.as_slice(), sequence_value.as_slice())
                 .map_err(StoreError::from)?;
-            let evidence_value = encode_evidence_usage(evidence_count + 1);
+            let evidence_value = encode_evidence_usage(evidence_count);
             evidence_usage
                 .insert(EVIDENCE_USAGE_KEY, evidence_value.as_slice())
                 .map_err(StoreError::from)?;
@@ -1906,6 +1900,9 @@ impl<'store> OutboxRepository<'store> {
             let mut attempts = write
                 .open_table(schema::OUTBOX_ATTEMPTS)
                 .map_err(StoreError::from)?;
+            let mut terminal_index = write
+                .open_table(schema::OUTBOX_TERMINAL_INDEX)
+                .map_err(StoreError::from)?;
             let bytes = outbox
                 .get(delivery_id.as_bytes().as_slice())
                 .map_err(StoreError::from)?
@@ -1944,7 +1941,13 @@ impl<'store> OutboxRepository<'store> {
                 return Err(OutboxStoreError::NotExpired);
             }
             drop(revision);
-            prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions)?;
+            prune_terminal_history(
+                &mut outbox,
+                &mut terminal_index,
+                &mut receipts,
+                &mut attempts,
+                &revisions,
+            )?;
             remove_revisions(
                 &mut revisions,
                 delivery_id,
@@ -1981,6 +1984,7 @@ impl<'store> OutboxRepository<'store> {
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
+            insert_terminal_index(&mut terminal_index, now_ms, delivery_id)?;
             status = OutboxStatus {
                 state: target,
                 attempt_count: meta.attempt_count,
@@ -2062,6 +2066,9 @@ fn apply_receipt_in_write(
         .map_err(StoreError::from)?;
     let mut usage = write
         .open_table(schema::OUTBOX_USAGE)
+        .map_err(StoreError::from)?;
+    let mut terminal_index = write
+        .open_table(schema::OUTBOX_TERMINAL_INDEX)
         .map_err(StoreError::from)?;
     let meta_bytes = outbox
         .get(unsigned.delivery_id.as_bytes().as_slice())
@@ -2198,7 +2205,13 @@ fn apply_receipt_in_write(
                 ))?;
         }
     }
-    prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions)?;
+    prune_terminal_history(
+        &mut outbox,
+        &mut terminal_index,
+        &mut receipts,
+        &mut attempts,
+        &revisions,
+    )?;
     let usage_bytes = usage
         .get(USAGE_KEY)
         .map_err(StoreError::from)?
@@ -2255,6 +2268,7 @@ fn apply_receipt_in_write(
             encoded.as_slice(),
         )
         .map_err(StoreError::from)?;
+    insert_terminal_index(&mut terminal_index, observed_at_ms, unsigned.delivery_id)?;
     Ok(OutboxReceiptApplyOutcome::Applied {
         status: OutboxStatus {
             state: OutboxState::Delivered,

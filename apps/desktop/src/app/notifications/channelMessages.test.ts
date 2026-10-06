@@ -82,6 +82,14 @@ describe("a channel seen before", () => {
     expect(result.fresh).toEqual([third, second]);
   });
 
+  it("takes a reply that arrives after an own message it looked at, though its clock runs behind", () => {
+    const mine = recent({ createdAtMs: NOW - 1_000, authorAccountId: ME });
+    const { seen } = detect([mine]);
+    // The author's clock is two seconds behind: the reply sorts before the reader's message.
+    const reply = recent({ createdAtMs: NOW - 3_000, text: "reply" });
+    expect(detect([mine, reply], seen).fresh).toEqual([reply]);
+  });
+
   it("takes a message once: the same page again is nothing new", () => {
     const first = recent();
     const { seen } = detect([first]);

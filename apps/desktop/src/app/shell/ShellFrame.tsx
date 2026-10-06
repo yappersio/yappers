@@ -55,6 +55,7 @@ import { SpacePeek } from "./decor-defaults/SpacePeek";
 import { SpaceSwitcher } from "./decor-defaults/SpaceSwitcher";
 import { VoiceStageDecor } from "./decor-defaults/VoiceStageDecor";
 import { WorldBackdrop } from "./decor-defaults/WorldBackdrop";
+import { HealthNotice } from "./HealthNotice";
 import { captureHostState, moveHost, restoreHostState, type HostState } from "./hostMove";
 import { NavColumn, type NavColumnParts } from "./NavColumn";
 import { cycleRegion, trackRegionFocus } from "./regionFocus";
@@ -853,6 +854,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             <ShortcutsDialog />
             <CommandSurface />
             <RelayStatusToast />
+            <HealthNotice />
             </ScenePlacementContext.Provider>
           </RegionHostsContext.Provider>
         </ShellDrawerContext.Provider>

@@ -166,25 +166,29 @@ impl HubApp {
         {
             return Ok(checkpoint);
         }
-        let gate = Arc::clone(
-            self.account_view_refreshes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(account_id)
-                .or_default(),
-        );
-        let _refreshing = gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(checkpoint) = self
-            .store()
-            .account_views()
-            .load_current_checkpoint(account_id)?
-        {
-            return Ok(checkpoint);
-        }
-        #[cfg(test)]
-        self.account_view_refresh_count
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.rebuild_account_view(account_id)
+        // R-DESK-1: waiting for another reader's rebuild, and rebuilding, block
+        // on the store; from async code they run without holding a worker.
+        crate::run_store_work(|| -> Result<_, RebuildAccountViewError> {
+            let gate = Arc::clone(
+                self.account_view_refreshes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(account_id)
+                    .or_default(),
+            );
+            let _refreshing = gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(checkpoint) = self
+                .store()
+                .account_views()
+                .load_current_checkpoint(account_id)?
+            {
+                return Ok(checkpoint);
+            }
+            #[cfg(test)]
+            self.account_view_refresh_count
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.rebuild_account_view(account_id)
+        })
     }
 
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.

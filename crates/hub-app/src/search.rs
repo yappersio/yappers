@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use hub_core::{
     ids::AccountId,
     manifest::DeviceManifest,
-    profile_card::{ProfileCard, ProfileCardUnsigned},
+    profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
     wire::{ContactState, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_profile_card};
@@ -86,7 +86,10 @@ impl<'app> ProfileSearchUseCases<'app> {
             status: profile.status,
             small_avatar: profile.small_avatar,
             issued_at_ms: now_ms,
-            banner,
+            ext: ProfileCardExt {
+                banner,
+                ..ProfileCardExt::default()
+            },
         };
         let card = device.sign_profile_card(unsigned)?;
         let validated = validate_local_manifest(self.app, &manifest)?;
@@ -270,6 +273,7 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
             .map(|value| value.as_slice().to_vec()),
         banner: card
             .unsigned
+            .ext
             .banner
             .as_ref()
             .map(|key| key.as_str().to_owned()),
@@ -679,7 +683,7 @@ mod tests {
                 status: Some(ProfileText::new(status.to_owned()).unwrap()),
                 small_avatar: Some(ProfileSmallAvatar::new(avatar.to_vec()).unwrap()),
                 issued_at_ms: 2_500,
-                banner: None,
+                ext: ProfileCardExt::default(),
             })
             .unwrap();
         PeerProfile { card, revision }

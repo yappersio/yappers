@@ -871,9 +871,19 @@ impl AccountNetworkSupervisor {
     // and so could not itself be named from there without also adding a
     // `lib.rs` re-export.
 
+    /// R-DESK-2: the running runtime's scoped session handle, which redeems
+    /// invites and join links without borrowing this supervisor, so a caller
+    /// holding it behind a lock releases the lock before the dial. See
+    /// [`crate::AccountScopedSessions`].
+    pub fn scoped_sessions(
+        &self,
+    ) -> Result<crate::AccountScopedSessions, AccountNetworkSupervisorError> {
+        Ok(self.active_runtime()?.scoped_sessions())
+    }
+
     /// Redeems an out-of-band scoped-room invite ticket (ADR 0055 plan slice
     /// S15): dials the ticket's issuer and runs the join exchange. See
-    /// [`AccountNetworkRuntime::redeem_scoped_invite`].
+    /// [`crate::AccountScopedSessions::redeem_invite`].
     pub async fn redeem_scoped_invite(
         &self,
         ticket: crate::ScopedInviteTicket,
@@ -881,12 +891,11 @@ impl AccountNetworkSupervisor {
         Result<hub_core::ids::RoomId, crate::ScopedInviteRedemptionError>,
         AccountNetworkSupervisorError,
     > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime.redeem_scoped_invite(ticket).await)
+        Ok(self.scoped_sessions()?.redeem_invite(ticket).await)
     }
 
     /// Redeems a scoped-room approval join link (ADR 0055 plan slice S25b2).
-    /// See [`AccountNetworkRuntime::redeem_scoped_join_link`].
+    /// See [`crate::AccountScopedSessions::redeem_join_link`].
     pub async fn redeem_scoped_join_link(
         &self,
         link: crate::ScopedJoinLink,
@@ -896,9 +905,9 @@ impl AccountNetworkSupervisor {
         Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError>,
         AccountNetworkSupervisorError,
     > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime
-            .redeem_scoped_join_link(link, display_name, note)
+        Ok(self
+            .scoped_sessions()?
+            .redeem_join_link(link, display_name, note)
             .await)
     }
 
@@ -929,66 +938,14 @@ impl AccountNetworkSupervisor {
         Ok(runtime.scoped_endpoint_hint())
     }
 
-    /// Fetches a scoped channel message attachment's ciphertext from a
-    /// connected peer (ADR 0055 plan slice S23). See
-    /// [`AccountNetworkRuntime::fetch_scoped_attachment`].
-    pub async fn fetch_scoped_attachment(
+    /// R-DESK-2: the running runtime's attachment fetcher, which downloads
+    /// scoped attachments, Space avatars and DM files without borrowing this
+    /// supervisor, so a caller holding it behind a lock releases the lock
+    /// first. See [`crate::AccountAttachmentFetcher`].
+    pub fn attachment_fetcher(
         &self,
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-        create_operation_id: hub_core::ids::RoomOperationId,
-        origin_operation_id: hub_core::ids::RoomOperationId,
-        intent: &crate::AttachmentFetchIntent,
-    ) -> Result<
-        Result<crate::ScopedAttachmentFetchOutcome, crate::ScopedAttachmentFetchError>,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime
-            .fetch_scoped_attachment(
-                room_id,
-                channel_id,
-                create_operation_id,
-                origin_operation_id,
-                intent,
-            )
-            .await)
-    }
-
-    /// Test round 1, T29h: fetches one file of a DM this device received
-    /// from the sender's device. See
-    /// [`AccountNetworkRuntime::fetch_direct_message_attachment`].
-    pub async fn fetch_direct_message_attachment(
-        &self,
-        peer_account_id: hub_core::ids::AccountId,
-        delivery_id: hub_core::ids::DeliveryId,
-        content_id: hub_core::ids::ContentId,
-        intent: &crate::AttachmentFetchIntent,
-    ) -> Result<
-        Result<
-            crate::DirectMessageAttachmentFetchOutcome,
-            crate::DirectMessageAttachmentFetchError,
-        >,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime
-            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id, intent)
-            .await)
-    }
-
-    /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
-    /// plan slice S24b). See
-    /// [`AccountNetworkRuntime::fetch_scoped_space_avatar`].
-    pub async fn fetch_scoped_space_avatar(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<
-        Result<crate::ScopedSpaceAvatarFetchOutcome, crate::ScopedSpaceAvatarFetchError>,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime.fetch_scoped_space_avatar(room_id).await)
+    ) -> Result<crate::AccountAttachmentFetcher, AccountNetworkSupervisorError> {
+        Ok(self.active_runtime()?.attachment_fetcher())
     }
 }
 

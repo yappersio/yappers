@@ -1,11 +1,27 @@
 //! Canonical Postcard boundary for explicit Hub wire bodies.
+//!
+//! P-FORWARD-COMPAT: an extensible body ends with one extension region, `ext`, a strictly
+//! ascending list of numbered fields an older build keeps byte for byte and otherwise skips:
+//!
+//! ```text
+//! ext   := absent                      -- the only encoding of an empty region
+//!        | varint(len) entry+          -- len = byte length of the entries, >= 1
+//! entry := varint(field) varint(vlen) value[vlen]
+//! ```
+//!
+//! An even field is ignorable; an odd field is critical, and a body holding a critical field this
+//! build does not know decodes as [`CanonicalWireError::Unknown`]. So does a body naming a kind
+//! code this build does not know (an open kind). Unknown is never malformed: truncation,
+//! non-canonical bytes and broken bounds stay hard rejects.
 
-use std::borrow::Cow;
-
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, DeserializeOwned, Visitor},
+};
 
 use crate::{
     frame::{FrameError, decode_frame, encode_frame},
+    limits::MAX_EXTENSION_ENTRIES,
     message::MessageType,
 };
 
@@ -29,34 +45,279 @@ pub(crate) mod private {
 #[allow(private_bounds)]
 pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     const BODY_NAME: &'static str;
+    /// Part of the wire contract: never raised after v1. An extensible body's bound holds its
+    /// largest core encoding plus `MAX_EXTENSION_BYTES`.
     const MAX_BODY_BYTES: usize;
-    /// How many fields were appended to this body after its first release. Each sits at the body's
-    /// end, before its trailer, and its empty value encodes as one zero byte (`None`, `false`,
-    /// `0`, an empty list), so a body an older build encoded without them still decodes, with them
-    /// empty: an update never makes what an older build signed unreadable (owner, 2026-09-30).
-    /// Core fields are never appended; they stay required.
-    const APPENDED_FIELDS: usize = 0;
-    /// Whether the encoding leaves empty appended fields off the body's end. A body with them all
-    /// empty then encodes exactly as a build from before them encodes it, so that build still
-    /// reads it, and a signature over it -- by an older build, or by a minimal client that writes
-    /// only the core fields -- verifies over the bytes as signed. A body whose appended fields
-    /// shipped encoded in full keeps `false`: its stored and signed bytes carry them.
-    const OMITS_EMPTY_APPENDED: bool = false;
-    /// Fixed-width bytes at the body's very end that follow its appended fields, such as an
-    /// envelope's signature over the body before it. A missing appended field reads as empty just
-    /// before them.
-    const TRAILER_BYTES: usize = 0;
+    /// The most bytes this body's extension region may encode to, its length prefix included;
+    /// 0 for a body that has no region.
+    const MAX_EXTENSION_BYTES: usize = 0;
+    /// D5: how many optional fields shipped at this body's end before the extension region
+    /// existed. They are always encoded in full, and a stored body that ends before them reads
+    /// them as empty, so what an older build signed stays readable. Only the six shipped fields
+    /// count here, and nothing ever raises them.
+    const FROZEN_TAIL_FIELDS: usize = 0;
 
-    /// How many of `APPENDED_FIELDS` this value's own shape ends with. A tagged body whose shapes
-    /// differ, such as a session frame, appends a field to some of its shapes only: every other
-    /// shape returns 0 and keeps exactly the encoding it had, never shortened on encode and never
-    /// read with a missing field restored.
-    fn appended_fields(&self) -> usize {
-        Self::APPENDED_FIELDS
+    /// This value's extension region, the last element of its encoding; `None` for a shape that
+    /// carries none.
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        None
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Ok(())
+    }
+}
+
+/// One extension region, as the `extensions!` macro declares it.
+pub trait ExtensionRegion {
+    /// Whether the region holds no field, and so is absent from the encoding.
+    fn is_empty(&self) -> bool;
+    /// The lowest critical (odd) field this build does not know.
+    fn unknown_critical(&self) -> Option<u16>;
+    /// How many fields the region holds, known and unknown.
+    fn entries(&self) -> usize;
+    /// The region's encoded length with its length prefix; 0 when empty.
+    fn encoded_len(&self) -> usize;
+}
+
+/// The fields of one extension region this build does not know, kept verbatim and in field order
+/// so a re-encoding gives back the bytes as received.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UnknownFields(Vec<(u16, Vec<u8>)>);
+
+impl UnknownFields {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Each unknown field's number and value bytes, ascending by number.
+    pub fn iter(&self) -> impl Iterator<Item = (u16, &[u8])> {
+        self.0
+            .iter()
+            .map(|(field, value)| (*field, value.as_slice()))
+    }
+
+    /// D2: the lowest odd field, which an older reader may not ignore.
+    #[must_use]
+    pub fn critical(&self) -> Option<u16> {
+        self.0
+            .iter()
+            .map(|(field, _)| *field)
+            .find(|field| field % 2 == 1)
+    }
+
+    pub(crate) fn push(&mut self, field: u16, value: Vec<u8>) {
+        self.0.push((field, value));
+    }
+}
+
+/// Declares an extension region: each known field by number, read as `Option` of its type, plus
+/// the fields this build does not know. The struct sits last in its body, named `ext`.
+///
+/// A known field's value is the canonical Postcard encoding of its type, filling its entry
+/// exactly. The containing body validates its known values' shapes.
+macro_rules! extensions {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $($(#[$field_meta:meta])* $number:literal => $field:ident: $type:ty),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct $name {
+            $($(#[$field_meta])* pub $field: Option<$type>,)*
+            /// The fields this build does not know, kept verbatim.
+            pub unknown: $crate::codec::UnknownFields,
+        }
+
+        impl $name {
+            fn region_entries(&self) -> Result<Vec<u8>, ::postcard::Error> {
+                #[allow(unused_mut)]
+                let mut known: Vec<(u16, Vec<u8>)> = Vec::new();
+                $(
+                    if let Some(value) = &self.$field {
+                        known.push(($number, ::postcard::to_allocvec(value)?));
+                    }
+                )*
+                Ok($crate::codec::encode_region_entries(known, &self.unknown))
+            }
+        }
+
+        impl $crate::codec::ExtensionRegion for $name {
+            fn is_empty(&self) -> bool {
+                $(self.$field.is_none() &&)* self.unknown.is_empty()
+            }
+
+            fn unknown_critical(&self) -> Option<u16> {
+                self.unknown.critical()
+            }
+
+            fn entries(&self) -> usize {
+                $(usize::from(self.$field.is_some()) +)* self.unknown.len()
+            }
+
+            fn encoded_len(&self) -> usize {
+                match self.region_entries() {
+                    Ok(entries) if entries.is_empty() => 0,
+                    Ok(entries) => $crate::codec::varint_len(entries.len()) + entries.len(),
+                    Err(_) => usize::MAX,
+                }
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let entries = self.region_entries().map_err(::serde::ser::Error::custom)?;
+                serializer.serialize_bytes(&entries)
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let raw = <$crate::codec::RawRegion as ::serde::Deserialize>::deserialize(
+                    deserializer,
+                )?;
+                #[allow(unused_mut)]
+                let mut region = Self::default();
+                for (field, value) in raw.into_entries() {
+                    #[allow(clippy::match_single_binding)]
+                    match field {
+                        $(
+                            $number => {
+                                region.$field = Some(
+                                    $crate::codec::decode_extension_value(&value)
+                                        .map_err(::serde::de::Error::custom)?,
+                                );
+                            }
+                        )*
+                        _ => region.unknown.push(field, value),
+                    }
+                }
+                Ok(region)
+            }
+        }
+    };
+}
+pub(crate) use extensions;
+
+extensions! {
+    /// A region this build knows no field of: every extensible body that has declared none yet.
+    pub struct OpaqueExtensions {}
+}
+
+/// Writes a region's entries, known and unknown merged in ascending field order, without the
+/// region's own length prefix. Fields never repeat: decoding routes every known number to its
+/// known slot.
+pub(crate) fn encode_region_entries(
+    mut entries: Vec<(u16, Vec<u8>)>,
+    unknown: &UnknownFields,
+) -> Vec<u8> {
+    entries.extend(unknown.0.iter().cloned());
+    entries.sort_unstable_by_key(|(field, _)| *field);
+    let mut encoded = Vec::new();
+    for (field, value) in entries {
+        write_varint(&mut encoded, u64::from(field));
+        write_varint(&mut encoded, value.len() as u64);
+        encoded.extend_from_slice(&value);
+    }
+    encoded
+}
+
+/// Decodes one known field's value, which must fill its entry exactly.
+pub(crate) fn decode_extension_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, &'static str> {
+    match postcard::take_from_bytes::<T>(bytes) {
+        Ok((value, [])) => Ok(value),
+        Ok(_) => Err("extension value has trailing bytes"),
+        Err(_) => Err("extension value does not decode"),
+    }
+}
+
+/// The length of `value` as a Postcard varint.
+pub(crate) const fn varint_len(value: usize) -> usize {
+    let mut len = 1;
+    let mut rest = value >> 7;
+    while rest != 0 {
+        len += 1;
+        rest >>= 7;
+    }
+    len
+}
+
+fn write_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+/// Reads one LEB128 varint of at most `max_len` bytes. An overlong form is read here and refused
+/// by the canonical re-encoding check.
+fn read_varint(bytes: &[u8], max_len: usize) -> Result<(u64, &[u8]), &'static str> {
+    let mut value = 0_u64;
+    for (index, byte) in bytes.iter().enumerate().take(max_len) {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return Ok((value, &bytes[index + 1..]));
+        }
+    }
+    Err("extension varint is truncated or too long")
+}
+
+/// A region's entries as framed on the wire, before known fields are told from unknown ones.
+pub(crate) struct RawRegion(Vec<(u16, Vec<u8>)>);
+
+impl RawRegion {
+    pub(crate) fn into_entries(self) -> Vec<(u16, Vec<u8>)> {
+        self.0
+    }
+
+    fn parse(mut bytes: &[u8]) -> Result<Self, &'static str> {
+        let mut entries = Vec::new();
+        let mut previous = 0_u16;
+        while !bytes.is_empty() {
+            let (field, rest) = read_varint(bytes, 3)?;
+            let field = u16::try_from(field).map_err(|_| "extension field exceeds u16")?;
+            if field <= previous {
+                return Err("extension fields must be nonzero and strictly ascending");
+            }
+            let (len, rest) = read_varint(rest, 5)?;
+            let len = usize::try_from(len).map_err(|_| "extension value length overflows")?;
+            if len > rest.len() {
+                return Err("extension value overruns its region");
+            }
+            entries.push((field, rest[..len].to_vec()));
+            bytes = &rest[len..];
+            previous = field;
+        }
+        Ok(Self(entries))
+    }
+}
+
+impl<'de> Deserialize<'de> for RawRegion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RegionVisitor;
+
+        impl Visitor<'_> for RegionVisitor {
+            type Value = RawRegion;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an extension region")
+            }
+
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<RawRegion, E> {
+                RawRegion::parse(bytes).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_bytes(RegionVisitor)
     }
 }
 
@@ -74,24 +335,25 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
     value: &T,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, CanonicalWireError> {
-    value
-        .validate_shape()
-        .map_err(|error| CanonicalWireError::InvalidShape {
-            body_name: T::BODY_NAME,
-            error,
-        })?;
+    value.validate_shape().map_err(shape_error::<T>)?;
+    validate_extensions(value)?;
+    let encoded = serialize_canonical(value, max_body_bytes)?;
+    validate_canonical_body_len_with_limit::<T>(encoded.len(), max_body_bytes)?;
+    Ok(encoded)
+}
+
+/// Serializes `value` with its frozen tail in full and an empty extension region left off the
+/// end. A body longer than `max_body_bytes` even without the region is refused before it is
+/// written.
+fn serialize_canonical<T: CanonicalBody>(
+    value: &T,
+    max_body_bytes: usize,
+) -> Result<Vec<u8>, CanonicalWireError> {
+    let region_absent = value.extensions().is_some_and(ExtensionRegion::is_empty);
     let encoded_len =
         postcard::experimental::serialized_size(value).map_err(CanonicalWireError::Encode)?;
-    // The limit holds the canonical encoding, which may leave off one byte per empty appended
-    // field; a body too long even without them is refused before it is written.
-    let omittable = if T::OMITS_EMPTY_APPENDED {
-        value.appended_fields()
-    } else {
-        0
-    };
-    if encoded_len.saturating_sub(omittable) > max_body_bytes {
-        validate_canonical_body_len_with_limit::<T>(encoded_len, max_body_bytes)?;
-    }
+    let canonical_len = encoded_len - usize::from(region_absent);
+    validate_canonical_body_len_with_limit::<T>(canonical_len, max_body_bytes)?;
 
     let mut encoded = vec![0_u8; encoded_len];
     let written = postcard::to_slice(value, &mut encoded)
@@ -103,93 +365,131 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
             written,
         });
     }
-    if T::OMITS_EMPTY_APPENDED {
-        omit_empty_appended::<T>(value.appended_fields(), &mut encoded);
-    }
-    validate_canonical_body_len_with_limit::<T>(encoded.len(), max_body_bytes)?;
+    // An empty region encodes as its zero length prefix, the body's last byte.
+    encoded.truncate(canonical_len);
     Ok(encoded)
 }
 
-/// Leaves the body's empty appended fields off its end: the most zero bytes before the trailer,
-/// at most one per appended field of the value's shape, that decoding restores to exactly this
-/// encoding.
-fn omit_empty_appended<T: CanonicalBody>(appended_fields: usize, encoded: &mut Vec<u8>) {
-    let Some(end) = encoded.len().checked_sub(T::TRAILER_BYTES) else {
-        return;
+/// Holds an extension region to its caps: [`MAX_EXTENSION_ENTRIES`] fields and the body's
+/// `MAX_EXTENSION_BYTES`, unknown fields counting in full.
+fn validate_extensions<T: CanonicalBody>(value: &T) -> Result<(), CanonicalWireError> {
+    let Some(region) = value.extensions() else {
+        return Ok(());
     };
-    let omitted = (1..=appended_fields.min(end))
-        .take_while(|count| encoded[end - count] == 0)
-        .filter(|count| {
-            let mut shorter = encoded.clone();
-            shorter.drain(end - count..end);
-            parse_with_appended::<T>(&shorter).is_ok_and(|(_, parsed)| *parsed == **encoded)
-        })
-        .last();
-    if let Some(count) = omitted {
-        encoded.drain(end - count..end);
+    let entries = region.entries();
+    let bytes = region.encoded_len();
+    if entries > MAX_EXTENSION_ENTRIES || bytes > T::MAX_EXTENSION_BYTES {
+        return Err(CanonicalWireError::ExtensionTooLarge {
+            body_name: T::BODY_NAME,
+            entries,
+            bytes,
+        });
     }
+    Ok(())
 }
 
 pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     validate_canonical_body_len::<T>(bytes.len())?;
-    let (value, parsed) = parse_with_appended::<T>(bytes)?;
-    let canonical = encode_canonical_body(&value)?;
-    // A body that omits empty appended fields has exactly one encoding, the bytes as sent; one
-    // that encodes them in full reads an older body as if they had been sent empty.
-    let expected = if T::OMITS_EMPTY_APPENDED {
-        bytes
-    } else {
-        &*parsed
+    let value = match parse_canonical_body::<T>(bytes) {
+        Ok(value) => {
+            if serialize_canonical(&value, usize::MAX)? != bytes {
+                return Err(CanonicalWireError::NonCanonical);
+            }
+            value
+        }
+        Err(CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd))
+            if restorable_tail::<T>() > 0 =>
+        {
+            restore_tail::<T>(bytes)?
+        }
+        Err(error) => return Err(error),
     };
-    if canonical != expected {
-        return Err(CanonicalWireError::NonCanonical);
+    validate_extensions(&value)?;
+    if let Err(error) = value.validate_shape()
+        && let Some(part) = error.unknown_part()
+    {
+        return Err(CanonicalWireError::Unknown(part));
+    }
+    if let Some(field) = value
+        .extensions()
+        .and_then(ExtensionRegion::unknown_critical)
+    {
+        return Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(
+            field,
+        )));
     }
     Ok(value)
 }
 
-/// Parses `bytes` as a whole body, or, when they end before some of its appended fields (a body
-/// from before those fields were appended, or one that omits them empty), with each missing field
-/// read as empty: one zero byte just before the trailer, never more than the parsed value's shape
-/// appends. Returns the value and the bytes parsed.
-fn parse_with_appended<T: CanonicalBody>(
-    bytes: &[u8],
-) -> Result<(T, Cow<'_, [u8]>), CanonicalWireError> {
-    let error = match parse_canonical_body::<T>(bytes) {
-        Ok(value) => return Ok((value, Cow::Borrowed(bytes))),
-        Err(error) => error,
-    };
-    if let Some(end) = bytes.len().checked_sub(T::TRAILER_BYTES) {
-        let mut restored = bytes.to_vec();
-        for restored_fields in 1..=T::APPENDED_FIELDS {
-            restored.insert(end, 0);
-            if let Ok(value) = parse_canonical_body::<T>(&restored)
-                && restored_fields <= value.appended_fields()
-            {
-                return Ok((value, Cow::Owned(restored)));
-            }
-        }
-    }
-    Err(error)
+/// How many zero bytes a body that ends early may be read with: one per frozen tail field, then
+/// one for an absent extension region.
+const fn restorable_tail<T: CanonicalBody>() -> usize {
+    T::FROZEN_TAIL_FIELDS + if T::MAX_EXTENSION_BYTES > 0 { 1 } else { 0 }
 }
 
-/// Parses `bytes` as a whole body. The caller holds them to the body's limit: a body read with its
-/// empty appended fields restored may exceed it by those bytes.
+/// Reads a body that ends before its frozen tail fields, its extension region, or both, with each
+/// missing part empty. The region read must be empty, and the bytes exactly the canonical encoding
+/// of the value read, or (D5) that encoding cut short at a frozen field boundary: a body stored
+/// before its frozen fields. Anything else is the truncated body it looks like.
+fn restore_tail<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+    let truncated = || CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd);
+    let mut restored = bytes.to_vec();
+    for _ in 0..restorable_tail::<T>() {
+        restored.push(0);
+        match parse_canonical_body::<T>(&restored) {
+            Ok(value) => {
+                if value.extensions().is_some_and(|region| !region.is_empty()) {
+                    return Err(truncated());
+                }
+                let canonical = serialize_canonical(&value, usize::MAX)?;
+                return match canonical.strip_prefix(bytes) {
+                    Some(tail)
+                        if tail.len() <= T::FROZEN_TAIL_FIELDS
+                            && tail.iter().all(|byte| *byte == 0) =>
+                    {
+                        Ok(value)
+                    }
+                    _ => Err(truncated()),
+                };
+            }
+            Err(CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd)) => {}
+            Err(error @ CanonicalWireError::Unknown(_)) => return Err(error),
+            Err(_) => return Err(truncated()),
+        }
+    }
+    Err(truncated())
+}
+
+/// Parses `bytes` as a whole body. A value naming a kind this build does not know parses, for the
+/// caller to report once the bytes prove canonical; when bytes follow it, they are that kind's
+/// payload, which this build cannot read, so the body is unknown at once.
 fn parse_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let (value, remainder) =
         postcard::take_from_bytes::<T>(bytes).map_err(CanonicalWireError::Decode)?;
+    let shape = value.validate_shape();
+    let unknown = shape.err().and_then(CanonicalShapeError::unknown_part);
     if !remainder.is_empty() {
-        return Err(CanonicalWireError::TrailingBytes {
-            actual: remainder.len(),
+        return Err(match unknown {
+            Some(part) => CanonicalWireError::Unknown(part),
+            None => CanonicalWireError::TrailingBytes {
+                actual: remainder.len(),
+            },
         });
     }
+    if unknown.is_none() {
+        shape.map_err(shape_error::<T>)?;
+    }
+    Ok(value)
+}
 
-    value
-        .validate_shape()
-        .map_err(|error| CanonicalWireError::InvalidShape {
+fn shape_error<T: CanonicalBody>(error: CanonicalShapeError) -> CanonicalWireError {
+    match error.unknown_part() {
+        Some(part) => CanonicalWireError::Unknown(part),
+        None => CanonicalWireError::InvalidShape {
             body_name: T::BODY_NAME,
             error,
-        })?;
-    Ok(value)
+        },
+    }
 }
 
 pub fn encode_wire_frame<T: WireBody>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
@@ -197,8 +497,15 @@ pub fn encode_wire_frame<T: WireBody>(value: &T) -> Result<Vec<u8>, CanonicalWir
     encode_frame(T::MESSAGE_TYPE, &body).map_err(CanonicalWireError::Frame)
 }
 
+/// A frame whose message code this build does not know is unknown, never malformed: the reader
+/// stops at the code.
 pub fn decode_wire_frame<T: WireBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
-    let frame = decode_frame(bytes).map_err(CanonicalWireError::Frame)?;
+    let frame = decode_frame(bytes).map_err(|error| match error {
+        FrameError::UnknownMessageType(code) => {
+            CanonicalWireError::Unknown(UnknownPart::Kind(code))
+        }
+        error => CanonicalWireError::Frame(error),
+    })?;
     if frame.header.message_type() != T::MESSAGE_TYPE {
         return Err(CanonicalWireError::UnexpectedMessageType {
             expected: T::MESSAGE_TYPE,
@@ -249,6 +556,16 @@ pub enum CanonicalWireError {
     TrailingBytes { actual: usize },
     #[error("body uses a non-canonical encoding")]
     NonCanonical,
+    #[error("extension region of {body_name} is over its caps: {entries} fields, {bytes} bytes")]
+    ExtensionTooLarge {
+        body_name: &'static str,
+        entries: usize,
+        bytes: usize,
+    },
+    /// D4: the body names a kind or holds a critical field this build does not know. It is well
+    /// formed as far as this build can tell; each category has its own fallback for it.
+    #[error("body is unknown to this build: {0:?}")]
+    Unknown(UnknownPart),
     #[error("unexpected message type: expected {expected:?}, got {actual:?}")]
     UnexpectedMessageType {
         expected: MessageType,
@@ -258,21 +575,67 @@ pub enum CanonicalWireError {
     Frame(FrameError),
 }
 
+/// What part of a body this build does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownPart {
+    /// A kind code at an extension point (D3), or a frame's message code.
+    Kind(u16),
+    /// The lowest critical extension field this build does not know (D2).
+    CriticalField(u16),
+}
+
+impl UnknownPart {
+    /// Whether the unknown part is critical: an odd kind code or an odd field. An ignorable
+    /// (even) kind goes no further than its own category.
+    #[must_use]
+    pub const fn is_critical(self) -> bool {
+        match self {
+            Self::Kind(code) | Self::CriticalField(code) => code % 2 == 1,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
 pub struct CanonicalShapeError {
     reason: &'static str,
+    unknown: Option<UnknownPart>,
 }
 
 impl CanonicalShapeError {
     #[must_use]
     pub const fn new(reason: &'static str) -> Self {
-        Self { reason }
+        Self {
+            reason,
+            unknown: None,
+        }
+    }
+
+    /// An open kind's code this build does not know; the codec reports the body as
+    /// [`CanonicalWireError::Unknown`].
+    #[must_use]
+    pub const fn unknown(kind: u16) -> Self {
+        Self::from_unknown(UnknownPart::Kind(kind))
+    }
+
+    /// A nested body this build does not know, such as a raw-byte payload whose own decode
+    /// reported [`CanonicalWireError::Unknown`]: the containing body is unknown alike.
+    #[must_use]
+    pub const fn from_unknown(part: UnknownPart) -> Self {
+        Self {
+            reason: "body is unknown to this build",
+            unknown: Some(part),
+        }
     }
 
     #[must_use]
     pub const fn reason(self) -> &'static str {
         self.reason
+    }
+
+    #[must_use]
+    pub const fn unknown_part(self) -> Option<UnknownPart> {
+        self.unknown
     }
 }
 
@@ -282,7 +645,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bounded::{BoundedBytes, BoundedVec},
+        bounded::{BoundedBytes, BoundedString, BoundedVec},
         governance::GovernanceRefs,
         ids::{AccountId, MailboxInboxId},
         limits::{ACCOUNT_VIEW_SNAPSHOT_BYTES, RECEIPT_BODY_BYTES},
@@ -483,169 +846,322 @@ mod tests {
         );
     }
 
-    /// C25: a signed envelope that gained two optional fields after its first
-    /// release, between its core field and its fixed-width signature.
+    extensions! {
+        /// The region of a body as a build from before `note` and `strict_mode` reads it.
+        pub struct ExtV1 {}
+    }
+
+    extensions! {
+        /// The same region once a newer build knows an ignorable note and a critical unit flag.
+        pub struct ExtV2 {
+            2 => note: BoundedString<16>,
+            3 => strict_mode: (),
+        }
+    }
+
+    macro_rules! test_body {
+        ($body:ident, $ext:ty, $max_ext:expr, $frozen:expr, $known_kinds:expr) => {
+            impl private::Sealed for $body {}
+
+            impl CanonicalBody for $body {
+                const BODY_NAME: &'static str = stringify!($body);
+                const MAX_BODY_BYTES: usize = 3 + $frozen * 2 + $max_ext;
+                const MAX_EXTENSION_BYTES: usize = $max_ext;
+                const FROZEN_TAIL_FIELDS: usize = $frozen;
+
+                fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+                    Some(&self.ext)
+                }
+
+                fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+                    if $known_kinds.contains(&self.core) {
+                        Ok(())
+                    } else {
+                        Err(CanonicalShapeError::unknown(self.core))
+                    }
+                }
+            }
+        };
+    }
+
+    /// `core` doubles as an open kind: the older build knows kinds 1 to 7, the newer one up to 9.
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-    struct TestEnvelope {
-        sequence: u16,
+    struct TestV1 {
+        core: u16,
+        ext: ExtV1,
+    }
+    test_body!(TestV1, ExtV1, 32, 0, [1, 2, 5, 6, 7]);
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestV2 {
+        core: u16,
+        ext: ExtV2,
+    }
+    test_body!(TestV2, ExtV2, 32, 0, [1, 2, 3, 4, 5, 6, 7]);
+
+    /// A body with room for 33 unit fields, to reach the entry cap before the byte cap.
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestWide {
+        core: u16,
+        ext: ExtV1,
+    }
+    test_body!(TestWide, ExtV1, 128, 0, [7]);
+
+    /// Two frozen tail fields, shipped before the region, then the region.
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestFrozen {
+        core: u16,
         first: Option<u8>,
-        second: Option<BoundedBytes<4>>,
-        signature: [u8; 4],
+        second: bool,
+        ext: ExtV1,
+    }
+    test_body!(TestFrozen, ExtV1, 32, 2, [7]);
+
+    /// Stand-ins for an id and a signature over a body's bytes.
+    fn id(bytes: &[u8]) -> [u8; 32] {
+        *blake3::hash(bytes).as_bytes()
     }
 
-    impl private::Sealed for TestEnvelope {}
-
-    impl CanonicalBody for TestEnvelope {
-        const BODY_NAME: &'static str = "test-envelope";
-        const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
-        const APPENDED_FIELDS: usize = 2;
-        const OMITS_EMPTY_APPENDED: bool = true;
-        const TRAILER_BYTES: usize = 4;
+    fn signature(bytes: &[u8]) -> [u8; 32] {
+        *blake3::keyed_hash(&[9; 32], bytes).as_bytes()
     }
 
-    /// The same envelope as a build from before its optional fields reads it.
-    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-    struct TestOlderEnvelope {
-        sequence: u16,
-        signature: [u8; 4],
-    }
-
-    impl private::Sealed for TestOlderEnvelope {}
-
-    impl CanonicalBody for TestOlderEnvelope {
-        const BODY_NAME: &'static str = "test-older-envelope";
-        const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
-    }
-
-    const SIGNATURE: [u8; 4] = [0xa0, 0xa1, 0xa2, 0xa3];
-
-    fn envelope(first: Option<u8>, second: Option<&[u8]>) -> TestEnvelope {
-        TestEnvelope {
-            sequence: 7,
-            first,
-            second: second.map(|bytes| BoundedBytes::new(bytes.to_vec()).unwrap()),
-            signature: SIGNATURE,
+    fn v2(note: Option<&str>, strict_mode: bool) -> TestV2 {
+        TestV2 {
+            core: 7,
+            ext: ExtV2 {
+                note: note.map(|note| BoundedString::new(note.to_owned()).unwrap()),
+                strict_mode: strict_mode.then_some(()),
+                unknown: UnknownFields::default(),
+            },
         }
     }
 
     #[test]
-    fn empty_appended_fields_are_omitted_so_the_body_encodes_as_an_older_build_wrote_it() {
-        let older = encode_canonical_body(&TestOlderEnvelope {
-            sequence: 7,
-            signature: SIGNATURE,
+    fn an_older_reader_keeps_an_ignorable_field_and_reencodes_it_byte_equal() {
+        let bytes = encode_canonical_body(&v2(Some("hi"), false)).unwrap();
+        // core, region length 5, field 2 with a 3-byte value: the string "hi".
+        assert_eq!(bytes, [7, 5, 2, 3, 2, b'h', b'i']);
+        let signed = signature(&bytes);
+
+        let read = decode_canonical_body::<TestV1>(&bytes).unwrap();
+        assert_eq!(read.core, 7);
+        assert_eq!(
+            read.ext.unknown.iter().collect::<Vec<_>>(),
+            [(2, [2, b'h', b'i'].as_slice())]
+        );
+        let reencoded = encode_canonical_body(&read).unwrap();
+        assert_eq!(reencoded, bytes);
+        assert_eq!(id(&reencoded), id(&bytes));
+        assert_eq!(signature(&reencoded), signed);
+    }
+
+    #[test]
+    fn an_older_reader_reports_a_critical_field_as_unknown() {
+        for value in [v2(None, true), v2(Some("hi"), true)] {
+            let bytes = encode_canonical_body(&value).unwrap();
+            assert!(matches!(
+                decode_canonical_body::<TestV1>(&bytes),
+                Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+            ));
+            assert_eq!(decode_canonical_body::<TestV2>(&bytes).unwrap(), value);
+        }
+        // A unit flag is an entry with an empty value.
+        assert_eq!(
+            encode_canonical_body(&v2(None, true)).unwrap(),
+            [7, 2, 3, 0]
+        );
+    }
+
+    #[test]
+    fn a_newer_reader_reads_both_and_a_core_only_body_reads_everywhere() {
+        let core_only = encode_canonical_body(&TestV1 {
+            core: 7,
+            ext: ExtV1::default(),
         })
         .unwrap();
-        assert_eq!(older, [7, 0xa0, 0xa1, 0xa2, 0xa3]);
-        let core_only = envelope(None, None);
-        assert_eq!(encode_canonical_body(&core_only).unwrap(), older);
+        assert_eq!(core_only, [7]);
+        assert_eq!(encode_canonical_body(&v2(None, false)).unwrap(), core_only);
         assert_eq!(
-            decode_canonical_body::<TestEnvelope>(&older).unwrap(),
-            core_only
+            decode_canonical_body::<TestV2>(&core_only).unwrap(),
+            v2(None, false)
         );
-        // The empty fields written out in full are a second encoding, refused.
-        for full in [
-            [7, 0, 0xa0, 0xa1, 0xa2, 0xa3].as_slice(),
-            &[7, 0, 0, 0xa0, 0xa1, 0xa2, 0xa3],
-        ] {
+        assert!(
+            decode_canonical_body::<TestV1>(&core_only)
+                .unwrap()
+                .ext
+                .unknown
+                .is_empty()
+        );
+        let full = v2(Some("hi"), true);
+        let bytes = encode_canonical_body(&full).unwrap();
+        assert_eq!(decode_canonical_body::<TestV2>(&bytes).unwrap(), full);
+    }
+
+    #[test]
+    fn an_older_reader_reports_a_kind_it_lacks_as_unknown_with_its_criticality() {
+        for (kind, critical) in [(3_u16, true), (4, false)] {
+            let bytes = encode_canonical_body(&TestV2 {
+                core: kind,
+                ext: ExtV2::default(),
+            })
+            .unwrap();
+            let error = decode_canonical_body::<TestV1>(&bytes).unwrap_err();
             assert!(matches!(
-                decode_canonical_body::<TestEnvelope>(full),
-                Err(CanonicalWireError::NonCanonical)
+                error,
+                CanonicalWireError::Unknown(UnknownPart::Kind(code)) if code == kind
             ));
+            let CanonicalWireError::Unknown(part) = error else {
+                unreachable!()
+            };
+            assert_eq!(part.is_critical(), critical);
+            assert_eq!(decode_canonical_body::<TestV2>(&bytes).unwrap().core, kind);
         }
-        // A field set before the trailer keeps the one before it.
-        let second = envelope(None, Some(&[1]));
-        assert_eq!(
-            encode_canonical_body(&second).unwrap(),
-            [7, 0, 1, 1, 1, 0xa0, 0xa1, 0xa2, 0xa3]
-        );
+        // This build never writes a kind it does not know.
+        assert!(matches!(
+            encode_canonical_body(&TestV1 {
+                core: 4,
+                ext: ExtV1::default(),
+            }),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(4)))
+        ));
     }
 
     #[test]
-    fn every_mix_of_appended_fields_round_trips_once() {
-        let seconds: [Option<&[u8]>; 4] = [None, Some(&[]), Some(&[0]), Some(&[1, 2])];
-        for first in [None, Some(0), Some(7)] {
-            for second in seconds {
-                let value = envelope(first, second);
-                let encoded = encode_canonical_body(&value).unwrap();
-                assert_eq!(
-                    decode_canonical_body::<TestEnvelope>(&encoded).unwrap(),
-                    value,
-                    "{first:?} {second:?}"
-                );
-                assert_eq!(&encoded[encoded.len() - 4..], SIGNATURE);
-            }
-        }
-    }
-
-    #[test]
-    fn a_body_cut_short_of_its_core_or_trailer_still_fails() {
-        for cut in [
-            [7, 0xa0, 0xa1, 0xa2].as_slice(),
-            &[0xa0, 0xa1, 0xa2, 0xa3],
-            &[7, 1],
-            &[],
-        ] {
+    fn a_region_has_exactly_one_encoding() {
+        let non_canonical: [&[u8]; 4] = [
+            // The empty region written out as its zero length.
+            &[7, 0],
+            // Overlong varints: the region length, a field number, a value length.
+            &[7, 0x82, 0x00, 2, 0],
+            &[7, 3, 0x82, 0x00, 0],
+            &[7, 3, 2, 0x80, 0x00],
+        ];
+        for bytes in non_canonical {
             assert!(
-                decode_canonical_body::<TestEnvelope>(cut).is_err(),
-                "{cut:?}"
+                matches!(
+                    decode_canonical_body::<TestV1>(bytes),
+                    Err(CanonicalWireError::NonCanonical)
+                ),
+                "{bytes:?}"
             );
         }
-        let mut shifted = encode_canonical_body(&envelope(Some(1), None)).unwrap();
-        shifted.insert(0, 0);
-        assert!(decode_canonical_body::<TestEnvelope>(&shifted).is_err());
-    }
-
-    #[test]
-    fn an_older_reader_reads_a_core_only_body_and_refuses_only_one_with_new_fields() {
-        let core_only = encode_canonical_body(&envelope(None, None)).unwrap();
-        assert_eq!(
-            decode_canonical_body::<TestOlderEnvelope>(&core_only).unwrap(),
-            TestOlderEnvelope {
-                sequence: 7,
-                signature: SIGNATURE,
-            }
-        );
-        for value in [envelope(Some(3), None), envelope(None, Some(&[1]))] {
-            let encoded = encode_canonical_body(&value).unwrap();
-            assert!(decode_canonical_body::<TestOlderEnvelope>(&encoded).is_err());
+        let malformed: [&[u8]; 4] = [
+            // Unsorted, duplicate and zero fields, and a value past the region's end.
+            &[7, 4, 4, 0, 2, 0],
+            &[7, 4, 2, 0, 2, 0],
+            &[7, 2, 0, 0],
+            &[7, 2, 2, 5],
+        ];
+        for bytes in malformed {
+            assert!(
+                matches!(
+                    decode_canonical_body::<TestV1>(bytes),
+                    Err(CanonicalWireError::Decode(_))
+                ),
+                "{bytes:?}"
+            );
         }
-    }
-
-    /// A tagged body that appended a field to one of its shapes only: `last` is that field
-    /// (zero is empty) when `tag` is 1, and a core field every other shape always carries.
-    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-    struct TestTagged {
-        tag: u8,
-        last: u8,
-    }
-
-    impl private::Sealed for TestTagged {}
-
-    impl CanonicalBody for TestTagged {
-        const BODY_NAME: &'static str = "test-tagged";
-        const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
-        const APPENDED_FIELDS: usize = 1;
-        const OMITS_EMPTY_APPENDED: bool = true;
-
-        fn appended_fields(&self) -> usize {
-            usize::from(self.tag == 1)
-        }
-    }
-
-    #[test]
-    fn only_a_shape_that_appended_a_field_omits_or_restores_it() {
-        let appended = TestTagged { tag: 1, last: 0 };
-        assert_eq!(encode_canonical_body(&appended).unwrap(), [1]);
-        assert_eq!(decode_canonical_body::<TestTagged>(&[1]).unwrap(), appended);
         assert!(matches!(
-            decode_canonical_body::<TestTagged>(&[1, 0]),
-            Err(CanonicalWireError::NonCanonical)
+            decode_canonical_body::<TestV1>(&[7, 2, 2, 0, 9]),
+            Err(CanonicalWireError::TrailingBytes { actual: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_region_is_held_to_its_entry_and_byte_caps() {
+        let units = |count: u16| {
+            let mut entries = Vec::new();
+            for field in 1..=count {
+                entries.extend([u8::try_from(field * 2).unwrap(), 0]);
+            }
+            let mut bytes = vec![7, u8::try_from(entries.len()).unwrap()];
+            bytes.extend(entries);
+            bytes
+        };
+        let at_cap = units(32);
+        let read = decode_canonical_body::<TestWide>(&at_cap).unwrap();
+        assert_eq!(read.ext.unknown.len(), 32);
+        assert_eq!(encode_canonical_body(&read).unwrap(), at_cap);
+        assert!(matches!(
+            decode_canonical_body::<TestWide>(&units(33)),
+            Err(CanonicalWireError::ExtensionTooLarge { entries: 33, .. })
         ));
 
-        // A core field that happens to be zero keeps its byte, and a body missing it stays cut.
-        let core = TestTagged { tag: 0, last: 0 };
-        assert_eq!(encode_canonical_body(&core).unwrap(), [0, 0]);
-        assert_eq!(decode_canonical_body::<TestTagged>(&[0, 0]).unwrap(), core);
-        assert!(decode_canonical_body::<TestTagged>(&[0]).is_err());
+        // One unknown field whose region encodes to 33 bytes, one past the cap of 32.
+        let mut over = vec![7, 32, 2, 30];
+        over.extend([0xaa; 30]);
+        assert!(matches!(
+            decode_canonical_body::<TestV1>(&over),
+            Err(CanonicalWireError::ExtensionTooLarge { bytes: 33, .. })
+        ));
+    }
+
+    #[test]
+    fn a_body_stored_before_its_frozen_fields_reads_them_as_empty() {
+        let frozen = |first, second| TestFrozen {
+            core: 7,
+            first,
+            second,
+            ext: ExtV1::default(),
+        };
+        // Encoded in full, the region left off when empty.
+        assert_eq!(
+            encode_canonical_body(&frozen(None, false)).unwrap(),
+            [7, 0, 0]
+        );
+        for (stored, value) in [
+            ([7].as_slice(), frozen(None, false)),
+            (&[7, 0], frozen(None, false)),
+            (&[7, 1, 5], frozen(Some(5), false)),
+            (&[7, 1, 5, 1], frozen(Some(5), true)),
+        ] {
+            assert_eq!(
+                decode_canonical_body::<TestFrozen>(stored).unwrap(),
+                value,
+                "{stored:?}"
+            );
+        }
+        // The frozen fields and a region together.
+        let with_region = [7, 0, 1, 2, 2, 0];
+        let read = decode_canonical_body::<TestFrozen>(&with_region).unwrap();
+        assert!(read.second);
+        assert_eq!(encode_canonical_body(&read).unwrap(), with_region);
+        // An empty region written out, and a body cut inside its core, are refused.
+        assert!(matches!(
+            decode_canonical_body::<TestFrozen>(&[7, 0, 0, 0]),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+        assert!(matches!(
+            decode_canonical_body::<TestFrozen>(&[]),
+            Err(CanonicalWireError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn a_body_without_a_region_is_not_read_with_one() {
+        let value = TestReceiptBody {
+            sequence: 7,
+            payload: BoundedBytes::new(vec![]).unwrap(),
+        };
+        assert_eq!(encode_canonical_body(&value).unwrap(), [7, 0]);
+        assert!(matches!(
+            decode_canonical_body::<TestReceiptBody>(&[7]),
+            Err(CanonicalWireError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn a_frame_with_an_unknown_message_code_is_unknown() {
+        let mut frame = encode_wire_frame(&TestReceiptBody {
+            sequence: 1,
+            payload: BoundedBytes::new(vec![]).unwrap(),
+        })
+        .unwrap();
+        frame[6..8].copy_from_slice(&0xfff0_u16.to_be_bytes());
+        assert!(matches!(
+            decode_wire_frame::<TestReceiptBody>(&frame),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(0xfff0)))
+        ));
     }
 }

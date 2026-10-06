@@ -756,6 +756,7 @@ fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec
             provider_device_generation: 1,
         }])
         .unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -778,6 +779,7 @@ fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
         version: WireVersion::new(),
         reply_to,
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -900,4 +902,5 @@ impl EntropySource for TestEntropy {
 
 mod history_tests;
 mod own_floor_tests;
+mod repair_tests;
 mod unbounded_tests;

@@ -376,7 +376,7 @@ pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // starts/stops it the same way it already does for every other background
 // runtime; it is not part of this crate's own public API, the same
 // visibility every other such runtime already has.
-pub(crate) use session_runtime::ScopedRoomSessionRuntime;
+pub(crate) use session_runtime::{ScopedRoomSessionClient, ScopedRoomSessionRuntime};
 // `pub(crate)`: account sync (`crate::sync::network`, outside this module)
 // holds only a `&HubApp` and compares the Space directory around a sync.
 pub(crate) use space_directory::local_space_directory;
@@ -1095,7 +1095,7 @@ pub enum ScopedRoomError {
     /// refusal when `room_id`'s Space has a current avatar but this device
     /// has not fetched its ciphertext yet -- the avatar counterpart of
     /// [`ScopedAttachmentState::NotDownloaded`]. Fetch it first with
-    /// `crate::AccountNetworkRuntime::fetch_scoped_space_avatar`.
+    /// `crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`.
     #[error("room {room_id:?} space avatar ciphertext has not been downloaded to this device")]
     SpaceAvatarNotDownloaded { room_id: RoomId },
     /// Test round 1, T34: the Space's word filter blocks the text about to
@@ -1180,6 +1180,7 @@ impl ScopedRoomUseCases {
             genesis,
             name: RoomName::new(name.to_string())?,
             default_member_permissions: authoring::DEFAULT_MEMBER_PERMISSIONS,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_created(&action)?;
         // The Space's first record: an empty store gives it `author_seq` 1
@@ -1406,6 +1407,7 @@ impl ScopedRoomUseCases {
             channel: channel_body,
             name: RoomChannelName::new(name.to_string())?,
             icon,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_created(&action)?;
         // The channel's founding operation, the first record of its scope,
@@ -1444,6 +1446,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             category_id: None,
             order_key: authoring::next_channel_order_key(&space_state, room_id)?,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_placement_set(&placement)?;
         let placed = governance::sign(
@@ -1717,6 +1720,7 @@ impl ScopedRoomUseCases {
         let action = RoomChannelAccessRevokedAction {
             version: WireVersion::new(),
             grant_operation_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_access_revoked(&action)?;
         let revocation = governance::sign(
@@ -1879,6 +1883,7 @@ impl ScopedRoomUseCases {
             category: category_body,
             name: RoomChannelName::new(name.to_string())?,
             order_key,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_created(&action)?;
         let signed = governance::sign(
@@ -1953,6 +1958,7 @@ impl ScopedRoomUseCases {
             category_id,
             name: Some(RoomChannelName::new(name.to_string())?),
             order_key: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_updated(&action)?;
         let signed = governance::sign(
@@ -2019,6 +2025,7 @@ impl ScopedRoomUseCases {
         let action = RoomCategoryArchivedAction {
             version: WireVersion::new(),
             category_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_archived(&action)?;
         let signed = governance::sign(
@@ -2130,6 +2137,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 category_id,
                 order_key,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::channel_placement_set(&action)?;
             let signed = governance::sign(
@@ -2213,6 +2221,7 @@ impl ScopedRoomUseCases {
             target_account_id,
             invite_nonce,
             expires_at_ms,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_created(&action)?;
         let signed = governance::sign(
@@ -2331,6 +2340,7 @@ impl ScopedRoomUseCases {
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action)?;
         let signed = governance::sign(
@@ -2433,6 +2443,7 @@ impl ScopedRoomUseCases {
             invite_operation_id: ticket.invite_operation.unsigned.operation_id,
             target_account_id: account_id,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
         let signed = governance::sign(
@@ -2524,6 +2535,7 @@ impl ScopedRoomUseCases {
             invite_operation_id,
             target_account_id: account_id,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
         // ADR 0055 plan slice S46m: the acceptance's header comes from its
@@ -3757,6 +3769,34 @@ impl ScopedRoomUseCases {
         }
     }
 
+    /// R-SYNC-6: keeps a `Requester`'s or `Invitee`'s authority in memory only, so a handshake
+    /// from an account the Space has not admitted writes nothing to the store; admitting it
+    /// persists it ([`Self::persist_admitted_peer_authority`]).
+    pub(super) fn hold_unadmitted_peer_authority(&self, authority: AcceptedRoomAccountAuthority) {
+        self.app
+            .scoped_room_runtime
+            .hold_unadmitted(Arc::new(authority));
+    }
+
+    /// R-SYNC-6: persists the authority a `Requester` or `Invitee` handshake held for
+    /// `peer_account_id` in `room_id`, as its join is admitted. Nothing when none is held: a
+    /// peer whose authority is already stored, or one evicted from the book, which then fails
+    /// admission and handshakes again.
+    pub(super) fn persist_admitted_peer_authority(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Result<(), ScopedRoomError> {
+        match self
+            .app
+            .scoped_room_runtime
+            .take_unadmitted(room_id, peer_account_id)
+        {
+            Some(authority) => self.persist_peer_account_authority(&authority),
+            None => Ok(()),
+        }
+    }
+
     /// [`Self::persist_peer_account_authority`]'s writes.
     fn write_peer_account_authority(
         &self,
@@ -3764,11 +3804,23 @@ impl ScopedRoomUseCases {
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), ScopedRoomError> {
         let store = self.app.store();
-        store.peer_governance().merge_verified_closure(
+        match store.peer_governance().merge_verified_closure(
             local_account_id,
             authority.account_id(),
             authority.governance_envelopes(),
-        )?;
+        ) {
+            Ok(_) => {}
+            // R-SYNC-6: a closure past the per-peer room cap is not kept. The session goes on;
+            // room features for this member degrade until its governance fits.
+            Err(hub_store::PeerGovernanceStoreError::QuotaExceeded) => {
+                tracing::warn!(
+                    peer = ?authority.account_id(),
+                    "scoped room: a member's account authority exceeds the room quota, not kept"
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        }
         let catalog = authority.manifests();
         let manifest_ids = std::iter::once(authority.current_manifest().manifest_id).chain(
             authority
@@ -4132,6 +4184,7 @@ fn access_granted_control(
         grantee,
         history,
         mode,
+        ext: Default::default(),
     };
     Ok(RoomScopedControlAction::channel_access_granted(&action)?)
 }
