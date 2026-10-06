@@ -44,6 +44,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
   HubContextMenuLayer,
   type ContextMenuPosition,
@@ -563,7 +564,11 @@ const DirectMessageRow = memo(function DirectMessageRow({
   onDeliveryChanged,
   pendingId,
 }: DirectMessageRowProps) {
-  const { messages } = useI18n();
+  const { localeTag, messages } = useI18n();
+  const editTimeFormat = useMemo(
+    () => new Intl.DateTimeFormat(localeTag, { dateStyle: "long", timeStyle: "medium" }),
+    [localeTag],
+  );
   const text = messages.messages;
   const composerText = messages.composer;
   const confirm = useConfirm();
@@ -836,7 +841,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
       <HubMessageRow
         messageKey={directMessageKey(message)}
         content={content}
-        edited={message.editedAtMs != null && !editing ? text.editedMarker : undefined}
+        edited={message.editedAtMs != null && !editing ? (
+          <HubTooltip kind="description" content={editTimeFormat.format(message.editedAtMs)}>
+            <time dateTime={new Date(message.editedAtMs).toISOString()} tabIndex={0}>
+              {text.editedMarker}
+            </time>
+          </HubTooltip>
+        ) : undefined}
         editing={editing}
         reply={reply}
         own={own}

@@ -48,8 +48,8 @@ export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "c
   /** The message's stable key: `data-key`, used by the timeline's anchoring and jumps. */
   messageKey: string;
   content: MessageRowContent;
-  /** The edited marker's text ("edited"); absent while the message is unedited. */
-  edited?: string;
+  /** The edited marker, optionally with its timestamp tooltip; absent while unedited. */
+  edited?: ReactNode;
   own: boolean;
   /** A `HubDeliveryTick`, or nothing. */
   tick?: ReactNode;
@@ -162,7 +162,7 @@ function MessageRowBody({
   inlineMeta,
 }: {
   content: MessageRowContent;
-  edited: string | undefined;
+  edited: ReactNode;
   /** The inline tick, after the text (or after the attachments without text). */
   inlineMeta: ReactNode;
 }) {
