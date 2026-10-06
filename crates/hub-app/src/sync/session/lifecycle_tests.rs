@@ -213,7 +213,10 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
             ))
             .is_ok()
     );
-    let checkpoint_blocked = fixture
+    // R-SYNC-5: once the session ends, the retry reads the view rebuilt from what was
+    // received, not a missing checkpoint as a closed relationship; the friendship stands, so the
+    // retry reaches the network.
+    let rebuilt = fixture
         .app
         .delivery_retry()
         .flush_route(
@@ -230,25 +233,16 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
         )
         .await
         .unwrap();
-    assert_eq!(checkpoint_blocked, DeliveryRetryReport::default());
-    assert_eq!(
-        stalled.accepts.load(std::sync::atomic::Ordering::Acquire),
-        1
+    assert_eq!(rebuilt.attempted, 1);
+    assert_eq!(rebuilt.deferred, 1);
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(fixture.local.account_id())
+            .unwrap()
+            .is_some()
     );
-
-    fixture
-        .app
-        .rebuild_account_view(fixture.local.account_id())
-        .unwrap();
-    let fresh = fixture.spawn_retry_to(stalled.endpoint.clone(), destination, 4_003);
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while stalled.accepts.load(std::sync::atomic::Ordering::Acquire) != 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("fresh retry reached network after checkpoint rebuild");
-    fresh.abort();
-    let _ = fresh.await;
     stalled.shutdown().await;
 }

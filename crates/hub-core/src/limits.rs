@@ -1137,9 +1137,16 @@ pub const RELATIONSHIP_STAGING_GOVERNANCE: usize = 512;
 pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
 pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = 32_768;
-pub const RELATIONSHIP_CONTACT_VIEWS: usize = 512;
-pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize = 1_024;
-pub const ACCOUNT_PEER_GOVERNANCE_FRONTIERS_: usize = 512;
+/// The most relationship peers -- friends and pending or ignored requests -- one account holds
+/// at once. The store enforces it when it writes a relationship reservation, and it bounds every
+/// reader of them: the account view's contacts and peer-governance frontiers and the device
+/// catalog's peer summaries. Space members and other peers met without a relationship never count.
+pub const MAX_RELATIONSHIP_PEERS: usize = 1_024;
+/// The most account documents (account core, notes, activity) one account holds beside its
+/// relationship documents; a relationship reservation is refused once they exceed it.
+pub const ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS: usize = 512;
+pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize =
+    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_PEERS;
 pub const DISPLAY_NAME_BYTES: usize = 128;
 pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const SMALL_AVATAR_BYTES: usize = 65_536;

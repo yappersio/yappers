@@ -19,9 +19,11 @@ use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::{ManifestStoreError, StoreError, repository_usage, schema};
 
 use super::{
-    MAX_BYTES_PER_ACCOUNT, MAX_BYTES_PER_DIRECTORY, MAX_RECORDS_PER_DIRECTORY,
-    PeerGovernanceRepository, PeerGovernanceStoreError, evidence_key, frontier_in_write,
-    frontier_key, pair_snapshot_in_read,
+    MAX_BYTES_PER_ACCOUNT, MAX_BYTES_PER_DIRECTORY, MAX_BYTES_PER_PEER, MAX_RECORDS_PER_ACCOUNT,
+    MAX_RECORDS_PER_DIRECTORY, MAX_ROOM_BYTES_PER_ACCOUNT, MAX_ROOM_BYTES_PER_PEER,
+    MAX_ROOM_RECORDS_PER_ACCOUNT, MAX_ROOM_RECORDS_PER_PEER, PeerGovernanceRepository,
+    PeerGovernanceStoreError, evidence_key, frontier_in_write, frontier_key, pair_snapshot_in_read,
+    room_usage_in_read,
 };
 
 const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v1";
@@ -461,9 +463,18 @@ impl PeerGovernanceRepository<'_> {
             .validate_shape()
             .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
         if proposed_frontier.record_count > MAX_PEER_GOVERNANCE_RECORDS as u64
-            || proposed_frontier.canonical_bytes > MAX_BYTES_PER_ACCOUNT
+            || proposed_frontier.canonical_bytes > MAX_BYTES_PER_PEER
         {
             return Err(PeerGovernanceDeltaPrepareError::QuotaExceeded);
+        }
+        if !operations.is_empty()
+            && !crate::relationship::reservation::peer_reserved_in_read(
+                read,
+                local_account,
+                peer_account,
+            )?
+        {
+            check_room_budget(read, local_account, &proposed_frontier)?;
         }
         let proposed_frontier_bytes = encode_canonical_body(&proposed_frontier)
             .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
@@ -736,7 +747,16 @@ fn persist_prepared_governance_in_write<'write>(
     } else {
         PeerGovernanceDeltaApplyOutcome::Applied
     };
-    if outcome == PeerGovernanceDeltaApplyOutcome::Applied {
+    // R-SYNC-5: only a relationship peer's governance is account-view evidence; a Space
+    // member's or a stranger's write leaves the checkpoint current.
+    if outcome == PeerGovernanceDeltaApplyOutcome::Applied
+        && crate::relationship::reservation::peer_reserved_in_write(
+            write,
+            prepared.local_account,
+            prepared.peer_account,
+        )
+        .map_err(PeerGovernanceDeltaApplyError::Store)?
+    {
         crate::account_view::invalidate_in_write(write, prepared.local_account)
             .map_err(PeerGovernanceDeltaApplyError::Store)?;
     }
@@ -773,6 +793,32 @@ fn assert_prepared_operation_keys_absent(
     Ok(())
 }
 
+/// R-SYNC-4: a peer without a relationship reservation draws on the room budget alone, so
+/// Space members and strangers can never take what relationship peers need.
+fn check_room_budget(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    proposed: &PeerGovernanceFrontier,
+) -> Result<(), PeerGovernanceDeltaPrepareError> {
+    if proposed.record_count > MAX_ROOM_RECORDS_PER_PEER
+        || proposed.canonical_bytes > MAX_ROOM_BYTES_PER_PEER
+    {
+        return Err(PeerGovernanceDeltaPrepareError::QuotaExceeded);
+    }
+    let (records, bytes) = room_usage_in_read(read, local_account, proposed.peer_account)
+        .map_err(map_prepare_repository_error)?;
+    let within = records
+        .checked_add(proposed.record_count)
+        .is_some_and(|records| records <= MAX_ROOM_RECORDS_PER_ACCOUNT)
+        && bytes
+            .checked_add(proposed.canonical_bytes)
+            .is_some_and(|bytes| bytes <= MAX_ROOM_BYTES_PER_ACCOUNT);
+    if !within {
+        return Err(PeerGovernanceDeltaPrepareError::QuotaExceeded);
+    }
+    Ok(())
+}
+
 fn prepare_usage_guards(
     read: &redb::ReadTransaction,
     local_account: AccountId,
@@ -799,7 +845,7 @@ fn prepare_usage_guards(
     account.record_count = account
         .record_count
         .checked_add(inserted_records)
-        .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
+        .filter(|count| *count <= MAX_RECORDS_PER_ACCOUNT)
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
     account.canonical_envelope_bytes = account
         .canonical_envelope_bytes

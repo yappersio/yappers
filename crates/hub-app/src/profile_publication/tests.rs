@@ -391,10 +391,10 @@ async fn a_blocked_contact_receives_no_more_cards() {
     );
 }
 
-/// Plan slice S47: a Space session's handshake stores the peer's governance,
-/// which leaves the stored account view stale; the account projection still
-/// shows the account's own profile and its accepted contacts, rebuilding the
-/// view instead of projecting nothing.
+/// Plan slice S47, R-SYNC-5: a Space session's handshake stores the peer's
+/// governance, which is no account-view evidence: the stored view stays current
+/// and the account projection still shows the account's own profile and its
+/// accepted contacts.
 #[tokio::test]
 async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() {
     let Friends { alice, bob } = friends().await;
@@ -413,8 +413,8 @@ async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() 
             .account_views()
             .load_current_checkpoint(alice.account_id)
             .unwrap()
-            .is_none(),
-        "the stored view stays current, so this test proves nothing"
+            .is_some(),
+        "a Space peer's governance left the stored view stale"
     );
 
     let projection = alice.app.project_account(alice.account_id, 9_000).unwrap();
@@ -440,14 +440,12 @@ async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() 
     );
 }
 
-/// Plan slice S47: readers racing for a view a Space peer's stored
-/// governance left stale share one rebuild, and every one of them sees the
-/// account's own profile.
+/// Plan slice S47: readers racing for a stale view share one rebuild, and
+/// every one of them sees the account's own profile.
 #[tokio::test]
 async fn concurrent_readers_of_a_stale_view_share_one_rebuild() {
     let Friends { alice, .. } = friends().await;
-    let carol = local_account(CAROL_WORDS, "s47-carol-readers", 73).await;
-    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+    invalidate_account_view(&alice.app, alice.account_id);
     let before = alice.app.account_view_refreshes_for_test();
 
     std::thread::scope(|scope| {
@@ -486,6 +484,47 @@ fn finalized_authority(
         .unwrap();
     sequence.accept_eof().unwrap();
     sequence.finalize().unwrap()
+}
+
+/// Leaves `account_id`'s stored view stale: its account core is written again, unchanged, which
+/// drops the checkpoint as any account-core write does.
+fn invalidate_account_view(app: &HubApp, account_id: AccountId) {
+    let entry = app
+        .store()
+        .documents()
+        .catalog_entries(account_id)
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.descriptor.account.as_ref().is_some_and(|body| {
+                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            })
+        })
+        .unwrap();
+    let descriptor =
+        hub_store::DocumentDescriptor::new(account_id, entry.descriptor.account.unwrap()).unwrap();
+    let snapshot = app
+        .store()
+        .documents()
+        .get(account_id, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    app.store()
+        .documents()
+        .compare_and_replace(
+            &descriptor,
+            Some(snapshot.revision),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .unwrap();
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn trust_peer_authority(

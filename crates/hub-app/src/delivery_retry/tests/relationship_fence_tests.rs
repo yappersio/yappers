@@ -647,8 +647,11 @@ async fn generic_attempt_rechecks_contact_before_every_network_poll() {
     assert!(!second_polled.load(Ordering::Acquire));
 }
 
+/// R-SYNC-5: the fence reads the account view rebuilt on read. One that cannot be built -- this
+/// fixture's account has no mailbox -- fails the attempt before any poll as an error, retried
+/// later, rather than reading as a closed relationship that drops the attempt.
 #[tokio::test]
-async fn generic_attempt_without_current_checkpoint_fails_closed_before_poll() {
+async fn generic_attempt_with_unbuildable_view_fails_before_poll() {
     let fixture = DeliveryFixture::new();
     let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 66);
     let envelope = generic_attempt_envelope(&queued, fixture.recipient_account);
@@ -667,7 +670,10 @@ async fn generic_attempt_without_current_checkpoint_fails_closed_before_poll() {
         )
         .await;
 
-    assert_relationship_closed(result, RelationshipDeliveryClosed::ClosedBeforeStart);
+    assert!(matches!(
+        result,
+        Err(DeliveryRetryError::RebuildAccountView(_))
+    ));
     assert!(!polled.load(Ordering::Acquire));
 }
 
@@ -1081,4 +1087,49 @@ async fn flush_closed_generic_head_does_not_block_following_control_delivery() {
     assert_eq!(control_after.state, OutboxState::Pending);
     assert_eq!(control_after.attempt_count, 1);
     endpoint.close().await;
+}
+
+/// R-SYNC-5: a Space member's closure, persisted beside a friendship by a session handshake,
+/// is no account-view evidence: the stored view stays current and the friend stays accepted.
+#[test]
+fn space_member_closure_keeps_friend_accepted() {
+    let fixture = AcceptedDeliveryFixture::new();
+    assert!(
+        super::super::contact_is_accepted(
+            &fixture.app,
+            fixture.local_account,
+            fixture.peer_account
+        )
+        .unwrap()
+    );
+    let member =
+        RelationshipAccountFixture::new("zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong", 61);
+    fixture
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.local_account,
+            member.root.account_id(),
+            member.proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(fixture.local_account)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        super::super::contact_is_accepted(
+            &fixture.app,
+            fixture.local_account,
+            fixture.peer_account
+        )
+        .unwrap()
+    );
 }

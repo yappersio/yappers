@@ -275,17 +275,30 @@ fn checkpoint_bytes(store: &Store, account: AccountId) -> Option<Vec<u8>> {
         .map(|value| value.value().to_vec())
 }
 
-/// Publishes a checkpoint the store treats as current: its peer-governance frontier is the
-/// persisted one and its validated evidence token is recorded, as a real publication would.
-/// No relationship reservation is installed: a materialized reservation needs its relationship
-/// document in the evidence, and the persisted peer frontier alone is already part of it.
-fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) {
-    let frontier = store
-        .peer_governance()
-        .snapshot(local, peer)
-        .unwrap()
-        .unwrap()
-        .frontier;
+/// Publishes a checkpoint the store treats as current: its peer-governance frontiers are the
+/// persisted ones of `relationship_peer` and its validated evidence token is recorded, as a real
+/// publication would. Only a relationship peer is account-view evidence (R-SYNC-4), so that
+/// peer gets a reservation, left unmaterialized: a materialized one needs its relationship
+/// document in the evidence too.
+fn install_current_checkpoint(
+    store: &Store,
+    local: AccountId,
+    relationship_peer: Option<AccountId>,
+) {
+    let frontiers = relationship_peer
+        .map(|peer| {
+            let write = store.database().begin_write().unwrap();
+            crate::relationship::reservation::install_reserved_for_test(&write, local, peer);
+            write.commit().unwrap();
+            store
+                .peer_governance()
+                .snapshot(local, peer)
+                .unwrap()
+                .unwrap()
+                .frontier
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
     let manifest = empty_manifest(local);
     let id_body = AccountViewIdBody {
         version: WireVersion::new(),
@@ -309,7 +322,7 @@ fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) 
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
             quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
             documents: AccountDocumentFrontiers::new(Vec::new()).unwrap(),
-            peer_governance: AccountPeerGovernanceFrontiers::new(vec![frontier]).unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiers::new(frontiers).unwrap(),
         },
         snapshot: AccountViewSnapshot {
             version: WireVersion::new(),
@@ -692,7 +705,7 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
         store.peer_governance().apply_prepared(&bootstrap).unwrap(),
         PeerGovernanceDeltaApplyOutcome::Applied
     );
-    install_current_checkpoint(&store, local, fixture.peer_account());
+    install_current_checkpoint(&store, local, Some(fixture.peer_account()));
 
     let checkpoint_before = checkpoint_bytes(&store, local).unwrap();
     let current_before = store
@@ -734,6 +747,39 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
             .load_current_checkpoint(local)
             .unwrap(),
         None
+    );
+}
+
+/// R-SYNC-5: a peer without a relationship -- a Space member -- is no account-view evidence, so
+/// its governance advancing leaves the checkpoint current.
+#[test]
+fn non_relationship_peer_advance_keeps_current_checkpoint() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([74; 32]);
+    store
+        .peer_governance()
+        .merge_verified_closure(local, fixture.peer_account(), &fixture.base())
+        .unwrap();
+    install_current_checkpoint(&store, local, None);
+    let checkpoint_before = checkpoint_bytes(&store, local).unwrap();
+
+    assert_eq!(
+        store
+            .peer_governance()
+            .merge_verified_closure(local, fixture.peer_account(), &fixture.descendant())
+            .unwrap()
+            .record_count,
+        2
+    );
+    assert_eq!(checkpoint_bytes(&store, local).unwrap(), checkpoint_before);
+    assert!(
+        store
+            .account_views()
+            .load_current_checkpoint(local)
+            .unwrap()
+            .is_some()
     );
 }
 

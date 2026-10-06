@@ -109,7 +109,7 @@ pub(crate) fn account_snapshot_in_read(
             publication_gate_count: reservation.publication_gate_count,
             hold: reservation.hold,
         });
-        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
+        if snapshots.len() > hub_core::limits::MAX_RELATIONSHIP_PEERS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
     }
@@ -204,6 +204,56 @@ pub(crate) fn reserve_pairing_catalog_in_write(
     persist_usage(write, &account_usage, &directory_usage)
 }
 
+/// Whether `local_account` holds a relationship reservation for `peer_account`: what makes the
+/// peer's governance account-view evidence and keeps it off the room budget (R-SYNC-4).
+pub(crate) fn peer_reserved_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError> {
+    peer_reserved_in_table(
+        &read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?,
+        local_account,
+        peer_account,
+    )
+}
+
+/// [`peer_reserved_in_read`] inside a write transaction.
+pub(crate) fn peer_reserved_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError> {
+    peer_reserved_in_table(
+        &write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?,
+        local_account,
+        peer_account,
+    )
+}
+
+fn peer_reserved_in_table<T>(
+    table: &T,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError>
+where
+    T: redb::ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let Ok(document_id) =
+        hub_core::document::derive_relationship_document_id(&RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: local_account,
+            peer_account,
+            generation: 1,
+        })
+    else {
+        return Ok(false);
+    };
+    Ok(table
+        .get(keys::reservation_key(local_account, document_id).as_slice())?
+        .is_some())
+}
+
 pub(crate) fn is_materialized_in_write(
     write: &redb::WriteTransaction,
     local_account: AccountId,
@@ -222,6 +272,38 @@ pub(crate) fn is_materialized_in_write(
             && reservation.descriptor == *expected
             && reservation.is_materialized()
     }))
+}
+
+/// Installs `local_account`'s reservation for `peer_account`, not yet materialized, with its
+/// usage, as a reservation is written: the smallest relationship that makes the peer
+/// account-view evidence.
+#[cfg(test)]
+pub(crate) fn install_reserved_for_test(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) {
+    let descriptor = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local_account,
+        peer_account,
+        generation: 1,
+    };
+    let document_id = hub_core::document::derive_relationship_document_id(&descriptor).unwrap();
+    let reservation = RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
+    let mut account_usage = read_account_usage(write, local_account).unwrap();
+    let mut directory_usage = read_directory_usage(write).unwrap();
+    apply_usage_delta(&mut account_usage, &mut directory_usage, 0, 0, true).unwrap();
+    write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .unwrap()
+        .insert(
+            keys::reservation_key(local_account, document_id).as_slice(),
+            encode(&reservation).unwrap().as_slice(),
+        )
+        .unwrap();
+    super::quarantine::ensure_empty_frontier(write, local_account).unwrap();
+    persist_usage(write, &account_usage, &directory_usage).unwrap();
 }
 
 #[cfg(test)]
@@ -280,7 +362,7 @@ where
             publication_gate_count: reservation.publication_gate_count,
             hold: reservation.hold,
         });
-        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
+        if snapshots.len() > hub_core::limits::MAX_RELATIONSHIP_PEERS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
     }

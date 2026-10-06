@@ -14,7 +14,7 @@ use hub_core::{
     domain::ProfileBannerKey,
     governance::SignedOp,
     ids::{AccountId, OperationId, PacketId},
-    limits::{ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, RELATIONSHIP_CONTACT_VIEWS},
+    limits::MAX_RELATIONSHIP_PEERS,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
@@ -963,9 +963,7 @@ fn reduce_relationships(
         if reserved.contains(&peer_account) {
             continue;
         }
-        if views.len() >= ACCOUNT_PEER_GOVERNANCE_FRONTIERS_
-            || contacts >= RELATIONSHIP_CONTACT_VIEWS
-        {
+        if views.len() >= MAX_RELATIONSHIP_PEERS || contacts >= MAX_RELATIONSHIP_PEERS {
             break;
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
@@ -1318,6 +1316,85 @@ mod activity_admission_tests {
                 .ready(account)
                 .unwrap()
                 .is_none()
+        );
+    }
+}
+
+/// R-SYNC-4: peer governance persisted for a peer without a relationship -- a Space member, a
+/// stranger -- never reaches the account view, so no number of them can make it unreadable.
+#[cfg(test)]
+mod relationship_peer_scope_tests {
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, MailboxInboxId},
+    };
+    use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+
+    use super::*;
+    use crate::{AccountInitializationOutcome, InitialVaultProtector};
+
+    /// One past the 512 peers the account view used to read every closure of.
+    const NON_RELATIONSHIP_PEERS: usize = 513;
+
+    struct CountingEntropy(u64);
+
+    impl EntropySource for CountingEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 = self.0.wrapping_add(1);
+            let counter = self.0.to_le_bytes();
+            for (index, byte) in destination.iter_mut().enumerate() {
+                *byte = counter[index % counter.len()] ^ index.to_le_bytes()[0];
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn account_view_rebuild_survives_513_non_relationship_peer_closures() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let password = hub_crypto::VaultPassword::new("relationship-peer-scope-test");
+        let AccountInitializationOutcome::Ready(initialized) = app
+            .import_account(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                InitialVaultProtector::Password(&password),
+            )
+            .unwrap()
+        else {
+            panic!("fresh store must create account");
+        };
+        let account_id = initialized.identity().account_id();
+        let mut entropy = CountingEntropy(0);
+        for _ in 0..NON_RELATIONSHIP_PEERS {
+            let root = AccountMnemonic::generate(&mut entropy)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+            let authorization = root
+                .authorize_device(
+                    &device,
+                    IrohEndpointId::from_bytes([7; 32]),
+                    MailboxInboxId::from_bytes([8; 32]),
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap();
+            app.store()
+                .peer_governance()
+                .merge_verified_closure(account_id, root.account_id(), &[authorization])
+                .unwrap();
+        }
+
+        let rebuilt = app.rebuild_account_view(account_id).unwrap();
+        assert!(rebuilt.frontier.peer_governance.as_slice().is_empty());
+        assert!(rebuilt.snapshot.id_body.contacts.as_slice().is_empty());
+        assert_eq!(
+            app.store()
+                .account_views()
+                .load_current_checkpoint(account_id)
+                .unwrap(),
+            Some(rebuilt)
         );
     }
 }

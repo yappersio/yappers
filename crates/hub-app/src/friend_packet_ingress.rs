@@ -835,7 +835,8 @@ const fn friend_ingress_diagnostic_failure(
             LocalDiagnosticFriendPacketFailure::ManifestProof
         }
         crate::FriendIngressError::LocalAuthority(_)
-        | crate::FriendIngressError::PreparedReceiptAuthority(_) => {
+        | crate::FriendIngressError::PreparedReceiptAuthority(_)
+        | crate::FriendIngressError::AccountView(_) => {
             LocalDiagnosticFriendPacketFailure::LocalAuthority
         }
         crate::FriendIngressError::PeerGovernance(_)

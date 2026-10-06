@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -38,9 +38,26 @@ pub use prepared_delta::{
 
 const EVIDENCE_KEY_BYTES: usize = 96;
 const FRONTIER_KEY_BYTES: usize = 64;
-const MAX_RECORDS_PER_DIRECTORY: u64 = 200_000;
-const MAX_BYTES_PER_ACCOUNT: u64 = 512 * 1024 * 1024;
-const MAX_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
+/// The most canonical bytes one peer's closure may hold, beside its record bound
+/// [`MAX_PEER_GOVERNANCE_RECORDS`].
+const MAX_BYTES_PER_PEER: u64 = 512 * 1024 * 1024;
+/// The room budget (R-SYNC-4): what every peer without a relationship reservation -- Space
+/// members, peers met in a call -- may hold together under one local account, about 16 records
+/// for each member of eight 500-member Spaces. Writes past it are refused and room features
+/// degrade for that member; relationship peers never draw on it.
+const MAX_ROOM_RECORDS_PER_ACCOUNT: u64 = 65_536;
+const MAX_ROOM_BYTES_PER_ACCOUNT: u64 = 128 * 1024 * 1024;
+/// What one peer without a relationship may hold, so that a single hostile Space member cannot
+/// take the room budget alone. An ordinary account's closure is a handful of records.
+const MAX_ROOM_RECORDS_PER_PEER: u64 = 1_024;
+const MAX_ROOM_BYTES_PER_PEER: u64 = 1024 * 1024;
+/// One account's whole budget: the room budget beside a relationship budget of one complete
+/// governance, which room peers can therefore never take.
+const MAX_RECORDS_PER_ACCOUNT: u64 =
+    MAX_PEER_GOVERNANCE_RECORDS as u64 + MAX_ROOM_RECORDS_PER_ACCOUNT;
+const MAX_BYTES_PER_ACCOUNT: u64 = MAX_BYTES_PER_PEER + MAX_ROOM_BYTES_PER_ACCOUNT;
+const MAX_RECORDS_PER_DIRECTORY: u64 = 2 * MAX_RECORDS_PER_ACCOUNT;
+const MAX_BYTES_PER_DIRECTORY: u64 = 2 * MAX_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PeerGovernanceReadSnapshot {
@@ -573,11 +590,47 @@ pub(crate) fn pair_snapshot_in_read(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
+    let frontiers = read
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
     let evidence = read
         .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
         .map_err(StoreError::from)?;
-    let operations = load_pair(&evidence, local_account, peer_account)?;
-    let frontier = frontier_in_read(read, local_account, peer_account)?;
+    pair_snapshot_from_tables(&frontiers, &evidence, local_account, peer_account)
+}
+
+/// [`pair_snapshot_in_read`] inside a write transaction.
+pub(crate) fn pair_snapshot_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
+    let frontiers = write
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let evidence = write
+        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+        .map_err(StoreError::from)?;
+    pair_snapshot_from_tables(&frontiers, &evidence, local_account, peer_account)
+}
+
+fn pair_snapshot_from_tables<F, E>(
+    frontiers: &F,
+    evidence: &E,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError>
+where
+    F: ReadableTable<&'static [u8], &'static [u8]>,
+    E: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let operations = load_pair(evidence, local_account, peer_account)?;
+    let frontier = frontiers
+        .get(frontier_key(local_account, peer_account).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
+        .transpose()
+        .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
     match (frontier, operations.is_empty()) {
         (None, true) => Ok(None),
         (Some(frontier), false) => {
@@ -599,6 +652,52 @@ pub(crate) fn pair_snapshot_in_read(
         }
         _ => Err(PeerGovernanceStoreError::Corrupt),
     }
+}
+
+/// What the peers without a relationship reservation hold together under `local_account`, all
+/// but `excluded_peer`: the room budget's use (R-SYNC-4). Computed from the frontiers rather
+/// than kept as a counter, so it can never drift from what is stored; only a write adding records
+/// for such a peer pays for the scan.
+pub(crate) fn room_usage_in_read(
+    read: &ReadTransaction,
+    local_account: AccountId,
+    excluded_peer: AccountId,
+) -> Result<(u64, u64), PeerGovernanceStoreError> {
+    let reserved = crate::relationship::reservation::account_snapshot_in_read(read, local_account)
+        .map_err(|_| PeerGovernanceStoreError::Corrupt)?
+        .into_iter()
+        .map(|reservation| reservation.descriptor.peer_account)
+        .collect::<std::collections::BTreeSet<_>>();
+    let frontiers = read
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let start = frontier_key(local_account, AccountId::from_bytes([0; 32]));
+    let end = frontier_key(local_account, AccountId::from_bytes([0xff; 32]));
+    let (mut records, mut bytes) = (0_u64, 0_u64);
+    for entry in frontiers
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let peer_account = AccountId::from_bytes(
+            key.value()
+                .get(AccountId::BYTE_LEN..)
+                .and_then(|peer| peer.try_into().ok())
+                .ok_or(PeerGovernanceStoreError::Corrupt)?,
+        );
+        if peer_account == excluded_peer || reserved.contains(&peer_account) {
+            continue;
+        }
+        let frontier = decode_canonical_body::<PeerGovernanceFrontier>(value.value())
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        records = records
+            .checked_add(frontier.record_count)
+            .ok_or(PeerGovernanceStoreError::Corrupt)?;
+        bytes = bytes
+            .checked_add(frontier.canonical_bytes)
+            .ok_or(PeerGovernanceStoreError::Corrupt)?;
+    }
+    Ok((records, bytes))
 }
 
 pub(crate) fn frontier_in_read(
@@ -802,127 +901,6 @@ pub(crate) fn get_in_read(
         .transpose()
 }
 
-pub(crate) fn account_snapshot_in_read(
-    read: &redb::ReadTransaction,
-    local_account: AccountId,
-) -> Result<Vec<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
-    let frontiers = read
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let evidence = read
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
-    account_snapshot_from_tables(local_account, &frontiers, &evidence)
-}
-
-pub(crate) fn account_snapshot_in_write(
-    write: &WriteTransaction,
-    local_account: AccountId,
-) -> Result<Vec<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
-    let frontiers = write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let evidence = write
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
-    account_snapshot_from_tables(local_account, &frontiers, &evidence)
-}
-
-fn account_snapshot_from_tables<F, E>(
-    local_account: AccountId,
-    frontiers: &F,
-    evidence: &E,
-) -> Result<Vec<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError>
-where
-    F: ReadableTable<&'static [u8], &'static [u8]>,
-    E: ReadableTable<&'static [u8], &'static [u8]>,
-{
-    let start = frontier_key(local_account, AccountId::from_bytes([0; 32]));
-    let end = frontier_key(local_account, AccountId::from_bytes([0xff; 32]));
-    let mut snapshots = Vec::new();
-    let mut frontier_peers = BTreeSet::new();
-    let mut nonempty_frontier_peers = BTreeSet::new();
-    let mut account_records = 0_u64;
-    let mut account_bytes = 0_u64;
-    for entry in frontiers
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
-        if key.value().len() != FRONTIER_KEY_BYTES
-            || &key.value()[..AccountId::BYTE_LEN] != local_account.as_bytes()
-        {
-            return Err(PeerGovernanceStoreError::Corrupt);
-        }
-        let peer_account = AccountId::from_bytes(
-            key.value()[AccountId::BYTE_LEN..]
-                .try_into()
-                .expect("fixed peer account"),
-        );
-        let frontier = decode_canonical_body::<PeerGovernanceFrontier>(value.value())
-            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
-        if !frontier_peers.insert(peer_account) {
-            return Err(PeerGovernanceStoreError::Corrupt);
-        }
-        if frontier.record_count != 0 {
-            nonempty_frontier_peers.insert(peer_account);
-        }
-        let union = load_pair(evidence, local_account, peer_account)?;
-        if frontier
-            != build_frontier(
-                local_account,
-                peer_account,
-                frontier.revision,
-                frontier.refresh_required,
-                &union,
-            )?
-        {
-            return Err(PeerGovernanceStoreError::Corrupt);
-        }
-        account_records = account_records
-            .checked_add(frontier.record_count)
-            .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
-            .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-        account_bytes = account_bytes
-            .checked_add(frontier.canonical_bytes)
-            .filter(|bytes| *bytes <= MAX_BYTES_PER_ACCOUNT)
-            .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-        snapshots.push(PeerGovernanceReadSnapshot {
-            frontier,
-            operations: union.into_values().collect(),
-        });
-        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
-            return Err(PeerGovernanceStoreError::QuotaExceeded);
-        }
-    }
-    let evidence_start = evidence_key(
-        local_account,
-        AccountId::from_bytes([0; 32]),
-        GovernanceOpId::from_bytes([0; 32]),
-    );
-    let evidence_end = evidence_key(
-        local_account,
-        AccountId::from_bytes([0xff; 32]),
-        GovernanceOpId::from_bytes([0xff; 32]),
-    );
-    let mut evidence_peers = BTreeSet::new();
-    for entry in evidence
-        .range(evidence_start.as_slice()..=evidence_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = entry.map_err(StoreError::from)?;
-        let (stored_local, peer, _) = decode_evidence_key(key.value())?;
-        if stored_local != local_account {
-            return Err(PeerGovernanceStoreError::Corrupt);
-        }
-        evidence_peers.insert(peer);
-    }
-    if evidence_peers != nonempty_frontier_peers || !evidence_peers.is_subset(&frontier_peers) {
-        return Err(PeerGovernanceStoreError::Corrupt);
-    }
-    Ok(snapshots)
-}
-
 fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;
     let evidence = read
@@ -1057,7 +1035,7 @@ fn add_audited_usage(
     account.record_count = account
         .record_count
         .checked_add(record_count)
-        .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
+        .filter(|count| *count <= MAX_RECORDS_PER_ACCOUNT)
         .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
     account.canonical_envelope_bytes = account
         .canonical_envelope_bytes
@@ -1089,7 +1067,7 @@ mod tests {
         add_audited_usage(
             &mut account,
             &mut directory,
-            MAX_PEER_GOVERNANCE_RECORDS as u64,
+            MAX_RECORDS_PER_ACCOUNT,
             MAX_BYTES_PER_ACCOUNT,
         )
         .unwrap();

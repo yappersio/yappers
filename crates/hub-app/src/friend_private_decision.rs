@@ -5,7 +5,7 @@ use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
-    limits::{RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_CONTACT_VIEWS},
+    limits::{MAX_RELATIONSHIP_PEERS, RELATIONSHIP_CAUSAL_PARENTS},
     relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
@@ -394,8 +394,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             // one, which the account view must still have room for.
             if kind == FriendPrivateDecisionKind::Blocked
                 && context.state.is_none()
-                && checkpoint.snapshot.id_body.contacts.as_slice().len()
-                    >= RELATIONSHIP_CONTACT_VIEWS
+                && checkpoint.snapshot.id_body.contacts.as_slice().len() >= MAX_RELATIONSHIP_PEERS
             {
                 return Err(FriendPrivateDecisionError::ContactCapacity);
             }

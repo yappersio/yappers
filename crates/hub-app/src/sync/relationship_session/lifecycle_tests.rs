@@ -155,7 +155,10 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
     );
 
     drop(local_session);
-    let checkpoint_blocked = fixture
+    // R-SYNC-5: once the session ends, the retry reads the view rebuilt from what was
+    // received, not a missing checkpoint as a closed relationship; the friendship stands, so the
+    // retry reaches the network.
+    let rebuilt = fixture
         .app
         .delivery_retry()
         .flush_route(
@@ -172,10 +175,16 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
         )
         .await
         .unwrap();
-    assert_eq!(checkpoint_blocked, DeliveryRetryReport::default());
-    assert_eq!(
-        stalled.accepts.load(std::sync::atomic::Ordering::Acquire),
-        1
+    assert_eq!(rebuilt.attempted, 1);
+    assert_eq!(rebuilt.deferred, 1);
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(fixture.local.account_id())
+            .unwrap()
+            .is_some()
     );
     stalled.shutdown().await;
 }

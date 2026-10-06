@@ -752,8 +752,6 @@ fn classify_catalog_failure(error: &crate::DeviceCatalogError) -> &'static str {
         | DeviceCatalogError::RebuildAccountView(_)
         | DeviceCatalogError::CompleteGovernance(_)
         | DeviceCatalogError::GovernanceManifest(_)
-        | DeviceCatalogError::ManifestEvidenceLimit
-        | DeviceCatalogError::HubCardEvidenceLimit
         | DeviceCatalogError::HubCardStore(_) => "local_validation",
     }
 }

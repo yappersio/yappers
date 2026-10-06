@@ -7,10 +7,7 @@ use hub_core::{
     },
     bounded::LimitError,
     ids::AccountId,
-    limits::{
-        ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, RELATIONSHIP_CONTACT_VIEWS,
-        TRUSTED_RELATIONSHIP_LANE_HEADS,
-    },
+    limits::{MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS},
     view::{ContactView, TrustedRelationshipLaneHead},
     wire::WireVersion,
 };
@@ -100,10 +97,10 @@ pub fn build_account_view(
     let mut peers = BTreeSet::new();
     let mut relationship_heads = Vec::new();
     let mut contacts = Vec::new();
-    if relationships.len() > ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
+    if relationships.len() > MAX_RELATIONSHIP_PEERS {
         return Err(AccountViewBuildError::RelationshipPeerLimit {
             actual: relationships.len(),
-            limit: ACCOUNT_PEER_GOVERNANCE_FRONTIERS_,
+            limit: MAX_RELATIONSHIP_PEERS,
         });
     }
     for relationship in relationships {
@@ -124,10 +121,10 @@ pub fn build_account_view(
         }
         relationship_heads.extend_from_slice(&relationship.relationship_heads);
         if let Some(contact) = &relationship.contact {
-            if contacts.len() == RELATIONSHIP_CONTACT_VIEWS {
+            if contacts.len() == MAX_RELATIONSHIP_PEERS {
                 return Err(AccountViewBuildError::ContactLimit {
                     actual: contacts.len().saturating_add(1),
-                    limit: RELATIONSHIP_CONTACT_VIEWS,
+                    limit: MAX_RELATIONSHIP_PEERS,
                 });
             }
             contacts.push(contact.clone());

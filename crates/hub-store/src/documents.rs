@@ -33,7 +33,7 @@ const CHECKPOINT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
-pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = 1_024;
+pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_;
 pub const MAX_DOCUMENTS_TOTAL: usize = 4_096;
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
 pub(crate) const MAX_DOCUMENT_VALUE_BYTES_FOR_GUARD: usize =
@@ -2767,12 +2767,13 @@ mod tests {
         write.commit().unwrap();
         drop(store);
 
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "document account state row shape is invalid"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]
@@ -2856,10 +2857,13 @@ mod tests {
         assert!(second.next_document_id.is_none());
 
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt("relationship repository audit failed"))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]

@@ -29,7 +29,6 @@ enum GuardTable {
     QuarantineFrontier = 7,
     RelationshipUsage = 8,
     RelationshipReservation = 9,
-    PeerGovernanceUsage = 10,
     PeerGovernanceFrontier = 11,
     Publication = 12,
     Staging = 13,
@@ -47,7 +46,6 @@ impl GuardTable {
             Self::QuarantineFrontier => schema::RELATIONSHIP_QUARANTINE_FRONTIER,
             Self::RelationshipUsage => schema::RELATIONSHIP_USAGE,
             Self::RelationshipReservation => schema::RELATIONSHIP_PEER_RESERVATIONS,
-            Self::PeerGovernanceUsage => schema::PEER_GOVERNANCE_USAGE,
             Self::PeerGovernanceFrontier => schema::PEER_GOVERNANCE_FRONTIER,
             Self::Publication => schema::RELATIONSHIP_PUBLICATION,
             Self::Staging => schema::RELATIONSHIP_STAGING,
@@ -201,13 +199,8 @@ pub(super) fn prepare_in_read(
             keys::reservation_key(evidence.account_id, reservation.document_id).to_vec(),
         )?;
     }
-    push_guard(
-        read,
-        &mut guards,
-        &mut guarded_bytes,
-        GuardTable::PeerGovernanceUsage,
-        evidence.account_id.as_bytes().to_vec(),
-    )?;
+    // R-SYNC-5: the peer-governance usage row counts every peer, Space members included, so
+    // it is no evidence guard; each relationship peer's frontier is.
     for peer in &evidence.peer_governance {
         push_guard(
             read,
@@ -429,15 +422,6 @@ fn validate_guard_semantics(
             true,
         )?;
     }
-    require_present_if(
-        guards,
-        GuardTable::PeerGovernanceUsage,
-        evidence.account_id.as_bytes(),
-        evidence
-            .peer_governance
-            .iter()
-            .any(|peer| peer.frontier.is_some()),
-    )?;
     for peer in &evidence.peer_governance {
         require_presence(
             guards,

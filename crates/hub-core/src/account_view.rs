@@ -16,9 +16,8 @@ use crate::{
     ids::{AccountId, AccountViewCheckpointId, DocumentId, GovernanceOpId},
     limits::{
         ACCOUNT_DOCUMENT_FRONTIERS_, ACCOUNT_EVIDENCE_FRONTIER_BYTES,
-        ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, ACCOUNT_VIEW_CHECKPOINT_BYTES,
-        ACCOUNT_VIEW_SNAPSHOT_BYTES, GOVERNANCE_HEADS_PARENTS, RELATIONSHIP_CONTACT_VIEWS,
-        TRUSTED_RELATIONSHIP_LANE_HEADS,
+        ACCOUNT_VIEW_CHECKPOINT_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, GOVERNANCE_HEADS_PARENTS,
+        MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS,
     },
     manifest::DeviceManifest,
     peer_governance::PeerGovernanceFrontier,
@@ -33,12 +32,12 @@ use crate::{
 
 pub type TrustedRelationshipLaneHeads =
     BoundedVec<TrustedRelationshipLaneHead, TRUSTED_RELATIONSHIP_LANE_HEADS>;
-pub type ContactViews = BoundedVec<ContactView, RELATIONSHIP_CONTACT_VIEWS>;
+pub type ContactViews = BoundedVec<ContactView, MAX_RELATIONSHIP_PEERS>;
 pub type AccountGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type AccountDocumentFrontiers =
     BoundedVec<AccountDocumentFrontier, ACCOUNT_DOCUMENT_FRONTIERS_>;
 pub type AccountPeerGovernanceFrontiers =
-    BoundedVec<PeerGovernanceFrontier, ACCOUNT_PEER_GOVERNANCE_FRONTIERS_>;
+    BoundedVec<PeerGovernanceFrontier, MAX_RELATIONSHIP_PEERS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewIdBody {

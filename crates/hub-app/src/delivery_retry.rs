@@ -2425,28 +2425,21 @@ fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtoco
     }
 }
 
+/// Whether `peer_account` is an accepted contact by the current account view, rebuilt when the
+/// stored one is stale (R-SYNC-5): a stale checkpoint must not read as a closed relationship.
 fn contact_is_accepted(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, DeliveryRetryError> {
-    Ok(app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
-        .is_some_and(|checkpoint| {
-            checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-                .ok()
-                .is_some_and(|index| {
-                    checkpoint.snapshot.id_body.contacts.as_slice()[index].state
-                        == hub_core::wire::ContactState::ACCEPTED
-                })
-        }))
+    let checkpoint = app
+        .current_account_view(local_account)
+        .map_err(|error| DeliveryRetryError::RebuildAccountView(Box::new(error)))?;
+    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+    Ok(contacts
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .is_some_and(|index| contacts[index].state == hub_core::wire::ContactState::ACCEPTED))
 }
 
 async fn run_bounded_mailbox_work<Output>(
@@ -2905,6 +2898,8 @@ pub enum DeliveryRetryError {
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
     AccountView(Box<hub_store::AccountViewCheckpointStoreError>),
+    #[error(transparent)]
+    RebuildAccountView(Box<crate::RebuildAccountViewError>),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error("delivery retry manifest proof is invalid: {0}")]

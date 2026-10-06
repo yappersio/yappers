@@ -14,7 +14,7 @@ use crate::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
-    limits::CONTROL_PAYLOAD_BYTES,
+    limits::{ACCOUNT_DOCUMENT_FRONTIERS_, CONTROL_PAYLOAD_BYTES, MAX_RELATIONSHIP_PEERS},
     manifest::DeviceManifest,
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
@@ -24,20 +24,25 @@ use crate::{
     wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
 };
 
-pub const MAX_CATALOG_ENTRIES: usize = 1_024;
+pub const MAX_CATALOG_ENTRIES: usize = ACCOUNT_DOCUMENT_FRONTIERS_;
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
+/// A catalog carries some of the account's own trusted manifests and none of a peer's: a sibling
+/// derives each relationship peer's history from the peer governance it refreshes. These bounds,
+/// with the hub-card ones, keep one catalog exchange within the authority exchange byte limit
+/// and deadline beside [`MAX_CATALOG_ENTRIES`] full entries; a responder holding more ships the
+/// first that fit, in catalog order, rather than failing.
 pub const MAX_CATALOG_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
-pub const MAX_CATALOG_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CATALOG_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+/// Accepted contacts' HubCards a catalog carries at most; see [`MAX_CATALOG_MANIFESTS`].
 pub const MAX_CATALOG_HUB_CARDS: usize = 512;
 pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
-pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
+pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
 pub const MAX_DEVICE_CATALOG_WIRE_BODY_BYTES: usize =
     MAX_CATALOG_SELECTED_BODY_BYTES + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 128;
-pub const MAX_CATALOG_ID_BODY_BYTES: usize = 36 * 1024 * 1024;
+pub const MAX_CATALOG_ID_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
 pub type CatalogEntries = BoundedVec<CatalogEntry, MAX_CATALOG_ENTRIES>;
@@ -46,7 +51,7 @@ pub type CatalogManifestRefs = BoundedVec<CatalogManifestRef, MAX_CATALOG_MANIFE
 pub type CatalogPageManifests = BoundedVec<DeviceManifest, MAX_CATALOG_PAGE_MANIFESTS>;
 pub type CatalogHubCardRefs = BoundedVec<CatalogHubCardRef, MAX_CATALOG_HUB_CARDS>;
 pub type CatalogPageHubCards = BoundedVec<HubCard, MAX_CATALOG_PAGE_HUB_CARDS>;
-pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_PEER_GOVERNANCE_SUMMARIES>;
+pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_RELATIONSHIP_PEERS>;
 pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,11 +218,7 @@ impl CatalogRequest {
 impl CatalogIdBody {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
         validate_entries(self.entries.as_slice())?;
-        validate_manifest_refs(
-            self.account_id,
-            self.manifest_refs.as_slice(),
-            self.peer_governance_summaries.as_slice(),
-        )?;
+        validate_manifest_refs(self.account_id, self.manifest_refs.as_slice())?;
         validate_hub_card_refs(self.account_id, self.hub_card_refs.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
     }
@@ -229,7 +230,7 @@ impl CatalogPageUnsigned {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
         validate_entries(self.entries.as_slice())?;
-        validate_manifests(self.manifests.as_slice())?;
+        validate_manifests(self.account_id, self.manifests.as_slice())?;
         validate_hub_cards(self.account_id, self.hub_cards.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())?;
         if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
@@ -481,10 +482,10 @@ fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeEr
     Ok(())
 }
 
+/// A catalog references the account's own manifests only (see [`MAX_CATALOG_MANIFESTS`]).
 fn validate_manifest_refs(
     account_id: AccountId,
     refs: &[CatalogManifestRef],
-    summaries: &[PeerGovernanceSummary],
 ) -> Result<(), DeviceCatalogShapeError> {
     if refs.iter().any(|reference| {
         reference
@@ -492,10 +493,7 @@ fn validate_manifest_refs(
             .as_bytes()
             .iter()
             .all(|byte| *byte == 0)
-            || (reference.account_id != account_id
-                && summaries
-                    .binary_search_by_key(&reference.account_id, |summary| summary.peer_account)
-                    .is_err())
+            || reference.account_id != account_id
     }) || refs.windows(2).any(|pair| pair[0] >= pair[1])
     {
         return Err(DeviceCatalogShapeError::ManifestsNotSortedUnique);
@@ -503,11 +501,17 @@ fn validate_manifest_refs(
     Ok(())
 }
 
-fn validate_manifests(manifests: &[DeviceManifest]) -> Result<(), DeviceCatalogShapeError> {
+fn validate_manifests(
+    account_id: AccountId,
+    manifests: &[DeviceManifest],
+) -> Result<(), DeviceCatalogShapeError> {
     for manifest in manifests {
         manifest
             .validate_integrity()
             .map_err(|_| DeviceCatalogShapeError::InvalidManifest)?;
+        if manifest.id_body.account_id != account_id {
+            return Err(DeviceCatalogShapeError::InvalidManifest);
+        }
     }
     if manifests.windows(2).any(|pair| {
         (pair[0].id_body.account_id, pair[0].manifest_id)
