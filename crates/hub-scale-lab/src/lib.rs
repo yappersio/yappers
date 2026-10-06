@@ -1,4 +1,4 @@
-//! The scale lab, step 1 (`docs/design/proposals/P-SCALE-LAB.md`): what one
+//! The scale lab (`docs/design/proposals/P-SCALE-LAB.md`): what one
 //! event costs a device as a Space grows in members and an account grows in
 //! history, measured on real stores built through the public APIs.
 //!
@@ -11,6 +11,9 @@
 //!   them; [`report`] writes one markdown table per scenario to
 //!   `target/scale-lab/`.
 //! - [`scenarios`] holds the step 1 scenarios on today's code.
+//! - [`network`] is step 2: many devices running their session runtimes
+//!   over one in-memory network, measured against the liveness budget and
+//!   for what gossip, presence and sync put on the wire.
 //!
 //! Every store lives in a temp dir under `target/scale-lab/tmp/` that is
 //! deleted when dropped, also on panic ([`disk`]). Nothing is written into
@@ -21,6 +24,7 @@ pub mod disk;
 pub mod dm;
 pub mod measure;
 pub mod member;
+pub mod network;
 pub mod probe;
 pub mod report;
 pub mod scenarios;
@@ -82,20 +86,59 @@ impl<T, E: fmt::Debug> LabContext<T> for Result<T, E> {
 }
 
 /// The lab's logical clock: every authored operation gets the next
-/// millisecond, so a fixture never reads the wall clock and its operations
-/// stay ordered and inside every expiry they carry.
+/// millisecond, so its operations stay ordered and inside every expiry
+/// they carry. A store-only fixture starts it at a fixed time and never
+/// reads the wall clock; a fixture whose devices run session runtimes,
+/// which stamp the wall time on what they sign and admit, keeps it from
+/// falling behind the wall clock ([`Self::following_wall`]).
 #[derive(Debug)]
-pub struct LabClock(AtomicU64);
+pub struct LabClock {
+    next: AtomicU64,
+    follows_wall: bool,
+}
 
 impl LabClock {
     #[must_use]
     pub const fn new(start_ms: u64) -> Self {
-        Self(AtomicU64::new(start_ms))
+        Self {
+            next: AtomicU64::new(start_ms),
+            follows_wall: false,
+        }
+    }
+
+    /// A clock that gives the later of the wall time and its next
+    /// millisecond.
+    #[must_use]
+    pub fn following_wall() -> Self {
+        Self {
+            next: AtomicU64::new(wall_ms()),
+            follows_wall: true,
+        }
     }
 
     pub fn now(&self) -> u64 {
-        self.0.fetch_add(1, Ordering::Relaxed)
+        if !self.follows_wall {
+            return self.next.fetch_add(1, Ordering::Relaxed);
+        }
+        let wall = wall_ms();
+        let previous = self
+            .next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                Some(next.max(wall) + 1)
+            })
+            .unwrap_or_else(|next| next);
+        previous.max(wall)
     }
+}
+
+/// The wall clock in milliseconds since the Unix epoch; 0 before it.
+#[must_use]
+pub fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// Deterministic entropy: a blake3 stream keyed by a label and a seed, so a

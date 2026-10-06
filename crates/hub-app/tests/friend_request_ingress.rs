@@ -1248,10 +1248,9 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
 
 #[tokio::test]
 async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects() {
-    // The retired legacy room control content types are refused exactly like
-    // any other content type outside the friend packet registry.
+    // The retired legacy room control content types stay refused; a content
+    // type this build does not know is parked instead (P-FORWARD-COMPAT).
     for content_type in [
-        "application/x-hub-unknown",
         ROOM_INVITE_CONTENT_TYPE,
         ROOM_JOIN_REQUEST_CONTENT_TYPE,
         ROOM_JOIN_GRANTED_CONTENT_TYPE,

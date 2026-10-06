@@ -37,7 +37,7 @@ use hub_crypto::{
 use hub_net::FilesystemBlobStore;
 use hub_store::{
     InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveStoreError, OutboxState,
-    SourceSelector, VaultKey,
+    ParkedUnknownCategory, SourceSelector, VaultKey,
 };
 use hub_viewbase::{
     ExternalContactEvidenceCatalog, HistoricalPacketAuthorError, validate_complete_governance,
@@ -450,6 +450,69 @@ async fn direct_message_frames_plain_text_unchanged_and_refuses_another_conversa
         unheld.payload,
         reply_body(DeliveryId::from_bytes([0x44; 16]), "kept")
     );
+}
+
+/// P-FORWARD-COMPAT D9: a DM of a content type this build does not know is
+/// receipted, never refused, and parked; one of a visible kind shows a
+/// placeholder row, another type stays silent, and neither reaches the
+/// archive.
+#[tokio::test]
+async fn an_unknown_dm_type_is_receipted_parked_and_shown_only_when_visible() {
+    let fixture = Fixture::new().await;
+    let visible = "application/vnd.hub.direct-message.poll.v1";
+    fixture
+        .receive_from(&fixture.peer, visible, b"a newer kind", 73, 2_900)
+        .await;
+    fixture
+        .receive_from(
+            &fixture.peer,
+            "application/vnd.hub.sticker.v1",
+            b"silent",
+            74,
+            3_000,
+        )
+        .await;
+
+    let placeholders = fixture
+        .app
+        .message_history()
+        .placeholders(fixture.local_account_id(), fixture.peer_account_id())
+        .unwrap();
+    assert_eq!(placeholders.len(), 1, "only the visible kind shows");
+    assert_eq!(placeholders[0].content_type, visible);
+    assert_eq!(
+        placeholders[0].delivery_id,
+        DeliveryId::from_bytes([73; 16])
+    );
+    assert_eq!(placeholders[0].created_at_ms, 2_900);
+    let parked = fixture
+        .app
+        .store()
+        .parked_unknown(
+            ParkedUnknownCategory::DirectMessageContent,
+            fixture.peer_account_id(),
+        )
+        .unwrap();
+    assert_eq!(parked.len(), 2, "both are kept for a newer build");
+    assert!(
+        parked
+            .iter()
+            .all(|row| row.format_level == hub_core::FORMAT_LEVEL)
+    );
+    for row in &parked {
+        let packet_id = hub_core::ids::PacketId::from_bytes(row.key.item);
+        assert!(
+            fixture
+                .app
+                .store()
+                .inbox()
+                .lookup_receipt(packet_id)
+                .unwrap()
+                .is_some(),
+            "the sender's delivery completes"
+        );
+    }
+    assert!(conversation(&fixture).is_empty(), "nothing is archived");
 }
 
 /// Test round 1, T29h: the files one incoming DM carries, which this device

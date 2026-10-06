@@ -12,7 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 blake3.workspace = true
-hub-app.workspace = true
+hub-app = { workspace = true, features = ["scale-lab"] }
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
@@ -22,6 +22,8 @@ hub-viewbase.workspace = true
 iroh.workspace = true
 redb.workspace = true
 tempfile = "=3.20.0"
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+# The liveness tests run on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }

@@ -4,6 +4,7 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 92 (P-FORWARD-COMPAT D9): what this build received but could not apply, empty.
 /// Schema 91 (P-SPACE-CHECKPOINTS SC4): the checkpoint attestations this device keeps, empty.
 /// Schema 90 (P-SPACE-CHECKPOINTS SC2): each stored governance checkpoint's verified
 /// recomputation, empty until a checkpoint is stored.
@@ -40,7 +41,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 91;
+pub const CURRENT_SCHEMA_VERSION: u64 = 92;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -59,7 +60,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 16] = [
+static MIGRATIONS: [Migration; 17] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -262,6 +263,16 @@ static MIGRATIONS: [Migration; 16] = [
         removed_tables: &[],
         apply: |write| {
             write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
+            Ok(())
+        },
+    },
+    // Starts empty: no build parked anything before.
+    Migration {
+        from: 91,
+        added_tables: &["parked_unknown"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::PARKED_UNKNOWN)?;
             Ok(())
         },
     },
@@ -503,6 +514,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_UNREAD_COUNTERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
+    write.open_table(schema::PARKED_UNKNOWN)?;
     Ok(())
 }
 

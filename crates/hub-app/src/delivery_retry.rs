@@ -1919,7 +1919,7 @@ impl<'app> DeliveryRetry<'app> {
         envelope: &hub_core::packet::PacketEnvelope,
     ) -> Result<(), DeliveryRetryError> {
         if envelope.kind == PacketKind::GENERIC {
-            crate::supported_friend_content::SupportedFriendPacketContent::validate(
+            crate::supported_friend_content::SupportedFriendPacketContent::validate_outgoing(
                 envelope.content_type.as_str(),
                 envelope.schema_version,
                 envelope.payload_class,

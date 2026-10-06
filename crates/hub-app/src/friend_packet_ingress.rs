@@ -461,6 +461,18 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
+                    // P-FORWARD-COMPAT D9: receipted, so the sender's outbox completes, and
+                    // parked for a build that knows it.
+                    SupportedFriendPacketContent::Unknown => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_unknown_content_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            now_ms,
+                            build_receipt,
+                        )?,
                     // Edits and deletes are receipted and kept like opaque content until slice
                     // MD6 applies them.
                     SupportedFriendPacketContent::DirectMessageEdit
@@ -488,15 +500,20 @@ impl FriendPacketIngress {
             }
         };
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2), and a DM's
-        // message.
+        // message or the placeholder row of one this build does not know.
         if outcome.kind == InboxReceiveKind::NewDelivery {
-            let conversation = matches!(
-                content,
+            let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain
-                    | SupportedFriendPacketContent::DirectMessageReply
-                    | SupportedFriendPacketContent::DirectMessageAttachments
-            )
-            .then_some(StateInvalidationScope::Conversation {
+                | SupportedFriendPacketContent::DirectMessageReply
+                | SupportedFriendPacketContent::DirectMessageAttachments => true,
+                SupportedFriendPacketContent::Unknown => {
+                    crate::supported_friend_content::shows_placeholder(
+                        envelope.content_type.as_str(),
+                    )
+                }
+                _ => false,
+            };
+            let conversation = shows_row.then_some(StateInvalidationScope::Conversation {
                 peer_account_id: envelope.from_account,
             });
             let _ = self.app.publish_state_invalidation(

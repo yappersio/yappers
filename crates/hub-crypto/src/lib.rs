@@ -89,7 +89,7 @@ pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::encrypt_packet_with_recipient_wrap_key_override_for_test;
 pub use envelope::{
     PacketMetadata, VerifiedPacket, decrypt_packet, decrypt_verified_packet, encrypt_packet,
-    encrypt_packet_for_devices, encrypt_packet_with_nonce,
+    encrypt_packet_for_devices, encrypt_packet_with_nonce, open_kept_packet,
 };
 pub use error::{CryptoError, EntropyError};
 pub use governance::{

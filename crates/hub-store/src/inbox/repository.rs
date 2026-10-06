@@ -805,6 +805,45 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    /// P-FORWARD-COMPAT D9: receipts a packet from an accepted contact whose
+    /// content type or schema version this build does not know, and parks
+    /// its envelope as received at `parked_at_ms` in the receipt's own
+    /// commit (`crate::parked_unknown`), so a later build applies it. A
+    /// repeat delivery parks nothing again.
+    pub fn receive_unknown_content_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        parked_at_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        let envelope = verified.envelope();
+        let parked = crate::ParkedUnknown {
+            key: crate::ParkedUnknownKey {
+                category: crate::ParkedUnknownCategory::DirectMessageContent,
+                peer: envelope.from_account,
+                parked_at_ms,
+                item: *envelope.packet_id.as_bytes(),
+            },
+            format_level: hub_core::FORMAT_LEVEL,
+            bytes: encode_canonical_body(envelope)?,
+        };
+        self.receive_with_prepared_authority_kind_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            move |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    crate::parked_unknown::park_in_write(write, &parked)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub fn receive_content_provider_claim_with_prepared_authority<F>(

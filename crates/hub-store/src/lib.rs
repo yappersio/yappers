@@ -99,6 +99,10 @@ mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
 };
+mod parked_unknown;
+pub use parked_unknown::{
+    MAX_PARKED_UNKNOWN_PER_PEER, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey,
+};
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,

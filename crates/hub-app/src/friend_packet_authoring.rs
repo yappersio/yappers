@@ -72,7 +72,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             } else {
                 None
             };
-        crate::supported_friend_content::SupportedFriendPacketContent::validate(
+        crate::supported_friend_content::SupportedFriendPacketContent::validate_outgoing(
             content_type.as_str(),
             1,
             payload_class,
@@ -203,7 +203,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         if control {
             validate_friend_control_metadata(envelope)?;
         } else {
-            crate::supported_friend_content::SupportedFriendPacketContent::validate(
+            crate::supported_friend_content::SupportedFriendPacketContent::validate_outgoing(
                 envelope.content_type.as_str(),
                 envelope.schema_version,
                 envelope.payload_class,

@@ -181,58 +181,130 @@ fn build_space(
     reader: &LabDevice,
     spec: SpaceSpec,
 ) -> LabResult<LabSpace> {
-    let owner_app = owner.app()?;
+    let (room_id, mut authorities) = create_space(clock, owner, "Lab Space")?;
+    join_device(clock, owner, reader, room_id, &mut authorities)?;
+    let members = member::pool(spec.members - 2)?;
+    join_generated(clock, owner, room_id, &members, &mut authorities)?;
+    let channels = author_channels(
+        clock,
+        owner,
+        room_id,
+        spec.channels,
+        spec.messages_per_channel,
+    )?;
+    reader.register(&authorities)?;
     let reader_app = reader.app()?;
-    let owner_rooms = owner_app.scoped_rooms();
-    let reader_rooms = reader_app.scoped_rooms();
-    let room_id = owner_rooms
-        .create_space(owner.signing(), "Lab Space", clock.now())
-        .lab("create a Space")?
-        .room_id;
-    let owner_authority = owner_rooms
-        .local_account_authority(room_id)
-        .lab("the owner's authority")?;
-    let reader_authority = reader_rooms
-        .local_account_authority(room_id)
-        .lab("the reader's authority")?;
-    reader_rooms.register_account_authority(Arc::clone(&owner_authority));
-    owner_rooms.register_account_authority(Arc::clone(&reader_authority));
-    let mut authorities = vec![owner_authority, reader_authority];
-
-    let ticket = owner_rooms
-        .invite(owner.signing(), room_id, reader.account_id(), clock.now())
-        .lab("invite the reader")?;
     import(
         reader_app,
         room_id,
-        missing(owner_app, reader_app, room_id)?,
+        missing(owner.app()?, reader_app, room_id)?,
     )?;
-    let request = reader_rooms
-        .request_join(reader.signing(), &ticket, clock.now())
-        .lab("the reader's join request")?;
-    let acceptance = reader_rooms
-        .accept_join(reader.signing(), &ticket, request, clock.now())
-        .lab("the reader accepts")?;
-    import(owner_app, room_id, vec![(acceptance, None)])?;
+    Ok(LabSpace {
+        room_id,
+        channels,
+        members,
+        authorities,
+    })
+}
 
-    let members = member::pool(spec.members - 2)?;
+/// `owner` creates a Space named `name`; returns it and the owner's
+/// authority in it, the first of the Space's authorities.
+pub fn create_space(
+    clock: &LabClock,
+    owner: &LabDevice,
+    name: &str,
+) -> LabResult<(RoomId, Vec<Arc<AcceptedRoomAccountAuthority>>)> {
+    let rooms = owner.app()?.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.signing(), name, clock.now())
+        .lab("create a Space")?
+        .room_id;
+    let authority = rooms
+        .local_account_authority(room_id)
+        .lab("the owner's authority")?;
+    Ok((room_id, vec![authority]))
+}
+
+/// The real device `joiner` joins `room_id` through the ordinary invite
+/// path: `owner` invites it, it imports the Space so far and accepts, and
+/// `owner` admits the acceptance. `authorities`, every member's so far, is
+/// registered with `joiner` and gains its own.
+pub fn join_device(
+    clock: &LabClock,
+    owner: &LabDevice,
+    joiner: &LabDevice,
+    room_id: RoomId,
+    authorities: &mut Vec<Arc<AcceptedRoomAccountAuthority>>,
+) -> LabResult<()> {
+    let owner_app = owner.app()?;
+    let joiner_app = joiner.app()?;
+    let owner_rooms = owner_app.scoped_rooms();
+    let joiner_rooms = joiner_app.scoped_rooms();
+    let authority = joiner_rooms
+        .local_account_authority(room_id)
+        .lab("a joiner's authority")?;
+    owner_rooms.register_account_authority(Arc::clone(&authority));
+    authorities.push(authority);
+    joiner.register(authorities)?;
+    let ticket = owner_rooms
+        .invite(owner.signing(), room_id, joiner.account_id(), clock.now())
+        .lab("invite a device")?;
+    import(
+        joiner_app,
+        room_id,
+        missing(owner_app, joiner_app, room_id)?,
+    )?;
+    let request = joiner_rooms
+        .request_join(joiner.signing(), &ticket, clock.now())
+        .lab("a joiner's join request")?;
+    let acceptance = joiner_rooms
+        .accept_join(joiner.signing(), &ticket, request, clock.now())
+        .lab("a joiner accepts")?;
+    import(owner_app, room_id, vec![(acceptance, None)])
+}
+
+/// The generated `members` join `room_id` through `owner`, [`JOIN_GROUP`]
+/// at a time, each group admitted in one import. `authorities` gains
+/// theirs.
+pub fn join_generated(
+    clock: &LabClock,
+    owner: &LabDevice,
+    room_id: RoomId,
+    members: &[Arc<PoolMember>],
+    authorities: &mut Vec<Arc<AcceptedRoomAccountAuthority>>,
+) -> LabResult<()> {
+    let owner_app = owner.app()?;
+    let rooms = owner_app.scoped_rooms();
     for group in members.chunks(JOIN_GROUP) {
         let mut acceptances = Vec::with_capacity(group.len());
-        for member in group {
-            let authority = member.authority(room_id)?;
-            owner_rooms.register_account_authority(Arc::clone(&authority));
+        for joiner in group {
+            let authority = joiner.authority(room_id)?;
+            rooms.register_account_authority(Arc::clone(&authority));
             authorities.push(authority);
-            let ticket = owner_rooms
-                .invite(owner.signing(), room_id, member.account_id(), clock.now())
+            let ticket = rooms
+                .invite(owner.signing(), room_id, joiner.account_id(), clock.now())
                 .lab("invite a member")?;
-            acceptances.push((member.accept(&ticket, clock.now())?, None));
+            acceptances.push((joiner.accept(&ticket, clock.now())?, None));
         }
         import(owner_app, room_id, acceptances)?;
     }
+    Ok(())
+}
 
-    let mut channels = Vec::with_capacity(spec.channels);
-    for index in 0..spec.channels {
-        let channel_id = owner_rooms
+/// `owner` creates `channels` channels in `room_id`, each sealed to every
+/// member device, opens its writer lane in each and writes
+/// `messages_per_channel` messages in each; returns the channels.
+pub fn author_channels(
+    clock: &LabClock,
+    owner: &LabDevice,
+    room_id: RoomId,
+    channels: usize,
+    messages_per_channel: usize,
+) -> LabResult<Vec<RoomChannelId>> {
+    let rooms = owner.app()?.scoped_rooms();
+    let mut created = Vec::with_capacity(channels);
+    for index in 0..channels {
+        let channel_id = rooms
             .create_channel(
                 owner.signing(),
                 room_id,
@@ -240,14 +312,14 @@ fn build_space(
                 clock.now(),
             )
             .lab("create a channel")?;
-        owner_rooms
+        rooms
             .ensure_writer_lane(owner.signing(), room_id, channel_id, clock.now())
             .lab("open the owner's writer lane")?;
-        channels.push(channel_id);
+        created.push(channel_id);
     }
-    for channel_id in &channels {
-        for index in 0..spec.messages_per_channel {
-            owner_rooms
+    for channel_id in &created {
+        for index in 0..messages_per_channel {
+            rooms
                 .send_text(
                     owner.signing(),
                     room_id,
@@ -258,19 +330,7 @@ fn build_space(
                 .lab("send a history message")?;
         }
     }
-
-    reader.register(&authorities)?;
-    import(
-        reader_app,
-        room_id,
-        missing(owner_app, reader_app, room_id)?,
-    )?;
-    Ok(LabSpace {
-        room_id,
-        channels,
-        members,
-        authorities,
-    })
+    Ok(created)
 }
 
 /// Every operation of `room_id` that `from` holds and `to` does not, with

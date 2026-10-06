@@ -10,6 +10,7 @@ use hub_core::{
     },
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryMessage},
     ids::{AccountId, ContentId, DeliveryId, PacketId},
+    packet::PacketEnvelope,
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
 use hub_crypto::{
@@ -18,7 +19,7 @@ use hub_crypto::{
 };
 use hub_store::{
     ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
-    MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
+    MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage, ParkedUnknownCategory,
 };
 
 use crate::{
@@ -27,6 +28,7 @@ use crate::{
     shared_content::{
         MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, SHARED_CONTENT_SCAN_PAGE, message_links,
     },
+    supported_friend_content::shows_placeholder,
 };
 
 /// How many characters of the replied-to message's first line a reply's
@@ -180,6 +182,16 @@ pub struct ConversationAroundPage {
     pub has_newer: bool,
 }
 
+/// P-FORWARD-COMPAT: a DM a newer build sent that this one parked, shown as
+/// a row saying it needs a newer version (`crate::supported_friend_content`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationPlaceholder {
+    pub delivery_id: DeliveryId,
+    pub packet_id: PacketId,
+    pub content_type: String,
+    pub created_at_ms: u64,
+}
+
 /// What one outgoing DM carries (test round 1, T20): a plain DM's bare UTF-8
 /// text under `text/plain`, byte for byte what it always was, or a reply's
 /// [`DirectMessageReply`] under its own content type.
@@ -217,6 +229,35 @@ impl<'app> MessageHistoryUseCases<'app> {
             .message_archive()
             .page(local_account, peer, before, limit)?;
         self.open_page(device, local_account, peer, page)
+    }
+
+    /// The DMs `peer` sent `local_account` that this build parked and a
+    /// newer one shows (see [`ConversationPlaceholder`]), oldest parked
+    /// first: at most [`hub_store::MAX_PARKED_UNKNOWN_PER_PEER`].
+    pub fn placeholders(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+    ) -> Result<Vec<ConversationPlaceholder>, MessageHistoryError> {
+        let rows = self
+            .app
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageContent, peer)
+            .map_err(MessageArchiveStoreError::from)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let envelope = decode_canonical_body::<PacketEnvelope>(&row.bytes).ok()?;
+                let shown = envelope.to_account == local_account
+                    && shows_placeholder(envelope.content_type.as_str());
+                shown.then(|| ConversationPlaceholder {
+                    delivery_id: envelope.delivery_id,
+                    packet_id: envelope.packet_id,
+                    content_type: envelope.content_type.as_str().to_owned(),
+                    created_at_ms: envelope.created_at_ms,
+                })
+            })
+            .collect())
     }
 
     /// The page of the conversation with `peer` that holds the DM archived

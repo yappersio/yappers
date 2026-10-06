@@ -127,15 +127,19 @@ impl Report {
 
     /// Prints the report and writes it to `target/scale-lab/<name>.md`.
     pub fn write(&self) -> LabResult<PathBuf> {
-        let text = self.markdown();
-        println!("{text}");
-        let dir = disk::lab_dir();
-        std::fs::create_dir_all(&dir).lab("create target/scale-lab")?;
-        if self.name.contains(['/', '\\']) {
-            return Err(LabError::new("a report name is a file name"));
-        }
-        let path = dir.join(format!("{}.md", self.name));
-        std::fs::write(&path, text).lab("write a report")?;
-        Ok(path)
+        write_markdown(&self.name, &self.markdown())
     }
+}
+
+/// Prints `text` and writes it to `target/scale-lab/<name>.md`.
+pub fn write_markdown(name: &str, text: &str) -> LabResult<PathBuf> {
+    println!("{text}");
+    if name.contains(['/', '\\']) {
+        return Err(LabError::new("a report name is a file name"));
+    }
+    let dir = disk::lab_dir();
+    std::fs::create_dir_all(&dir).lab("create target/scale-lab")?;
+    let path = dir.join(format!("{name}.md"));
+    std::fs::write(&path, text).lab("write a report")?;
+    Ok(path)
 }

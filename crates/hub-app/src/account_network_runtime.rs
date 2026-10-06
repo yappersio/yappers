@@ -520,6 +520,8 @@ impl AccountNetworkRuntime {
                 "account network: inbox processing did not start; the network runs without it"
             ),
         }
+        // P-FORWARD-COMPAT D9: what an older build parked runs again once.
+        crate::parked_replay::replay_parked_unknown(&app, &server.signing_device());
         let relay_fallback = start_relay_route(server.endpoint(), mode, &config);
         Ok(Self {
             app,

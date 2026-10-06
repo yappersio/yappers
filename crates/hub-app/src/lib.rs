@@ -57,6 +57,8 @@ mod friend_request_outbound;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
+#[cfg(feature = "scale-lab")]
+pub mod lab_support;
 mod latency_trace;
 mod local_device;
 mod local_hub_card;
@@ -78,6 +80,7 @@ mod pairing_recovery_ingress;
 mod pairing_runtime;
 mod pairing_service;
 mod pairing_session;
+mod parked_replay;
 mod peer_governance;
 mod profile_authoring;
 mod profile_avatar;
@@ -330,8 +333,9 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationReply, ConversationReplyState, DirectMessageDraft, DirectMessageSharedContentPage,
-    DirectMessageSharedEntry, DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
+    ConversationPlaceholder, ConversationReply, ConversationReplyState, DirectMessageDraft,
+    DirectMessageSharedContentPage, DirectMessageSharedEntry, DirectMessageSharedItem,
+    MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
