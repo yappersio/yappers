@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::{Arc, Mutex},
+    net::IpAddr,
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -40,17 +41,39 @@ const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize =
 // real client answers it with a validated attempt, a forged source never does.
 const UNVALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
 const UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
+// A relayed stranger is keyed by its endpoint id, which costs nothing to
+// mint: one id gets a small share, so a few throwaway ids cannot fill the
+// strangers' budget on their own.
+const RELAYED_STRANGER_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
+// Known peers (R-NET-1: the account's other devices, its contacts and its
+// Space members, as the router's owner names them) have a budget of their
+// own, which strangers never touch. One known endpoint or address keeps a
+// share of it.
+const KNOWN_HANDSHAKES_PER_WINDOW: usize = 48;
+const KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 24;
+// How long the direct address a known peer last connected from counts as
+// known, and how many such addresses a router keeps.
+const KNOWN_PEER_ADDRESS_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_KNOWN_PEER_ADDRESSES: usize = 256;
+// The application close code of an inbound connection past its protocol's
+// connection limits: a refusal the dialer sees at once.
+const INBOUND_REFUSED_CLOSE_CODE: u32 = 1;
 
 /// How many new QUIC handshakes a router admits per one-second window, in
-/// total and per source (a direct IP address, or the relayed sender).
-/// Validated attempts (an address QUIC validated, or a relayed sender) and
-/// unvalidated direct ones have separate budgets; unvalidated ones get a
-/// stateless Retry past theirs, or while validated ones fill half of their
-/// window.
+/// total and per source (a direct IP address, or the relayed sender's
+/// endpoint id). Known peers ([`KnownPeerEndpoints`]), validated strangers
+/// (an address QUIC validated, or a relayed sender) and unvalidated direct
+/// attempts have separate budgets. A validated attempt past its budget is
+/// refused at once; an unvalidated one gets a stateless Retry past its
+/// budget, or while validated strangers fill half of theirs. An attempt from
+/// the loopback address is never shed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandshakeAdmissionPolicy {
+    known_per_window: usize,
+    known_per_source: usize,
     validated_per_window: usize,
     validated_per_source: usize,
+    relayed_per_source: usize,
     unvalidated_per_window: usize,
     unvalidated_per_source: usize,
 }
@@ -58,23 +81,121 @@ pub struct HandshakeAdmissionPolicy {
 impl HandshakeAdmissionPolicy {
     /// A device's router, which [`HubRouterBuilder::new`] uses.
     pub const DEVICE: Self = Self {
+        known_per_window: KNOWN_HANDSHAKES_PER_WINDOW,
+        known_per_source: KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW,
         validated_per_window: VALIDATED_HANDSHAKES_PER_WINDOW,
         validated_per_source: VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+        relayed_per_source: RELAYED_STRANGER_HANDSHAKES_PER_SOURCE_PER_WINDOW,
         unvalidated_per_window: UNVALIDATED_HANDSHAKES_PER_WINDOW,
         unvalidated_per_source: UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
     };
 
     /// A hosted mailbox service, which every account naming it reconnects
-    /// to: a large total, while one source keeps a device-sized share.
+    /// to: a large total, while one source keeps a device-sized share. It
+    /// names no known peers.
     pub const MAILBOX_SERVICE: Self = Self {
+        known_per_window: 2_048,
+        known_per_source: 32,
         validated_per_window: 2_048,
         validated_per_source: 32,
+        relayed_per_source: 32,
         unvalidated_per_window: 1_024,
         unvalidated_per_source: 8,
     };
 
     const fn validated_pressure_threshold(self) -> usize {
         self.validated_per_window / 2
+    }
+}
+
+/// Who a [`KnownPeerEndpoints`] set was named by: each owner replaces only
+/// its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KnownPeerGroup {
+    /// The account's other devices and its contacts' devices.
+    Account,
+    /// The devices of the account's Space members.
+    Spaces,
+}
+
+/// The endpoints a router's owner knows (R-NET-1), which its handshake
+/// admission gives a budget strangers cannot use up: a relayed attempt by
+/// its sender's endpoint id, a direct one by the address a known endpoint
+/// last connected from over a direct path. A load-shedding hint only: it
+/// establishes no authority, which every protocol still checks.
+#[derive(Clone, Debug, Default)]
+pub struct KnownPeerEndpoints {
+    state: Arc<RwLock<KnownPeerState>>,
+}
+
+#[derive(Debug, Default)]
+struct KnownPeerState {
+    groups: HashMap<KnownPeerGroup, HashSet<iroh::EndpointId>>,
+    /// The direct addresses known endpoints connected from, by when.
+    addresses: HashMap<IpAddr, (iroh::EndpointId, Instant)>,
+}
+
+impl KnownPeerState {
+    fn contains(&self, endpoint: &iroh::EndpointId) -> bool {
+        self.groups.values().any(|group| group.contains(endpoint))
+    }
+}
+
+impl KnownPeerEndpoints {
+    /// Replaces the endpoints `group` names, forgetting the addresses of
+    /// endpoints no group names any more.
+    pub fn replace(
+        &self,
+        group: KnownPeerGroup,
+        endpoints: impl IntoIterator<Item = iroh::EndpointId>,
+    ) {
+        let endpoints = endpoints.into_iter().collect::<HashSet<_>>();
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        state.groups.insert(group, endpoints);
+        let KnownPeerState { groups, addresses } = &mut *state;
+        addresses.retain(|_, (endpoint, _)| groups.values().any(|group| group.contains(endpoint)));
+    }
+
+    #[must_use]
+    pub fn contains(&self, endpoint: &iroh::EndpointId) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(endpoint)
+    }
+
+    fn knows_address(&self, ip: IpAddr, now: Instant) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .addresses
+            .get(&ip)
+            .is_some_and(|(_, seen)| now.saturating_duration_since(*seen) < KNOWN_PEER_ADDRESS_TTL)
+    }
+
+    /// Notes that `endpoint` connected from `ip` over a direct path at `now`,
+    /// if it is known. A full table first drops expired addresses, and a
+    /// table still full keeps what it holds.
+    fn note_direct_connection(&self, endpoint: iroh::EndpointId, ip: IpAddr, now: Instant) {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if !state.contains(&endpoint) {
+            return;
+        }
+        if !state.addresses.contains_key(&ip) && state.addresses.len() >= MAX_KNOWN_PEER_ADDRESSES {
+            state.addresses.retain(|_, (_, seen)| {
+                now.saturating_duration_since(*seen) < KNOWN_PEER_ADDRESS_TTL
+            });
+            if state.addresses.len() >= MAX_KNOWN_PEER_ADDRESSES {
+                return;
+            }
+        }
+        state.addresses.insert(ip, (endpoint, now));
     }
 }
 
@@ -168,15 +289,12 @@ impl HubRouterBuilder {
                 let source = HandshakeSource::from_incoming(incoming);
                 let validated = incoming.remote_addr_validated()
                     || !matches!(source, Some(HandshakeSource::Ip(_)));
-                match filter_admission
-                    .lock()
-                    .map(|mut admission| admission.decide_at(Instant::now(), source, validated))
-                    .unwrap_or(HandshakeDecision::Ignore)
-                {
-                    HandshakeDecision::Accept => IncomingFilterOutcome::Accept,
-                    HandshakeDecision::Retry => IncomingFilterOutcome::Retry,
-                    HandshakeDecision::Ignore => IncomingFilterOutcome::Ignore,
-                }
+                filter_outcome(
+                    filter_admission
+                        .lock()
+                        .map(|mut admission| admission.decide_at(Instant::now(), source, validated))
+                        .unwrap_or(HandshakeDecision::Refuse),
+                )
             })),
             admission,
             local_endpoint_id,
@@ -203,6 +321,19 @@ impl HubRouterBuilder {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .policy = policy;
+        self
+    }
+
+    /// Gives the endpoints in `known` their own handshake budget
+    /// ([`KnownPeerEndpoints`]); the owner keeps the handle and replaces
+    /// them as they change. A router without one treats every peer as a
+    /// stranger.
+    #[must_use]
+    pub fn with_known_peers(self, known: KnownPeerEndpoints) -> Self {
+        self.admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .known = known;
         self
     }
 
@@ -248,6 +379,7 @@ impl HubRouterBuilder {
         let connection_events = self.connection_events.clone();
         let local_endpoint_id = self.local_endpoint_id;
         let authority_transfer_resources = self.authority_transfer_resources.clone();
+        let admission = Arc::clone(&self.admission);
         self.accept(
             protocol,
             BoundedProtocolHandler::new(
@@ -257,6 +389,7 @@ impl HubRouterBuilder {
                 limits,
                 connection_events,
                 authority_transfer_resources,
+                admission,
             ),
         )
     }
@@ -334,6 +467,9 @@ struct BoundedProtocolHandler<H> {
     protocol: HubProtocol,
     connection_events: Option<HubConnectionEvents>,
     authority_transfer_resources: AuthorityTransferResources,
+    /// The router's handshake admission, which learns the direct addresses
+    /// known peers connect from.
+    admission: Arc<Mutex<HandshakeAdmission>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -355,6 +491,7 @@ impl<H> BoundedProtocolHandler<H> {
         limits: crate::ProtocolLimits,
         connection_events: Option<HubConnectionEvents>,
         authority_transfer_resources: AuthorityTransferResources,
+        admission: Arc<Mutex<HandshakeAdmission>>,
     ) -> Self {
         Self {
             inner,
@@ -363,6 +500,7 @@ impl<H> BoundedProtocolHandler<H> {
             protocol,
             connection_events,
             authority_transfer_resources,
+            admission,
         }
     }
 }
@@ -388,13 +526,30 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     }
 
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
-        let permit = self
+        let direct_ip = crate::resources::selected_transport(&connection).direct_ip;
+        if let Some(ip) = direct_ip {
+            let known = self
+                .admission
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .known
+                .clone();
+            known.note_direct_connection(connection.remote_id(), ip, Instant::now());
+        }
+        let permit = match self
             .runtime
-            .try_acquire_inbound_connection(
-                connection.remote_id(),
-                crate::resources::selected_transport(&connection).direct_ip,
-            )
-            .map_err(iroh::protocol::AcceptError::from_err)?;
+            .try_acquire_inbound_connection(connection.remote_id(), direct_ip)
+        {
+            Ok(permit) => permit,
+            Err(error) => {
+                // R-NET-1: refused with a reason the dialer sees at once.
+                connection.close(
+                    iroh::endpoint::VarInt::from_u32(INBOUND_REFUSED_CLOSE_CODE),
+                    b"inbound connection limit",
+                );
+                return Err(iroh::protocol::AcceptError::from_err(error));
+            }
+        };
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_bi_streams as u32,
         ));
@@ -485,9 +640,12 @@ impl std::error::Error for HubRouterBuildError {}
 #[derive(Debug)]
 struct HandshakeAdmission {
     policy: HandshakeAdmissionPolicy,
+    known: KnownPeerEndpoints,
     window_start: Instant,
+    known_count: usize,
     validated: usize,
     unvalidated: usize,
+    known_sources: HashMap<HandshakeSource, usize>,
     validated_sources: HashMap<HandshakeSource, usize>,
     unvalidated_sources: HashMap<HandshakeSource, usize>,
 }
@@ -497,7 +655,8 @@ enum HandshakeDecision {
     Accept,
     /// Ask an unvalidated direct sender to prove its address first.
     Retry,
-    Ignore,
+    /// Refuse at once: the dialer gets CONNECTION_REFUSED.
+    Refuse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -521,16 +680,29 @@ impl HandshakeAdmission {
     fn new(now: Instant, policy: HandshakeAdmissionPolicy) -> Self {
         Self {
             policy,
+            known: KnownPeerEndpoints::default(),
             window_start: now,
+            known_count: 0,
             validated: 0,
             unvalidated: 0,
+            known_sources: HashMap::new(),
             validated_sources: HashMap::new(),
             unvalidated_sources: HashMap::new(),
         }
     }
 
+    /// Whether `source` is a known peer's: a relayed sender the owner knows,
+    /// or the direct address a known peer connected from lately.
+    fn is_known(&self, source: HandshakeSource, now: Instant) -> bool {
+        match source {
+            HandshakeSource::Relay(endpoint) => self.known.contains(&endpoint),
+            HandshakeSource::Ip(ip) => self.known.knows_address(ip, now),
+        }
+    }
+
     /// `validated`: QUIC validated the source address, or a relay vouches for
-    /// the sender. Only such attempts use the validated budget.
+    /// the sender. Only such attempts use the known or the validated budget;
+    /// an unvalidated address may be forged, so it never counts as known.
     fn decide_at(
         &mut self,
         now: Instant,
@@ -539,23 +711,48 @@ impl HandshakeAdmission {
     ) -> HandshakeDecision {
         if now.saturating_duration_since(self.window_start) >= HANDSHAKE_ADMISSION_WINDOW {
             self.window_start = now;
+            self.known_count = 0;
             self.validated = 0;
             self.unvalidated = 0;
+            self.known_sources.clear();
             self.validated_sources.clear();
             self.unvalidated_sources.clear();
         }
+        // An attempt from this machine's own loopback cannot come from
+        // elsewhere (the OS drops a forged loopback source), and every local
+        // process shares that one address -- the account's other devices and
+        // apps on one machine among them. No load is shed against it.
+        if matches!(source, Some(HandshakeSource::Ip(ip)) if ip.is_loopback()) {
+            return HandshakeDecision::Accept;
+        }
+        let refuse_past = |admitted: bool| {
+            if admitted {
+                HandshakeDecision::Accept
+            } else {
+                HandshakeDecision::Refuse
+            }
+        };
+        if validated && source.is_some_and(|source| self.is_known(source, now)) {
+            return refuse_past(admit(
+                &mut self.known_count,
+                &mut self.known_sources,
+                source,
+                self.policy.known_per_window,
+                self.policy.known_per_source,
+            ));
+        }
         if validated {
-            return if admit(
+            let per_source = match source {
+                Some(HandshakeSource::Relay(_)) => self.policy.relayed_per_source,
+                Some(HandshakeSource::Ip(_)) | None => self.policy.validated_per_source,
+            };
+            return refuse_past(admit(
                 &mut self.validated,
                 &mut self.validated_sources,
                 source,
                 self.policy.validated_per_window,
-                self.policy.validated_per_source,
-            ) {
-                HandshakeDecision::Accept
-            } else {
-                HandshakeDecision::Ignore
-            };
+                per_source,
+            ));
         }
         if self.validated >= self.policy.validated_pressure_threshold()
             || !admit(
@@ -569,6 +766,16 @@ impl HandshakeAdmission {
             return HandshakeDecision::Retry;
         }
         HandshakeDecision::Accept
+    }
+}
+
+/// R-NET-1: an attempt past its budget is refused, never left to time out,
+/// so an honest dialer backs off at once.
+const fn filter_outcome(decision: HandshakeDecision) -> IncomingFilterOutcome {
+    match decision {
+        HandshakeDecision::Accept => IncomingFilterOutcome::Accept,
+        HandshakeDecision::Retry => IncomingFilterOutcome::Retry,
+        HandshakeDecision::Refuse => IncomingFilterOutcome::Reject,
     }
 }
 
@@ -610,7 +817,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, None, true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
         assert_eq!(
             admission.decide_at(start + HANDSHAKE_ADMISSION_WINDOW, None, true),
@@ -622,7 +829,7 @@ mod tests {
     fn handshake_admission_keeps_one_source_from_consuming_global_capacity() {
         let start = Instant::now();
         let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
-        let source_a = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
+        let source_a = HandshakeSource::Ip("192.0.2.1".parse().unwrap());
         let source_b = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[9; 32]).public());
 
         for _ in 0..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
@@ -633,7 +840,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, Some(source_a), true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
         assert_eq!(
             admission.decide_at(start, Some(source_b), true),
@@ -647,7 +854,7 @@ mod tests {
         const PRODUCT_NAT_FANOUT_BURST: usize = 6;
         let start = Instant::now();
         let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
-        let nat = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
+        let nat = HandshakeSource::Ip("192.0.2.2".parse().unwrap());
         let other = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[7; 32]).public());
 
         for _ in 0..PRODUCT_NAT_FANOUT_BURST {
@@ -664,7 +871,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, Some(nat), true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
         for _ in 0..VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES {
             assert_eq!(
@@ -674,7 +881,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, None, true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
     }
 
@@ -702,7 +909,7 @@ mod tests {
             match admission.decide_at(start, Some(ip(index)), false) {
                 HandshakeDecision::Accept => accepted += 1,
                 HandshakeDecision::Retry => {}
-                HandshakeDecision::Ignore => {
+                HandshakeDecision::Refuse => {
                     panic!("an unvalidated attempt is answered with Retry")
                 }
             }
@@ -724,7 +931,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, Some(relay(99)), true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
     }
 
@@ -783,7 +990,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, Some(host), true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
         assert_eq!(
             admission.decide_at(start, Some(relay(3)), true),
@@ -840,7 +1047,7 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, Some(host), true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
     }
 
@@ -856,7 +1063,212 @@ mod tests {
         }
         assert_eq!(
             admission.decide_at(start, Some(ip(100)), true),
-            HandshakeDecision::Ignore
+            HandshakeDecision::Refuse
         );
+    }
+
+    // R-NET-1: known peers keep a budget of their own, every source is capped
+    // by its endpoint id or address, and an attempt past its budget is
+    // refused rather than left to time out.
+
+    fn endpoint(marker: u8) -> iroh::EndpointId {
+        iroh::SecretKey::from_bytes(&[marker; 32]).public()
+    }
+
+    fn admission_knowing(markers: &[u8]) -> (HandshakeAdmission, Instant) {
+        let start = Instant::now();
+        let admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
+        admission.known.replace(
+            KnownPeerGroup::Account,
+            markers.iter().map(|marker| endpoint(*marker)),
+        );
+        (admission, start)
+    }
+
+    #[test]
+    fn known_peers_are_admitted_while_strangers_flood() {
+        let (mut admission, start) = admission_knowing(&[200, 201]);
+        // Two throwaway relayed ids and a stranger host use up the strangers'
+        // budget.
+        for marker in [1, 2, 3, 4] {
+            for _ in 0..RELAYED_STRANGER_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+                admission.decide_at(start, Some(relay(marker)), true);
+            }
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(relay(5)), true),
+            HandshakeDecision::Refuse
+        );
+        assert_eq!(
+            admission.decide_at(start, Some(ip(9)), true),
+            HandshakeDecision::Refuse
+        );
+        // The known peers are still admitted.
+        for marker in [200, 201] {
+            for _ in 0..KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+                assert_eq!(
+                    admission.decide_at(start, Some(relay(marker)), true),
+                    HandshakeDecision::Accept
+                );
+            }
+        }
+        assert_eq!(admission.validated, VALIDATED_HANDSHAKES_PER_WINDOW);
+        assert_eq!(
+            admission.known_count,
+            2 * KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW
+        );
+    }
+
+    #[test]
+    fn each_source_is_capped_by_its_endpoint_id() {
+        let (mut admission, start) = admission_knowing(&[200]);
+        for _ in 0..RELAYED_STRANGER_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(relay(1)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(relay(1)), true),
+            HandshakeDecision::Refuse
+        );
+        assert_eq!(
+            admission.decide_at(start, Some(relay(2)), true),
+            HandshakeDecision::Accept
+        );
+        for _ in 0..KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(relay(200)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(relay(200)), true),
+            HandshakeDecision::Refuse
+        );
+        // The next window admits both again.
+        let later = start + HANDSHAKE_ADMISSION_WINDOW;
+        assert_eq!(
+            admission.decide_at(later, Some(relay(1)), true),
+            HandshakeDecision::Accept
+        );
+        assert_eq!(
+            admission.decide_at(later, Some(relay(200)), true),
+            HandshakeDecision::Accept
+        );
+    }
+
+    #[test]
+    fn an_over_budget_attempt_is_refused_never_ignored() {
+        let (mut admission, start) = admission_knowing(&[200]);
+        let mut decisions = Vec::new();
+        for index in 0..200 {
+            decisions.push(admission.decide_at(start, Some(ip(index)), true));
+            decisions.push(admission.decide_at(start, Some(relay(200)), true));
+            decisions.push(admission.decide_at(start, Some(ip(index)), false));
+        }
+        assert!(decisions.contains(&HandshakeDecision::Refuse));
+        assert!(decisions.contains(&HandshakeDecision::Retry));
+        assert_eq!(
+            filter_outcome(HandshakeDecision::Refuse),
+            IncomingFilterOutcome::Reject
+        );
+        assert!(
+            decisions
+                .into_iter()
+                .all(|decision| filter_outcome(decision) != IncomingFilterOutcome::Ignore)
+        );
+    }
+
+    #[test]
+    fn a_known_peers_direct_address_counts_as_known_only_once_validated() {
+        let (mut admission, start) = admission_knowing(&[200]);
+        let lan = std::net::IpAddr::from([192, 168, 1, 20]);
+        // A stranger's connection from the address teaches nothing.
+        admission
+            .known
+            .note_direct_connection(endpoint(7), lan, start);
+        assert!(!admission.is_known(HandshakeSource::Ip(lan), start));
+        admission
+            .known
+            .note_direct_connection(endpoint(200), lan, start);
+        assert!(admission.is_known(HandshakeSource::Ip(lan), start));
+        // Strangers fill their budget; the known address still gets in.
+        for index in 0..VALIDATED_HANDSHAKES_PER_WINDOW as u32 {
+            admission.decide_at(start, Some(ip(index)), true);
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(HandshakeSource::Ip(lan)), true),
+            HandshakeDecision::Accept
+        );
+        // An unvalidated attempt from it may be forged: never known.
+        let known_before = admission.known_count;
+        admission.decide_at(start, Some(HandshakeSource::Ip(lan)), false);
+        assert_eq!(admission.known_count, known_before);
+        // The address expires, and goes with its endpoint.
+        assert!(!admission.is_known(HandshakeSource::Ip(lan), start + KNOWN_PEER_ADDRESS_TTL));
+        admission
+            .known
+            .replace(KnownPeerGroup::Account, std::iter::empty());
+        assert!(!admission.is_known(HandshakeSource::Ip(lan), start));
+    }
+
+    #[test]
+    fn known_peer_groups_are_replaced_independently() {
+        let known = KnownPeerEndpoints::default();
+        known.replace(KnownPeerGroup::Account, [endpoint(1)]);
+        known.replace(KnownPeerGroup::Spaces, [endpoint(2)]);
+        assert!(known.contains(&endpoint(1)) && known.contains(&endpoint(2)));
+        known.replace(KnownPeerGroup::Spaces, std::iter::empty());
+        assert!(known.contains(&endpoint(1)));
+        assert!(!known.contains(&endpoint(2)));
+    }
+
+    #[test]
+    fn the_known_address_table_is_bounded() {
+        let known = KnownPeerEndpoints::default();
+        known.replace(KnownPeerGroup::Account, [endpoint(1)]);
+        let start = Instant::now();
+        for index in 0..(MAX_KNOWN_PEER_ADDRESSES as u32 + 10) {
+            known.note_direct_connection(
+                endpoint(1),
+                std::net::IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000 + index)),
+                start,
+            );
+        }
+        let held = known.state.read().unwrap().addresses.len();
+        assert_eq!(held, MAX_KNOWN_PEER_ADDRESSES);
+        // Once the old ones expire, a new address replaces them.
+        let later = start + KNOWN_PEER_ADDRESS_TTL;
+        let fresh = std::net::IpAddr::from([172, 16, 0, 1]);
+        known.note_direct_connection(endpoint(1), fresh, later);
+        assert!(known.knows_address(fresh, later));
+        assert_eq!(known.state.read().unwrap().addresses.len(), 1);
+    }
+
+    /// Every process on this machine shares the loopback address, the
+    /// account's other devices and apps among them: no burst from it is shed.
+    #[test]
+    fn loopback_attempts_are_never_shed() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
+        let loopback = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
+        for _ in 0..4 * VALIDATED_HANDSHAKES_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(loopback), true),
+                HandshakeDecision::Accept
+            );
+            assert_eq!(
+                admission.decide_at(start, Some(loopback), false),
+                HandshakeDecision::Accept
+            );
+        }
+        // Nor do they use the budgets of other sources.
+        for index in 0..VALIDATED_HANDSHAKES_PER_WINDOW as u32 {
+            assert_eq!(
+                admission.decide_at(start, Some(ip(index)), true),
+                HandshakeDecision::Accept
+            );
+        }
     }
 }

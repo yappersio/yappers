@@ -705,17 +705,19 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         let joiner_task = tokio::spawn(pending.complete());
 
         let approved = supervisor.approve_pairing(&qr).await.unwrap();
-        let AccountNetworkRefresh::Restarted {
-            restart_count,
+        // R-PAIR-4: a new sibling is carried in place, never by a restart.
+        let AccountNetworkRefresh::AuthorityApplied {
             current_manifest_id,
             ..
         } = approved.network_refresh
         else {
-            panic!("device authorization must restart account protocols");
+            panic!(
+                "device authorization is carried in place: {:?}",
+                approved.network_refresh
+            );
         };
-        assert_eq!(restart_count, 1);
         assert_eq!(approved.bootstrap.manifest_id, current_manifest_id);
-        assert_eq!(supervisor.restart_count(), 1);
+        assert_eq!(supervisor.restart_count(), 0);
         assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint_before);
 
         let joined = joiner_task.await.unwrap().unwrap();
@@ -876,8 +878,9 @@ async fn refresh_like_the_desktop(
 }
 
 /// Test round 1, T1 (two devices of one account knocked each other off from
-/// the moment the second one paired): pairing restarts the approver's
-/// network once and the joiner's never, and once the first seconds settle
+/// the moment the second one paired): pairing restarts neither network
+/// (R-PAIR-4: the approver carries the new sibling in place), and once the
+/// first seconds settle
 /// neither device's network is refreshed again. Each device used to refresh
 /// its manifest from the other on every refresh interval, adopt the other's
 /// HubCard, replace it with its own at once and tell the network its routes
@@ -921,7 +924,7 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
         let joiner_task = tokio::spawn(pending.complete());
         approver_network.approve_pairing(&qr).await.unwrap();
         let joined = joiner_task.await.unwrap().unwrap();
-        assert_eq!(approver_network.restart_count(), 1);
+        assert_eq!(approver_network.restart_count(), 0);
 
         let account_id = joined.identity.account_id();
         let mut approver_events = approver.subscribe_state_invalidations();
@@ -960,7 +963,7 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
             "the settled devices' networks kept being refreshed: {approver_refreshes} on the \
              approver, {joiner_refreshes} on the joiner in five seconds"
         );
-        assert_eq!(approver_network.restart_count(), 1);
+        assert_eq!(approver_network.restart_count(), 0);
         assert_eq!(joiner_network.restart_count(), 0);
 
         joiner_network.shutdown().await.unwrap();

@@ -358,6 +358,14 @@ impl HubApp {
         self.scoped_room_runtime.authority_changes().subscribe()
     }
 
+    /// R-NET-1: the endpoints this app's account router gives a handshake
+    /// budget of their own, a shared handle each owner replaces its group
+    /// of: the account network the account's devices and contacts, the
+    /// session runtime the Space members.
+    pub(crate) fn known_peer_endpoints(&self) -> hub_net::KnownPeerEndpoints {
+        self.scoped_room_runtime.known_peers().clone()
+    }
+
     /// Pure contact imports may not publish an account projection. Wake room
     /// admission only when their successful commit changed peer authority.
     pub(crate) fn notify_scoped_peer_authority_changed(
@@ -397,6 +405,10 @@ pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS: usize = 8;
 /// Of those, what one source address may hold (R03): eight fresh endpoint
 /// keys from one host would otherwise keep every newcomer out.
 pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE: usize = 2;
+/// Of those, what relayed links may hold together (R-NET-2): they carry no
+/// address of their own, so one relayed host minting fresh keys would
+/// otherwise fill the pool; half of it stays for direct newcomers.
+pub(super) const MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS: usize = MAX_UNKNOWN_INBOUND_ACCEPTS / 2;
 pub(super) const UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 /// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
 /// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own
@@ -2225,6 +2237,14 @@ async fn run(
         }
 
         inbound_endpoints.refresh(&app, local_account_id, &directory);
+        // R-NET-1: the members' devices keep their handshake budget.
+        if let Some(members) = inbound_endpoints.take_changed() {
+            let members = members
+                .iter()
+                .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok());
+            let known = app.scoped_room_runtime.known_peers();
+            known.replace(hub_net::KnownPeerGroup::Spaces, members);
+        }
 
         tokio::select! {
             biased;

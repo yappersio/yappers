@@ -48,10 +48,9 @@ pub use blobs::providers::{
 };
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
-    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS,
-    MAX_SCOPED_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedSpaceBlobFetch,
-    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    StoredCiphertextBlob, VerifiedSpaceBlobDownload,
+    CiphertextGcGuard, ContentPin, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
+    PreparedSpaceBlobFetch, ScopedAttachmentPin, SpaceAttachmentPinInstall,
+    SpaceBlobFetchPreparation, StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, endpoint_connection_snapshot,
@@ -127,7 +126,7 @@ pub use room_gossip::{
 };
 pub use router::{
     HandshakeAdmissionPolicy, HubProtocol, HubProtocolHandler, HubRouterBuildError,
-    HubRouterBuilder,
+    HubRouterBuilder, KnownPeerEndpoints, KnownPeerGroup,
 };
 pub use scoped_attachment_permit::{
     SCOPED_ATTACHMENT_PERMIT_GLOBAL_LIMIT, SCOPED_ATTACHMENT_PERMIT_TTL_MS,

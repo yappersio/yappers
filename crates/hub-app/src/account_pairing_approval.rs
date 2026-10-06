@@ -419,7 +419,7 @@ mod tests {
             let approved = supervisor.approve_pairing(&qr).await.unwrap();
             assert!(matches!(
                 approved.network_refresh,
-                AccountNetworkRefresh::Restarted { .. }
+                AccountNetworkRefresh::AuthorityApplied { .. }
             ));
 
             let joined = joiner_task.await.unwrap().unwrap();

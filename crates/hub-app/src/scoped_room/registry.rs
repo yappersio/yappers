@@ -537,6 +537,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// SR-A1: each room's repairs and topic pulls across its sessions; see
     /// [`Self::repairs`].
     repairs: super::repair::Repairs,
+    /// R-NET-1: the endpoints the account's router gives a handshake budget
+    /// of their own; see [`Self::known_peers`].
+    known_peers: hub_net::KnownPeerEndpoints,
     /// PB-A (Phase B item 1): each room's admission queue; see
     /// [`Self::admission_queues`].
     admission_queues: super::admission::AdmissionQueues,
@@ -1356,6 +1359,14 @@ impl ScopedRoomRuntime {
     /// (`super::member_profiles`).
     pub(super) const fn member_profiles(&self) -> &super::member_profiles::ScopedMemberProfiles {
         &self.member_profiles
+    }
+
+    /// R-NET-1: the endpoints this app's account router knows. The account
+    /// network names the account's devices and its contacts' devices, the
+    /// session runtime its Space members'; the account network reaches it
+    /// through [`crate::HubApp::known_peer_endpoints`].
+    pub(super) const fn known_peers(&self) -> &hub_net::KnownPeerEndpoints {
+        &self.known_peers
     }
 
     /// ADR 0055 plan slice S37e: the authority-change broadcast the sweep

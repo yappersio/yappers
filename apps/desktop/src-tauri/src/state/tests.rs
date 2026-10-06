@@ -3391,7 +3391,8 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
         data_encoding::HEXLOWER.encode(after_revoke.0.as_bytes()),
         revoked["manifestId"].as_str().unwrap()
     );
-    assert!(after_revoke.1 > before_revoke.1);
+    // A sibling's revoke is applied in place (R-PAIR-4): the runtime keeps running.
+    assert_eq!(after_revoke.1, before_revoke.1);
     assert!(
         revoked["snapshot"]["account"]["devices"]["items"]
             .as_array()

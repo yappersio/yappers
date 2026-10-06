@@ -99,6 +99,7 @@ mod search;
 mod shared_content;
 mod short_codes;
 mod state_invalidation;
+mod store_audits;
 mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
@@ -137,9 +138,9 @@ pub use account_initialization::{
     InitializedAccount, LocalAccountActivationError,
 };
 pub use account_network_runtime::{
-    AccountContentRuntimeConfig, AccountNetworkChildRuntime, AccountNetworkReconcileReport,
-    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeConfig,
-    AccountNetworkRuntimeError,
+    AccountContentRuntimeConfig, AccountNetworkChildRuntime, AccountNetworkDegradation,
+    AccountNetworkReconcileReport, AccountNetworkRouteReport, AccountNetworkRuntime,
+    AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
     AccountMailboxAdoption, AccountNetworkFailureClass, AccountNetworkRefresh,
@@ -590,11 +591,16 @@ pub struct HubApp {
     /// C25: per account, its last published view's profile operation and that profile's banner
     /// ([`Self::profile_banner`]).
     profile_banners: Mutex<account_view_publication::ProfileBanners>,
+    /// R-SYNC-3: the targets peer-governance summaries name, by closure.
+    summary_targets: device_catalog::SummaryTargetCache,
     /// Plan slice FF1: the short codes this device shares, read from disk
     /// once.
     short_codes: short_codes::ShortCodeState,
     /// Test round 1, T30: the device vault the app password opened.
     app_password: app_password::AppPasswordState,
+    /// R-STORE-3: the store checks that run after the open, on their own
+    /// thread; stopped and joined when the app is dropped.
+    store_audits: store_audits::DeferredStoreAudits,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -625,13 +631,28 @@ impl HubApp {
         // No peer-governance refresh is in flight before the app starts; a marker left by a
         // crash would otherwise keep that contact fail-closed with no expiry.
         match store.peer_governance_refresh().abort_leftover() {
-            Ok(0) => {}
-            Ok(aborted) => tracing::info!(aborted, "startup: aborted leftover authority refreshes"),
+            Ok(cleanup) => {
+                if cleanup.aborted != 0 {
+                    tracing::info!(
+                        aborted = cleanup.aborted,
+                        "startup: aborted leftover authority refreshes"
+                    );
+                }
+                if cleanup.skipped != 0 {
+                    tracing::warn!(
+                        skipped = cleanup.skipped,
+                        "startup: leftover authority refreshes that could not be read or aborted                          stay fail-closed"
+                    );
+                }
+            }
             Err(error) => {
                 tracing::warn!(?error, "startup: leftover authority refresh cleanup failed");
             }
         }
-        Ok(Self::from_shared_store(Arc::new(store)))
+        let app = Self::from_shared_store(Arc::new(store));
+        // The checks whose cost grows with history run after the open; startup never waits.
+        app.store_audits.start(&app.store);
+        Ok(app)
     }
 
     fn from_shared_store(store: Arc<Store>) -> Self {
@@ -672,8 +693,10 @@ impl HubApp {
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
+            summary_targets: device_catalog::SummaryTargetCache::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
+            store_audits: store_audits::DeferredStoreAudits::default(),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
         }
@@ -1260,7 +1283,7 @@ impl HubApp {
         if let Some(owner) = locks.get(&key).and_then(Weak::upgrade) {
             return Some(owner);
         }
-        if locks.len() >= hub_core::limits::RELATIONSHIP_CONTACT_VIEWS {
+        if locks.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
             return None;
         }
         let owner = Arc::new(Mutex::new(()));
@@ -1434,7 +1457,6 @@ pub enum PersistValidatedManifestError {
 
 pub(crate) use dm_attachment_maintenance_runtime::{
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig,
-    DmAttachmentMaintenanceRuntimeError,
 };
 
 pub use scoped_room::ScopedContactPresence;

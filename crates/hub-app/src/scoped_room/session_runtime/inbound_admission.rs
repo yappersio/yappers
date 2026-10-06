@@ -19,8 +19,8 @@ use crate::HubApp;
 use super::super::session::{PendingScopedLink, SCOPED_SESSION_ACCEPT_DEADLINE};
 use super::{
     MAX_INBOUND_ACCEPTS, MAX_INBOUND_ACCEPTS_PER_ENDPOINT, MAX_UNKNOWN_INBOUND_ACCEPTS,
-    MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE, SharedDirectory, UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE,
-    blocks, governance, space_directory,
+    MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE, MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS, SharedDirectory,
+    UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE, blocks, governance, space_directory,
 };
 
 #[derive(Default)]
@@ -32,6 +32,9 @@ pub(super) struct InboundAcceptPool {
 struct AcceptCounts {
     total: usize,
     unknown: usize,
+    /// Unknown accepts that carry no source address: relayed links, which
+    /// all share the relay's address, so no address cap holds them.
+    unknown_relayed: usize,
     endpoints: BTreeMap<IrohEndpointId, usize>,
     /// Unknown accepts per source address: fresh endpoint keys cost nothing,
     /// so one host must not hold the whole unknown pool with them.
@@ -41,9 +44,18 @@ struct AcceptCounts {
 struct AcceptPermit {
     counts: Arc<Mutex<AcceptCounts>>,
     endpoint: IrohEndpointId,
-    unknown: bool,
-    /// The address this unknown accept counts against, if it has one.
-    source: Option<IpAddr>,
+    class: AcceptClass,
+}
+
+/// What one pending accept counts against beside the pool's total and its
+/// endpoint's share.
+#[derive(Clone, Copy)]
+enum AcceptClass {
+    Known,
+    /// An unknown direct link, by the address it came from.
+    UnknownDirect(IpAddr),
+    /// An unknown link with no source address: a relayed one.
+    UnknownRelayed,
 }
 
 impl InboundAcceptPool {
@@ -53,30 +65,45 @@ impl InboundAcceptPool {
         known: bool,
         source: Option<IpAddr>,
     ) -> Option<AcceptPermit> {
+        let class = match (known, source) {
+            (true, _) => AcceptClass::Known,
+            (false, Some(source)) => AcceptClass::UnknownDirect(source),
+            (false, None) => AcceptClass::UnknownRelayed,
+        };
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let held = counts.endpoints.get(&endpoint).copied().unwrap_or(0);
-        let source = source.filter(|_| !known);
-        let from_source = source
-            .and_then(|source| counts.sources.get(&source).copied())
-            .unwrap_or(0);
-        if counts.total >= MAX_INBOUND_ACCEPTS
-            || held >= MAX_INBOUND_ACCEPTS_PER_ENDPOINT
-            || (!known && counts.unknown >= MAX_UNKNOWN_INBOUND_ACCEPTS)
-            || from_source >= MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE
-        {
+        if counts.total >= MAX_INBOUND_ACCEPTS || held >= MAX_INBOUND_ACCEPTS_PER_ENDPOINT {
             return None;
         }
-        counts.total += 1;
-        counts.unknown += usize::from(!known);
-        counts.endpoints.insert(endpoint, held + 1);
-        if let Some(source) = source {
-            counts.sources.insert(source, from_source + 1);
+        if !matches!(class, AcceptClass::Known) {
+            let class_full = match class {
+                AcceptClass::UnknownDirect(source) => {
+                    counts.sources.get(&source).copied().unwrap_or(0)
+                        >= MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE
+                }
+                AcceptClass::UnknownRelayed => {
+                    counts.unknown_relayed >= MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS
+                }
+                AcceptClass::Known => false,
+            };
+            if counts.unknown >= MAX_UNKNOWN_INBOUND_ACCEPTS || class_full {
+                return None;
+            }
+            counts.unknown += 1;
+            match class {
+                AcceptClass::UnknownDirect(source) => {
+                    *counts.sources.entry(source).or_default() += 1;
+                }
+                AcceptClass::UnknownRelayed => counts.unknown_relayed += 1,
+                AcceptClass::Known => {}
+            }
         }
+        counts.total += 1;
+        counts.endpoints.insert(endpoint, held + 1);
         Some(AcceptPermit {
             counts: Arc::clone(&self.counts),
             endpoint,
-            unknown: !known,
-            source,
+            class,
         })
     }
 
@@ -113,19 +140,22 @@ impl Drop for AcceptPermit {
     fn drop(&mut self) {
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         counts.total -= 1;
-        counts.unknown -= usize::from(self.unknown);
-        let held = counts.endpoints.get_mut(&self.endpoint).unwrap();
-        *held -= 1;
-        if *held == 0 {
-            counts.endpoints.remove(&self.endpoint);
+        release(&mut counts.endpoints, self.endpoint);
+        match self.class {
+            AcceptClass::Known => return,
+            AcceptClass::UnknownDirect(source) => release(&mut counts.sources, source),
+            AcceptClass::UnknownRelayed => counts.unknown_relayed -= 1,
         }
-        if let Some(source) = self.source {
-            let held = counts.sources.get_mut(&source).unwrap();
-            *held -= 1;
-            if *held == 0 {
-                counts.sources.remove(&source);
-            }
-        }
+        counts.unknown -= 1;
+    }
+}
+
+/// Returns one held slot of `key`, forgetting it at zero.
+fn release<K: Ord>(held: &mut BTreeMap<K, usize>, key: K) {
+    let count = held.get_mut(&key).unwrap();
+    *count -= 1;
+    if *count == 0 {
+        held.remove(&key);
     }
 }
 
@@ -154,6 +184,8 @@ impl PendingInboundAccept {
 /// handshake still validates account, device generation and room authority.
 pub(super) struct KnownInboundEndpoints {
     dirty: bool,
+    /// Whether `endpoints` changed since [`Self::take_changed`] last read it.
+    changed: bool,
     endpoints: BTreeSet<IrohEndpointId>,
     accounts: AccountEndpoints,
     all_authorities_dirty: bool,
@@ -173,6 +205,7 @@ impl Default for KnownInboundEndpoints {
     fn default() -> Self {
         Self {
             dirty: true,
+            changed: true,
             endpoints: BTreeSet::new(),
             accounts: BTreeMap::new(),
             all_authorities_dirty: true,
@@ -285,7 +318,7 @@ impl KnownInboundEndpoints {
     }
 
     fn rebuild_endpoint_index(&mut self) {
-        self.endpoints.clear();
+        let previous = std::mem::take(&mut self.endpoints);
         self.endpoint_accounts.clear();
         for (account, cached) in &self.accounts {
             for endpoint in &cached.endpoints {
@@ -293,6 +326,16 @@ impl KnownInboundEndpoints {
                 self.endpoint_accounts.entry(*endpoint).or_insert(*account);
             }
         }
+        self.changed |= previous != self.endpoints;
+    }
+
+    /// R-NET-1: the members' endpoints, once each time they changed, for the
+    /// account router's known peers.
+    pub(super) fn take_changed(&mut self) -> Option<&BTreeSet<IrohEndpointId>> {
+        if !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        Some(&self.endpoints)
     }
 }
 
@@ -399,6 +442,10 @@ mod tests {
         )
     }
 
+    fn address(marker: u8) -> Option<IpAddr> {
+        Some(IpAddr::from([203, 0, 113, marker]))
+    }
+
     #[test]
     fn pending_accept_per_endpoint_limit_is_independent_of_other_endpoints() {
         let pool = InboundAcceptPool::default();
@@ -407,7 +454,7 @@ mod tests {
         assert!(pool.acquire(endpoint(1), true, None).is_none());
         let other = pool.acquire(endpoint(2), false, None).unwrap();
         drop(one);
-        assert!(pool.acquire(endpoint(1), false, None).is_some());
+        assert!(pool.acquire(endpoint(1), true, None).is_some());
         drop((two, other));
         assert_eq!(pool.counts.lock().unwrap().total, 0);
     }
@@ -417,9 +464,13 @@ mod tests {
         let pool = InboundAcceptPool::default();
         let mut held = Vec::new();
         for marker in 1..=MAX_UNKNOWN_INBOUND_ACCEPTS {
-            held.push(pool.acquire(endpoint(marker as u8), false, None).unwrap());
+            let marker = marker as u8;
+            held.push(
+                pool.acquire(endpoint(marker), false, address(marker))
+                    .unwrap(),
+            );
         }
-        assert!(pool.acquire(endpoint(9), false, None).is_none());
+        assert!(pool.acquire(endpoint(9), false, address(9)).is_none());
         for marker in 10..10 + MAX_INBOUND_ACCEPTS - MAX_UNKNOWN_INBOUND_ACCEPTS {
             held.push(pool.acquire(endpoint(marker as u8), true, None).unwrap());
         }
@@ -455,6 +506,41 @@ mod tests {
         assert_eq!(
             (counts.total, counts.unknown, counts.sources.len()),
             (0, 0, 0)
+        );
+    }
+
+    /// R-NET-2: relayed links share their relay's address, so no address cap
+    /// holds them; together they keep at most half of the unknown pool, and
+    /// direct newcomers and members still get in.
+    #[test]
+    fn relayed_unknowns_hold_at_most_their_share_of_the_unknown_pool() {
+        let pool = InboundAcceptPool::default();
+        let mut held = Vec::new();
+        for marker in 1..=MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS {
+            held.push(pool.acquire(endpoint(marker as u8), false, None).unwrap());
+        }
+        assert!(pool.acquire(endpoint(40), false, None).is_none());
+        for marker in 50..50 + (MAX_UNKNOWN_INBOUND_ACCEPTS - MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS) {
+            let marker = marker as u8;
+            held.push(
+                pool.acquire(endpoint(marker), false, address(marker))
+                    .unwrap(),
+            );
+        }
+        assert!(pool.acquire(endpoint(41), false, address(41)).is_none());
+        held.push(pool.acquire(endpoint(42), true, None).unwrap());
+        drop(held.remove(0));
+        assert!(pool.acquire(endpoint(40), false, None).is_some());
+        drop(held);
+        let counts = pool.counts.lock().unwrap();
+        assert_eq!(
+            (
+                counts.total,
+                counts.unknown,
+                counts.unknown_relayed,
+                counts.sources.len()
+            ),
+            (0, 0, 0, 0)
         );
     }
 
