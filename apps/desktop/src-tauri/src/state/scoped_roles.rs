@@ -599,7 +599,7 @@ mod tests {
 
     async fn member_row(state: &DesktopState, space_id: &str, account_id: &str) -> Value {
         let members = state
-            .scoped_space_members(space_id.to_owned())
+            .scoped_space_members_page(space_id.to_owned(), None, 500)
             .await
             .unwrap();
         let members = serde_json::to_value(members).unwrap();

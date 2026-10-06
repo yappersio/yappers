@@ -1026,7 +1026,11 @@ impl<'a> Ctx<'a> {
         let mut missing = Vec::new();
         for named_id in record.header.authority.as_slice().iter().skip(1) {
             let Some(named) = self.lookup(*named_id) else {
-                missing.push(*named_id);
+                // A role version pruned below a final checkpoint is settled:
+                // what it gave is in the versions kept above it.
+                if !self.graph.stubs.contains_key(named_id) {
+                    missing.push(*named_id);
+                }
                 continue;
             };
             let named_record = self.record(named);
@@ -1297,9 +1301,13 @@ impl<'a> Ctx<'a> {
         if self.record(loss).body().scope == record.body().scope {
             return self.graph.reaches(node, loss);
         }
-        record.anchor_heads().any(|head| {
-            self.lookup(head)
-                .is_some_and(|head| head == loss || self.graph.reaches(head, loss))
+        record.anchor_heads().any(|head| match self.lookup(head) {
+            Some(head) => head == loss || self.graph.reaches(head, loss),
+            None => self
+                .graph
+                .stubs
+                .get(&head)
+                .is_some_and(|stub| self.graph.stub_holds(stub, loss)),
         })
     }
 
@@ -1541,10 +1549,12 @@ impl<'a> Ctx<'a> {
         // be the one keeping it (erratum E4), so only a parent never admitted
         // makes a record wait.
         for parent in record.parents() {
-            let admitted = self.lookup(parent).is_some_and(|parent| {
-                let verdict = self.verdict(parent);
-                verdict.is_admitted() || *verdict == GovernanceVerdict::Held
-            });
+            let settled = self.graph.stubs.contains_key(&parent);
+            let admitted = settled
+                || self.lookup(parent).is_some_and(|parent| {
+                    let verdict = self.verdict(parent);
+                    verdict.is_admitted() || *verdict == GovernanceVerdict::Held
+                });
             if !admitted {
                 return dependency();
             }
@@ -2277,7 +2287,10 @@ impl<'a> Ctx<'a> {
 
     /// An epoch announcement (today's `authorize_channel_key_epoch`); a second
     /// initial one is its own subject and stands (see the parent module's
-    /// differences).
+    /// differences). Since P-KEY-BUNDLE an epoch names its line: a channel's,
+    /// announced in the channel's scope by a reader holding
+    /// `manage_channels`, or the Space's, announced in the Space scope by a
+    /// member holding it (D5); a line's previous epoch is of the same line.
     fn epoch_announced(
         &self,
         node: NodeId,
@@ -2286,12 +2299,13 @@ impl<'a> Ctx<'a> {
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
-        let Some(channel) = record.channel() else {
-            return Ok(reject(Reason::InvalidPayload));
-        };
-        self.channel_exists(channel)?;
+        let line = epoch.channel_id;
+        let channel = record.channel();
+        if let Some(channel) = channel {
+            self.channel_exists(channel)?;
+        }
         let previous_body = match previous {
-            Some(previous) => Some(self.epoch_standing(channel, previous)?),
+            Some(previous) => Some(self.epoch_standing(line, previous)?),
             None => None,
         };
         if validate_channel_key_epoch_context(&record.operation, previous_body.as_ref()).is_err() {
@@ -2307,11 +2321,12 @@ impl<'a> Ctx<'a> {
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
         }
-        self.require_channel(
-            node,
-            RoomPermissions::MANAGE_CHANNELS,
-            Reason::ChannelKeyEpochPermissionDenied,
-        )
+        let needed = RoomPermissions::MANAGE_CHANNELS;
+        let denied = Reason::ChannelKeyEpochPermissionDenied;
+        match channel {
+            Some(_) => self.require_channel(node, needed, denied),
+            None => self.require(node, needed, denied),
+        }
     }
 
     fn category_created(
@@ -2549,28 +2564,26 @@ impl<'a> Ctx<'a> {
         let Some(frontier) = &self.record(node).frontier else {
             return false;
         };
-        frontier.maxima.iter().all(|(chain, maxima)| {
-            let chain = &self.graph.chains[*chain];
-            let other_device =
-                device.is_some_and(|device| device != (chain.device, chain.generation));
-            if chain.account != subject || other_device {
-                return true;
-            }
-            let top = maxima
-                .iter()
-                .map(|maximal| self.record(*maximal).seq())
-                .max()
-                .unwrap_or(0);
-            cutoffs
-                .as_slice()
-                .iter()
-                .find(|cutoff| {
-                    cutoff.writer_membership_operation_id.is_none()
-                        && cutoff.device_id == chain.device
-                        && cutoff.device_generation == chain.generation
-                })
-                .is_none_or(|cutoff| top <= cutoff.author_seq)
-        })
+        self.graph
+            .frontier_tops(frontier)
+            .into_iter()
+            .all(|(chain, (top, _))| {
+                let chain = &self.graph.chains[chain];
+                let other_device =
+                    device.is_some_and(|device| device != (chain.device, chain.generation));
+                if chain.account != subject || other_device {
+                    return true;
+                }
+                cutoffs
+                    .as_slice()
+                    .iter()
+                    .find(|cutoff| {
+                        cutoff.writer_membership_operation_id.is_none()
+                            && cutoff.device_id == chain.device
+                            && cutoff.device_generation == chain.generation
+                    })
+                    .is_none_or(|cutoff| top <= cutoff.author_seq)
+            })
     }
 
     /// Whether `account` is an Admin to a record reading its incarnation's

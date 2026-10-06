@@ -25,6 +25,7 @@ use hub_core::{
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
     checkpoint::CheckpointDigest,
+    stub::Stub,
     subject::{self, SubjectId},
 };
 use crate::ScopedRejectReason;
@@ -82,11 +83,20 @@ pub(super) struct Node {
     pub(super) presence: Presence,
     /// `up[k]` is the chain operation `2^k` positions below this one.
     pub(super) up: Vec<NodeId>,
+    /// The lowest sequence `up` reaches down its chain: its own when its
+    /// previous operation is pruned to a stub (P-SPACE-CHECKPOINTS SC4b), or
+    /// when it has none.
+    pub(super) held_from: u64,
     /// One more than the deepest record it depends on -- a parent, or a
     /// record its header names in any scope: judging in this order judges
     /// those first.
     pub(super) depth: u32,
     pub(super) frontier: Option<Derived>,
+    /// The newest losses seen (P-SPACE-CHECKPOINTS section 1): the losses of
+    /// its scope in its causal past, itself included if it is one, that no
+    /// other of them has in its own past. Fixed once present, from its
+    /// parents' own; a pruned record's stub keeps them.
+    pub(super) newest_losses: Vec<NodeId>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
@@ -225,6 +235,9 @@ impl Frontier {
 pub(super) struct Derived {
     pub(super) public: Frontier,
     pub(super) maxima: BTreeMap<usize, Vec<NodeId>>,
+    /// Each chain's highest maximal operation pruned to a stub, by sequence
+    /// and id (P-SPACE-CHECKPOINTS SC4b).
+    pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
 }
 
 /// Every stored record, indexed.
@@ -248,6 +261,9 @@ pub(super) struct Graph {
     /// the record as it is stored or becomes present (SC2).
     pub(super) seeded_frontiers: BTreeMap<RoomOperationId, Frontier>,
     pub(super) seeded_digests: BTreeMap<RoomOperationId, CheckpointDigest>,
+    /// The stubs standing in for records pruned below a final checkpoint
+    /// (P-SPACE-CHECKPOINTS SC4b), by the pruned record's id.
+    pub(super) stubs: BTreeMap<RoomOperationId, Stub>,
     /// Each governance scope -- the Space's (`None`) or a channel's -- to how
     /// many present records it holds and how many bytes of bodies: what says
     /// whether a checkpoint is due, kept as records come and go.
@@ -279,23 +295,12 @@ impl Graph {
         action: DecodedRoomScopedControlAction,
     ) -> Option<NodeId> {
         let body = &operation.unsigned.id_body;
-        let chain_ref = chain_ref(body)?;
-        let chain = match self.chain_by_ref.get(&chain_ref) {
-            Some(chain) => *chain,
-            None => {
-                self.chains.push(Chain {
-                    chain_ref,
-                    account: body.author_account_id,
-                    device: body.author_device_id,
-                    generation: body.author_device_generation,
-                    scope: body.scope,
-                    nodes: Vec::new(),
-                });
-                let chain = self.chains.len() - 1;
-                self.chain_by_ref.insert(chain_ref, chain);
-                chain
-            }
-        };
+        let chain = self.chain(
+            body.scope,
+            body.author_account_id,
+            body.author_device_id,
+            body.author_device_generation,
+        )?;
         let node = self.nodes.len();
         let operation_id = operation.unsigned.operation_id;
         let control = decode_governance_record(&operation)
@@ -314,8 +319,10 @@ impl Graph {
             chain,
             presence: Presence::Waiting(Vec::new()),
             up: Vec::new(),
+            held_from: 0,
             depth: 0,
             frontier: None,
+            newest_losses: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: self
@@ -328,6 +335,39 @@ impl Graph {
             self.namers.entry(id).or_default().push(node);
         }
         Some(node)
+    }
+
+    /// The device chain of `account`'s `device` at `generation` in `scope`,
+    /// added when new; `None` when its reference does not derive.
+    pub(super) fn chain(
+        &mut self,
+        scope: RoomScopeIdBody,
+        account: AccountId,
+        device: DeviceId,
+        generation: u32,
+    ) -> Option<usize> {
+        let chain_ref = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+            version: WireVersion::new(),
+            scope,
+            account_id: account,
+            device_id: device,
+            device_generation: generation,
+        })
+        .ok()?;
+        if let Some(chain) = self.chain_by_ref.get(&chain_ref) {
+            return Some(*chain);
+        }
+        self.chains.push(Chain {
+            chain_ref,
+            account,
+            device,
+            generation,
+            scope,
+            nodes: Vec::new(),
+        });
+        let chain = self.chains.len() - 1;
+        self.chain_by_ref.insert(chain_ref, chain);
+        Some(chain)
     }
 
     /// Every record `node` names, each once: as a parent, in its header or
@@ -404,6 +444,7 @@ impl Graph {
         record.presence = Presence::Waiting(Vec::new());
         record.up = Vec::new();
         record.frontier = None;
+        record.newest_losses = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
     }
 
@@ -439,6 +480,7 @@ impl Graph {
                 continue;
             }
             renumber(&mut record.up);
+            renumber(&mut record.newest_losses);
             if let Some(frontier) = &mut record.frontier {
                 for maxima in frontier.maxima.values_mut() {
                     renumber(maxima);
@@ -532,37 +574,50 @@ impl Graph {
             (_, None) if body.author_seq > 1 => {
                 return refused(GovernanceRejectReason::ChainGap);
             }
-            (_, Some(previous)) => match self.get(previous) {
-                Some(parent) if self.nodes[parent].is_present() => {
+            (_, Some(previous)) => match (self.get(previous), self.stubs.get(&previous)) {
+                (Some(parent), _) if self.nodes[parent].is_present() => {
                     let parent = &self.nodes[parent];
                     if parent.chain != record.chain || parent.seq() + 1 != body.author_seq {
                         return refused(GovernanceRejectReason::ChainGap);
                     }
+                }
+                (None, Some(stub)) => {
+                    if stub.chain != record.chain || stub.seq + 1 != body.author_seq {
+                        return refused(GovernanceRejectReason::ChainGap);
+                    }
+                    self.stub_losses_missing(stub, &mut missing);
                 }
                 _ => missing.push(previous),
             },
             (_, None) => {}
         }
         for parent_id in body.causal_parents.as_slice() {
-            match self.get(*parent_id) {
-                Some(parent) if self.nodes[parent].is_present() => {
-                    if self.nodes[parent].body().scope != body.scope {
-                        return refused(GovernanceRejectReason::Rule(
-                            ScopedRejectReason::CrossScopeDependency,
-                        ));
-                    }
+            let scope = match (self.get(*parent_id), self.stubs.get(parent_id)) {
+                (Some(parent), _) if self.nodes[parent].is_present() => {
+                    &self.nodes[parent].body().scope
                 }
-                _ => missing.push(*parent_id),
+                (None, Some(stub)) => {
+                    self.stub_losses_missing(stub, &mut missing);
+                    &self.chains[stub.chain].scope
+                }
+                _ => {
+                    missing.push(*parent_id);
+                    continue;
+                }
+            };
+            if *scope != body.scope {
+                return refused(GovernanceRejectReason::Rule(
+                    ScopedRejectReason::CrossScopeDependency,
+                ));
             }
         }
         let mut named = record.named();
         named.extend(subject::subject_references(&record.action));
         for named_id in named {
-            let present = self
-                .get(named_id)
-                .is_some_and(|named| self.nodes[named].is_present());
-            if !present {
-                missing.push(named_id);
+            match (self.get(named_id), self.stubs.get(&named_id)) {
+                (Some(named), _) if self.nodes[named].is_present() => {}
+                (None, Some(stub)) => self.stub_losses_missing(stub, &mut missing),
+                _ => missing.push(named_id),
             }
         }
         if !missing.is_empty() {
@@ -589,21 +644,13 @@ impl Graph {
         if record.channel().is_none() {
             return true;
         }
-        let own: Vec<NodeId> = record
-            .anchor_heads()
-            .filter_map(|head| self.get(head))
-            .collect();
+        let own: Vec<RoomOperationId> = record.anchor_heads().collect();
         record
             .parents()
             .into_iter()
             .filter_map(|parent| self.get(parent))
             .flat_map(|parent| self.nodes[parent].anchor_heads().collect::<Vec<_>>())
-            .all(|required| {
-                self.get(required).is_some_and(|required| {
-                    own.iter()
-                        .any(|head| *head == required || self.reaches(*head, required))
-                })
-            })
+            .all(|required| own.iter().any(|head| self.head_holds(*head, required)))
     }
 
     /// Makes a checked record present: its jump table, depth, buckets and,
@@ -614,8 +661,10 @@ impl Graph {
             .previous_operation_id
             .and_then(|previous| self.get(previous));
         let mut up = Vec::new();
+        let mut held_from = self.nodes[node].seq();
         if let Some(previous) = previous {
             up.push(previous);
+            held_from = self.nodes[previous].held_from;
             let mut level = 0;
             while let Some(next) = self.nodes[up[level]].up.get(level).copied() {
                 up.push(next);
@@ -626,12 +675,16 @@ impl Graph {
         depends.extend(self.nodes[node].named());
         let depth = depends
             .iter()
-            .filter_map(|parent| self.get(*parent))
-            .map(|parent| self.nodes[parent].depth + 1)
+            .filter_map(|parent| match self.get(*parent) {
+                Some(parent) => Some(self.nodes[parent].depth),
+                None => self.stubs.get(parent).map(|stub| stub.depth),
+            })
+            .map(|depth| depth + 1)
             .max()
             .unwrap_or(0);
         let chain = self.nodes[node].chain;
         self.nodes[node].up = up;
+        self.nodes[node].held_from = held_from;
         self.nodes[node].depth = depth;
         self.nodes[node].presence = Presence::Present;
         self.chains[chain].nodes.push(node);
@@ -647,6 +700,46 @@ impl Graph {
             let frontier = seeded.unwrap_or_else(|| self.derive_frontier(node));
             self.nodes[node].frontier = Some(frontier);
         }
+        self.nodes[node].newest_losses = self.derive_newest_losses(node);
+    }
+
+    /// `node`'s newest losses seen, by id, ascending.
+    pub(super) fn newest_loss_ids(&self, node: NodeId) -> Vec<RoomOperationId> {
+        let mut ids: Vec<RoomOperationId> = self.nodes[node]
+            .newest_losses
+            .iter()
+            .map(|loss| self.nodes[*loss].id())
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// A present record's newest losses seen, from those of the records its
+    /// past continues through and itself: of their union, every loss no
+    /// other one's frontier holds.
+    fn derive_newest_losses(&self, node: NodeId) -> Vec<NodeId> {
+        let mut seen: BTreeSet<NodeId> = self
+            .walk_edges(node)
+            .flat_map(|parent| self.nodes[parent].newest_losses.iter().copied())
+            .collect();
+        for stub in self.stub_edges(node) {
+            seen.extend(stub.newest_losses.iter().filter_map(|loss| self.get(*loss)));
+        }
+        if subject::is_loss(&self.nodes[node].action) {
+            seen.insert(node);
+        }
+        seen.iter()
+            .copied()
+            .filter(|loss| {
+                !seen.iter().any(|other| {
+                    other != loss
+                        && self.nodes[*other]
+                            .frontier
+                            .as_ref()
+                            .is_some_and(|frontier| self.contains(frontier, *loss))
+                })
+            })
+            .collect()
     }
 
     /// Counts a present record in, or out of, its scope's totals.
@@ -667,17 +760,23 @@ impl Graph {
     /// `None` when one of its chains or maximal records is not stored.
     fn resolve_frontier(&self, frontier: Frontier) -> Option<Derived> {
         let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+        let mut stubbed: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
         for (chain, operations) in &frontier.maxima {
             let chain = *self.chain_by_ref.get(chain)?;
-            let nodes = operations
-                .iter()
-                .map(|operation| self.get(*operation))
-                .collect::<Option<Vec<NodeId>>>()?;
-            maxima.insert(chain, nodes);
+            for operation in operations {
+                if let Some(node) = self.get(*operation) {
+                    maxima.entry(chain).or_default().push(node);
+                } else {
+                    let stub = self.stubs.get(operation)?;
+                    let top = stubbed.entry(chain).or_insert((stub.seq, *operation));
+                    *top = (*top).max((stub.seq, *operation));
+                }
+            }
         }
         Some(Derived {
             public: frontier,
             maxima,
+            stubbed,
         })
     }
 
@@ -726,43 +825,93 @@ impl Graph {
             past.push(current);
             stack.extend(self.walk_edges(current));
         }
-        let shadowed: BTreeSet<NodeId> = past
+        let shadowed: BTreeSet<RoomOperationId> = past
             .iter()
-            .filter_map(|current| self.nodes[*current].up.first().copied())
+            .filter_map(|current| self.nodes[*current].body().previous_operation_id)
             .collect();
-        let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
-        for current in past {
-            if !shadowed.contains(&current) {
-                maxima
-                    .entry(self.nodes[current].chain)
-                    .or_default()
-                    .push(current);
+        // A chain is linear below a stub: its highest stub there shadows every
+        // record of the chain below it, and a record above it shadows it.
+        let mut stubbed: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        for current in std::iter::once(node).chain(past.iter().copied()) {
+            for (id, stub) in self.stub_edges_by_id(current) {
+                let top = stubbed.entry(stub.chain).or_insert((stub.seq, id));
+                *top = (*top).max((stub.seq, id));
             }
         }
-        let mut public = BTreeMap::new();
+        let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+        for current in past {
+            let record = &self.nodes[current];
+            let below_stub = stubbed
+                .get(&record.chain)
+                .is_some_and(|(top, _)| record.seq() < *top);
+            if !shadowed.contains(&record.id()) && !below_stub {
+                maxima.entry(record.chain).or_default().push(current);
+            }
+        }
+        stubbed.retain(|chain, (top, _)| {
+            maxima
+                .get(chain)
+                .is_none_or(|nodes| nodes.iter().all(|node| self.nodes[*node].seq() <= *top))
+        });
+        let mut public: BTreeMap<ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
         for (chain, nodes) in &mut maxima {
             nodes.sort_unstable_by_key(|node| self.nodes[*node].id());
             let ids = nodes.iter().map(|node| self.nodes[*node].id()).collect();
             public.insert(self.chains[*chain].chain_ref, ids);
         }
+        for (chain, (_, id)) in &stubbed {
+            let ids = public.entry(self.chains[*chain].chain_ref).or_default();
+            ids.push(*id);
+            ids.sort_unstable();
+        }
         Derived {
             public: Frontier { maxima: public },
             maxima,
+            stubbed,
         }
     }
 
     /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of
-    /// its chain's maximal operations there.
+    /// its chain's maximal operations there. Below a stub a chain is taken as
+    /// linear, so a record there is inside by its sequence alone: what lies
+    /// below a final checkpoint is settled (P-SPACE-CHECKPOINTS SC4b).
     pub(super) fn contains(&self, frontier: &Derived, node: NodeId) -> bool {
         let record = &self.nodes[node];
+        let seq = record.seq();
+        if frontier
+            .stubbed
+            .get(&record.chain)
+            .is_some_and(|(top, _)| seq < *top)
+        {
+            return true;
+        }
         let Some(maxima) = frontier.maxima.get(&record.chain) else {
             return false;
         };
-        let seq = record.seq();
         maxima.iter().any(|maximal| {
-            let top = self.nodes[*maximal].seq();
-            top >= seq && self.ancestor(*maximal, top - seq) == Some(node)
+            let maximal_record = &self.nodes[*maximal];
+            let top = maximal_record.seq();
+            top >= seq
+                && (seq < maximal_record.held_from
+                    || self.ancestor(*maximal, top - seq) == Some(node))
         })
+    }
+
+    /// Each chain `frontier` holds to its top: its highest maximal operation,
+    /// by sequence and then id, a stub's included (P-SPACE-CHECKPOINTS SC4b).
+    pub(super) fn frontier_tops(
+        &self,
+        frontier: &Derived,
+    ) -> BTreeMap<usize, (u64, RoomOperationId)> {
+        let mut tops = frontier.stubbed.clone();
+        for (chain, maxima) in &frontier.maxima {
+            for maximal in maxima {
+                let record = &self.nodes[*maximal];
+                let top = tops.entry(*chain).or_insert((record.seq(), record.id()));
+                *top = (*top).max((record.seq(), record.id()));
+            }
+        }
+        tops
     }
 
     /// The chain operation `steps` positions below `node`.
@@ -785,12 +934,19 @@ impl Graph {
     pub(super) fn reaches(&self, node: NodeId, other: NodeId) -> bool {
         let floor = self.nodes[other].depth;
         let mut visited = BTreeSet::new();
-        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
+        let mut stack = vec![node];
         while let Some(current) = stack.pop() {
-            if current == other {
+            if current == other && current != node {
                 return true;
             }
-            if self.nodes[current].depth > floor && visited.insert(current) {
+            let deeper = current == node || self.nodes[current].depth > floor;
+            if deeper && visited.insert(current) {
+                if self
+                    .stub_edges(current)
+                    .any(|stub| stub.depth > floor && self.stub_holds(stub, other))
+                {
+                    return true;
+                }
                 stack.extend(self.walk_edges(current));
             }
         }
@@ -802,12 +958,18 @@ impl Graph {
     /// E10), which walks until it meets `other` or runs out.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
         let mut visited = BTreeSet::new();
-        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
+        let mut stack = vec![node];
         while let Some(current) = stack.pop() {
-            if current == other {
+            if current == other && current != node {
                 return true;
             }
             if visited.insert(current) {
+                if self
+                    .stub_edges(current)
+                    .any(|stub| self.stub_holds(stub, other))
+                {
+                    return true;
+                }
                 stack.extend(self.walk_edges(current));
             }
         }

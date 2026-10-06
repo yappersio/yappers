@@ -109,7 +109,7 @@ use hub_core::{
     limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
-    room_scoped_session::derive_room_scoped_gossip_topic,
+    room_scoped_session::{RoomScopedNotHeld, derive_room_scoped_gossip_topic},
 };
 use hub_store::{LANE_CHAIN_KEY_BYTES, Store, lane_chain_key};
 use tokio::{sync::Notify, time::Instant};
@@ -287,6 +287,14 @@ impl LaneChain {
 
     fn key(&self) -> [u8; LANE_CHAIN_KEY_BYTES] {
         lane_chain_key(self.lane_scope, self.device_id, self.device_generation)
+    }
+
+    /// P-RANGED-HISTORY part 1: whether `seq` lies below the floor this
+    /// device holds the chain from, where no gap is ever repaired.
+    fn below_floor(&self, store: &Store, seq: u64) -> Result<bool, ScopedRoomError> {
+        Ok(store
+            .room_scoped_lane_floor(self.lane_scope, self.device_id, self.device_generation)?
+            .is_some_and(|floor| seq < floor.seq))
     }
 
     /// This device's stored tip of the chain.
@@ -1447,6 +1455,50 @@ impl RepairState {
         self.dispatch(now);
     }
 
+    /// P-RANGED-HISTORY D3: `session`'s peer holds `chain` only from
+    /// `held_from`: a range of it wanting a position below that ends its
+    /// flight there, unanswered, drops that session from the peers to ask
+    /// and counts it failed, so the next request goes to another peer.
+    fn not_held(
+        &mut self,
+        now: Instant,
+        session: SessionKey,
+        chain: [u8; LANE_CHAIN_KEY_BYTES],
+        held_from: u64,
+    ) {
+        let key = RepairKey::Lane(chain);
+        let wants_below = match self.repairs.get(&key).map(|repair| &repair.target) {
+            Some(RepairTarget::Lane { tip: Some(tip), .. }) => tip.0.saturating_add(1) < held_from,
+            Some(RepairTarget::Lane {
+                tip: None, lowest, ..
+            }) => lowest.0 < held_from,
+            _ => false,
+        };
+        if !wants_below {
+            return;
+        }
+        let flying = self.repairs.get(&key).is_some_and(|repair| {
+            repair
+                .flight
+                .as_ref()
+                .is_some_and(|flight| flight.session == session)
+        });
+        if flying {
+            self.ground(key);
+        }
+        let Some(repair) = self.repairs.get_mut(&key) else {
+            return;
+        };
+        repair
+            .candidates
+            .retain(|candidate| candidate.session != session);
+        repair.fail(session);
+        let give_up = repair.attempts > REPAIR_MAX_ATTEMPTS;
+        if give_up {
+            self.abandon(key, now);
+        }
+    }
+
     /// The session `repair` goes to next, with room for `operations` more
     /// range-repair operations (one more id, for an operation repair,
     /// `None`): its first candidate that has not failed it; none while such a
@@ -2004,6 +2056,9 @@ impl Repairs {
                 device_id: gap.device_id,
                 device_generation: gap.device_generation,
             };
+            if chain.below_floor(store, gap.seq)? {
+                continue;
+            }
             let topic = derive_room_scoped_gossip_topic(&gap.scope)?;
             let tip = chain.stored_tip(store)?;
             lanes.push((chain, topic, tip, (gap.seq, gap.operation_id)));
@@ -2109,6 +2164,9 @@ impl RepairSession {
                 device_id: gap.device_id,
                 device_generation: gap.device_generation,
             };
+            if chain.below_floor(store, gap.seq)? {
+                continue;
+            }
             let topic = derive_room_scoped_gossip_topic(&gap.scope)?;
             let position = (gap.seq, gap.operation_id);
             wants.push((
@@ -2235,6 +2293,24 @@ impl RepairSession {
         self.room.change(|state, now| {
             for (topic, governance, operation_id) in wants {
                 state.want_operation(now, operation_id, topic, governance, &session, now);
+            }
+            state.dispatch(now);
+        });
+    }
+
+    /// P-RANGED-HISTORY D3: this session's peer holds `chains` only from
+    /// their floors ([`RepairState::not_held`]); what it was asked below one
+    /// goes to another peer at once.
+    pub(super) fn not_held(&self, chains: &[RoomScopedNotHeld]) {
+        if chains.is_empty() {
+            return;
+        }
+        let session = self.key;
+        self.room.change(|state, now| {
+            for chain in chains {
+                let key =
+                    lane_chain_key(chain.lane_scope, chain.device_id, chain.device_generation);
+                state.not_held(now, session, key, chain.held_from);
             }
             state.dispatch(now);
         });
@@ -2384,5 +2460,107 @@ impl RepairSession {
         let mut state = self.room.lock();
         state.stats.pulled_operations += count;
         state.stats.pulled_bytes += bytes;
+    }
+}
+
+#[cfg(test)]
+mod not_held_tests {
+    use super::*;
+
+    /// A session of the state, reading every topic, over a test queue.
+    fn session(state: &mut RepairState, peer: u8, queue: &WriterQueue) -> SessionKey {
+        let key = state.next_session;
+        state.next_session += 1;
+        state.sessions.insert(
+            key,
+            RepairPeer {
+                peer: AccountId::from_bytes([peer; 32]),
+                queue: queue.downgrade(),
+                readers: None,
+                operations: 0,
+                ids: 0,
+                opened: 0,
+                srtt: None,
+                rttvar: Duration::ZERO,
+                backoff: 0,
+                outstanding: BTreeMap::new(),
+                outstanding_order: VecDeque::new(),
+            },
+        );
+        key
+    }
+
+    fn flying(state: &RepairState, key: RepairKey) -> Option<SessionKey> {
+        state
+            .repairs
+            .get(&key)?
+            .flight
+            .as_ref()
+            .map(|flight| flight.session)
+    }
+
+    /// P-RANGED-HISTORY D3: a peer that answers it holds a chain only from a
+    /// floor above what a range wants ends that range's flight there, is no
+    /// candidate of it any more and counts failed, and the next request goes
+    /// to another peer at once; past its attempts the range is given up. A
+    /// range wanting nothing below the floor is left alone.
+    #[tokio::test]
+    async fn a_range_below_a_peer_s_floor_goes_to_another_peer() {
+        let (first_queue, _first_frames) = WriterQueue::new_for_test();
+        let (second_queue, _second_frames) = WriterQueue::new_for_test();
+        let mut state = RepairState::default();
+        let first = session(&mut state, 1, &first_queue);
+        let second = session(&mut state, 2, &second_queue);
+        let chain = LaneChain {
+            lane_scope: RoomScopeId::from_bytes([3; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        };
+        let key = RepairKey::Lane(chain.key());
+        let tip = (10, RoomOperationId::from_bytes([10; 32]));
+        let upto = (20, RoomOperationId::from_bytes([20; 32]));
+        let now = Instant::now();
+        let topic = Some(RoomScopeId::from_bytes([5; 32]));
+        state.want_lane(
+            now,
+            chain,
+            topic,
+            Some(tip),
+            upto,
+            upto,
+            &[first, second],
+            now,
+        );
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(first));
+
+        // A floor at the range's next position leaves it alone.
+        state.not_held(now, first, chain.key(), 11);
+        assert_eq!(flying(&state, key), Some(first));
+
+        state.not_held(now, first, chain.key(), 15);
+        state.dispatch(now);
+        assert_eq!(flying(&state, key), Some(second), "asked of the other peer");
+        let repair = state.repairs.get(&key).expect("the range stays");
+        assert!(
+            repair
+                .candidates
+                .iter()
+                .all(|candidate| candidate.session != first)
+        );
+        assert!(repair.failed.contains(&first));
+        assert_eq!(repair.attempts, 1);
+
+        for _ in 0..REPAIR_MAX_ATTEMPTS {
+            let Some(asked) = flying(&state, key) else {
+                break;
+            };
+            state.not_held(now, asked, chain.key(), 15);
+            state.dispatch(now);
+        }
+        assert!(
+            !state.repairs.contains_key(&key),
+            "given up past its attempts"
+        );
     }
 }

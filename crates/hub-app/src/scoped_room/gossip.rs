@@ -181,7 +181,8 @@
 //!   [`GOSSIP_ANNOUNCED_GRACE`] has passed goes to the room's repairs, its
 //!   announcer asked first ([`AnnouncedMissing`]): the tail of a burst shows
 //!   no gap in any chain, so nothing else asks for it before the next digest
-//!   round.
+//!   round. One whose announcer's sessions all ended goes at once: no graft
+//!   of it can be answered there any more.
 //!
 //! The session runtime rotates no session of a room whose device lags
 //! ([`ScopedGossipRoom::is_leaf`]): overload changes rates, never topology.
@@ -1359,7 +1360,7 @@ impl SessionGossip {
     /// its peer pushes.
     fn forward(&self, event: GossipEvent) {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.room.events.try_send(event) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::GossipEventDropped);
         }
     }
@@ -1550,6 +1551,20 @@ impl AnnouncedMissing {
     /// When the next one is due.
     fn next_due(&self) -> Option<tokio::time::Instant> {
         self.waiting.front().map(|(due, ..)| *due)
+    }
+
+    /// `announcer`'s sessions all ended: what it announced and this device
+    /// still waits for is due at `now`, since its grafts can no longer be
+    /// answered there.
+    fn announcer_gone(&mut self, announcer: AccountId, now: tokio::time::Instant) {
+        let (gone, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(_, _, _, from)| *from == announcer);
+        self.waiting = gone
+            .into_iter()
+            .map(|(due, operation, topic, from)| (due.min(now), operation, topic, from))
+            .chain(kept)
+            .collect();
     }
 
     /// Every one due at `now`, which stops waiting.
@@ -2244,11 +2259,15 @@ impl GossipDriver {
         let missing: Vec<(RoomOperationId, RoomScopeId, bool, AccountId)> = due
             .into_iter()
             .filter(|(operation, topic, announcer)| {
-                let announced = RoomGossipAnnouncement {
-                    operation: *operation,
-                    round: 0,
+                // An announcer whose sessions ended no longer names the
+                // topic's scopes; every remaining neighbour's do.
+                let scopes = if self.peers.contains_key(announcer) {
+                    self.readable_scopes(*announcer, *topic)
+                } else {
+                    self.topic_scopes(*topic)
                 };
-                !self.unknown(*announcer, *topic, vec![announced]).is_empty()
+                let unseen = self.shared.seen().peek(operation).is_none();
+                !scopes.is_empty() && unseen && !holds(app.store(), &scopes, *operation)
             })
             .map(|(operation, topic, announcer)| {
                 (operation, topic, Some(topic) == self.space_topic, announcer)
@@ -2281,7 +2300,7 @@ impl GossipDriver {
         if self.deferred_grafts.len() > GOSSIP_DEFERRED_GRAFTS
             && self.deferred_grafts.pop_front().is_some()
         {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(
                 super::metrics::SessionEvent::GossipGraftDeferredDropped,
             );
@@ -2314,7 +2333,7 @@ impl GossipDriver {
                 round: graft.round,
             };
             self.send_control(graft.to, kind, &mut ended);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(
                 super::metrics::SessionEvent::GossipGraftDeferredSent,
             );
@@ -2662,8 +2681,22 @@ impl GossipDriver {
     /// `peer` has no session with a writer left: it leaves every topic.
     fn drop_peer(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
         self.peers.remove(&peer);
+        self.announced_missing
+            .announcer_gone(peer, tokio::time::Instant::now());
         self.shared.peer_topics().remove(&peer);
         self.core.peer_down(peer, now)
+    }
+
+    /// The ids of the scopes of `topic` any registered peer may read.
+    fn topic_scopes(&self, topic: RoomScopeId) -> Vec<RoomScopeId> {
+        let scopes: BTreeSet<RoomScopeId> = self
+            .peers
+            .values()
+            .filter_map(|state| state.topics.get(&topic))
+            .flatten()
+            .copied()
+            .collect();
+        scopes.into_iter().collect()
     }
 
     /// The ids of the scopes of `topic` `peer` may read; none when it may not

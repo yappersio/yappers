@@ -1968,7 +1968,12 @@ impl<'a> IndexBatch<'a> {
             LaneVerdict::Admit => {}
         }
         if let Some(epoch_id) = epoch {
-            match state.channel_key_epoch_verdict(chain.lane.channel_id, epoch_id) {
+            let at_line = if state.is_space_line_epoch(epoch_id) {
+                self.line_at_anchor(state, &chain, seq)?
+            } else {
+                chain.lane.channel_id
+            };
+            match state.channel_key_epoch_verdict(chain.lane.channel_id, at_line, epoch_id) {
                 ScopedAuthorization::Admit => {}
                 ScopedAuthorization::Pending { .. } => return Ok(ContentStanding::EpochUnknown),
                 ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
@@ -1989,6 +1994,35 @@ impl<'a> IndexBatch<'a> {
             return Ok(ContentStanding::NoEffect(reason));
         }
         Ok(ContentStanding::Effective)
+    }
+
+    /// P-KEY-BUNDLE: the key line `chain`'s channel was on at the anchor in
+    /// force at `seq` -- the Space's while the channel was everyone's there
+    /// -- or, at a position no anchor covers, the line it is on now.
+    fn line_at_anchor(
+        &self,
+        state: &GovernanceState,
+        chain: &IndexChain,
+        seq: u64,
+    ) -> Result<RoomChannelId, ScopedRoomError> {
+        let channel = chain.lane.channel_id;
+        let (start, end) = chain.positions(0, seq);
+        let in_force = self
+            .rows
+            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
+            .into_iter()
+            .last();
+        let Some((_, value)) = in_force else {
+            return Ok(state.channel_line(channel).unwrap_or(channel));
+        };
+        let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
+        governance::channel_line_at(
+            &self.app,
+            self.room_id,
+            channel,
+            state.space_line(),
+            &anchor_heads(&anchor),
+        )
     }
 
     /// P-SPACE-AUTHZ rule 4: whether content of `chain` at `seq`, encrypted
@@ -2028,12 +2062,38 @@ impl<'a> IndexBatch<'a> {
     /// Whether `operation`'s previous operation and causal parents are
     /// stored in its own lane, as the fold's direct-dependency check
     /// requires (design section 4.1 stage 3): `Err` with its judgment otherwise.
+    ///
+    /// P-RANGED-HISTORY part 1: what lies below a floor this device holds
+    /// a chain of the lane from counts as stored -- its own chain's previous
+    /// position when that lies below the chain's floor, and, the lane being
+    /// floored, a causal parent of another chain, whose position no
+    /// operation names. Below its own chain's floor an operation is taken
+    /// only as the one the floor's operation names as previous, which
+    /// extends the floor down when stored; any other waits for that one.
+    /// Floors are never read by a verdict: they only say what is held.
     fn dependencies(
         &self,
         operation: &SignedRoomScopedOperation,
     ) -> Result<Result<(), ContentJudgment>, ScopedRoomError> {
         let body = &operation.unsigned.id_body;
         let lane_scope = derive_room_scope_id(&body.scope)?;
+        let store = self.app.store();
+        let floor = store.room_scoped_lane_floor(
+            lane_scope,
+            body.author_device_id,
+            body.author_device_generation,
+        )?;
+        if let Some(floor) = floor
+            && body.author_seq < floor.seq
+            && (body.author_seq.saturating_add(1) != floor.seq
+                || floor.previous != operation.unsigned.operation_id)
+        {
+            return Ok(Err(ContentJudgment::Pending(vec![(
+                body.scope,
+                floor.previous,
+            )])));
+        }
+        let mut floored: Option<bool> = None;
         let mut candidates = body.causal_parents.as_slice().to_vec();
         candidates.extend(body.previous_operation_id);
         candidates.sort_unstable();
@@ -2047,7 +2107,21 @@ impl<'a> IndexBatch<'a> {
                         ScopedRejectReason::CrossScopeDependency,
                     )));
                 }
-                missing.push((body.scope, parent_id));
+                let below_floor = if body.previous_operation_id == Some(parent_id) {
+                    floor.is_some_and(|floor| body.author_seq <= floor.seq)
+                } else {
+                    match floored {
+                        Some(floored) => floored,
+                        None => {
+                            let lane_floored = store.room_scoped_lane_floored(lane_scope)?;
+                            floored = Some(lane_floored);
+                            lane_floored
+                        }
+                    }
+                };
+                if !below_floor {
+                    missing.push((body.scope, parent_id));
+                }
                 continue;
             };
             let parent_body = &parent.unsigned.id_body;

@@ -2251,7 +2251,15 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::ChannelCreated(_) => {
             channel_scope && operation.authority.channel_proof.is_none()
         }
-        DecodedRoomScopedControlAction::ChannelKeyEpoch(_) => channel,
+        // P-KEY-BUNDLE section 1: an epoch of one channel's line lives in
+        // that channel's scope; one of the Space's line, which keys every
+        // everyone-readable channel, in the Space scope.
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement) => {
+            channel
+                || (public
+                    && announcement.epoch.channel_id
+                        == derive_space_key_line_id(operation.scope.room_id))
+        }
         // Category lifecycle is Space-wide organisation (SPACE_GOVERNANCE);
         // a channel's placement is part of that channel's own authority, so
         // it follows CHANNEL_ACCESS_GRANTED/CHANNEL_KEY_EPOCH's shape
@@ -2494,8 +2502,16 @@ pub fn validate_channel_key_epoch_context(
         return Err(ChannelKeyEpochContextError::WrongAction);
     };
     let body = &operation.unsigned.id_body;
-    if body.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY
-        || body.scope.channel_id != Some(action.epoch.channel_id)
+    // P-KEY-BUNDLE section 1: a channel's line in its own scope, the Space's
+    // line in the Space scope.
+    let in_line_scope = match body.scope.kind {
+        RoomScopeKind::CHANNEL_AUTHORITY => body.scope.channel_id == Some(action.epoch.channel_id),
+        RoomScopeKind::SPACE_GOVERNANCE => {
+            action.epoch.channel_id == derive_space_key_line_id(body.scope.room_id)
+        }
+        _ => false,
+    };
+    if !in_line_scope
         || body.scope.room_id != action.epoch.room_id
         || body.author_account_id != action.epoch.issuer_account_id
         || body.author_device_id != action.epoch.issuer_device_id

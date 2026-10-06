@@ -25,6 +25,8 @@ export const PAIRING_SCRIPTS = {
   default: [{ state: "waiting" }, { state: "catching_up" }, { state: "installing" }, { state: "ready" }],
   expired: [{ state: "waiting", expired: true }],
   failed: [{ state: "waiting" }, { state: "failed", reason: "timed_out" }],
+  // The account already has its most devices: refused as the pairing starts.
+  deviceLimit: [{ state: "failed", reason: "device_limit" }],
   recovery: [
     { state: "waiting" },
     { state: "recovery", historyUnavailable: false, reason: "interrupted" },

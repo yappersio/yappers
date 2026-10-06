@@ -5,7 +5,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
-    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, PacketId},
+    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, OperationId, PacketId},
     manifest::DeviceManifest,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -21,7 +21,8 @@ use hub_core::{
 };
 use hub_viewbase::{
     AccountDocumentDescriptor, DocumentLimits, ManifestCatalog, ValidatedAccountViewCheckpoint,
-    extract_saved_account_document, reduce_account_sources, validate_complete_governance,
+    VerifiedSignatures, extract_saved_account_document, reduce_account_sources,
+    validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
@@ -93,6 +94,8 @@ pub(crate) struct PreparedProjectedAcceptedContact {
     evidence: PreparedAccountEvidenceCas,
     evidence_token: [u8; 32],
     checkpoint: AccountViewCheckpoint,
+    /// P-NO-CAPS D2: the checkpoint's block index, installed beside it.
+    blocks: BTreeMap<AccountId, OperationId>,
     projected_peer_frontier: PeerGovernanceFrontier,
     projected_peer_evidence: AccountViewPeerGovernanceEvidence,
     digest: [u8; 32],
@@ -351,6 +354,7 @@ impl UntrustedAccountViewEvidence {
             evidence,
             evidence_token: self.evidence_token,
             checkpoint: checkpoint.clone(),
+            blocks: validated.blocks().clone(),
             projected_peer_frontier,
             projected_peer_evidence,
             digest: [0; 32],
@@ -511,10 +515,15 @@ fn derive_revoke_target_head(
     chains
         .entry((selector.device_id, selector.device_generation))
         .or_default();
-    let mut reductions =
-        reduce_account_sources(selector.account_id, &governance, &chains, &manifests)
-            .into_parts()
-            .1;
+    let mut reductions = reduce_account_sources(
+        selector.account_id,
+        &governance,
+        &chains,
+        &manifests,
+        &VerifiedSignatures::default(),
+    )
+    .into_parts()
+    .1;
     let reduction = reductions
         .remove(&(selector.device_id, selector.device_generation))
         .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?
@@ -959,6 +968,7 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
+        crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         write.commit().map_err(StoreError::from)?;
         #[cfg(test)]
         record_evidence_oracle(self.store, candidate.account_id);
@@ -1008,6 +1018,7 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
+        crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         write.commit().map_err(StoreError::from)?;
         #[cfg(test)]
         record_evidence_oracle(self.store, candidate.account_id);
@@ -1054,6 +1065,7 @@ impl<'store> AccountViewRepository<'store> {
             candidate,
             checkpoint,
             checkpoint_bytes,
+            validated.blocks(),
         )?;
         if crate::pairing_bootstrap::bootstrap_snapshot_in_read(&read, candidate.account_id)
             .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing ready attempt"))?
@@ -1571,6 +1583,7 @@ pub(crate) fn install_prepared_projected_accepted_contact_in_write(
             checkpoint_bytes.as_slice(),
         )
         .map_err(StoreError::from)?;
+    crate::account_blocks::replace_in_write(write, projected.local_account, &projected.blocks)?;
     Ok(())
 }
 
@@ -1587,6 +1600,11 @@ fn derive_prepared_projected_accepted_contact_digest(
     hasher.update(&prepared.evidence.digest());
     hasher.update(&prepared.evidence_token);
     hasher.update(&checkpoint);
+    hasher.update(&(prepared.blocks.len() as u64).to_be_bytes());
+    for (peer_account, block) in &prepared.blocks {
+        hasher.update(peer_account.as_bytes());
+        hasher.update(block.as_bytes());
+    }
     hasher.update(&frontier);
     Ok(*hasher.finalize().as_bytes())
 }

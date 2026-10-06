@@ -5,6 +5,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{StoreError, schema};
 
 use super::{
+    changes::decode_edit,
     codec::decode_record,
     keys::{
         conversation_key, decode_delivery_marker, decode_sequence, decode_timeline_key,
@@ -84,7 +85,7 @@ impl MessageArchiveRepository<'_> {
 
     /// The newest-first page of the conversation with `peer_account_id` older than `before` in
     /// its timeline (P-MULTI-DEVICE-DM, D3): ordered by when each message was written, then by
-    /// archive sequence.
+    /// archive sequence, with the newest edit of each message that has one (D4).
     pub fn page(
         &self,
         account_id: AccountId,
@@ -151,6 +152,18 @@ impl MessageArchiveRepository<'_> {
             }
             messages.push(message);
         }
+        let edits = read
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+            .map_err(StoreError::from)?;
+        let mut page_edits = Vec::new();
+        for message in &messages {
+            let edit = edits
+                .get(delivery_index_key(account_id, message.delivery_id).as_slice())
+                .map_err(StoreError::from)?;
+            if let Some(edit) = edit {
+                page_edits.push(decode_edit(account_id, message.delivery_id, edit.value())?);
+            }
+        }
         let cursor_key = conversation_key(account_id, peer_account_id);
         let cursors = read
             .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
@@ -176,6 +189,7 @@ impl MessageArchiveRepository<'_> {
             .flatten();
         Ok(MessageArchivePage {
             messages,
+            edits: page_edits,
             next_before,
             read_through_seq,
         })

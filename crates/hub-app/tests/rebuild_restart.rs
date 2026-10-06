@@ -310,23 +310,35 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
 
     let first = {
         let reopened = Store::open(Some(temp.path())).expect("first reopen");
-        rebuild_account_from_store(
+        let rebuilt = rebuild_account_from_store(
             &reopened,
             account_id,
             std::slice::from_ref(&document),
             &external_contacts,
         )
-        .expect("first persisted rebuild")
+        .expect("first persisted rebuild");
+        // P-ACCOUNT-LOG AL3: every checked signature is kept, the unknown selector's unchecked.
+        let verified = reopened
+            .account_verified_signatures(account_id)
+            .expect("verified signatures");
+        assert_eq!(verified.len(), operations.len());
+        rebuilt
     };
     let second = {
         let reopened = Store::open(Some(temp.path())).expect("second reopen");
-        rebuild_account_from_store(
+        let rebuilt = rebuild_account_from_store(
             &reopened,
             account_id,
             std::slice::from_ref(&document),
             &external_contacts,
         )
-        .expect("second persisted rebuild")
+        .expect("second persisted rebuild");
+        // P-ACCOUNT-LOG AL3: every checked signature is kept, the unknown selector's unchecked.
+        let verified = reopened
+            .account_verified_signatures(account_id)
+            .expect("verified signatures");
+        assert_eq!(verified.len(), operations.len());
+        rebuilt
     };
 
     assert_eq!(first.account.snapshot(), direct.snapshot());

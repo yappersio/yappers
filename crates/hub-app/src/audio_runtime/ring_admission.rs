@@ -512,17 +512,10 @@ pub(crate) fn dm_call_current_authority(
     }
     let (checkpoint, manifest) =
         current_local_authority(app, local_account_id).map_err(|_| Reason::AuthorityChanged)?;
-    if checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .any(|contact| {
-            contact.peer_account == peer_account_id
-                && contact.state == hub_core::wire::ContactState::BLOCKED
-                && contact.private_policy_operation_id.is_some()
-        })
+    if app
+        .account_block(local_account_id, peer_account_id)
+        .map_err(|_| Reason::AuthorityChanged)?
+        .is_some()
     {
         return Err(Reason::BlockedLocally);
     }

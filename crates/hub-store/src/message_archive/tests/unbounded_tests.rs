@@ -506,7 +506,7 @@ fn corrupt_archive_row_opens_degraded_and_is_kept() {
 /// a duplicate until the conversation is cleared, and sequences never repeat after a clear.
 #[test]
 fn prepared_admission_detects_a_changed_archive() {
-    use super::super::{apply_prepared_in_write_default, prepare_insert};
+    use super::super::admission::{apply_prepared_in_write_default, prepare_insert};
 
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();

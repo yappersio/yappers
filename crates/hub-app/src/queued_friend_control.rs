@@ -5,7 +5,7 @@ use hub_core::{
     codec::decode_canonical_body,
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::AccountId,
-    wire::{ContactState, FriendDecisionKind, PacketKind, PayloadClass},
+    wire::{FriendDecisionKind, PacketKind, PayloadClass},
 };
 use hub_crypto::DeviceKeyBundle;
 use std::collections::BTreeSet;
@@ -53,16 +53,7 @@ pub(crate) fn is_owned_pending_removal(
     if checkpoint.snapshot.id_body.manifest.manifest_id != authority.manifest().manifest_id {
         return Ok(false);
     }
-    if checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .any(|contact| {
-            contact.peer_account == envelope.to_account && contact.state == ContactState::BLOCKED
-        })
-    {
+    if app.account_block(account, envelope.to_account)?.is_some() {
         return Ok(false);
     }
     let Some(source) = app.store().outbox().payload_source(envelope.delivery_id)? else {

@@ -4,9 +4,11 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageReply, DirectMessageText,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageAttachment, DirectMessageAttachments,
+        DirectMessageAttachmentsText, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
+        DirectMessageText,
     },
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryMessage},
     ids::{AccountId, ContentId, DeliveryId, PacketId},
@@ -18,8 +20,9 @@ use hub_crypto::{
     open_local_message_body,
 };
 use hub_store::{
-    ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
-    MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage, ParkedUnknownCategory,
+    ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE,
+    MessageArchiveCursor, MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
+    ParkedUnknownCategory,
 };
 
 use crate::{
@@ -63,7 +66,11 @@ pub struct ConversationMessage {
     /// (P-MULTI-DEVICE-DM, D3), for a reader that keeps only part of what it
     /// loaded and pages on from its oldest kept message.
     pub page_cursor: String,
+    /// The DM's text, or a DM with files its caption: as its author last
+    /// edited it (P-MULTI-DEVICE-DM, D4).
     pub text: String,
+    /// When its author last edited the DM, `None` for one never edited.
+    pub edited_at_ms: Option<u64>,
     /// The DM this one answers (test round 1, T20), `None` for one that
     /// answers nothing.
     pub reply_to: Option<ConversationReply>,
@@ -140,8 +147,8 @@ pub struct ConversationReply {
     pub state: ConversationReplyState,
 }
 
-/// Whether a reply's target is at hand (test round 1, T20). DMs have no
-/// deletion of their own, so a target is either archived here or missing.
+/// Whether a reply's target is at hand (test round 1, T20): archived here,
+/// or missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversationReplyState {
     /// The answered DM is archived in this conversation: who wrote it --
@@ -155,8 +162,8 @@ pub enum ConversationReplyState {
         mentions_reader: bool,
     },
     /// No DM of this conversation is archived under the id: never received,
-    /// removed by clearing, or named from another conversation,
-    /// which reads exactly the same.
+    /// removed by clearing, deleted by its author (P-MULTI-DEVICE-DM, D4), or
+    /// named from another conversation, which reads exactly the same.
     Missing,
 }
 
@@ -347,6 +354,63 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
+    /// Frames an edit (P-MULTI-DEVICE-DM, D4) of the DM delivered as `target`:
+    /// one of the local account's own DMs in the conversation with `peer`,
+    /// which this device archives, else
+    /// [`MessageHistoryError::ChangeTargetUnavailable`]. `text` replaces its
+    /// text, or for a DM that carries files its caption; it may not be blank
+    /// ([`MessageHistoryError::EmptyEdit`]) or longer than the DM may carry
+    /// ([`MessageHistoryError::Limit`]).
+    pub fn edit_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        text: &str,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let message = self.own_message(local_account, peer, target)?;
+        if text.trim().is_empty() {
+            return Err(MessageHistoryError::EmptyEdit);
+        }
+        if message.body() == ArchivedMessageBody::Attachments
+            && text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
+        {
+            DirectMessageAttachmentsText::new(text.to_owned())?;
+        }
+        let edit = DirectMessageEdit {
+            version: WireVersion::new(),
+            target,
+            text: DirectMessageText::new(text.to_owned())?,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_EDIT_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&edit)?,
+        })
+    }
+
+    /// Frames a delete for everyone (P-MULTI-DEVICE-DM, D4) of the DM
+    /// delivered as `target`: one of the local account's own DMs in the
+    /// conversation with `peer`, which this device archives, else
+    /// [`MessageHistoryError::ChangeTargetUnavailable`].
+    pub fn delete_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        self.own_message(local_account, peer, target)?;
+        let delete = DirectMessageDelete {
+            version: WireVersion::new(),
+            target,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_DELETE_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&delete)?,
+        })
+    }
+
     /// The media, files or links shared in the conversation with `peer` (test
     /// round 1, T23), newest first, paged as `crate::shared_content`'s doc
     /// says: `before` resumes where a previous page's `next_before` stopped,
@@ -519,6 +583,24 @@ impl<'app> MessageHistoryUseCases<'app> {
             .map_err(Into::into)
     }
 
+    /// The local account's own DM `target` of the conversation with `peer`.
+    fn own_message(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<ArchivedMessage, MessageHistoryError> {
+        self.app
+            .store()
+            .message_archive()
+            .message(local_account, target)?
+            .filter(|message| {
+                message.peer_account_id() == peer
+                    && message.direction() == LocalMessageDirection::Outgoing
+            })
+            .ok_or(MessageHistoryError::ChangeTargetUnavailable)
+    }
+
     /// Refuses a reply to a DM this device archived in another conversation
     /// (test round 1, T20); one it does not hold at all passes.
     fn require_reply_target_in_conversation(
@@ -538,9 +620,9 @@ impl<'app> MessageHistoryUseCases<'app> {
         Ok(())
     }
 
-    /// Opens every message of `page`, then resolves each reply's target:
-    /// from the page itself when it is there, else with one archive read
-    /// and one open per target.
+    /// Opens every message of `page` with its newest edit, then resolves
+    /// each reply's target: from the page itself when it is there, else with
+    /// one archive read and one open per target.
     fn open_page(
         &self,
         device: &DeviceKeyBundle,
@@ -548,14 +630,20 @@ impl<'app> MessageHistoryUseCases<'app> {
         peer: AccountId,
         page: MessageArchivePage,
     ) -> Result<ConversationHistoryPage, MessageHistoryError> {
+        let mut edits: BTreeMap<DeliveryId, ArchivedEdit> = page
+            .edits
+            .into_iter()
+            .map(|edit| (edit.target(), edit))
+            .collect();
         let mut opened = Vec::with_capacity(page.messages.len());
         for message in page.messages {
-            let body = open_archived(device, &message)?;
-            opened.push((message, body));
+            let edit = edits.remove(&message.delivery_id());
+            let body = open_edited(device, &message, edit.as_ref())?;
+            opened.push((message, body, edit.map(|edit| edit.edited_at_ms())));
         }
         let mut targets: BTreeMap<DeliveryId, (LocalMessageDirection, String)> = opened
             .iter()
-            .map(|(message, body)| {
+            .map(|(message, body, _)| {
                 (
                     message.delivery_id(),
                     (message.direction(), body.excerpt_source().to_owned()),
@@ -563,7 +651,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             })
             .collect();
         let mut messages = Vec::with_capacity(opened.len());
-        for (message, body) in opened {
+        for (message, body, edited_at_ms) in opened {
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
                     device,
@@ -590,6 +678,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .map(|attachment| conversation_attachment(self.app, attachment))
                     .collect(),
                 text: body.text,
+                edited_at_ms,
                 reply_to,
             });
         }
@@ -624,7 +713,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                     state: ConversationReplyState::Missing,
                 });
             };
-            let body = open_archived(device, &archived)?;
+            let edit = self
+                .app
+                .store()
+                .message_archive()
+                .edit(local_account, target)?;
+            let body = open_edited(device, &archived, edit.as_ref())?;
             entry.insert((archived.direction(), body.excerpt_source().to_owned()));
         }
         let (direction, text) = &known[&target];
@@ -697,6 +791,20 @@ pub(crate) fn open_archived(
     })
 }
 
+/// Opens `message` as [`open_archived`] does, its text or caption replaced
+/// by `edit`'s, its newest edit (P-MULTI-DEVICE-DM, D4).
+fn open_edited(
+    device: &DeviceKeyBundle,
+    message: &ArchivedMessage,
+    edit: Option<&ArchivedEdit>,
+) -> Result<OpenedDirectMessage, MessageHistoryError> {
+    let mut opened = open_archived(device, message)?;
+    if let Some(edit) = edit {
+        opened.text = open_local_message(device, &edit.binding(device)?, edit.sealed())?;
+    }
+    Ok(opened)
+}
+
 pub(crate) fn conversation_attachment(
     app: &HubApp,
     attachment: &DirectMessageAttachment,
@@ -729,6 +837,13 @@ pub enum MessageHistoryError {
     /// than it may hold.
     #[error("shared content page request is invalid")]
     InvalidPage,
+    /// P-MULTI-DEVICE-DM, D4: an edit or delete names no own DM of the
+    /// conversation this device archives.
+    #[error("only an own message of the conversation can be changed")]
+    ChangeTargetUnavailable,
+    /// P-MULTI-DEVICE-DM, D4: an edit's text is blank.
+    #[error("an edit's text may not be blank")]
+    EmptyEdit,
     /// P-MULTI-DEVICE-DM, D3: a page cursor this module did not hand out.
     #[error("conversation page cursor is invalid")]
     InvalidCursor,

@@ -1125,14 +1125,15 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             let Ok(epoch_id) = derive_channel_key_epoch_id(&announcement.epoch) else {
                 return given;
             };
+            // Kept by its line (P-KEY-BUNDLE): a channel's, or the Space's.
             if !effective {
                 given.push(Contribution::IneffectiveEpoch(
                     epoch_id,
                     announcement.epoch.channel_id,
                 ));
-            } else if let Some(channel) = channel {
+            } else {
                 given.push(Contribution::Epoch(
-                    channel,
+                    announcement.epoch.channel_id,
                     ScopedChannelKeyEpoch {
                         epoch_id,
                         epoch_id_body: announcement.epoch,
@@ -1611,21 +1612,17 @@ fn frontier_held(
     let Some(frontier) = &graph.nodes[node].frontier else {
         return Vec::new();
     };
-    frontier
-        .maxima
-        .iter()
-        .filter_map(|(chain, maxima)| {
-            let chain = &graph.chains[*chain];
+    graph
+        .frontier_tops(frontier)
+        .into_iter()
+        .filter_map(|(chain, (seq, tip))| {
+            let chain = &graph.chains[chain];
             let other_device =
                 device.is_some_and(|device| device != (chain.device, chain.generation));
             if chain.account != subject || other_device {
                 return None;
             }
-            let top = maxima
-                .iter()
-                .map(|maximal| &graph.nodes[*maximal])
-                .max_by_key(|maximal| (maximal.seq(), maximal.id()))?;
-            Some((chain.device, chain.generation, top.seq(), top.id()))
+            Some((chain.device, chain.generation, seq, tip))
         })
         .collect()
 }

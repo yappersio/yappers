@@ -60,7 +60,7 @@ use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod message;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    MarkConversationReadResponse,
+    ConversationPlaceholderSnapshot, MarkConversationReadResponse,
 };
 mod packet;
 #[cfg(test)]
@@ -177,7 +177,6 @@ pub use scoped_spaces::{
     ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
     ScopedMessageSentResponse, ScopedMessagesAroundResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -666,6 +665,11 @@ pub enum DesktopStateError {
     MessageHistory,
     /// Test round 1, T20: a DM reply named a DM of another conversation.
     DirectMessageReplyOutsideConversation,
+    /// P-MULTI-DEVICE-DM, D4: an edit or delete named no own DM of the
+    /// conversation that this device holds.
+    DirectMessageChangeUnavailable,
+    /// P-MULTI-DEVICE-DM, D4: an edit's text was blank.
+    DirectMessageEditEmpty,
     ContentResourcePolicy,
     ContentResourcePolicyStale,
     ContentResourcePolicyRefreshPending,
@@ -686,9 +690,6 @@ pub enum DesktopStateError {
     ContactNotBlocked,
     /// A friend removal for an account that is no friend here.
     ContactNotFriend,
-    /// Plan slice S40c: a block of a non-contact when the account holds as
-    /// many contacts as it may.
-    ContactCapacity,
     /// Plan slice FF1: a short code that is not 8 or 10 code characters.
     CodeMalformed,
     /// Plan slice FF1: no record, or none that opens, stands under the code.
@@ -2379,8 +2380,7 @@ impl DesktopState {
     /// Plan slice S40c: blocks `peer_account_id`, friend or not -- a Space
     /// member from the member list included -- and ends any friendship with
     /// them for both sides without telling them of the block
-    /// (`FriendPrivateDecisionAuthoring::block_ending_friendship`). Refused
-    /// `contact_capacity` when the account holds as many contacts as it may.
+    /// (`FriendPrivateDecisionAuthoring::block_ending_friendship`).
     pub async fn block_contact(
         &self,
         peer_account_id: String,
@@ -3457,7 +3457,6 @@ fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateE
     match error {
         FriendPrivateDecisionError::NotBlocked => DesktopStateError::ContactNotBlocked,
         FriendPrivateDecisionError::NotFriends => DesktopStateError::ContactNotFriend,
-        FriendPrivateDecisionError::ContactCapacity => DesktopStateError::ContactCapacity,
         _ => DesktopStateError::FriendDecision,
     }
 }

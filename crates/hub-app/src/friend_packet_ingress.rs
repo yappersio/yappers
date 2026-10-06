@@ -348,13 +348,17 @@ impl FriendPacketIngress {
             };
             let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
                 Ok(match content {
+                    // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
+                    // or waits for it.
                     SupportedFriendPacketContent::TextPlain
                     | SupportedFriendPacketContent::DirectMessageReply
-                    | SupportedFriendPacketContent::DirectMessageAttachments => self
+                    | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageEdit
+                    | SupportedFriendPacketContent::DirectMessageDelete => self
                         .app
                         .store()
                         .inbox()
-                        .receive_text_message_with_prepared_authority(
+                        .receive_direct_message_with_prepared_authority(
                             &verified_packet,
                             &prepared_accepted,
                             &self.recipient,
@@ -473,11 +477,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    // Edits and deletes are receipted and kept like opaque content until slice
-                    // MD6 applies them.
-                    SupportedFriendPacketContent::DirectMessageEdit
-                    | SupportedFriendPacketContent::DirectMessageDelete
-                    | SupportedFriendPacketContent::Opaque => self
+                    SupportedFriendPacketContent::Opaque => self
                         .app
                         .store()
                         .inbox()
@@ -500,12 +500,20 @@ impl FriendPacketIngress {
             }
         };
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2), and a DM's
-        // message or the placeholder row of one this build does not know.
+        // message, its edit or delete, or the placeholder row of one this build does not know.
         if outcome.kind == InboxReceiveKind::NewDelivery {
+            if content == SupportedFriendPacketContent::DirectMessageDelete {
+                // A deleted DM's files lose their pins unless another DM names them.
+                self.app
+                    .dm_pin_cleanup_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain
                 | SupportedFriendPacketContent::DirectMessageReply
-                | SupportedFriendPacketContent::DirectMessageAttachments => true,
+                | SupportedFriendPacketContent::DirectMessageAttachments
+                | SupportedFriendPacketContent::DirectMessageEdit
+                | SupportedFriendPacketContent::DirectMessageDelete => true,
                 SupportedFriendPacketContent::Unknown => {
                     crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),

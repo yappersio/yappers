@@ -27,9 +27,10 @@ use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, 
 use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
     CompleteGovernance, DocumentCatalog, DomainOperationRejectionReason,
-    ExternalContactEvidenceCatalog, ManifestCatalog, SourceReduction, SourceSelectorKey,
-    prepare_account_checkpoint, reduce_account, reduce_account_sources, reduce_source_generation,
-    uncovered_activity_operations, validate_complete_governance,
+    ExternalContactEvidenceCatalog, ManifestCatalog, SourceReduction, SourceRejectionReason,
+    SourceSelectorKey, VerifiedSignatures, prepare_account_checkpoint, reduce_account,
+    reduce_account_sources, reduce_source_generation, uncovered_activity_operations,
+    validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -872,6 +873,55 @@ fn checkpoint_with_a_wrong_digest_is_passed_over() {
 }
 
 #[test]
+fn verified_signatures_are_checked_once_and_never_vouch_for_a_forgery() {
+    let world = CheckpointWorld::new();
+    let fixture = &world.fixture;
+    let first = VerifiedSignatures::default();
+    let sources = fixture.account_sources_with(&world.full, &first);
+    let (verified, dropped) = first.changes();
+    assert_eq!(verified.len(), world.full.len());
+    assert!(dropped.is_empty());
+
+    let known = VerifiedSignatures::new(verified.iter().copied());
+    let again = fixture.account_sources_with(&world.full, &known);
+    assert_eq!(known.changes(), (Vec::new(), Vec::new()));
+    assert_eq!(ok_sources(&again), ok_sources(&sources));
+
+    // A cached verdict names the signature it checked: a forged copy is verified afresh.
+    let mut forged = world.profile_edit.clone();
+    let mut signature_bytes = forged.device_signature.into_bytes();
+    signature_bytes[0] ^= 1;
+    forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature_bytes);
+    let held: Vec<_> = world
+        .full
+        .iter()
+        .map(|operation| {
+            if *operation == world.profile_edit {
+                forged.clone()
+            } else {
+                operation.clone()
+            }
+        })
+        .collect();
+    let known = VerifiedSignatures::new(verified.iter().copied());
+    let sources = fixture.account_sources_with(&held, &known);
+    // The forgery is checked and refused, and the genuine edit's verdict, unmet, is dropped.
+    let (added, dropped) = known.changes();
+    assert!(added.is_empty());
+    assert_eq!(dropped.len(), 1);
+    let device_a = sources
+        .reductions()
+        .get(&(fixture.device_a.device_id(), fixture.device_a.generation()))
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert!(device_a.rejected().iter().any(|rejected| {
+        rejected.operation_id == operation_id(&forged)
+            && rejected.reason == SourceRejectionReason::InvalidSignature
+    }));
+}
+
+#[test]
 fn missing_current_operation_holds_the_checkpoint_back() {
     let world = CheckpointWorld::new();
     let missing = world.current[0];
@@ -1257,6 +1307,15 @@ impl Fixture {
 
     /// Every chain of `operations`, reduced under its winning checkpoint.
     fn account_sources(&self, operations: &[SignedOp]) -> AccountSourceReductions {
+        self.account_sources_with(operations, &VerifiedSignatures::default())
+    }
+
+    /// [`Self::account_sources`], skipping the signatures `signatures` holds verified.
+    fn account_sources_with(
+        &self,
+        operations: &[SignedOp],
+        signatures: &VerifiedSignatures,
+    ) -> AccountSourceReductions {
         let mut chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
         for operation in operations {
             let body = &operation.unsigned.id_body;
@@ -1265,7 +1324,13 @@ impl Fixture {
                 .or_default()
                 .push(operation.clone());
         }
-        reduce_account_sources(self.account_id, &self.governance, &chains, &self.manifests)
+        reduce_account_sources(
+            self.account_id,
+            &self.governance,
+            &chains,
+            &self.manifests,
+            signatures,
+        )
     }
 
     fn reduce_sources(&self, sources: &AccountSourceReductions) -> AccountReduction {

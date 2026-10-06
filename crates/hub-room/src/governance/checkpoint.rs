@@ -38,7 +38,7 @@ use super::{
     GovernanceEvaluator, GovernanceInput,
     graph::{Frontier, Graph, NodeId, Watch},
     rules::Ctx,
-    subject::{SubjectId, checkpoint_subject, is_loss},
+    subject::{SubjectId, checkpoint_subject},
 };
 
 /// The tags of the covered and stub entries.
@@ -117,7 +117,7 @@ impl CheckpointDigest {
 
 /// Every record of `scope` in the causal past of `roots`, `roots` included
 /// when `with_roots`.
-fn covered(graph: &Graph, roots: &[NodeId], with_roots: bool) -> BTreeSet<NodeId> {
+pub(super) fn covered(graph: &Graph, roots: &[NodeId], with_roots: bool) -> BTreeSet<NodeId> {
     let mut covered = BTreeSet::new();
     let mut stack: Vec<NodeId> = if with_roots {
         roots.to_vec()
@@ -262,7 +262,6 @@ fn replaceable(action: &Action) -> bool {
 /// chain, sequence and the newest losses in its causal past.
 fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
-    let losses = newest_losses(graph);
     let mut entries = Vec::new();
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed || record.body().scope != scope || !replaceable(&record.action) {
@@ -277,14 +276,7 @@ fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody)
         if !superseded {
             continue;
         }
-        let newest: Vec<RoomOperationId> = losses
-            .get(&node)
-            .into_iter()
-            .flatten()
-            .map(|loss| graph.nodes[*loss].id())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let newest = graph.newest_loss_ids(node);
         entries.push(
             CheckpointEntry::new(STUB)
                 .id(record.id().as_bytes())
@@ -295,39 +287,6 @@ fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody)
         );
     }
     entries
-}
-
-/// Each record's newest losses seen (P-SPACE-CHECKPOINTS section 1): the
-/// losses of its scope in its causal past, itself included if it is one,
-/// that no other of them has in its own past. Built in dependency order,
-/// each from its parents'.
-fn newest_losses(graph: &Graph) -> BTreeMap<NodeId, Vec<NodeId>> {
-    let mut order: Vec<NodeId> = (0..graph.nodes.len())
-        .filter(|node| !graph.nodes[*node].removed)
-        .collect();
-    order.sort_by_key(|node| (graph.nodes[*node].depth, *node));
-    let mut newest: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for node in order {
-        let mut seen: BTreeSet<NodeId> = graph
-            .walk_edges(node)
-            .flat_map(|parent| newest.get(&parent).cloned().unwrap_or_default())
-            .collect();
-        if is_loss(&graph.nodes[node].action) {
-            seen.insert(node);
-        }
-        let candidates: Vec<NodeId> = seen.iter().copied().collect();
-        let maximal: Vec<NodeId> = candidates
-            .iter()
-            .copied()
-            .filter(|loss| {
-                !candidates
-                    .iter()
-                    .any(|other| other != loss && graph.in_past(*other, *loss))
-            })
-            .collect();
-        newest.insert(node, maximal);
-    }
-    newest
 }
 
 impl GovernanceEvaluator {

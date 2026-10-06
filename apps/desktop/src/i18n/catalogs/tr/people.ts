@@ -145,8 +145,6 @@ export const peopleMessages: MessageCatalog["people"] = {
     const shortCodeError = shortCodeErrorMessage(code);
     if (shortCodeError !== null) return shortCodeError;
     switch (code) {
-      case "contact_capacity":
-        return "Kişi listen dolu, bu yüzden başka kimseyi engelleyemezsin.";
       case "invalid_friend_invite":
         return "Arkadaş daveti geçersiz.";
       case "legacy_friend_code_unsupported":

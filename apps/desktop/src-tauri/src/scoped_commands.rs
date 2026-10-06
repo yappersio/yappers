@@ -15,7 +15,7 @@ use crate::state::{
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersPageResponse, ScopedSpaceMembersResponse, ScopedTargetedInvitesResponse,
+    ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -173,17 +173,6 @@ pub async fn scoped_mark_channel_read(
 ) -> Result<ScopedMarkChannelReadResponse, CommandError> {
     state
         .scoped_mark_channel_read(space_id, channel_id, operation_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn scoped_space_members(
-    space_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<ScopedSpaceMembersResponse, CommandError> {
-    state
-        .scoped_space_members(space_id)
         .await
         .map_err(Into::into)
 }

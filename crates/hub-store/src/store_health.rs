@@ -334,6 +334,10 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("peer_governance_refresh", |store| {
         crate::peer_governance_refresh::audit(store.database()).map_err(reason)
     }),
+    // Not repaired: dropping a row of the block index would lift a block.
+    degraded("account_blocks", |store| {
+        crate::account_blocks::audit(store.database()).map_err(reason)
+    }),
     // Checkpoints are derived: a bad one is dropped and the next read of the view rebuilds it.
     StoreCheck {
         table: "account_views",

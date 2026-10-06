@@ -759,8 +759,12 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    /// Receipts a DM packet from an accepted contact and, in the receipt's own commit, does
+    /// what it does to the message archive: archives a DM, or applies an edit or delete of one
+    /// (P-MULTI-DEVICE-DM, D4), which waits there when its DM has not arrived. A change that is
+    /// not its DM's author's is receipted and dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn receive_text_message_with_prepared_authority<F>(
+    pub fn receive_direct_message_with_prepared_authority<F>(
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
@@ -782,7 +786,7 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::TextMessagePlaintextMismatch);
         }
         let envelope = verified.envelope();
-        let prepared = crate::message_archive::prepare_insert(
+        let prepared = crate::message_archive::prepare_direct_message(
             self.store,
             local_device,
             envelope.to_account,
@@ -798,7 +802,9 @@ impl<'store> InboxRepository<'store> {
             build_receipt,
             move |write, kind| {
                 if kind == InboxReceiveKind::NewDelivery {
-                    crate::message_archive::apply_prepared_in_write_default(write, &prepared)?;
+                    crate::message_archive::apply_prepared_direct_message_in_write(
+                        write, &prepared,
+                    )?;
                 }
                 Ok(())
             },

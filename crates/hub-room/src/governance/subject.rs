@@ -322,8 +322,9 @@ pub(crate) fn implied_subject_keys<'a>(
             Action::ChannelAccessGranted(grant) => vec![access(grant.grantee)?],
             _ => return None,
         },
+        // P-KEY-BUNDLE: the epoch's line, a channel's or the Space's.
         Action::ChannelKeyEpoch(announcement) => vec![SubjectKey::Epoch {
-            channel_id: channel?,
+            channel_id: announcement.epoch.channel_id,
             epoch_id: derive_channel_key_epoch_id(&announcement.epoch).ok()?,
         }],
         Action::CategoryCreated(creation) => vec![SubjectKey::Category(
@@ -506,7 +507,10 @@ pub(super) fn check_subjects(graph: &Graph, node: NodeId) -> Result<(), Governan
 /// Every clock of a present-to-be record is the exact join of the heads it
 /// names, plus its own dot for a write (ADR 0055 design section 3.1.3, erratum
 /// E10): superseded and seen records must write the subject, and a
-/// truncated clock must state every entry it keeps exactly.
+/// truncated clock must state every entry it keeps exactly. A clock naming a
+/// head pruned to a stub cannot be joined: it is settled below a final
+/// checkpoint, and a write's need only hold its own dot (P-SPACE-CHECKPOINTS
+/// SC4b).
 pub(super) fn check_clocks(
     graph: &Graph,
     node: NodeId,
@@ -516,7 +520,12 @@ pub(super) fn check_clocks(
     let seq = record.seq();
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
-        let mut expected = join(graph, write.supersedes.as_slice(), subject)?;
+        let Some(mut expected) = join(graph, write.supersedes.as_slice(), subject)? else {
+            if write_clock_lacks_own(&write.clock, own, seq) {
+                return Err(GovernanceRejectReason::InvalidClock);
+            }
+            continue;
+        };
         if expected.get(&own).is_some_and(|stated| *stated >= seq) {
             return Err(GovernanceRejectReason::InvalidClock);
         }
@@ -528,19 +537,23 @@ pub(super) fn check_clocks(
     for read in record.header.reads.as_slice() {
         let subject = SubjectId::of(&read.subject);
         let expected = join(graph, read.seen.as_slice(), subject)?;
-        if !states(&read.clock, &expected) {
+        if expected.is_some_and(|expected| !states(&read.clock, &expected)) {
             return Err(GovernanceRejectReason::InvalidClock);
         }
     }
     Ok(())
 }
 
-/// The pointwise maximum of `heads`' clocks for `subject`.
+/// The pointwise maximum of `heads`' clocks for `subject`; `None` when one of
+/// them is pruned to a stub.
 fn join(
     graph: &Graph,
     heads: &[RoomOperationId],
     subject: SubjectId,
-) -> Result<BTreeMap<ChainRef, u64>, GovernanceRejectReason> {
+) -> Result<Option<BTreeMap<ChainRef, u64>>, GovernanceRejectReason> {
+    if heads.iter().any(|head| graph.stubs.contains_key(head)) {
+        return Ok(None);
+    }
     let mut joined = BTreeMap::new();
     for head in heads {
         let clock = graph
@@ -552,7 +565,7 @@ fn join(
             *entry = (*entry).max(*seq);
         }
     }
-    Ok(joined)
+    Ok(Some(joined))
 }
 
 /// Whether `clock` states `expected`: every entry exactly when untruncated,

@@ -220,12 +220,6 @@ pub struct ScopedMarkChannelReadResponse {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScopedSpaceMembersResponse {
-    members: Vec<ScopedSpaceMemberDto>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ScopedInviteLinkResponse {
     pub(super) link_text: String,
     pub(super) invite_operation_id: String,
@@ -1540,26 +1534,6 @@ impl DesktopState {
         })
     }
 
-    /// ADR 0055 plan slice S7b1a.
-    pub async fn scoped_space_members(
-        &self,
-        space_id: String,
-    ) -> Result<ScopedSpaceMembersResponse, DesktopStateError> {
-        let mut trace = CommandTrace::start("space_members");
-        let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
-        trace.locked();
-        self.ready_account()?;
-        let members = self
-            .app
-            .scoped_rooms()
-            .space_members(room_id)
-            .map_err(map_scoped_projection_error)?;
-        Ok(ScopedSpaceMembersResponse {
-            members: members.into_iter().map(scoped_space_member_dto).collect(),
-        })
-    }
-
     /// The S17 link text plus the invite operation id (ADR 0055 plan slice
     /// S7b1a). ADR 0055 plan slice S17b: the link carries this device's own
     /// dialable address -- its running endpoint's id, direct addresses and
@@ -2050,7 +2024,10 @@ mod tests {
         let page = serde_json::to_value(page).unwrap();
         assert_eq!(page["messages"][0]["content"]["kind"], "deleted");
 
-        let members = state.scoped_space_members(space_id).await.unwrap();
+        let members = state
+            .scoped_space_members_page(space_id, None, 500)
+            .await
+            .unwrap();
         let members = serde_json::to_value(members).unwrap();
         let member_list = members["members"].as_array().unwrap();
         assert_eq!(member_list.len(), 1);
@@ -3031,7 +3008,9 @@ mod tests {
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
         assert!(matches!(
-            state.scoped_space_members("short".to_owned()).await,
+            state
+                .scoped_space_members_page("short".to_owned(), None, 500)
+                .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
 

@@ -15,6 +15,7 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { visiblePendingRows } from "../../state/sendQueue";
 import { dmCallLogStore, loadDmCallLog, useDmCallLog } from "./calls/dmCallLogStore";
+import { useDmPlaceholders } from "./dmPlaceholderStore";
 import {
   conversationKey,
   useConversationEntry,
@@ -123,6 +124,8 @@ export const ConversationPanel = memo(function ConversationPanel({
   useEffect(() => {
     void loadDmCallLog(dmCallLogStore, contact.accountId);
   }, [contact.accountId]);
+  // The friend's DMs that need a newer Yappers: read with every newest-page load.
+  const placeholders = useDmPlaceholders(key);
 
   const markVisibleIncoming = useCallback(
     (archiveSeq: string) => {
@@ -337,6 +340,7 @@ export const ConversationPanel = memo(function ConversationPanel({
           activityItems={deliveryQuery.items}
           onDeliveryChanged={refreshDelivery}
           calls={calls}
+          placeholders={placeholders}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}
         />

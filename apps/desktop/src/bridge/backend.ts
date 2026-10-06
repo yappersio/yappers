@@ -358,7 +358,10 @@ export interface ConversationMessageSnapshot {
   /** The opaque page cursor that pages older messages from this one (creation time, then
    * arrival), as `nextBeforeSeq` does; absent on a message this device is still sending. */
   pageCursor?: string;
+  /** As its author last edited it (P-MULTI-DEVICE-DM, D4); a DM with files: its caption. */
   text: string;
+  /** When its author last edited it, `null` for a DM never edited; absent on one still sending. */
+  editedAtMs?: number | null;
   /** The DM this one answers, `null` for one that answers nothing. */
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
@@ -741,6 +744,76 @@ export function getConversationPageAround(
   return invoke<ConversationAroundResponse>("get_conversation_page_around", {
     peerAccountId,
     deliveryId,
+  });
+}
+
+/**
+ * Edits one of the local account's own DMs, `deliveryId` in the conversation
+ * with `peerAccountId`, to say `text` (P-MULTI-DEVICE-DM, D4): for a DM with
+ * files, its caption. `direct_message_change_unavailable` for a DM that is not
+ * the account's own or not held here, `direct_message_edit_empty` for blank text.
+ */
+export function editDirectMessage(
+  peerAccountId: string,
+  deliveryId: string,
+  text: string,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("edit_direct_message", {
+    peerAccountId,
+    deliveryId,
+    text,
+  });
+}
+
+/**
+ * Deletes one of the local account's own DMs for everyone (P-MULTI-DEVICE-DM,
+ * D4); `direct_message_change_unavailable` as for an edit.
+ */
+export function deleteDirectMessage(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("delete_direct_message", {
+    peerAccountId,
+    deliveryId,
+  });
+}
+
+/**
+ * A DM from the friend that this build parked because a newer Yappers wrote it
+ * (P-FORWARD-COMPAT): shown as a placeholder where it was written, and as the
+ * message itself once an update knows its content type.
+ */
+export interface ConversationPlaceholderSnapshot {
+  deliveryId: string;
+  packetId: string;
+  contentType: string;
+  createdAtMs: number;
+}
+
+/** The parked DMs of the conversation with `peerAccountId`, oldest parked first. */
+export async function getConversationPlaceholders(
+  peerAccountId: string,
+): Promise<ConversationPlaceholderSnapshot[]> {
+  const value = await invoke<unknown>("get_conversation_placeholders", { peerAccountId });
+  if (!Array.isArray(value)) throw new Error("Conversation placeholders are invalid");
+  return value.map((item) => {
+    const entry = record(item, "Conversation placeholder");
+    const { deliveryId, packetId, contentType, createdAtMs } = entry;
+    if (
+      typeof deliveryId !== "string" ||
+      !/^[0-9a-f]{32}$/u.test(deliveryId) ||
+      typeof packetId !== "string" ||
+      !/^[0-9a-f]{64}$/u.test(packetId) ||
+      typeof contentType !== "string" ||
+      contentType.length === 0 ||
+      typeof createdAtMs !== "number" ||
+      !Number.isSafeInteger(createdAtMs) ||
+      createdAtMs < 0
+    ) {
+      throw new Error("Conversation placeholder is invalid");
+    }
+    return { deliveryId, packetId, contentType, createdAtMs };
   });
 }
 

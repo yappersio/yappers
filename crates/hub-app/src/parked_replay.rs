@@ -2,7 +2,7 @@
 //! know their content (`crate::friend_packet_ingress`,
 //! `hub_store::ParkedUnknown`) run through this build's handlers once, as
 //! the account network starts. A DM this build archives is archived as
-//! received; one it still does not know stays parked, raised to this
+//! received, and an edit or delete applied; one it still does not know stays parked, raised to this
 //! build's [`hub_core::FORMAT_LEVEL`]; any other is a live signal long past,
 //! or content no build accepts any more, and goes.
 
@@ -52,9 +52,11 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
     match content {
         Ok(SupportedFriendPacketContent::Unknown) => Ok(()),
         Ok(
-            SupportedFriendPacketContent::TextPlain
+            known @ (SupportedFriendPacketContent::TextPlain
             | SupportedFriendPacketContent::DirectMessageReply
-            | SupportedFriendPacketContent::DirectMessageAttachments,
+            | SupportedFriendPacketContent::DirectMessageAttachments
+            | SupportedFriendPacketContent::DirectMessageEdit
+            | SupportedFriendPacketContent::DirectMessageDelete),
         ) => {
             // A packet this device's key no longer opens, or a message the
             // archive refuses, never runs: it goes.
@@ -72,6 +74,10 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
                 Ok(()) => {}
                 Err(MessageArchiveStoreError::Store(error)) => return Err(error),
                 Err(_) => return app.store().remove_parked_unknown(&row.key),
+            }
+            if known == SupportedFriendPacketContent::DirectMessageDelete {
+                app.dm_pin_cleanup_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
             let _ = app.publish_state_invalidation(
                 envelope.to_account,

@@ -278,7 +278,8 @@ impl Store {
 
     /// Archives `plaintext`, the opened payload of the parked DM `envelope`
     /// whose content this build archives, as an incoming message admitted at
-    /// `admitted_at_ms`, and removes its parked row at `key`, in one commit.
+    /// `admitted_at_ms` -- or applies it as the edit or delete of one -- and
+    /// removes its parked row at `key`, in one commit.
     pub fn archive_parked_message(
         &self,
         key: &ParkedUnknownKey,
@@ -288,7 +289,7 @@ impl Store {
         admitted_at_ms: u64,
         entropy: &mut impl hub_crypto::EntropySource,
     ) -> Result<(), crate::MessageArchiveStoreError> {
-        let prepared = crate::message_archive::prepare_insert(
+        let prepared = crate::message_archive::prepare_direct_message(
             self,
             device,
             envelope.to_account,
@@ -299,7 +300,7 @@ impl Store {
             entropy,
         )?;
         let write = self.database().begin_write().map_err(StoreError::from)?;
-        crate::message_archive::apply_prepared_in_write_default(&write, &prepared)?;
+        crate::message_archive::apply_prepared_direct_message_in_write(&write, &prepared)?;
         write
             .open_table(schema::PARKED_UNKNOWN)
             .map_err(StoreError::from)?

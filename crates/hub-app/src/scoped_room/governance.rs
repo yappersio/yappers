@@ -87,12 +87,12 @@ use hub_crypto::DeviceKeyBundle;
 use hub_room::{
     AcceptedRoomAccountAuthority, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDraft,
     GovernanceEvaluator, GovernanceInput, GovernanceReference, GovernanceRefusal,
-    GovernanceRejectReason, GovernanceState, GovernanceVerdict, GovernanceWait, ScopedRejectReason,
-    governance_chain_ref, has_frontier,
+    GovernanceRejectReason, GovernanceState, GovernanceStub, GovernanceVerdict, GovernanceWait,
+    ScopedRejectReason, governance_chain_ref, has_frontier,
 };
 use hub_store::{
     RoomScopedIndexDelta, RoomScopedIndexTable as Table, gov_checkpoints_key, gov_frontiers_key,
-    gov_positions_key, gov_records_key,
+    gov_positions_key, gov_records_key, gov_stubs_key,
 };
 
 use super::{ScopedRoomError, authoring};
@@ -536,10 +536,44 @@ fn stored_digests(
         .collect())
 }
 
+/// The stubs of the records pruned from `scopes` (P-SPACE-CHECKPOINTS slice
+/// SC4b). A stub that no longer reads is left out, logged: the record it
+/// stood for then waits as a missing one would.
+fn stored_stubs(
+    app: &HubApp,
+    scopes: &BTreeSet<RoomScopeId>,
+) -> Result<BTreeMap<RoomOperationId, GovernanceStub>, ScopedRoomError> {
+    let mut stubs = BTreeMap::new();
+    for scope_id in scopes {
+        let rows = app.store().room_scoped_index_range(
+            Table::GovStubs,
+            &gov_stubs_key(*scope_id, RoomOperationId::from_bytes([0; 32])),
+            &gov_stubs_key(*scope_id, RoomOperationId::from_bytes([u8::MAX; 32])),
+            usize::MAX,
+        )?;
+        for (key, value) in rows {
+            let Some(operation_id) = id_at(&key, 32).map(RoomOperationId::from_bytes) else {
+                continue;
+            };
+            match GovernanceStub::from_bytes(&value) {
+                Some(stub) => {
+                    stubs.insert(operation_id, stub);
+                }
+                None => tracing::warn!(
+                    operation = ?operation_id,
+                    "scoped governance: a stored stub is malformed"
+                ),
+            }
+        }
+    }
+    Ok(stubs)
+}
+
 /// `room_id`'s evaluator rebuilt from its stored governance records in one
 /// insert, taking the frontiers and checkpoint digests the governance tables
-/// keep instead of deriving them again (P-SPACE-CHECKPOINTS slice SC2). A
-/// stored record that no longer reads is left out, logged.
+/// keep instead of deriving them again (P-SPACE-CHECKPOINTS slice SC2), and
+/// the stubs of the records pruned (slice SC4b). A stored record that no
+/// longer reads is left out, logged.
 fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
     #[cfg(test)]
     app.scoped_room_runtime
@@ -555,6 +589,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     )?;
     let mut inputs = Vec::with_capacity(rows.len());
     let mut frontiers = BTreeMap::new();
+    let mut scopes = BTreeSet::new();
     for (key, value) in rows {
         let (Some(operation_id), Some(scope_id)) = (id_at(&key, 32), id_at(&value, 0)) else {
             tracing::warn!(
@@ -565,6 +600,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         };
         let operation_id = RoomOperationId::from_bytes(operation_id);
         let scope_id = RoomScopeId::from_bytes(scope_id);
+        scopes.insert(scope_id);
         let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? else {
             tracing::warn!(
                 room = ?room_id,
@@ -591,6 +627,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     let now_ms = admission_now_ms(app)?;
     let mut evaluator = GovernanceEvaluator::new(room_id, now_ms);
     evaluator.seed(frontiers, stored_digests(app, room_id)?);
+    evaluator.seed_stubs(stored_stubs(app, &scopes)?);
     evaluator.insert(inputs);
     Ok(RoomGovernance {
         evaluator,
@@ -680,6 +717,23 @@ pub(super) fn record_anchor_heads(
 ) -> Result<Option<Vec<RoomOperationId>>, ScopedRoomError> {
     with(app, room_id, |governance| {
         Ok(governance.evaluator.record_anchor_heads(operation_id))
+    })
+}
+
+/// The key line `channel` was on in `room_id`'s governance an anchor naming
+/// `heads` was written under (P-KEY-BUNDLE: content is judged by its line
+/// at its anchor).
+pub(super) fn channel_line_at(
+    app: &HubApp,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    space_line: RoomChannelId,
+    heads: &[RoomOperationId],
+) -> Result<RoomChannelId, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance
+            .evaluator
+            .channel_line_at(channel, space_line, heads))
     })
 }
 
@@ -1368,7 +1422,9 @@ pub(super) fn admit(
             (None, None) if unjudged => GovernanceOutcome::Pending(Vec::new()),
             (None, None) => match (missing.remove(&operation_id), refused.get(&operation_id)) {
                 (Some(lacking), _) => GovernanceOutcome::Pending(lacking),
-                (None, Some(GovernanceRefusal::StoreBound)) => GovernanceOutcome::Refused,
+                (None, Some(GovernanceRefusal::StoreBound | GovernanceRefusal::Settled)) => {
+                    GovernanceOutcome::Refused
+                }
                 (None, Some(_)) => GovernanceOutcome::Reject(GovernanceRejection::InvalidHeader),
                 (None, None) => judged(&governance.evaluator, &operation),
             },
@@ -1626,6 +1682,11 @@ fn table_rows(
             let length = u16::try_from(subject.len()).unwrap_or(u16::MAX);
             record.extend_from_slice(&length.to_be_bytes());
             record.extend_from_slice(subject);
+        }
+        // P-SPACE-CHECKPOINTS SC4b: the rest of the row is the newest losses
+        // seen, which a prune carries into the record's stub.
+        for loss in evaluator.newest_losses(operation_id) {
+            record.extend_from_slice(loss.as_bytes());
         }
         delta.put(
             Table::GovRecords,

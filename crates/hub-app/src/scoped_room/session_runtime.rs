@@ -626,6 +626,12 @@ pub(super) struct ScopedIntroductions {
     inboxes: Mutex<BTreeMap<AccountId, VecDeque<Introduction>>>,
     /// Wakes every runtime waiting in its loop once one is queued.
     queued: Notify,
+    /// Test-only: every (room, account) a runtime introduced itself to --
+    /// dialed, or found already dialing -- in order: what an introduction
+    /// test counts instead of all dials, which rotation, cover and retries
+    /// also make.
+    #[cfg(test)]
+    introduced: Mutex<Vec<(RoomId, AccountId)>>,
 }
 
 impl ScopedIntroductions {
@@ -683,6 +689,42 @@ impl ScopedIntroductions {
     /// waits.
     async fn requested(&self) {
         self.queued.notified().await;
+    }
+
+    /// Test-only: notes every account of `taken` that `local_account_id`'s
+    /// runtime introduces itself to: one it holds no session with
+    /// (`sessions`), whether its pass dials it or found it dialing already.
+    #[cfg(test)]
+    fn note_introduced(
+        &self,
+        taken: &[Introduction],
+        local_account_id: AccountId,
+        sessions: &BTreeSet<SessionKey>,
+    ) {
+        let mut introduced = self
+            .introduced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for Introduction { room_id, accounts } in taken {
+            for account in accounts {
+                let key = (*room_id, SessionPeer::Member(*account));
+                if *account != local_account_id && !sessions.contains(&key) {
+                    introduced.push((*room_id, *account));
+                }
+            }
+        }
+    }
+
+    /// Test-only: how many times a runtime introduced itself to `account`
+    /// in `room_id` ([`Self::note_introduced`]).
+    #[cfg(test)]
+    pub(super) fn introductions_to(&self, room_id: RoomId, account: AccountId) -> usize {
+        self.introduced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|introduced| **introduced == (room_id, account))
+            .count()
     }
 }
 
@@ -1591,8 +1633,8 @@ impl SessionEnd {
         }
     }
 
-    /// Test-only: the G2 counter this end counts toward.
-    #[cfg(test)]
+    /// Test and scale-lab only: the G2 counter this end counts toward.
+    #[cfg(any(test, feature = "scale-lab"))]
     fn event(self) -> super::metrics::SessionEvent {
         match self {
             Self::PeerDone => super::metrics::SessionEvent::EndedByPeer,
@@ -2167,8 +2209,11 @@ async fn run(
             let session_keys: BTreeSet<SessionKey> = sessions.keys().map(slot_key).collect();
             // ADR 0055 plan slice S34f: then the introductions this
             // account's own operations asked for, counted as in flight too.
+            let requested = introductions.take(local_account_id);
+            #[cfg(test)]
+            introductions.note_introduced(&requested, local_account_id, &session_keys);
             let introduced = introduction_dials(
-                introductions.take(local_account_id),
+                requested,
                 local_account_id,
                 &blocked,
                 &session_keys,
@@ -2221,7 +2266,7 @@ async fn run(
                 let now = Instant::now();
                 let holding = holding_dials(now, dial_started.values());
                 if budgeted && !dial_budget.take(now, holding) {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "scale-lab"))]
                     super::metrics::record_session_event(
                         super::metrics::SessionEvent::DialDeferred,
                     );
@@ -2237,7 +2282,7 @@ async fn run(
                 ));
                 in_flight.insert(abort_handle.id(), key);
                 dial_started.insert(abort_handle.id(), now);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::Dialed);
             }
             refresh_session_slots(&sessions, &in_flight, &session_slots);
@@ -2529,7 +2574,7 @@ async fn run(
                                 }
                             }
                             Some(OutboundAttemptOutcome::Ordinary(None)) => {
-                                #[cfg(test)]
+                                #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
                                 );
@@ -2624,7 +2669,7 @@ async fn run(
                         dial_started.insert(abort_handle.id(), Instant::now());
                         redemption_replies.insert(abort_handle.id(), reply);
                         refresh_session_slots(&sessions, &in_flight, &session_slots);
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "scale-lab"))]
                         super::metrics::record_session_event(
                             super::metrics::SessionEvent::Dialed,
                         );
@@ -2737,7 +2782,7 @@ async fn run(
                             dial_started.insert(abort_handle.id(), Instant::now());
                             ensure_session_replies.insert(abort_handle.id(), vec![reply]);
                             refresh_session_slots(&sessions, &in_flight, &session_slots);
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "scale-lab"))]
                             super::metrics::record_session_event(
                                 super::metrics::SessionEvent::Dialed,
                             );
@@ -2984,7 +3029,7 @@ async fn stop_hidden_space_sessions(
                 "scoped session runtime: the account's directory hides the Space; ending its \
                  session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
         }
@@ -3030,7 +3075,7 @@ async fn stop_off_screen_excess_sessions(
                     "scoped session runtime: the Space left the screen; ending an outbound \
                      session past its target"
                 );
-                #[cfg(test)]
+                #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
                 let _ = entry.handle.stop().await;
             }
@@ -3102,7 +3147,7 @@ async fn stop_inactive_device_sessions(
                 reason = "device_inactive",
                 "scoped session runtime: the peer's device is no longer active; ending its session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop_revoked().await;
         }
@@ -3149,7 +3194,7 @@ async fn stop_unproductive_sibling_sessions(
                 "scoped session runtime: a session with a sibling brought nothing the Space \
                  needs; ending it"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
             schedule_retry(retries, slot_key(&key), now, None);
@@ -3256,7 +3301,7 @@ async fn install_session(
             reason = "double_dial",
             "scoped session runtime: resolving a same-pair double dial; ending the other link"
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "scale-lab"))]
         super::metrics::record_session_event(super::metrics::SessionEvent::StoppedDoubleDial);
         if !keep_new {
             let _ = handle.stop().await;
@@ -3365,7 +3410,7 @@ async fn reap_finished_sessions(
         if let Some(entry) = sessions.remove(&slot) {
             let result = entry.handle.stop().await;
             let end = SessionEnd::of(&result);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(end.event());
             let mut floor = end.floor(key.1.is_sibling());
             if !dials_first(local_account_id, local_device_id, key.1) {
@@ -3438,7 +3483,7 @@ async fn stop_removed_member_sessions(
                 reason = "peer_removed",
                 "scoped session runtime: the peer is no longer a member; ending its session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop_revoked().await;
         }
@@ -3472,7 +3517,7 @@ async fn stop_blocked_member_sessions(
                 reason = "peer_blocked",
                 "scoped session runtime: the local account blocked the peer; ending its session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
         }
@@ -4029,7 +4074,7 @@ async fn rotate_sessions(
                     "scoped session runtime: rotating the oldest outbound session to a random \
                      member"
                 );
-                #[cfg(test)]
+                #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::StoppedRotation);
                 let _ = entry.handle.stop().await;
             }

@@ -167,7 +167,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "source_unavailable":
         return "Diğer cihaz bulunamadı";
       case "device_limit":
-        return "Hesabın en fazla cihaza ulaştı";
+        return "Hesabın cihaz sınırına ulaştı";
       case "interrupted":
         return "Eşleştirme kesintiye uğradı";
       case "failed":

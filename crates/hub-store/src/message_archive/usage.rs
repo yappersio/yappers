@@ -181,8 +181,8 @@ pub(super) fn conversation_records_in_write(
 }
 
 /// Removes one record and every row derived from it: its indexes, timeline row, history log
-/// row, file audience rows, and the read cursor or own-message floor that named it. The caller
-/// updates the usage counters.
+/// row, edit overlay with its log row, file audience rows, and the read cursor or own-message
+/// floor that named it. The caller updates the usage counters.
 pub(super) fn remove_record_in_write(
     write: &redb::WriteTransaction,
     record: &RecordMetadata,
@@ -264,6 +264,22 @@ pub(super) fn remove_record_in_write(
             delivery_id: record.delivery_id,
         },
     )?;
+    let edited = write
+        .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+        .map_err(StoreError::from)?
+        .remove(delivery_index_key(record.account_id, record.delivery_id).as_slice())
+        .map_err(StoreError::from)?
+        .is_some();
+    if edited {
+        remove_log_subject_in_write(
+            write,
+            LogSubject::Edit {
+                account_id: record.account_id,
+                peer_account_id: record.peer_account_id,
+                target: record.delivery_id,
+            },
+        )?;
+    }
     remove_attachment_rows_in_write(write, record.account_id, record.delivery_id)?;
     let conversation = conversation_key(record.account_id, record.peer_account_id);
     let mut cursors = write
@@ -347,7 +363,10 @@ fn newest_outgoing_below(
     Ok(None)
 }
 
-fn metadata_from_record(message: &ArchivedMessage, encoded_bytes: u64) -> RecordMetadata {
+pub(super) fn metadata_from_record(
+    message: &ArchivedMessage,
+    encoded_bytes: u64,
+) -> RecordMetadata {
     RecordMetadata {
         account_id: message.account_id,
         peer_account_id: message.peer_account_id,

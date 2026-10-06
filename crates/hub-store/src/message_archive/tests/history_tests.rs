@@ -71,7 +71,7 @@ fn log_rows(store: &Store) -> Vec<(u64, Vec<u8>)> {
         .collect()
 }
 
-/// `(history_seq, archive_seq)` of every log entry about `account`.
+/// `(history_seq, archive_seq)` of every DM log entry about `account`.
 fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
     store
         .message_archive()
@@ -79,11 +79,14 @@ fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
         .unwrap()
         .entries
         .into_iter()
-        .map(|entry| match entry {
+        .filter_map(|entry| match entry {
             MessageArchiveHistoryEntry::Message {
                 history_seq,
                 message,
-            } => (history_seq, message.archive_seq()),
+            } => Some((history_seq, message.archive_seq())),
+            MessageArchiveHistoryEntry::Edit { .. } | MessageArchiveHistoryEntry::Delete { .. } => {
+                None
+            }
         })
         .collect()
 }

@@ -1,8 +1,8 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
-    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationReply,
-    ConversationReplyState, MessageHistoryError,
+    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationPlaceholder,
+    ConversationReply, ConversationReplyState, MessageHistoryError,
 };
 use hub_crypto::LocalMessageDirection;
 use serde::Serialize;
@@ -24,6 +24,28 @@ pub struct ConversationPageResponse {
     read_through_seq: Option<String>,
 }
 
+/// P-FORWARD-COMPAT slice 3: a DM the peer sent with a content type this
+/// build parked, which the timeline shows as a row needing a newer version.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationPlaceholderSnapshot {
+    delivery_id: String,
+    packet_id: String,
+    content_type: String,
+    created_at_ms: u64,
+}
+
+impl ConversationPlaceholderSnapshot {
+    fn of(placeholder: ConversationPlaceholder) -> Self {
+        Self {
+            delivery_id: encode_id(placeholder.delivery_id.as_bytes()),
+            packet_id: encode_id(placeholder.packet_id.as_bytes()),
+            content_type: placeholder.content_type,
+            created_at_ms: placeholder.created_at_ms,
+        }
+    }
+}
+
 /// The page of a conversation that holds one DM (test round 1, T20), for
 /// jumping to a replied-to DM that is not loaded yet: newest first,
 /// `next_before_seq` paging older messages as a page's does, and `has_newer`
@@ -41,6 +63,8 @@ pub struct ConversationAroundResponse {
 /// `reply_to` is the DM this one answers (test round 1, T20), `null` for
 /// one that answers nothing; `attachments` the files it carries (test round
 /// 1, T29h, `state/dm_attachments.rs`), empty for one that carries none.
+/// `text` is as its author last edited it, and `edited_at_ms` when, `null`
+/// for a DM never edited (P-MULTI-DEVICE-DM, D4).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConversationMessageSnapshot {
@@ -53,6 +77,7 @@ struct ConversationMessageSnapshot {
     archive_seq: String,
     page_cursor: String,
     text: String,
+    edited_at_ms: Option<u64>,
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
 }
@@ -239,6 +264,62 @@ impl DesktopState {
         .await
     }
 
+    /// P-MULTI-DEVICE-DM, D4: edits the local account's own DM delivered as
+    /// `delivery_id` in the conversation with `peer_account_id` to say `text`
+    /// (for a DM with files, its caption), for every device of both accounts.
+    pub async fn edit_direct_message(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        text: String,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let draft = {
+            let _operation = self.operations.lock().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            self.app
+                .message_history()
+                .edit_draft(identity.account_id(), peer_account, target, &text)
+                .map_err(map_change_error)?
+        };
+        self.send_packet(
+            peer_account_id,
+            draft.content_type.as_str().to_owned(),
+            draft.payload,
+        )
+        .await
+    }
+
+    /// P-MULTI-DEVICE-DM, D4: deletes the local account's own DM delivered as
+    /// `delivery_id` in the conversation with `peer_account_id` for everyone.
+    pub async fn delete_direct_message(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let draft = {
+            let _operation = self.operations.lock().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            self.app
+                .message_history()
+                .delete_draft(identity.account_id(), peer_account, target)
+                .map_err(map_change_error)?
+        };
+        self.send_packet(
+            peer_account_id,
+            draft.content_type.as_str().to_owned(),
+            draft.payload,
+        )
+        .await
+    }
+
     pub async fn mark_conversation_read(
         &self,
         peer_account_id: String,
@@ -260,6 +341,29 @@ impl DesktopState {
             revision,
             read_through_seq: read_through_seq.to_string(),
         })
+    }
+
+    /// P-FORWARD-COMPAT slice 3: the DMs `peer_account_id` sent that this
+    /// build parked and a newer one shows, oldest first.
+    pub async fn conversation_placeholders(
+        &self,
+        peer_account_id: String,
+    ) -> Result<Vec<ConversationPlaceholderSnapshot>, DesktopStateError> {
+        let peer_account_id = parse_account_id(&peer_account_id)?;
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let placeholders = hub_app::run_store_work(|| {
+            self.app
+                .message_history()
+                .placeholders(identity.account_id(), peer_account_id)
+        })
+        .map_err(|_| DesktopStateError::MessageHistory)?;
+        Ok(placeholders
+            .into_iter()
+            .map(ConversationPlaceholderSnapshot::of)
+            .collect())
     }
 
     pub async fn clear_conversation_history(
@@ -350,6 +454,18 @@ impl ConversationAroundResponse {
     }
 }
 
+/// The code of an edit or delete the message history refused.
+fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
+    match error {
+        MessageHistoryError::ChangeTargetUnavailable => {
+            DesktopStateError::DirectMessageChangeUnavailable
+        }
+        MessageHistoryError::EmptyEdit => DesktopStateError::DirectMessageEditEmpty,
+        MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
+        _ => DesktopStateError::MessageHistory,
+    }
+}
+
 impl ConversationMessageSnapshot {
     /// `transfers` tells a file this session is fetching, or failed to, from
     /// one it has not tried.
@@ -364,6 +480,7 @@ impl ConversationMessageSnapshot {
             archive_seq: message.archive_seq.to_string(),
             page_cursor: message.page_cursor,
             text: message.text,
+            edited_at_ms: message.edited_at_ms,
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             attachments: message
                 .attachments
@@ -439,6 +556,7 @@ mod tests {
             archive_seq: 4,
             page_cursor: "184467440737095516164".to_owned(),
             text: "coming".to_owned(),
+            edited_at_ms: None,
             reply_to,
             attachments: Vec::new(),
         }

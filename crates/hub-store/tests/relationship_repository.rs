@@ -3540,7 +3540,8 @@ impl Fixture {
             documents: AccountDocumentFrontiers::new(document_frontiers).unwrap(),
             peer_governance: AccountPeerGovernanceFrontiers::new(peer_frontiers).unwrap(),
         };
-        prepare_account_view_checkpoint(&built, frontier).unwrap()
+        prepare_account_view_checkpoint(&built, frontier, std::collections::BTreeMap::new())
+            .unwrap()
     }
 
     fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceipt {

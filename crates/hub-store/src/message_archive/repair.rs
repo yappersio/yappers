@@ -22,6 +22,7 @@ use super::{
         audience_row_reverse_key, decode_audience_row, is_backfill_key, load_backfill,
         persist_backfill_in_write, reverse_row_audience_key,
     },
+    changes::{Tombstone, decode_change_key, decode_edit, decode_tombstone, pending_row_is_paired},
     codec::{decode_global_usage, decode_history_cursor, decode_record, encode_conversation_usage},
     history::{
         LogSubject, append_log_in_write, initialize_log_in_write, load_log_meta, persist_log_meta,
@@ -34,8 +35,8 @@ use super::{
         record_key, timeline_key,
     },
     model::{
-        ArchivedMessage, ArchivedMessageBody, AttachmentIndexBackfill, ConversationUsage,
-        GlobalUsage, MessageArchiveStoreError,
+        ArchivedEdit, ArchivedMessage, ArchivedMessageBody, AttachmentIndexBackfill,
+        ConversationUsage, GlobalUsage, MessageArchiveStoreError,
     },
     usage::{GLOBAL_USAGE_KEY, durable_write, persist_global_usage},
 };
@@ -84,11 +85,14 @@ enum Phase {
     LogRows,
     LogSubjects,
     LogFill,
+    PruneEdits,
+    PruneTombstones,
+    PrunePending,
     Done,
 }
 
 impl Phase {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 19] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -104,6 +108,9 @@ impl Phase {
         Self::LogRows,
         Self::LogSubjects,
         Self::LogFill,
+        Self::PruneEdits,
+        Self::PruneTombstones,
+        Self::PrunePending,
         Self::Done,
     ];
 
@@ -266,6 +273,9 @@ fn run_batch(
         },
         Phase::LogSubjects => log_subjects(&write, cursor)?,
         Phase::LogFill => log_fill(&write, cursor)?,
+        Phase::PruneEdits => prune_edits(&write, cursor)?,
+        Phase::PruneTombstones => prune_tombstones(&write, cursor)?,
+        Phase::PrunePending => prune_pending(&write, cursor)?,
         Phase::Done => None,
     };
     match next {
@@ -1017,19 +1027,7 @@ fn log_rows(
             remove_log_key(write, key)?;
             continue;
         };
-        let LogSubject::Message {
-            account_id,
-            delivery_id,
-            ..
-        } = subject;
-        let archived = record_by_delivery(write, account_id, delivery_id)?.is_some_and(|message| {
-            subject
-                == LogSubject::Message {
-                    account_id,
-                    peer_account_id: message.peer_account_id,
-                    delivery_id,
-                }
-        });
+        let archived = subject_held(write, subject)?;
         let subject_key = log_subject_key(value);
         let indexed = {
             let log = write
@@ -1070,6 +1068,168 @@ fn log_rows(
         full.then(|| rows.last().map(|(key, _)| key.clone()))
             .flatten(),
     ))
+}
+
+/// Whether the archive holds what `subject` names: its DM, its edit overlay or its tombstone.
+fn subject_held(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<bool, MessageArchiveStoreError> {
+    Ok(match subject {
+        LogSubject::Message {
+            account_id,
+            peer_account_id,
+            delivery_id,
+        } => record_by_delivery(write, account_id, delivery_id)?
+            .is_some_and(|message| message.peer_account_id == peer_account_id),
+        LogSubject::Edit {
+            account_id,
+            peer_account_id,
+            target,
+        } => edit_kept(write, account_id, target)?
+            .is_some_and(|edit| edit.peer_account_id == peer_account_id),
+        LogSubject::Delete {
+            account_id,
+            peer_account_id,
+            target,
+        } => tombstone_kept(write, account_id, target)?
+            .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id),
+    })
+}
+
+/// The edit overlay of `target` when it decodes and belongs to an archived DM, written as it.
+fn edit_kept(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+) -> Result<Option<ArchivedEdit>, MessageArchiveStoreError> {
+    let edit = {
+        let edits = write
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+            .map_err(StoreError::from)?;
+        let value = edits
+            .get(delivery_index_key(account_id, target).as_slice())
+            .map_err(StoreError::from)?;
+        value.and_then(|value| decode_edit(account_id, target, value.value()).ok())
+    };
+    let Some(edit) = edit else {
+        return Ok(None);
+    };
+    let fits = record_by_delivery(write, account_id, target)?.is_some_and(|message| {
+        message.peer_account_id == edit.peer_account_id && message.direction == edit.direction
+    });
+    Ok(fits.then_some(edit))
+}
+
+/// The tombstone of `target` when it decodes and the archive does not hold the DM.
+fn tombstone_kept(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+) -> Result<Option<Tombstone>, MessageArchiveStoreError> {
+    let tombstone = {
+        let tombstones = write
+            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let value = tombstones
+            .get(delivery_index_key(account_id, target).as_slice())
+            .map_err(StoreError::from)?;
+        value.and_then(|value| decode_tombstone(value.value()).ok())
+    };
+    if record_by_delivery(write, account_id, target)?.is_some() {
+        return Ok(None);
+    }
+    Ok(tombstone)
+}
+
+/// Appends `subject`'s log row when it has none.
+fn ensure_log_subject(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<(), MessageArchiveStoreError> {
+    let present = write
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)
+        .map_err(StoreError::from)?
+        .get(log_subject_key(&subject.encode()).as_slice())
+        .map_err(StoreError::from)?
+        .is_some();
+    if !present {
+        append_log_in_write(write, subject)?;
+    }
+    Ok(())
+}
+
+/// Drops edit overlays that do not decode or name no archived DM written as them, and gives
+/// every kept overlay its log row.
+fn prune_edits(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(write, schema::MESSAGE_ARCHIVE_EDITS, cursor, |key, _| {
+        let Ok((account_id, target)) = decode_change_key(key) else {
+            return Ok(false);
+        };
+        let Some(edit) = edit_kept(write, account_id, target)? else {
+            return Ok(false);
+        };
+        ensure_log_subject(
+            write,
+            LogSubject::Edit {
+                account_id,
+                peer_account_id: edit.peer_account_id,
+                target,
+            },
+        )?;
+        Ok(true)
+    })
+}
+
+/// Drops tombstones that do not decode or name an archived DM, and gives every kept tombstone
+/// its log row.
+fn prune_tombstones(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_TOMBSTONES,
+        cursor,
+        |key, _| {
+            let Ok((account_id, target)) = decode_change_key(key) else {
+                return Ok(false);
+            };
+            let Some(tombstone) = tombstone_kept(write, account_id, target)? else {
+                return Ok(false);
+            };
+            ensure_log_subject(
+                write,
+                LogSubject::Delete {
+                    account_id,
+                    peer_account_id: tombstone.peer_account_id,
+                    target,
+                },
+            )?;
+            Ok(true)
+        },
+    )
+}
+
+/// Drops pending change rows that do not decode or lack their twin.
+fn prune_pending(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_PENDING,
+        cursor,
+        |key, value| {
+            let table = write
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+                .map_err(StoreError::from)?;
+            pending_row_is_paired(&table, key, value)
+        },
+    )
 }
 
 /// Whether the log row at `history_seq` holds `subject`.

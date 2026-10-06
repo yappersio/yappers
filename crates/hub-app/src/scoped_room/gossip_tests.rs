@@ -48,10 +48,10 @@ use hub_core::{
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries,
-        RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedObjectBatch,
-        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedWantOpsList,
+        OpsPushExt, ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame,
+        RoomScopedFrameKind, RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
+        RoomScopedGossipPushEntries, RoomScopedGossipPushEntry, RoomScopedHeadsDigest,
+        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedWantOpsList,
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -1432,6 +1432,7 @@ async fn pulled_operation_nudges_the_rooms_other_sessions() {
     let answered = RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![message]).expect("one operation"),
         objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+        ext: OpsPushExt::default(),
     };
     peer.write(answered).await;
 
@@ -2556,6 +2557,7 @@ fn ops_push(
     RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(ops).expect("bounded operations"),
         objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+        ext: OpsPushExt::default(),
     }
 }
 

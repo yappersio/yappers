@@ -146,8 +146,110 @@ impl ArchivedMessage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageArchiveInsertOutcome {
-    Inserted { archive_seq: u64 },
-    AlreadyPresent { archive_seq: u64 },
+    Inserted {
+        archive_seq: u64,
+    },
+    AlreadyPresent {
+        archive_seq: u64,
+    },
+    /// Its author deleted the DM for everyone (P-MULTI-DEVICE-DM, D4): a tombstone, or a delete
+    /// that waited for it, keeps it out of the archive.
+    Deleted,
+}
+
+/// The archive sequence an edit overlay's seal is bound under: no record ever takes it, so an
+/// overlay never opens as a record, and its seal does not depend on the record it edits.
+pub(super) const EDIT_BINDING_SEQ: u64 = u64::MAX;
+
+/// The newest edit of an archived DM (P-MULTI-DEVICE-DM, D4): its new text, sealed with this
+/// device's key under the edit's own delivery, packet and time, as an overlay on the untouched
+/// record of `target`. For a DM that carries files the text is its new caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedEdit {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+    pub(super) peer_account_id: AccountId,
+    /// Who wrote the edit, as the DM it edits: only its author edits a DM.
+    pub(super) direction: LocalMessageDirection,
+    pub(super) target: DeliveryId,
+    pub(super) edit_delivery_id: DeliveryId,
+    pub(super) edit_packet_id: PacketId,
+    pub(super) edited_at_ms: u64,
+    pub(super) admitted_at_ms: u64,
+    pub(super) sealed: SealedLocalMessage,
+}
+
+impl ArchivedEdit {
+    #[must_use]
+    pub const fn peer_account_id(&self) -> AccountId {
+        self.peer_account_id
+    }
+
+    #[must_use]
+    pub const fn direction(&self) -> LocalMessageDirection {
+        self.direction
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> DeliveryId {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn edit_delivery_id(&self) -> DeliveryId {
+        self.edit_delivery_id
+    }
+
+    #[must_use]
+    pub const fn edit_packet_id(&self) -> PacketId {
+        self.edit_packet_id
+    }
+
+    #[must_use]
+    pub const fn edited_at_ms(&self) -> u64 {
+        self.edited_at_ms
+    }
+
+    #[must_use]
+    pub const fn sealed(&self) -> &SealedLocalMessage {
+        &self.sealed
+    }
+
+    /// Whether this edit wins over `other` of the same DM: the newer by edit time, then by edit
+    /// delivery.
+    pub(super) fn supersedes(&self, other: &Self) -> bool {
+        (self.edited_at_ms, self.edit_delivery_id.as_bytes())
+            > (other.edited_at_ms, other.edit_delivery_id.as_bytes())
+    }
+
+    /// The UTF-8 length of the sealed text.
+    pub(super) fn text_bytes(&self) -> usize {
+        self.sealed
+            .ciphertext_len()
+            .saturating_sub(hub_core::limits::PAYLOAD_AEAD_TAG_BYTES)
+    }
+
+    /// The binding the text is sealed under; opened with `hub_crypto::open_local_message`.
+    pub fn binding(
+        &self,
+        device: &DeviceKeyBundle,
+    ) -> Result<LocalMessageBinding, MessageArchiveStoreError> {
+        if device.device_id() != self.device_id || device.generation() != self.device_generation {
+            return Err(MessageArchiveStoreError::WrongDevice);
+        }
+        Ok(LocalMessageBinding::new(
+            device,
+            self.account_id,
+            self.peer_account_id,
+            self.direction,
+            self.edit_delivery_id,
+            self.edit_packet_id,
+            self.edited_at_ms,
+            self.admitted_at_ms,
+            EDIT_BINDING_SEQ,
+        ))
+    }
 }
 
 /// A place in a conversation's timeline (P-MULTI-DEVICE-DM, D3): messages are ordered by when
@@ -165,6 +267,8 @@ pub struct MessageArchiveCursor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageArchivePage {
     pub messages: Vec<ArchivedMessage>,
+    /// The newest edit of each message of the page that has one.
+    pub edits: Vec<ArchivedEdit>,
     pub next_before: Option<MessageArchiveCursor>,
     pub read_through_seq: Option<u64>,
 }
@@ -223,13 +327,27 @@ pub enum MessageArchiveHistoryEntry {
         history_seq: u64,
         message: ArchivedMessage,
     },
+    /// The newest edit of a DM this device holds: its sealed overlay.
+    Edit {
+        history_seq: u64,
+        edit: ArchivedEdit,
+    },
+    /// A DM deleted for everyone.
+    Delete {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+        deleted_at_ms: u64,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
     #[must_use]
     pub const fn history_seq(&self) -> u64 {
         match self {
-            Self::Message { history_seq, .. } => *history_seq,
+            Self::Message { history_seq, .. }
+            | Self::Edit { history_seq, .. }
+            | Self::Delete { history_seq, .. } => *history_seq,
         }
     }
 }
@@ -281,6 +399,22 @@ pub(super) struct ConversationUsage {
 }
 
 impl ConversationUsage {
+    pub fn remove(&mut self, bytes: u64) -> Result<(), MessageArchiveStoreError> {
+        self.records = self
+            .records
+            .checked_sub(1)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage underflow",
+            ))?;
+        self.bytes = self
+            .bytes
+            .checked_sub(bytes)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage underflow",
+            ))?;
+        Ok(())
+    }
+
     pub fn add(&mut self, bytes: u64) -> Result<(), MessageArchiveStoreError> {
         self.records = self
             .records
@@ -526,6 +660,10 @@ pub enum MessageArchiveStoreError {
     InvalidHistoryRequest,
     #[error("message archive delivery id conflicts with an existing record")]
     DeliveryConflict,
+    /// P-MULTI-DEVICE-DM, D4: this device's own edit or delete names no DM of its own in the
+    /// conversation.
+    #[error("message archive edit or delete names no own message of the conversation")]
+    ChangeRefused,
     #[error("message archive sequence allocator is exhausted")]
     SequenceExhausted,
     #[error("message archive prepared admission state changed before apply")]

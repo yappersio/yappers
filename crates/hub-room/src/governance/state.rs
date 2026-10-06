@@ -46,7 +46,7 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
-        RoomWordFilterSetAction,
+        RoomWordFilterSetAction, derive_space_key_line_id,
     },
 };
 
@@ -66,8 +66,10 @@ use crate::{
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
 
+mod lines;
 mod tracker;
 
+pub use lines::BundleEpochStanding;
 pub(super) use tracker::StateTracker;
 
 /// One effective denial as the reads see it: a kick, ban or leave of
@@ -1381,30 +1383,89 @@ impl GovernanceState {
         self.epoch(epoch_id)
     }
 
-    /// One effective epoch of `channel_id` by its id, current or not.
+    /// One effective epoch that may key `channel_id`, by its id, current or
+    /// not: of the channel's own line, or of the Space's, which keyed it
+    /// whenever it was everyone's -- what opens its history.
     #[must_use]
     pub fn channel_key_epoch_by_id(
         &self,
         channel_id: RoomChannelId,
         epoch_id: ChannelKeyEpochId,
     ) -> Option<&ScopedChannelKeyEpoch> {
-        self.epoch(&epoch_id)
-            .filter(|epoch| epoch.epoch_id_body.channel_id == channel_id)
+        self.epoch(&epoch_id).filter(|epoch| {
+            let line = epoch.epoch_id_body.channel_id;
+            line == channel_id || line == self.space_line()
+        })
     }
 
-    /// How `epoch_id` stands for content of `channel_id` binding it: `Admit`
-    /// for an effective epoch of the channel, `Reject(ChannelKeyEpochMismatch)`
-    /// for another channel's, `NoEffect(IneffectiveReference)` when only an
+    /// Whether `epoch_id` is an effective epoch of the Space's line.
+    #[must_use]
+    pub fn is_space_line_epoch(&self, epoch_id: ChannelKeyEpochId) -> bool {
+        self.epoch(&epoch_id)
+            .is_some_and(|epoch| epoch.epoch_id_body.channel_id == self.space_line())
+    }
+
+    /// The reserved id of the Space's key line (P-KEY-BUNDLE section 1),
+    /// which keys every everyone-readable channel; its epochs are announced
+    /// in the Space scope.
+    #[must_use]
+    pub fn space_line(&self) -> RoomChannelId {
+        derive_space_key_line_id(self.room_id)
+    }
+
+    /// The key line keying `channel_id` now (P-KEY-BUNDLE section 1): the
+    /// Space's for a channel everyone reads, the channel's own for a private
+    /// or role-gated one; `None` for a channel with no effective creation.
+    #[must_use]
+    pub fn channel_line(&self, channel_id: RoomChannelId) -> Option<RoomChannelId> {
+        if !self.channels.contains_key(&channel_id) {
+            return None;
+        }
+        Some(if self.is_private(channel_id) {
+            channel_id
+        } else {
+            self.space_line()
+        })
+    }
+
+    /// The current epoch of the line keying `channel_id` now
+    /// ([`Self::channel_line`]).
+    #[must_use]
+    pub fn line_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
+        self.channel_key_epoch(self.channel_line(channel_id)?)
+    }
+
+    /// Whether an epoch of `line` keys content of `channel_id` whose
+    /// channel was on `at_line` at its anchor: the channel's own line
+    /// always, the Space's when the channel was on it.
+    fn line_keys(
+        &self,
+        line: RoomChannelId,
+        channel_id: RoomChannelId,
+        at_line: RoomChannelId,
+    ) -> bool {
+        line == channel_id || (line == self.space_line() && at_line == line)
+    }
+
+    /// How `epoch_id` stands for content of `channel_id` binding it, the
+    /// channel having been on `at_line` at the content's anchor
+    /// ([`GovernanceEvaluator::channel_line_at`]; the line now,
+    /// [`Self::channel_line`], for content naming no anchor): `Admit` for an
+    /// effective epoch of the channel's own line, or of the Space's when the
+    /// channel was on it there, so history written while a channel was
+    /// everyone's stays readable once it is not; `Reject(ChannelKeyEpochMismatch)`
+    /// for another line's, `NoEffect(IneffectiveReference)` when only an
     /// announcement without effect announced it, `Pending` while none did.
     #[must_use]
     pub fn channel_key_epoch_verdict(
         &self,
         channel_id: RoomChannelId,
+        at_line: RoomChannelId,
         epoch_id: ChannelKeyEpochId,
     ) -> ScopedAuthorization {
         let mismatch = ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch);
         if let Some(epoch) = self.epoch(&epoch_id) {
-            return if epoch.epoch_id_body.channel_id == channel_id {
+            return if self.line_keys(epoch.epoch_id_body.channel_id, channel_id, at_line) {
                 ScopedAuthorization::Admit
             } else {
                 mismatch
@@ -1415,7 +1476,7 @@ impl GovernanceState {
             .get(&epoch_id)
             .and_then(|announcements| announcements.values().next());
         match ineffective {
-            Some(channel) if *channel != channel_id => mismatch,
+            Some(line) if !self.line_keys(*line, channel_id, at_line) => mismatch,
             Some(_) => ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference),
             None => ScopedAuthorization::Pending {
                 missing: Vec::new(),

@@ -1130,6 +1130,10 @@ async fn unknown_reference_rounds_back_off_instead_of_closing() {
         outcome.missing.is_empty(),
         "past the bound nothing is chased: {outcome:?}"
     );
+    assert!(
+        !outcome.parked_references.is_empty(),
+        "what the parked operation waits for still goes to the room's repairs: {outcome:?}"
+    );
 
     // The next interval chases again, its counts started afresh.
     tokio::time::pause();

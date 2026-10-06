@@ -109,8 +109,9 @@ fn draft_writes(
             }],
             _ => return Err(GovernanceDraftError::UnknownReference),
         },
+        // P-KEY-BUNDLE: the epoch's line, a channel's or the Space's.
         Action::ChannelKeyEpoch(announcement) => vec![SubjectKey::Epoch {
-            channel_id: in_channel()?,
+            channel_id: announcement.epoch.channel_id,
             epoch_id: derive_channel_key_epoch_id(&announcement.epoch)
                 .map_err(|_| GovernanceDraftError::Underivable)?,
         }],

@@ -14,7 +14,6 @@ use hub_core::{
     domain::ProfileBannerKey,
     governance::SignedOp,
     ids::{AccountId, OperationId, PacketId},
-    limits::MAX_RELATIONSHIP_PEERS,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
@@ -26,7 +25,7 @@ use hub_core::{
         RelationshipPeerSafetyGate, RelationshipQuarantineEntry, RelationshipQuarantineFrontier,
         RelationshipQuarantineSetHashBody, derive_relationship_quarantine_set_hash,
     },
-    wire::{SyncDocumentDescriptorKind, WireVersion},
+    wire::{ContactState, SyncDocumentDescriptorKind, WireVersion},
 };
 use hub_store::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
@@ -41,9 +40,9 @@ use hub_viewbase::{
     RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
     RelationshipPairInput, SourceReduceError, SourceReduction, ValidatedAccountViewCheckpoint,
     blocked_policy_peers, build_account_view, prepare_account_view_checkpoint,
-    project_account_relationship, reduce_account, reduce_account_sources,
-    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, validate_complete_governance,
+    project_account_relationship, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    validate_complete_governance,
 };
 
 use crate::HubApp;
@@ -110,7 +109,7 @@ impl HubApp {
             .account_views()
             .load_checkpoint_candidate(local_account)?
             .with_projected_peer_governance(projected_peer)?;
-        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
+        let prepared = prepare_account_view_from_evidence(self.store(), evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
             checkpoint,
@@ -180,6 +179,19 @@ impl HubApp {
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             self.rebuild_account_view(account_id)
         })
+    }
+
+    /// P-NO-CAPS D2: the block of `peer_account` standing for `account_id`, from the block
+    /// index its last published view wrote. A reader that must see the current blocks reads
+    /// [`Self::current_account_view`] first.
+    pub(crate) fn account_block(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<OperationId>, RebuildAccountViewError> {
+        self.store()
+            .account_block(account_id, peer_account)
+            .map_err(|error| AccountViewCheckpointStoreError::from(error).into())
     }
 
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
@@ -342,7 +354,7 @@ pub(crate) fn prepare_account_view_publication(
     let evidence = store
         .account_views()
         .load_publication_candidate(account_id, packet_id)?;
-    prepare_account_view_from_evidence(evidence, true, None)
+    prepare_account_view_from_evidence(store, evidence, true, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view(
@@ -368,7 +380,7 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(evidence, false, authority)
+    prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -381,10 +393,11 @@ pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
     if evidence.peer_governance().is_empty() {
         return Ok(None);
     }
-    prepare_account_view_from_evidence(evidence, false, None).map(Some)
+    prepare_account_view_from_evidence(store, evidence, false, None).map(Some)
 }
 
 fn prepare_account_view_from_evidence(
+    store: &Store,
     evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
@@ -456,8 +469,13 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let (applied_checkpoint, source_reductions, account_documents) =
-        reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
+    let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
+        store,
+        account_id,
+        local_governance,
+        local_manifests,
+        &evidence,
+    )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let external = ExternalContactEvidenceCatalog::empty();
     let base = reduce_account(AccountReducerInput {
@@ -472,7 +490,7 @@ fn prepare_account_view_from_evidence(
         .flat_map(SourceReduction::accepted)
         .collect::<Vec<_>>();
     let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
-    let relationships = reduce_relationships(
+    let (relationships, unrelated_blocks) = reduce_relationships(
         account_id,
         &evidence,
         local_governance,
@@ -486,7 +504,7 @@ fn prepare_account_view_from_evidence(
         built.snapshot().id_body.source_heads.clone(),
         finalize_publication,
     )?;
-    let checkpoint = prepare_account_view_checkpoint(&built, frontier)?;
+    let checkpoint = prepare_account_view_checkpoint(&built, frontier, unrelated_blocks)?;
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint,
@@ -499,6 +517,7 @@ fn prepare_account_view_from_evidence(
 }
 
 fn reduce_local_account_evidence(
+    store: &Store,
     account_id: AccountId,
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
@@ -560,9 +579,14 @@ fn reduce_local_account_evidence(
     });
     // Every chain reduces under the account's winning checkpoint, which links a covered
     // selector over its pruned activity operations (P-ACCOUNT-LOG AL5).
-    let (applied, by_selector) =
-        reduce_account_sources(account_id, governance, &operations_by_selector, manifests)
-            .into_parts();
+    let (applied, by_selector) = crate::rebuild::reduce_account_sources_once_verified(
+        store,
+        account_id,
+        governance,
+        &operations_by_selector,
+        manifests,
+    )
+    .into_parts();
     let mut reductions = Vec::with_capacity(by_selector.len());
     for reduction in by_selector.into_values() {
         reductions.push(reduction?);
@@ -814,7 +838,13 @@ fn reduce_relationships(
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, PeerContext>,
     source_operations: &[&hub_viewbase::AcceptedSourceOperation],
-) -> Result<Vec<AccountRelationshipView>, AccountViewPublicationError> {
+) -> Result<
+    (
+        Vec<AccountRelationshipView>,
+        BTreeMap<AccountId, OperationId>,
+    ),
+    AccountViewPublicationError,
+> {
     let documents = evidence
         .documents()
         .iter()
@@ -880,23 +910,19 @@ fn reduce_relationships(
         })?;
         views.push(project_account_relationship(&pair, &policies)?);
     }
-    // Plan slice S40c: an account blocked with nothing else between the two
-    // -- no request, so no relationship document reserved -- has its pair
-    // reduced over no public event, so the block shows as a contact and
-    // every surface reading the blocks refuses it. Only a standing block adds
-    // a view, in account order, while the view's bounds leave room.
+    // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
+    // no relationship document reserved -- has its pair reduced over no public event. A block
+    // that stands goes to the block index, never to the contacts, so no count refuses it and
+    // it takes no relationship slot.
     let reserved: BTreeSet<AccountId> = evidence
         .reservations()
         .iter()
         .map(|reservation| reservation.descriptor.peer_account)
         .collect();
-    let mut contacts = views.iter().filter(|view| view.contact().is_some()).count();
+    let mut unrelated_blocks = BTreeMap::new();
     for peer_account in blocked_policy_peers(local_account, source_operations) {
         if reserved.contains(&peer_account) {
             continue;
-        }
-        if views.len() >= MAX_RELATIONSHIP_PEERS || contacts >= MAX_RELATIONSHIP_PEERS {
-            break;
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
             event_account: local_account,
@@ -923,12 +949,15 @@ fn reduce_relationships(
             public_pair: &pair,
         })?;
         let view = project_account_relationship(&pair, &policies)?;
-        if view.contact().is_some() {
-            contacts += 1;
-            views.push(view);
+        if let Some(contact) = view.contact() {
+            let block = contact
+                .private_policy_operation_id
+                .filter(|_| contact.state == ContactState::BLOCKED)
+                .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+            unrelated_blocks.insert(peer_account, block);
         }
     }
-    Ok(views)
+    Ok((views, unrelated_blocks))
 }
 
 fn relationship_records(

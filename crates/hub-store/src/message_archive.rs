@@ -4,6 +4,7 @@
 mod admission;
 mod attachments;
 mod audit;
+mod changes;
 mod codec;
 mod history;
 mod keys;
@@ -14,8 +15,8 @@ mod repository;
 mod usage;
 
 pub use model::{
-    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody,
-    AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
+    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
+    ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
     MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
     MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
@@ -23,9 +24,10 @@ pub use model::{
 
 #[cfg(test)]
 pub(crate) use admission::insert_in_write;
-pub(crate) use admission::{apply_prepared_in_write_default, prepare_insert};
+pub(crate) use admission::{apply_prepared_direct_message_in_write, prepare_direct_message};
 pub(crate) use attachments::dm_source_revision;
 pub(crate) use audit::audit;
+pub(crate) use changes::ChangeOutcome;
 pub(crate) use history::migrate_to_76_in_write;
 pub(crate) use rebuild::migrate_to_77_in_write;
 pub(crate) use repair::repair;

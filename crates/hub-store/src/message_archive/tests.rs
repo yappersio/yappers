@@ -900,6 +900,7 @@ impl EntropySource for TestEntropy {
     }
 }
 
+mod changes_tests;
 mod history_tests;
 mod own_floor_tests;
 mod repair_tests;

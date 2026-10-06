@@ -18,6 +18,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{StoreError, StoreResult, schema};
 
 use super::{
+    changes::{decode_edit, decode_tombstone},
     codec::{
         StoredHistoryCursor, decode_history_cursor, decode_log_meta, decode_record,
         encode_history_cursor, encode_log_meta,
@@ -36,6 +37,8 @@ use super::{
 
 const LOG_META_KEY: &[u8] = b"log";
 const MESSAGE_KIND: u8 = 1;
+const EDIT_KIND: u8 = 2;
+const DELETE_KIND: u8 = 3;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 
 /// What one history log row is about. Its encoding is the row's value and, behind a tag, its
@@ -50,30 +53,54 @@ pub(super) enum LogSubject {
         peer_account_id: AccountId,
         delivery_id: DeliveryId,
     },
+    /// The newest edit of an archived DM (P-MULTI-DEVICE-DM, D4), by the DM's delivery: a newer
+    /// edit replaces the row.
+    Edit {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+    },
+    /// A DM deleted for everyone (P-MULTI-DEVICE-DM, D4), by the delivery its tombstone keeps.
+    Delete {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+    },
 }
 
 impl LogSubject {
     pub(super) const fn account_id(&self) -> AccountId {
         match self {
-            Self::Message { account_id, .. } => *account_id,
+            Self::Message { account_id, .. }
+            | Self::Edit { account_id, .. }
+            | Self::Delete { account_id, .. } => *account_id,
         }
     }
 
     pub(super) fn encode(&self) -> Vec<u8> {
-        match self {
+        let (kind, account_id, peer_account_id, delivery_id) = match *self {
             Self::Message {
                 account_id,
                 peer_account_id,
                 delivery_id,
-            } => {
-                let mut encoded = Vec::with_capacity(SUBJECT_HEADER_BYTES + DELIVERY_BYTES);
-                encoded.push(MESSAGE_KIND);
-                encoded.extend_from_slice(account_id.as_bytes());
-                encoded.extend_from_slice(peer_account_id.as_bytes());
-                encoded.extend_from_slice(delivery_id.as_bytes());
-                encoded
-            }
-        }
+            } => (MESSAGE_KIND, account_id, peer_account_id, delivery_id),
+            Self::Edit {
+                account_id,
+                peer_account_id,
+                target,
+            } => (EDIT_KIND, account_id, peer_account_id, target),
+            Self::Delete {
+                account_id,
+                peer_account_id,
+                target,
+            } => (DELETE_KIND, account_id, peer_account_id, target),
+        };
+        let mut encoded = Vec::with_capacity(SUBJECT_HEADER_BYTES + DELIVERY_BYTES);
+        encoded.push(kind);
+        encoded.extend_from_slice(account_id.as_bytes());
+        encoded.extend_from_slice(peer_account_id.as_bytes());
+        encoded.extend_from_slice(delivery_id.as_bytes());
+        encoded
     }
 
     pub(super) fn decode(encoded: &[u8]) -> Result<Self, MessageArchiveStoreError> {
@@ -93,15 +120,26 @@ impl LogSubject {
         if account_id == peer_account_id {
             return Err(MessageArchiveStoreError::InvalidRecord);
         }
-        let rest = &encoded[SUBJECT_HEADER_BYTES..];
+        let delivery_id = DeliveryId::from_bytes(
+            encoded[SUBJECT_HEADER_BYTES..]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        );
         match encoded[0] {
             MESSAGE_KIND => Ok(Self::Message {
                 account_id,
                 peer_account_id,
-                delivery_id: DeliveryId::from_bytes(
-                    rest.try_into()
-                        .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
-                ),
+                delivery_id,
+            }),
+            EDIT_KIND => Ok(Self::Edit {
+                account_id,
+                peer_account_id,
+                target: delivery_id,
+            }),
+            DELETE_KIND => Ok(Self::Delete {
+                account_id,
+                peer_account_id,
+                target: delivery_id,
             }),
             _ => Err(MessageArchiveStoreError::InvalidRecord),
         }
@@ -314,9 +352,10 @@ impl MessageArchiveRepository<'_> {
 
     /// The rows of this device's DM history log after `after_seq` that are about `account_id`'s
     /// conversations, oldest first: at most `max_entries` (1 to the history page's entry bound)
-    /// and, past the first, no more than `max_bytes` of sealed records. A DM row carries its
-    /// sealed record, which only this device's key opens. An `after_seq` past the head reads as
-    /// the head: the log the caller followed is behind it, and the caller resumes from the head.
+    /// and, past the first, no more than `max_bytes` of stored rows. A DM row carries its sealed
+    /// record and an edit row its sealed overlay, which only this device's key opens. An
+    /// `after_seq` past the head reads as the head: the log the caller followed is behind it, and
+    /// the caller resumes from the head.
     pub fn history_page(
         &self,
         account_id: AccountId,
@@ -355,6 +394,12 @@ impl MessageArchiveRepository<'_> {
             .map_err(StoreError::from)?;
         let records = read
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let edits = read
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+            .map_err(StoreError::from)?;
+        let tombstones = read
+            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
             .map_err(StoreError::from)?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
@@ -409,6 +454,55 @@ impl MessageArchiveRepository<'_> {
                             message,
                         },
                         record.value().len(),
+                    )
+                }
+                LogSubject::Edit {
+                    account_id,
+                    peer_account_id,
+                    target,
+                } => {
+                    let value = edits
+                        .get(delivery_index_key(account_id, target).as_slice())
+                        .map_err(StoreError::from)?
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names an edit the archive does not hold",
+                        ))?;
+                    let edit = decode_edit(account_id, target, value.value())?;
+                    if edit.peer_account_id() != peer_account_id {
+                        return Err(MessageArchiveStoreError::Corrupt(
+                            "history log row does not match its edit",
+                        ));
+                    }
+                    (
+                        MessageArchiveHistoryEntry::Edit { history_seq, edit },
+                        value.value().len(),
+                    )
+                }
+                LogSubject::Delete {
+                    account_id,
+                    peer_account_id,
+                    target,
+                } => {
+                    let value = tombstones
+                        .get(delivery_index_key(account_id, target).as_slice())
+                        .map_err(StoreError::from)?
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names a delete the archive does not hold",
+                        ))?;
+                    let tombstone = decode_tombstone(value.value())?;
+                    if tombstone.peer_account_id != peer_account_id {
+                        return Err(MessageArchiveStoreError::Corrupt(
+                            "history log row does not match its tombstone",
+                        ));
+                    }
+                    (
+                        MessageArchiveHistoryEntry::Delete {
+                            history_seq,
+                            peer_account_id,
+                            target,
+                            deleted_at_ms: tombstone.deleted_at_ms,
+                        },
+                        value.value().len(),
                     )
                 }
             };

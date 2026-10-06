@@ -73,7 +73,7 @@ describe("blocking a Space member", () => {
   });
 
   it("ends no call when the block was refused", async () => {
-    vi.mocked(blockContact).mockRejectedValue({ code: "contact_capacity" });
+    vi.mocked(blockContact).mockRejectedValue({ code: "friend_decision_failed" });
     await runBlockMember(YUKI, vi.fn(), TEXT);
     expect(endPersonCallsAfter).not.toHaveBeenCalled();
   });
@@ -86,12 +86,7 @@ describe("blocking a Space member", () => {
     });
   });
 
-  it("says a full contact list plainly, and keeps the generic words for any other failure", async () => {
-    vi.mocked(blockContact).mockRejectedValue({ code: "contact_capacity" });
-    await expect(runBlockMember(YUKI, vi.fn(), TEXT)).resolves.toEqual({
-      ok: false,
-      message: "Your contact list is full, so no one else can be blocked.",
-    });
+  it("keeps the generic words for any other failure", async () => {
     vi.mocked(blockContact).mockRejectedValue({ code: "friend_decision_failed" });
     await expect(runBlockMember(YUKI, vi.fn(), TEXT)).resolves.toEqual({
       ok: false,
@@ -102,7 +97,6 @@ describe("blocking a Space member", () => {
   it("never promises the other side is told", () => {
     const request = blockMemberRequest(YUKI, "Yuki", TEXT, async () => ({ ok: true }));
     expect(request.description).toContain("They aren't told.");
-    expect(enCatalog.people.error("contact_capacity")).not.toBe(enCatalog.people.error("unknown"));
   });
 });
 

@@ -59,6 +59,11 @@ const SETTLE_BOUND: Duration = Duration::from_secs(120);
 const MESH_BOUND: Duration = Duration::from_secs(240);
 /// How long a device listens for a frame another device spoke.
 const HEAR_BOUND: Duration = Duration::from_secs(2);
+/// How often a speaker speaks again for the devices that did not play it
+/// yet: a call that just changed shape (a forwarder gone, a return to the
+/// mesh) may still be moving its links and plans when the first words go
+/// out, and what matters is that everyone hears once it has settled.
+const HEAR_ATTEMPTS: usize = 5;
 /// Quiet before a device speaks, so nothing played earlier is taken for
 /// what it says.
 const QUIET: Duration = Duration::from_secs(2);
@@ -565,7 +570,8 @@ impl Call {
         relaying == joined.len() - forwarders.len()
     }
 
-    /// Every account of `joined` but `speaker` plays what `speaker` says.
+    /// Every account of `joined` but `speaker` plays what `speaker` says,
+    /// within [`HEAR_ATTEMPTS`] times of speaking.
     async fn everyone_hears(&self, handles: &[(usize, LiveAudioMediaHandle)], speaker: usize) {
         let playing: Vec<&LiveAudioMediaHandle> =
             handles.iter().map(|(_, handle)| handle).collect();
@@ -574,15 +580,25 @@ impl Call {
             .iter()
             .find(|(index, _)| *index == speaker)
             .expect("the speaker joined");
-        speak(spoken).await;
-        for (index, handle) in handles {
-            if *index != speaker {
-                assert!(
-                    hears(handle).await,
-                    "device {index} never played what device {speaker} said"
-                );
+        let mut waiting: Vec<&(usize, LiveAudioMediaHandle)> = handles
+            .iter()
+            .filter(|(index, _)| *index != speaker)
+            .collect();
+        for _ in 0..HEAR_ATTEMPTS {
+            speak(spoken).await;
+            let mut deaf = Vec::new();
+            for entry in waiting {
+                if !hears(&entry.1).await {
+                    deaf.push(entry);
+                }
+            }
+            waiting = deaf;
+            if waiting.is_empty() {
+                return;
             }
         }
+        let deaf: Vec<usize> = waiting.iter().map(|(index, _)| *index).collect();
+        panic!("devices {deaf:?} never played what device {speaker} said");
     }
 
     async fn stop(self) {

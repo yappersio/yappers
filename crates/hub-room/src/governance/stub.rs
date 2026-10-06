@@ -1,0 +1,265 @@
+//! Stubs of pruned governance records (P-SPACE-CHECKPOINTS section 5, slice
+//! SC4b). A record covered by a final checkpoint that a device may prune
+//! leaves a stub: its chain, sequence and depth, and the newest losses in its
+//! causal past. The evaluator takes a stub where it would have read the
+//! record's structure:
+//!
+//! - **Settled**: a record named by a stub is never stored again
+//!   ([`super::GovernanceRefusal::Settled`]), and a record naming one counts it as
+//!   present once the stub's newest losses are.
+//! - **Leaves**: walks of a causal past stop at a stub. Whether a record lies
+//!   in a stub's past is answered by its chain (a chain is taken as linear
+//!   below a final checkpoint) and by the stub's newest losses, whose
+//!   frontiers hold their pasts: so "is loss L in past(h)" for a pruned
+//!   anchor head h is "is L at or below one of h's newest losses".
+//! - **Admitted**: a stub stands for a record whose verdict is final, so a
+//!   record resting on one rests on an admitted record.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, RoomOperationId},
+    room_scope::RoomScopeIdBody,
+};
+
+use super::{
+    GovernanceEvaluator,
+    graph::{Graph, NodeId},
+};
+
+/// A pruned record's stub as a device stores it: the record's device chain
+/// (scope, account, device, generation), its sequence there, its depth among
+/// the stored records, and the newest losses in its causal past, ascending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceStub {
+    pub scope: RoomScopeIdBody,
+    pub account: AccountId,
+    pub device: DeviceId,
+    pub generation: u32,
+    pub seq: u64,
+    pub depth: u32,
+    pub newest_losses: Vec<RoomOperationId>,
+}
+
+impl GovernanceStub {
+    /// The stub's stored form: the scope's canonical encoding behind its
+    /// length (2 bytes, big-endian), the account and device (32 each), the
+    /// generation (4), the sequence (8), the depth (4), then the newest
+    /// losses (32 each).
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let scope = encode_canonical_body(&self.scope).unwrap_or_default();
+        let length = u16::try_from(scope.len()).unwrap_or(u16::MAX);
+        let mut bytes = Vec::with_capacity(2 + scope.len() + 80 + 32 * self.newest_losses.len());
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&scope);
+        bytes.extend_from_slice(self.account.as_bytes());
+        bytes.extend_from_slice(self.device.as_bytes());
+        bytes.extend_from_slice(&self.generation.to_be_bytes());
+        bytes.extend_from_slice(&self.seq.to_be_bytes());
+        bytes.extend_from_slice(&self.depth.to_be_bytes());
+        for loss in &self.newest_losses {
+            bytes.extend_from_slice(loss.as_bytes());
+        }
+        bytes
+    }
+
+    /// A stored stub; `None` for bytes that are not one.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let length = usize::from(u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?));
+        let scope = decode_canonical_body(bytes.get(2..2 + length)?).ok()?;
+        let rest = bytes.get(2 + length..)?;
+        let id_at = |at: usize| -> Option<[u8; 32]> { rest.get(at..at + 32)?.try_into().ok() };
+        let losses = rest.get(80..)?;
+        if losses.len() % 32 != 0 {
+            return None;
+        }
+        Some(Self {
+            scope,
+            account: AccountId::from_bytes(id_at(0)?),
+            device: DeviceId::from_bytes(id_at(32)?),
+            generation: u32::from_be_bytes(rest.get(64..68)?.try_into().ok()?),
+            seq: u64::from_be_bytes(rest.get(68..76)?.try_into().ok()?),
+            depth: u32::from_be_bytes(rest.get(76..80)?.try_into().ok()?),
+            newest_losses: losses
+                .chunks_exact(32)
+                .filter_map(|loss| loss.try_into().ok().map(RoomOperationId::from_bytes))
+                .collect(),
+        })
+    }
+}
+
+/// A stub indexed against the graph's chains.
+pub(super) struct Stub {
+    pub(super) chain: usize,
+    pub(super) seq: u64,
+    pub(super) depth: u32,
+    pub(super) newest_losses: Vec<RoomOperationId>,
+}
+
+impl Graph {
+    /// Takes `stubs`, each standing in for the record of its id from now on.
+    /// A record stored here keeps standing for itself; a stub whose chain
+    /// reference does not derive is left out.
+    pub(super) fn seed_stubs(&mut self, stubs: BTreeMap<RoomOperationId, GovernanceStub>) {
+        for (operation_id, stub) in stubs {
+            if self.get(operation_id).is_some() {
+                continue;
+            }
+            let Some(chain) = self.chain(stub.scope, stub.account, stub.device, stub.generation)
+            else {
+                continue;
+            };
+            self.stubs.insert(
+                operation_id,
+                Stub {
+                    chain,
+                    seq: stub.seq,
+                    depth: stub.depth,
+                    newest_losses: stub.newest_losses,
+                },
+            );
+        }
+    }
+
+    /// Adds to `missing` every newest loss of `stub` that is not present: a
+    /// record naming the stub reads them as its past.
+    pub(super) fn stub_losses_missing(&self, stub: &Stub, missing: &mut Vec<RoomOperationId>) {
+        for loss in &stub.newest_losses {
+            let present = self
+                .get(*loss)
+                .is_some_and(|loss| self.nodes[loss].is_present());
+            if !present {
+                missing.push(*loss);
+            }
+        }
+    }
+
+    /// The stubs `node`'s causal past continues through in its own scope,
+    /// with their ids: as [`Graph::walk_edges`] does for stored records.
+    pub(super) fn stub_edges_by_id(
+        &self,
+        node: NodeId,
+    ) -> impl Iterator<Item = (RoomOperationId, &Stub)> + '_ {
+        let record = &self.nodes[node];
+        let scope = record.body().scope;
+        let mut ids = record.parents();
+        ids.extend(record.named());
+        ids.into_iter()
+            .filter_map(move |id| Some((id, self.stubs.get(&id)?)))
+            .filter(move |(_, stub)| self.chains[stub.chain].scope == scope)
+    }
+
+    /// [`Graph::stub_edges_by_id`] without the ids.
+    pub(super) fn stub_edges(&self, node: NodeId) -> impl Iterator<Item = &Stub> + '_ {
+        self.stub_edges_by_id(node).map(|(_, stub)| stub)
+    }
+
+    /// Whether the stored record `other` lies in the causal past of the
+    /// record `stub` stands for: below it on its chain, or one of its newest
+    /// losses or in the past one holds.
+    pub(super) fn stub_holds(&self, stub: &Stub, other: NodeId) -> bool {
+        let record = &self.nodes[other];
+        if record.chain == stub.chain && record.seq() < stub.seq {
+            return true;
+        }
+        stub.newest_losses.iter().any(|loss| {
+            self.get(*loss).is_some_and(|loss| {
+                loss == other
+                    || self.nodes[loss]
+                        .frontier
+                        .as_ref()
+                        .is_some_and(|frontier| self.contains(frontier, other))
+            })
+        })
+    }
+
+    /// Whether the anchor head `head` is `required` or holds it in its causal
+    /// past, either of them a stored record or a stub (P-SPACE-AUTHZ rule 3).
+    pub(super) fn head_holds(&self, head: RoomOperationId, required: RoomOperationId) -> bool {
+        if head == required {
+            return true;
+        }
+        match (self.get(head), self.get(required)) {
+            (Some(head), Some(required)) => self.reaches(head, required),
+            (None, Some(required)) => self
+                .stubs
+                .get(&head)
+                .is_some_and(|stub| self.stub_holds(stub, required)),
+            (Some(head), None) => self
+                .stubs
+                .get(&required)
+                .is_some_and(|required| self.reaches_stub(head, required)),
+            (None, None) => match (self.stubs.get(&head), self.stubs.get(&required)) {
+                (Some(head), Some(required)) => {
+                    head.chain == required.chain && head.seq > required.seq
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether `stub` lies in the stored record `node`'s causal past: some
+    /// record or stub of its past is on its chain at or above it.
+    fn reaches_stub(&self, node: NodeId, stub: &Stub) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            let record = &self.nodes[current];
+            if record.chain == stub.chain && record.seq() > stub.seq {
+                return true;
+            }
+            if record.depth <= stub.depth {
+                continue;
+            }
+            if self
+                .stub_edges(current)
+                .any(|other| other.chain == stub.chain && other.seq >= stub.seq)
+            {
+                return true;
+            }
+            stack.extend(self.walk_edges(current));
+        }
+        false
+    }
+
+    /// The stub of the present record `node`, as the device pruning it
+    /// stores it.
+    fn stub_of(&self, node: NodeId) -> GovernanceStub {
+        let record = &self.nodes[node];
+        let chain = &self.chains[record.chain];
+        GovernanceStub {
+            scope: chain.scope,
+            account: chain.account,
+            device: chain.device,
+            generation: chain.generation,
+            seq: record.seq(),
+            depth: record.depth,
+            newest_losses: self.newest_loss_ids(node),
+        }
+    }
+}
+
+impl GovernanceEvaluator {
+    /// Hands in the stubs of the records this device pruned
+    /// (P-SPACE-CHECKPOINTS slice SC4b), before the records it keeps are
+    /// inserted: each stands in for its record from then on.
+    pub fn seed_stubs(&mut self, stubs: BTreeMap<RoomOperationId, GovernanceStub>) {
+        self.graph.seed_stubs(stubs);
+    }
+
+    /// The stub a device pruning the present record `operation_id` keeps of
+    /// it; `None` for a record not present here.
+    #[must_use]
+    pub fn stub(&self, operation_id: RoomOperationId) -> Option<GovernanceStub> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .is_present()
+            .then(|| self.graph.stub_of(node))
+    }
+}

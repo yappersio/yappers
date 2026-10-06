@@ -16,6 +16,7 @@ use super::{
         audience_row_reverse_key, decode_audience_row, is_backfill_key, load_backfill,
         reverse_row_audience_key,
     },
+    changes::{decode_change_key, decode_edit, decode_tombstone, pending_row_is_paired},
     codec::{decode_conversation_usage, decode_history_cursor, decode_record},
     history::{LogSubject, load_log_meta},
     keys::{
@@ -208,7 +209,8 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     if global.next_seq == 0 || newest_admission > global.last_admitted_at_ms {
         return Err(corrupt("archive allocator metadata is invalid"));
     }
-    audit_log_counts(&log, messages, meta.next_seq)?;
+    let changes = audit_changes(&read, &records, &deliveries, &log, meta.next_seq)?;
+    audit_log_counts(&log, messages + changes, meta.next_seq)?;
     audit_attachments(&read)?;
     audit_history_cursors(&read)?;
     audit_read_cursors(&read, &records)?;
@@ -226,11 +228,124 @@ pub(super) fn fail_audits(fail: bool) {
     FAIL_AUDIT.with(|cell| cell.set(fail));
 }
 
-/// One row and one subject index row per archived DM, every row under the allocator; the point
-/// checks of the walk tie each archived DM to its row.
+/// Every edit overlay belongs to an archived DM, written as that DM by its author, and every
+/// tombstone to a delivery the archive does not hold, each with its history log row; every
+/// pending row decodes and has its twin in the other key space (P-MULTI-DEVICE-DM, D4). Returns
+/// how many log rows the overlays and tombstones hold.
+fn audit_changes(
+    read: &redb::ReadTransaction,
+    records: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    deliveries: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    log: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    next_seq: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    let mut subjects = 0_u64;
+    let edits = read
+        .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+        .map_err(StoreError::from)?;
+    for row in edits.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let (account_id, target) = decode_change_key(key.value())?;
+        let edit = decode_edit(account_id, target, value.value())?;
+        let archive_seq = deliveries
+            .get(key.value())
+            .map_err(StoreError::from)?
+            .map(|value| decode_sequence(value.value()))
+            .transpose()?
+            .ok_or(corrupt("edit overlay names no archived DM"))?;
+        let record = records
+            .get(record_key(account_id, archive_seq).as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(corrupt("delivery index record is missing"))?;
+        let message = decode_record(account_id, archive_seq, record.value())?;
+        if message.peer_account_id != edit.peer_account_id()
+            || message.direction != edit.direction()
+        {
+            return Err(corrupt("edit overlay does not match its DM"));
+        }
+        audit_subject(
+            log,
+            LogSubject::Edit {
+                account_id,
+                peer_account_id: edit.peer_account_id(),
+                target,
+            },
+            next_seq,
+        )?;
+        subjects += 1;
+    }
+    let tombstones = read
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    for row in tombstones.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let (account_id, target) = decode_change_key(key.value())?;
+        let tombstone = decode_tombstone(value.value())?;
+        if tombstone.author_account_id != account_id
+            && tombstone.author_account_id != tombstone.peer_account_id
+        {
+            return Err(corrupt(
+                "a tombstone names an author outside its conversation",
+            ));
+        }
+        if deliveries
+            .get(key.value())
+            .map_err(StoreError::from)?
+            .is_some()
+        {
+            return Err(corrupt("a tombstone names an archived DM"));
+        }
+        audit_subject(
+            log,
+            LogSubject::Delete {
+                account_id,
+                peer_account_id: tombstone.peer_account_id,
+                target,
+            },
+            next_seq,
+        )?;
+        subjects += 1;
+    }
+    let pending = read
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    for row in pending.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        if !pending_row_is_paired(&pending, key.value(), value.value())? {
+            return Err(corrupt("pending archive change row is invalid"));
+        }
+    }
+    Ok(subjects)
+}
+
+/// `subject` has its history log row under the allocator.
+fn audit_subject(
+    log: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    subject: LogSubject,
+    next_seq: u64,
+) -> Result<(), MessageArchiveStoreError> {
+    let subject = subject.encode();
+    let history_seq = log
+        .get(log_subject_key(&subject).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_sequence(value.value()))
+        .transpose()?
+        .ok_or(corrupt("history log has no row for an archive change"))?;
+    let logged = log
+        .get(log_row_key(history_seq).as_slice())
+        .map_err(StoreError::from)?
+        .is_some_and(|value| value.value() == subject.as_slice());
+    if !logged || history_seq >= next_seq {
+        return Err(corrupt("history log row does not match its subject"));
+    }
+    Ok(())
+}
+
+/// One row and one subject index row per archived DM, edit overlay and tombstone, every row
+/// under the allocator; the point checks tie each to its row.
 fn audit_log_counts(
     log: &redb::ReadOnlyTable<&[u8], &[u8]>,
-    messages: u64,
+    subjects_expected: u64,
     next_seq: u64,
 ) -> Result<(), MessageArchiveStoreError> {
     let mut rows = 0_u64;
@@ -249,7 +364,7 @@ fn audit_log_counts(
             subjects += 1;
         }
     }
-    if rows != messages || subjects != messages {
+    if rows != subjects_expected || subjects != subjects_expected {
         return Err(corrupt("history log does not match the archive"));
     }
     Ok(())

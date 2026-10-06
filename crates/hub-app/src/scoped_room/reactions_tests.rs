@@ -945,6 +945,71 @@ fn seal_to(
         .expect("a seal to the device")
 }
 
+/// The key of `channel_id`'s current epoch sealed by `owner` to `recipient` and
+/// committed in `owner`'s lane, the seal's operation id in the upper half of
+/// the id space: [`seal_sorting_before`] then finds a seal sorting before it
+/// with even odds at every attempt, whatever the ids the run draws. Tries one
+/// creation time after another from `at_ms`, each giving another id.
+fn seal_key_sorting_high(
+    owner: &TestAccount,
+    recipient: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    at_ms: u64,
+) {
+    let rooms = owner.app.scoped_rooms();
+    let state = governance::state(&owner.app, room_id).expect("read the owner's governance");
+    let epoch_id = state
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    let key = rooms
+        .resolve_channel_epoch_key(room_id, channel_id, owner.device(), epoch_id)
+        .expect("resolve the owner's key")
+        .expect("the owner holds the key");
+    let author = rooms
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let recipient_authority = recipient
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the recipient's authority");
+    let membership = state
+        .channel_lane_basis(channel_id, recipient.account_id())
+        .expect("the recipient reads the channel");
+    let grants = epoch_rotation::seal_epoch_to_account(
+        owner.device(),
+        &author,
+        epoch_id,
+        &key,
+        &recipient_authority,
+        membership,
+    )
+    .expect("seal the key");
+    let sealed = (0..64_u64)
+        .find_map(|attempt| {
+            let sealed = authoring::author_keys_sealed_operations(
+                &owner.app,
+                owner.device(),
+                &author,
+                &state,
+                channel_id,
+                &[],
+                grants.clone(),
+                at_ms + attempt,
+            )
+            .expect("seal the grants");
+            let seal = sealed.last().expect("a seal");
+            (seal.unsigned.operation_id.as_bytes()[0] >= 0x80).then_some(sealed)
+        })
+        .expect("a seal sorting high");
+    let report = rooms
+        .import_operations(room_id, sealed, Vec::new())
+        .expect("the owner admits its seal");
+    assert!(report.rejected.is_empty(), "{report:?}");
+}
+
 /// `grants`, sealed by `sealer` as `KEYS_SEALED_V2` in its lane of `channel_id`
 /// against its own store and not committed there, the seal's operation id
 /// sorting before `before`: the lane's new operations -- its `OPENED` first
@@ -1004,9 +1069,7 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
     assert!(view_of(&late, message).reactions.is_empty());
 
     let rooms = owner.app.scoped_rooms();
-    rooms
-        .seal_open_channels(owner.device(), room_id, late.account_id(), 1_200)
-        .expect("seal the channel's key to the late member");
+    seal_key_sorting_high(&owner, &late, room_id, channel_id, 1_200);
     let late_device = late.device().device_id();
     let (good_id, good) = seal_to(&owner, owner.account_id(), room_id, channel_id, late_device);
     let mut broken = good.clone();
@@ -1067,9 +1130,7 @@ fn a_grant_whose_key_misses_the_commitment_is_skipped_for_the_next() {
     let channel_id = message.channel_id;
 
     let rooms = owner.app.scoped_rooms();
-    rooms
-        .seal_open_channels(owner.device(), room_id, late.account_id(), 1_200)
-        .expect("seal the channel's key to the late member");
+    seal_key_sorting_high(&owner, &late, room_id, channel_id, 1_200);
     let late_device = late.device().device_id();
     let (good_id, good) = seal_to(&owner, owner.account_id(), room_id, channel_id, late_device);
     let epoch_id = good.epoch_id;
@@ -1143,11 +1204,8 @@ fn a_member_sealing_garbage_keys_to_others_holds_no_reader_back() {
         register_each_other(a, b, room_id);
     }
     join(&owner, &reader, room_id, 1_150);
-    let rooms = owner.app.scoped_rooms();
     for member in [&griefer, &reader] {
-        rooms
-            .seal_open_channels(owner.device(), room_id, member.account_id(), 1_200)
-            .expect("seal the channel's key to the member");
+        seal_key_sorting_high(&owner, member, room_id, channel_id, 1_200);
     }
     catch_up(&owner, &griefer, room_id, channel_id);
 

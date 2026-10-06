@@ -29,7 +29,9 @@ use hub_core::{
 use crate::{
     governance::CompleteGovernance,
     manifest_catalog::ManifestCatalog,
-    source::{SourceReduceError, SourceReduction, reduce_covered_source_generation},
+    source::{
+        SourceReduceError, SourceReduction, VerifiedSignatures, reduce_covered_source_generation,
+    },
 };
 
 /// A source selector: device and device generation.
@@ -237,12 +239,13 @@ impl Candidate {
 /// covered head, and the accepted operations at or below its covered heads that are not
 /// prunable match its count and digest. One whose current operations have not all arrived yet
 /// waits; one whose digest differs is passed over. Without a valid candidate every chain is
-/// reduced as it stands.
+/// reduced as it stands. A signature `signatures` holds verified is not checked again (AL3).
 pub fn reduce_account_sources(
     account_id: AccountId,
     governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
+    signatures: &VerifiedSignatures,
 ) -> AccountSourceReductions {
     let mut candidates = checkpoint_candidates(account_id, chains);
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.rank()));
@@ -253,6 +256,7 @@ pub fn reduce_account_sources(
             chains,
             manifests,
             Some(&candidate.checkpoint),
+            signatures,
         );
         if candidate_holds(&candidate, &reductions) {
             return AccountSourceReductions {
@@ -267,7 +271,7 @@ pub fn reduce_account_sources(
     }
     AccountSourceReductions {
         checkpoint: None,
-        reductions: reduce_chains(account_id, governance, chains, manifests, None),
+        reductions: reduce_chains(account_id, governance, chains, manifests, None, signatures),
     }
 }
 
@@ -318,6 +322,7 @@ fn reduce_chains(
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
     checkpoint: Option<&AccountCheckpoint>,
+    signatures: &VerifiedSignatures,
 ) -> BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>> {
     // A covered selector whose every operation was pruned still holds its covered head.
     let mut selectors = chains.keys().copied().collect::<BTreeSet<_>>();
@@ -347,6 +352,7 @@ fn reduce_chains(
                 operations,
                 manifests,
                 covered,
+                signatures,
             );
             ((device_id, device_generation), reduction)
         })

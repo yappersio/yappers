@@ -1,8 +1,10 @@
-﻿use hub_core::{
+﻿use std::collections::BTreeMap;
+
+use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::encode_canonical_body,
     device_catalog::derive_catalog_id,
-    ids::{AccountId, CatalogId, ManifestId},
+    ids::{AccountId, CatalogId, ManifestId, OperationId},
 };
 use hub_crypto::CryptographicallyVerifiedHubCard;
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
@@ -63,6 +65,8 @@ pub(crate) struct PreparedPairingReadyTransition {
     peer_identity: [u8; 32],
     hub_cards: PreparedHubCardBatch,
     checkpoint: RawMutation,
+    /// P-NO-CAPS D2: the checkpoint's block index, written beside it.
+    blocks: BTreeMap<AccountId, OperationId>,
     ready: PairingReadyState,
     ready_bytes: Vec<u8>,
     digest: [u8; 32],
@@ -77,6 +81,7 @@ pub(crate) fn prepare_in_read(
     candidate: &UntrustedAccountViewEvidence,
     checkpoint: &AccountViewCheckpoint,
     checkpoint_bytes: Vec<u8>,
+    blocks: &BTreeMap<AccountId, OperationId>,
 ) -> Result<PreparedPairingReadyTransition, PairingCatchUpStoreError> {
     let account_evidence = candidate
         .prepared_account_cas()
@@ -138,6 +143,7 @@ pub(crate) fn prepare_in_read(
         peer_identity,
         hub_cards,
         checkpoint: checkpoint_mutation,
+        blocks: blocks.clone(),
         ready,
         ready_bytes,
         digest: [0; 32],
@@ -191,6 +197,7 @@ pub(crate) fn apply_in_write(
         schema::ACCOUNT_VIEW_CHECKPOINTS,
         &prepared.checkpoint,
     )?;
+    crate::account_blocks::replace_in_write(write, prepared.account_id, &prepared.blocks)?;
     Ok(prepared.ready)
 }
 
@@ -470,6 +477,11 @@ fn derive_digest(
     hasher.update(&prepared.peer_identity);
     hasher.update(&prepared.hub_cards.digest());
     hash_mutation(&mut hasher, &prepared.checkpoint);
+    hasher.update(&(prepared.blocks.len() as u64).to_be_bytes());
+    for (peer_account, block) in &prepared.blocks {
+        hasher.update(peer_account.as_bytes());
+        hasher.update(block.as_bytes());
+    }
     hash_ready(&mut hasher, prepared.ready);
     hash_bytes(&mut hasher, &prepared.ready_bytes);
     Ok(*hasher.finalize().as_bytes())

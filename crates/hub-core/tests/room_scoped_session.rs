@@ -291,10 +291,89 @@ fn heads_kind() -> RoomScopedFrameKind {
 }
 
 fn ops_push_kind() -> RoomScopedFrameKind {
+    ops_push_kind_naming(OpsPushExt::default())
+}
+
+fn ops_push_kind_naming(ext: OpsPushExt) -> RoomScopedFrameKind {
     RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![anchor()]).unwrap(),
         objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
+        ext,
     }
+}
+
+/// A region naming `chains` not held below their floors.
+fn not_held(chains: Vec<RoomScopedNotHeld>) -> OpsPushExt {
+    OpsPushExt {
+        not_held_below: Some(RoomScopedNotHeldChains::new(chains).unwrap()),
+        ..OpsPushExt::default()
+    }
+}
+
+fn not_held_chain(byte: u8, held_from: u64) -> RoomScopedNotHeld {
+    RoomScopedNotHeld {
+        lane_scope: RoomScopeId::from_bytes([byte; 32]),
+        device_id: DeviceId::from_bytes([byte.wrapping_add(1); 32]),
+        device_generation: 1,
+        held_from,
+    }
+}
+
+/// P-RANGED-HISTORY D3: an `OpsPush` answering a `WantOps` names the asked
+/// chains its responder holds only from a floor in its extension region,
+/// field 2, after everything else: the frame without it is byte for byte
+/// the frame of before, and the region's bytes are assembled here by hand.
+#[test]
+fn ops_push_names_chains_not_held_below_a_floor_in_its_region() {
+    let plain = encode_canonical_body(&frame(ops_push_kind())).unwrap();
+    let named = frame(ops_push_kind_naming(not_held(vec![not_held_chain(7, 300)])));
+    let encoded = encode_canonical_body(&named).unwrap();
+
+    // The entry: lane scope, device, generation 1 and position 300.
+    let mut entry = vec![7_u8; 32];
+    entry.extend([8_u8; 32]);
+    entry.extend([0x01, 0xac, 0x02]);
+    // The list of one, field 2 with its value's length, the region's length.
+    let mut value = vec![0x01];
+    value.extend(&entry);
+    let mut fields = vec![0x02, u8::try_from(value.len()).unwrap()];
+    fields.extend(&value);
+    let mut expected = plain.clone();
+    expected.push(u8::try_from(fields.len()).unwrap());
+    expected.extend(&fields);
+    assert_eq!(encoded, expected);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        named
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&plain).unwrap(),
+        frame(ops_push_kind()),
+        "an empty region is left off"
+    );
+
+    // Chains at or below position 1, zero, or out of order are refused.
+    for invalid in [
+        vec![not_held_chain(7, 1)],
+        vec![not_held_chain(0, 300)],
+        vec![not_held_chain(9, 300), not_held_chain(7, 300)],
+        vec![not_held_chain(7, 300), not_held_chain(7, 300)],
+    ] {
+        let kind = ops_push_kind_naming(not_held(invalid));
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidNotHeld)
+        ));
+        assert!(encode_canonical_body(&frame(kind)).is_err());
+    }
+    let full = (1..=8).map(|byte| not_held_chain(byte * 10, 2)).collect();
+    ops_push_kind_naming(not_held(full))
+        .validate_shape()
+        .unwrap();
+    assert!(
+        RoomScopedNotHeldChains::new((1..=9).map(|byte| not_held_chain(byte, 2)).collect())
+            .is_err()
+    );
 }
 
 fn want_ops_kind() -> RoomScopedFrameKind {
@@ -1416,6 +1495,7 @@ fn ops_push_and_want_respect_bounds() {
     let ok = RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![op; 32]).unwrap(),
         objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
+        ext: OpsPushExt::default(),
     };
     ok.validate_shape().unwrap();
 

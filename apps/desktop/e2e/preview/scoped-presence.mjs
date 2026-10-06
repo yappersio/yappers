@@ -1,10 +1,11 @@
 // Space presence and typing for the scoped preview backend:
 // `scoped_space_presence`, the per-device `get_presence_settings` /
-// `set_presence_settings` pair (Settings, P9) and `scoped_set_typing`. Also
-// scripts one peer typing in a mockup world's active text channel
-// (`scoped-typing-changed`), for the four concepts whose own #chat frame
-// shows a typing indicator, so a members panel or composer under P3/P4 can
-// see the signal without a second account to drive it from.
+// `set_presence_settings` pair (Settings, P9), `scoped_set_typing` and
+// `scoped_channel_typers`. Also scripts one peer typing in a mockup world's
+// active text channel (`scoped-typing-changed`), for the four concepts whose
+// own #chat frame shows a typing indicator, so a members panel or composer
+// under P3/P4 can see the signal without a second account to drive it from,
+// and holds four typists in `space-several-typing`.
 //
 // Online/offline, last-seen and link are derived, not stored: pure functions
 // of a Space's own membership and (for a live session) its connected voice
@@ -27,25 +28,32 @@ const TYPING_SCRIPTS = {
   "mockup-night": {
     spaceId: spaceId("night-tokyo"),
     channelId: channelId("night-tokyo", "general"),
-    typistAccountId: accountId("night-deniz-8"),
+    typistAccountIds: [accountId("night-deniz-8")],
   },
   // lens mockup line ~1131: "<b>Mei</b> is typing...".
   "mockup-lens": {
     spaceId: spaceId("lens-tokyo"),
     channelId: channelId("lens-tokyo", "trip-planning"),
-    typistAccountId: accountId("lens-mei"),
+    typistAccountIds: [accountId("lens-mei")],
   },
   // horizon mockup line ~1273: "<b>Deniz</b> is typing...".
   "mockup-horizon": {
     spaceId: spaceId("horizon-tokyo"),
     channelId: channelId("horizon-tokyo", "general"),
-    typistAccountId: accountId("horizon-deniz"),
+    typistAccountIds: [accountId("horizon-deniz")],
   },
   // relay mockup line ~1402: "<b>Deniz</b> is typing...".
   "mockup-relay": {
     spaceId: spaceId("relay-tky"),
     channelId: channelId("relay-tky", "general"),
-    typistAccountId: accountId("relay-deniz"),
+    typistAccountIds: [accountId("relay-deniz")],
+  },
+  // More than three typers are not named: "Several people are typing...". Held, never paused.
+  "space-several-typing": {
+    spaceId: spaceId("tokyo"),
+    channelId: channelId("tokyo", "general"),
+    typistAccountIds: ["aiko", "kenji", "elif", "mert"].map(accountId),
+    held: true,
   },
 };
 
@@ -161,14 +169,25 @@ export function presenceHandlers(context) {
       // has no second local account to show it to.
       return null;
     },
+    // A view opened after the typing event read the held typists here.
+    scoped_channel_typers(args) {
+      const script = TYPING_SCRIPTS[context.world.scenario];
+      const held =
+        script?.held === true && script.spaceId === args.spaceId && script.channelId === args.channelId;
+      return {
+        spaceId: args.spaceId,
+        channelId: args.channelId,
+        accountIds: held ? [...script.typistAccountIds] : [],
+      };
+    },
   };
 }
 
 /**
- * `tick()` advances a scripted mockup world's one typist by one shared
- * voice-tick frame; every other world (including a mockup with no typist of
- * its own) is a no-op, so its screenshots never change on their own (the
- * owner's brief for wave 3).
+ * `tick()` advances a scripted world's typists by one shared voice-tick
+ * frame (a held script types throughout); every other world (including a
+ * mockup with no typist of its own) is a no-op, so its screenshots never
+ * change on their own (the owner's brief for wave 3).
  */
 export function typingScript(context) {
   let frame = 0;
@@ -177,14 +196,14 @@ export function typingScript(context) {
     tick() {
       const script = TYPING_SCRIPTS[context.world.scenario];
       if (script === undefined) return;
-      const typing = frame % SCRIPT_LENGTH < SCRIPT_ON_FRAMES;
+      const typing = script.held === true || frame % SCRIPT_LENGTH < SCRIPT_ON_FRAMES;
       frame += 1;
       if (typing === wasTyping) return;
       wasTyping = typing;
       context.emit(TYPING_CHANGED_EVENT, {
         spaceId: script.spaceId,
         channelId: script.channelId,
-        accountIds: typing ? [script.typistAccountId] : [],
+        accountIds: typing ? [...script.typistAccountIds] : [],
       });
     },
   };

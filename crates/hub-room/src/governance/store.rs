@@ -150,6 +150,18 @@ impl GovernanceEvaluator {
         SubjectHeads { heads, clock }
     }
 
+    /// A present record's newest losses seen (P-SPACE-CHECKPOINTS section
+    /// 1), ascending: what its governance records row keeps, so its stub can
+    /// carry them once it is pruned. Empty for a record not present here.
+    #[must_use]
+    pub fn newest_losses(&self, operation_id: RoomOperationId) -> Vec<RoomOperationId> {
+        self.graph
+            .get(operation_id)
+            .filter(|node| self.graph.nodes[*node].is_present())
+            .map(|node| self.graph.newest_loss_ids(node))
+            .unwrap_or_default()
+    }
+
     /// A present loss's or channel record's frontier by chain: each chain's
     /// highest sequence there and its maximal operations, ascending by
     /// chain -- what the governance frontiers table would hold of it.

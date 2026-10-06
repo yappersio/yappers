@@ -507,7 +507,7 @@ impl<'store> OutboxRepository<'store> {
         }
         let prepared_message_archive = message_archive
             .map(|hook| {
-                crate::message_archive::prepare_insert(
+                crate::message_archive::prepare_direct_message(
                     self.store,
                     hook.local_device,
                     sender.account_id,
@@ -700,8 +700,14 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
+        // This device's own edit or delete must change one of its own DMs (P-MULTI-DEVICE-DM,
+        // D4); nothing waits for a DM it wrote.
         if let Some(prepared) = prepared_message_archive.as_ref() {
-            crate::message_archive::apply_prepared_in_write_default(&write, prepared)?;
+            let outcome =
+                crate::message_archive::apply_prepared_direct_message_in_write(&write, prepared)?;
+            if outcome != crate::message_archive::ChangeOutcome::Applied {
+                return Err(crate::MessageArchiveStoreError::ChangeRefused.into());
+            }
         }
         crate::local_packet_activity::insert_in_write(
             &write,

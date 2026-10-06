@@ -37,9 +37,15 @@ use std::{
     time::Duration,
 };
 
-use hub_app::{HubApp, lab_support::LabSessionRuntime};
+use hub_app::{
+    HubApp, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate,
+    lab_support::{LabAdmissionPaths, LabSessionRuntime},
+};
 use hub_core::{
-    codec::decode_canonical_body,
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    codec::{decode_canonical_body, encode_canonical_body},
+    domain::ProfileDisplayName,
     frame::{FRAME_HEADER_LEN, FrameHeader},
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scope::derive_room_scope_id,
@@ -85,6 +91,9 @@ const VIEW_POLL: Duration = Duration::from_millis(50);
 
 /// The idle window traffic is counted over.
 const IDLE_WINDOW: Duration = Duration::from_secs(60);
+
+/// When every device's profile is set: before anything else it authors.
+const PROFILE_SET_AT_MS: u64 = 1_000;
 
 /// Messages sent in the open channel, and mentions sent.
 const OPEN_MESSAGES: usize = 6;
@@ -145,6 +154,12 @@ pub struct Measured {
     pub presence_after: Option<Duration>,
     /// Every open-channel delivery, one per message and receiving device.
     pub open_channel: Vec<Option<Duration>>,
+    /// How each of `open_channel` came, in the same order: `"pushed"` (an
+    /// eager push or a graft's answer), `"released"` from the pending
+    /// buffer -- with what it waited for -- or `"pulled"` (anti-entropy or a
+    /// repair); `None` when the device's admission broadcast did not name
+    /// it.
+    pub open_channel_paths: Vec<Option<String>>,
     /// Every delivery of a message in a Space off screen.
     pub any_space: Vec<Option<Duration>>,
     /// Every mention's delivery to its mentioned device.
@@ -156,6 +171,13 @@ pub struct Measured {
     pub idle_bytes: BTreeMap<String, f64>,
     /// Bytes per device and open-channel message, by frame kind.
     pub message_bytes: BTreeMap<String, f64>,
+    /// One open-channel message's operation and channel object, encoded:
+    /// what one eager copy of it carries.
+    pub message_size: usize,
+    /// The session events every device counted while the open-channel
+    /// messages travelled: why sessions were dialed and ended, and what
+    /// the live path shed.
+    pub message_session_events: BTreeMap<String, u64>,
 }
 
 impl LivenessRun {
@@ -251,6 +273,65 @@ impl LivenessRun {
             measured.cards_held,
             measured.cards_asked
         );
+        let mut by_path: BTreeMap<&str, usize> = BTreeMap::new();
+        for path in &measured.open_channel_paths {
+            let kind = path
+                .as_deref()
+                .and_then(|path| path.split(' ').next())
+                .unwrap_or("unseen");
+            *by_path.entry(kind).or_default() += 1;
+        }
+        let counted: Vec<String> = by_path
+            .iter()
+            .map(|(path, count)| format!("{path} {count}"))
+            .collect();
+        let _ = writeln!(
+            text,
+            "
+Open-channel deliveries by path: {}. One message with its object is {} bytes,              so its GossipPush bytes above are {:.1} copies per device.",
+            counted.join(", "),
+            measured.message_size,
+            measured
+                .message_bytes
+                .get("GossipPush")
+                .copied()
+                .unwrap_or(0.0)
+                / measured.message_size.max(1) as f64
+        );
+        let slow: Vec<String> = measured
+            .open_channel
+            .iter()
+            .zip(&measured.open_channel_paths)
+            .filter(|(delivery, _)| delivery.is_none_or(|time| time > OPEN_CHANNEL_GATE))
+            .map(|(delivery, path)| {
+                format!(
+                    "{} {}",
+                    shown(*delivery),
+                    path.as_deref().unwrap_or("unseen")
+                )
+            })
+            .collect();
+        let events: Vec<String> = measured
+            .message_session_events
+            .iter()
+            .map(|(name, count)| format!("{name} {count}"))
+            .collect();
+        let _ = writeln!(
+            text,
+            "Session events while the open-channel messages travelled, every device: {}.",
+            if events.is_empty() {
+                "none".to_owned()
+            } else {
+                events.join(", ")
+            }
+        );
+        if !slow.is_empty() {
+            let _ = writeln!(
+                text,
+                "Open-channel deliveries over the gate: {}.",
+                slow.join(", ")
+            );
+        }
         for (title, bytes) in [
             (
                 "Idle traffic, bytes per device and second",
@@ -374,13 +455,31 @@ pub async fn liveness(label: &str, spec: NetworkSpec) -> LabResult<LivenessRun> 
     })
 }
 
-/// Creates the online devices.
+/// Creates the online devices, each with a profile: a device without one
+/// has no member card to send.
 fn build_nodes(label: &str, online: usize) -> LabResult<Vec<NetNode>> {
     (0..online)
         .map(|index| {
             let device = LabDevice::create(&format!("{label}-node{index}"))?;
-            let identity = device
-                .app()?
+            let app = device.app()?;
+            let display_name =
+                ProfileDisplayName::new(format!("Lab node {index}")).lab("a lab display name")?;
+            app.profile_authoring()
+                .set(
+                    device.signing(),
+                    ProfileUpdate {
+                        display_name,
+                        about: None,
+                        status: None,
+                        avatar: ProfileAvatarUpdate::Keep,
+                        banner: ProfileBannerUpdate::Keep,
+                    },
+                    PROFILE_SET_AT_MS,
+                )
+                .lab("set a lab device's profile")?;
+            app.rebuild_account_view(device.account_id())
+                .lab("rebuild a lab device's account view")?;
+            let identity = app
                 .store()
                 .local_identity()
                 .lab("read a device's identity")?
@@ -445,7 +544,7 @@ impl Run<'_> {
         }
         let started = Instant::now();
         for space in self.spaces {
-            let deliveries = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
+            let (_, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
             if deliveries.iter().any(Option::is_none) {
                 return Err(LabError::new(format!(
                     "the session graph did not reach every device within {SETTLE_BOUND:?}"
@@ -463,23 +562,68 @@ impl Run<'_> {
             IDLE_WINDOW.as_secs_f64(),
         );
 
+        let mut watches = self
+            .nodes
+            .iter()
+            .map(|node| Ok(LabAdmissionPaths::watch(node.app()?, on_screen.room_id)))
+            .collect::<LabResult<Vec<_>>>()?;
+        let events_before = session_events();
         self.wire.start();
         let mut open_channel = Vec::new();
+        let mut sent = Vec::new();
         for index in 0..OPEN_MESSAGES {
             let sender = 1 + index % (self.nodes.len() - 1);
             let text = format!("open channel {index}");
-            open_channel.extend(
-                self.deliver(on_screen, sender, &text, DELIVERY_BOUND)
-                    .await?,
-            );
+            let (operation_id, deliveries) = self
+                .deliver(on_screen, sender, &text, DELIVERY_BOUND)
+                .await?;
+            open_channel.extend(deliveries);
+            sent.push((sender, operation_id));
         }
+        let message_size = match sent.first() {
+            Some((sender, operation_id)) => {
+                wire_size(self.nodes[*sender].app()?, on_screen, *operation_id)?
+            }
+            None => 0,
+        };
         let message_bytes = per_device(self.wire.stop(), self.nodes.len(), OPEN_MESSAGES as f64);
+        let message_session_events: BTreeMap<String, u64> = session_events()
+            .into_iter()
+            .map(|(name, count)| {
+                let before = events_before.get(&name).copied().unwrap_or(0);
+                (name, count.saturating_sub(before))
+            })
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        // In the order of `open_channel`: by message, then by receiving device.
+        let paths: Vec<HashMap<RoomOperationId, &'static str>> = watches
+            .iter_mut()
+            .map(|watch| watch.drain().into_iter().collect())
+            .collect();
+        let mut open_channel_paths = Vec::with_capacity(open_channel.len());
+        for (sender, operation_id) in &sent {
+            for (node, held) in paths.iter().enumerate() {
+                if node == *sender {
+                    continue;
+                }
+                let app = self.nodes[node].app()?;
+                let path = match held.get(operation_id).copied() {
+                    Some("released") => Some(format!(
+                        "released ({})",
+                        self.waited_for(app, on_screen, *sender, *operation_id)?
+                    )),
+                    path => path.map(str::to_owned),
+                };
+                open_channel_paths.push(path);
+            }
+        }
 
         let mut any_space = Vec::new();
         for (index, space) in self.spaces.iter().enumerate().skip(1) {
             let sender = index % self.nodes.len();
             let text = format!("off screen {index}");
-            any_space.extend(self.deliver(space, sender, &text, DELIVERY_BOUND).await?);
+            let (_, deliveries) = self.deliver(space, sender, &text, DELIVERY_BOUND).await?;
+            any_space.extend(deliveries);
         }
 
         let mut mentions = Vec::new();
@@ -493,30 +637,91 @@ impl Run<'_> {
             settled_after,
             presence_after,
             open_channel,
+            open_channel_paths,
             any_space,
             mentions,
             cards_held,
             cards_asked,
             idle_bytes,
             message_bytes,
+            message_size,
+            message_session_events,
         })
     }
 
-    /// Device `sender` sends `text` in `space`'s first channel; returns its
-    /// delivery to every other device, `None` past `bound`.
+    /// What `operation_id`, which `sender` sent in `space`, waited for on
+    /// `app` before its release: each operation it was missing, by its kind
+    /// on the sender and whether it is the message's previous one, or the
+    /// pending reason when it missed none.
+    fn waited_for(
+        &self,
+        app: &HubApp,
+        space: &NetSpace,
+        sender: usize,
+        operation_id: RoomOperationId,
+    ) -> LabResult<String> {
+        let Some((reason, missing)) = LabAdmissionPaths::pending_reason(app, operation_id) else {
+            return Ok("reason unseen".to_owned());
+        };
+        if missing.is_empty() {
+            return Ok(reason);
+        }
+        let sender_app = self.nodes[sender].app()?;
+        let message = scope_of(sender_app, space.room_id, operation_id)
+            .ok()
+            .and_then(|scope_id| {
+                sender_app
+                    .store()
+                    .room_scoped_durable_operation(scope_id, operation_id)
+                    .ok()
+                    .flatten()
+            });
+        let previous = message
+            .as_ref()
+            .and_then(|message| message.unsigned.id_body.previous_operation_id);
+        let mut parts = Vec::with_capacity(missing.len());
+        for missing_id in missing {
+            let kind = scope_of(sender_app, space.room_id, missing_id)
+                .ok()
+                .and_then(|scope_id| {
+                    sender_app
+                        .store()
+                        .room_scoped_durable_operation(scope_id, missing_id)
+                        .ok()
+                        .flatten()
+                })
+                .map_or_else(
+                    || "not held by the sender".to_owned(),
+                    |operation| format!("{:?}", operation.unsigned.id_body.operation_kind),
+                );
+            let relation = if Some(missing_id) == previous {
+                "its previous"
+            } else {
+                "a reference"
+            };
+            parts.push(format!("missing {relation}, {kind}"));
+        }
+        Ok(parts.join("; "))
+    }
+
+    /// Device `sender` sends `text` in `space`'s first channel; returns the
+    /// message's operation and its delivery to every other device, in device
+    /// order, `None` past `bound`.
     async fn deliver(
         &self,
         space: &NetSpace,
         sender: usize,
         text: &str,
         bound: Duration,
-    ) -> LabResult<Vec<Option<Duration>>> {
+    ) -> LabResult<(RoomOperationId, Vec<Option<Duration>>)> {
         let (scope_id, operation_id, sent_at) = self.send(space, sender, text)?;
         let receivers: Vec<usize> = (0..self.nodes.len())
             .filter(|node| *node != sender)
             .collect();
-        self.arrivals(&receivers, scope_id, operation_id, sent_at, bound)
-            .await
+        let deliveries = self
+            .arrivals(&receivers, scope_id, operation_id, sent_at, bound)
+            .await?;
+        Ok((operation_id, deliveries))
     }
 
     /// Device `sender` mentions device `target` in a message in `space`'s
@@ -652,6 +857,43 @@ impl Run<'_> {
             tokio::time::sleep(VIEW_POLL).await;
         }
     }
+}
+
+/// Every session event the process counted so far, by name.
+fn session_events() -> BTreeMap<String, u64> {
+    LabAdmissionPaths::session_events()
+        .split(' ')
+        .filter_map(|pair| {
+            let (name, count) = pair.split_once('=')?;
+            Some((name.to_owned(), count.parse().ok()?))
+        })
+        .collect()
+}
+
+/// `operation_id`'s encoded size in `space` on `app`, with its channel
+/// object's ciphertext: what one eager copy carries, give or take a frame.
+fn wire_size(app: &HubApp, space: &NetSpace, operation_id: RoomOperationId) -> LabResult<usize> {
+    let scope_id = scope_of(app, space.room_id, operation_id)?;
+    let operation = app
+        .store()
+        .room_scoped_durable_operation(scope_id, operation_id)
+        .lab("read a sent message")?
+        .ok_or_else(|| LabError::new("a sent message is gone"))?;
+    let mut size = encode_canonical_body(&operation)
+        .lab("encode a sent message")?
+        .len();
+    let publication =
+        decode_scoped_channel_publication(&operation).lab("decode a message publication")?;
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+        .lab("derive a message object id")?;
+    if let Some(object) = app
+        .store()
+        .room_scoped_object(object_id)
+        .lab("read a message object")?
+    {
+        size += object.ciphertext.len();
+    }
+    Ok(size)
 }
 
 /// The scope of `room_id` in `app`'s store holding `operation_id`.

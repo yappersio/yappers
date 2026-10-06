@@ -168,10 +168,23 @@ pub(crate) const ROOM_SCOPED_GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHECKPOINTS;
 pub(crate) const ROOM_SCOPED_GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_ATTESTATIONS;
+pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_STUBS;
 /// P-FORWARD-COMPAT D9: what this build received but could not apply
 /// (`crate::parked_unknown`).
 pub(crate) const PARKED_UNKNOWN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("parked_unknown");
+/// P-ACCOUNT-LOG AL3: the account source signatures this device verified
+/// (`crate::account_verified_signatures`).
+pub(crate) const ACCOUNT_VERIFIED_SIGNATURES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_verified_signatures");
+/// P-NO-CAPS D2: the block index (`crate::account_blocks`).
+pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_blocks");
+/// P-RANGED-HISTORY part 1: the floor each writer-lane chain is held from
+/// (`crate::room_scoped_lane_floor`).
+pub(crate) const ROOM_SCOPED_LANE_FLOORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_lane_floors");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -439,7 +452,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 176] = [
+pub(crate) const TABLE_NAMES: [&str; 180] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -616,6 +629,10 @@ pub(crate) const TABLE_NAMES: [&str; 176] = [
     "room_scoped_gov_checkpoints",
     "room_scoped_gov_attestations",
     "parked_unknown",
+    "account_verified_signatures",
+    "room_scoped_gov_stubs",
+    "account_blocks",
+    "room_scoped_lane_floors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

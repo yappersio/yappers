@@ -52,6 +52,12 @@ export const PREVIEW_SCENARIOS = {
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
   "space-update-required":
     "Like default, but Tokyo Crew holds governance this build cannot apply: no management, a banner",
+  "space-several-typing":
+    "Like default, with four members typing in Tokyo Crew's #general: the typing line names none",
+  "dm-edited":
+    "Like default, with two of Aiko's conversation's DMs edited (one each way): the (edited) marker",
+  "dm-update-required":
+    "Like default, with two of Aiko's DMs written by a newer Yappers: placeholder lines in her conversation",
   "voice-forwarded":
     "Like voice-storm, the call on forwarders (P-VOICE-FORWARDERS) and this device's connection struggling",
   empty: "A new account: no Spaces, no friends, no messages",
@@ -405,6 +411,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-storm": spacesRoute("tokyo", "general"),
     "voice-forwarded": spacesRoute("tokyo", "general"),
     "space-update-required": spacesRoute("tokyo", "general"),
+    "space-several-typing": spacesRoute("tokyo", "general"),
     "screen-share-away": spacesRoute("tokyo", "general"),
     "screen-share-voice": spacesRoute("tokyo", "lounge"),
     "screen-share-privacy": spacesRoute("tokyo", "lounge"),
@@ -454,6 +461,18 @@ export function buildPreviewWorld(scenario, options = {}) {
     // people have none.
     photos: mockup === null && !empty && !onboarding ? previewPhotos() : {},
     directMessages: directMessagesFor(empty, scenario),
+    // The DMs their authors edited (P-MULTI-DEVICE-DM, D4), by their index in the fixture.
+    dmEdited: scenario === "dm-edited" ? { [accountId("aiko")]: [10, 11] } : {},
+    // The DMs a newer Yappers wrote, parked by this build (P-FORWARD-COMPAT): minutes ago and type.
+    dmPlaceholders:
+      scenario === "dm-update-required"
+        ? {
+            [accountId("aiko")]: [
+              [299, "application/vnd.hub.direct-message.poll.v1"],
+              [18, "application/vnd.hub.direct-message.sticker.v1"],
+            ],
+          }
+        : {},
     spaces,
     joinableSpace: BOOK_CLUB,
     dmCall: dmCallWorldFor(scenario),

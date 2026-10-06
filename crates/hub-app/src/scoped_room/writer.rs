@@ -352,7 +352,7 @@ impl QueueState {
                 if self.outstanding[index] + queued.encoded_len
                     > SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES
                 {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "scale-lab"))]
                     record(super::metrics::SessionEvent::ControlDropped);
                     return false;
                 }
@@ -361,7 +361,7 @@ impl QueueState {
                 let replies = self.outstanding[FrameClass::Repair.index()]
                     + self.outstanding[FrameClass::Bulk.index()];
                 if replies + queued.encoded_len > SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "scale-lab"))]
                     record(super::metrics::SessionEvent::ReplyRefused);
                     return false;
                 }
@@ -372,7 +372,7 @@ impl QueueState {
                     self.live_congested = true;
                 }
                 if waiting > LIVE_QUEUE_CAP_BYTES || (self.live_congested && !requested) {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "scale-lab"))]
                     record(super::metrics::SessionEvent::LiveCongested);
                     return false;
                 }
@@ -432,7 +432,7 @@ impl QueueState {
             && let Some(oldest) = self.queues[index].pop_front()
         {
             self.outstanding[index] -= oldest.encoded_len;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             record(super::metrics::SessionEvent::EphemeralDropped);
         }
     }
@@ -474,7 +474,7 @@ impl QueueState {
     /// of its operations in its place.
     fn expire(&mut self, queued: QueuedFrame) {
         self.written(queued.class, queued.encoded_len);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "scale-lab"))]
         record(super::metrics::SessionEvent::LiveExpired);
         if let Some(announcement) = announcement_of(&queued.frame)
             && let Ok(announcement) = QueuedFrame::new(announcement, FrameClass::Control)
@@ -1140,9 +1140,9 @@ async fn write_with_progress(
     Ok(())
 }
 
-/// Test-only: counts one session or writer event for G2
+/// Test and scale-lab only: counts one session or writer event for G2
 /// ([`super::metrics::record_session_event`]).
-#[cfg(test)]
+#[cfg(any(test, feature = "scale-lab"))]
 fn record(event: super::metrics::SessionEvent) {
     super::metrics::record_session_event(event);
 }
@@ -1162,7 +1162,8 @@ pub(super) struct WrittenFrames {
     /// Plan slice M07e1: `OpsAdmitted` frames.
     pub(super) ops_admitted: u64,
     /// Plan slices S44e and S45b, P-PRESENCE-SCALE: `PresenceState`,
-    /// `PresenceRequest`, `PresencePush` and `Typing` frames.
+    /// `PresenceRequest`, the presence tree's push, announcement, graft and
+    /// prune frames, and `Typing` frames.
     pub(super) presence: u64,
     /// ADR 0055 plan slice S46g: `TopicPull` frames.
     pub(super) pulls: u64,
@@ -1199,6 +1200,9 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
         RoomScopedFrameKind::PresenceState { .. }
         | RoomScopedFrameKind::PresenceRequest { .. }
         | RoomScopedFrameKind::PresencePush { .. }
+        | RoomScopedFrameKind::PresenceIHave { .. }
+        | RoomScopedFrameKind::PresenceGraft { .. }
+        | RoomScopedFrameKind::PresencePrune { .. }
         | RoomScopedFrameKind::Typing { .. } => frames.presence += 1,
         RoomScopedFrameKind::TopicPull(_) => frames.pulls += 1,
         RoomScopedFrameKind::WantOps { .. } => frames.wants += 1,

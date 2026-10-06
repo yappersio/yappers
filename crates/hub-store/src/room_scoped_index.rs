@@ -669,7 +669,9 @@ pub(crate) const GOV_RECORDS: TableDefinition<&[u8], &[u8]> =
 /// One [`GOV_RECORDS`] key's length: room(32) ++ op(32).
 pub const GOV_RECORDS_KEY_BYTES: usize = 32 + 32;
 /// `room(32) ++ op(32)`: one stored governance record, its scope, chain,
-/// position, kind, subjects and standing. Written by the admission or
+/// position, standing, subjects and, since P-SPACE-CHECKPOINTS SC4b, the
+/// newest losses in its causal past, which its stub keeps once it is pruned
+/// (a row written before ends with its subjects). Written by the admission or
 /// authored commit that stores it and whenever its standing moves; read
 /// when a room's governance is rebuilt at open.
 pub fn gov_records_key(room: RoomId, op: RoomOperationId) -> [u8; GOV_RECORDS_KEY_BYTES] {
@@ -789,6 +791,27 @@ pub fn gov_attestations_key(
     key
 }
 
+/// P-SPACE-CHECKPOINTS SC4b (schema 94): the stub of every governance
+/// record pruned below a final checkpoint, keyed like the durable operations
+/// table, so a closure walk meeting its absence finds why
+/// ([`crate::room_scoped_held_from`]). Value: `hub_room::GovernanceStub`'s
+/// bytes -- the record's device chain, sequence and depth and the newest
+/// losses in its causal past, which answer an anchor resting on it.
+pub(crate) const GOV_STUBS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_stubs");
+/// One [`GOV_STUBS`] key's length: scope(32) ++ op(32).
+pub const GOV_STUBS_KEY_BYTES: usize = 32 + 32;
+/// `scope(32) ++ op(32)`.
+pub fn gov_stubs_key(
+    scope_id: RoomScopeId,
+    operation_id: RoomOperationId,
+) -> [u8; GOV_STUBS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_STUBS_KEY_BYTES];
+    key[..32].copy_from_slice(scope_id.as_bytes());
+    key[32..].copy_from_slice(operation_id.as_bytes());
+    key
+}
+
 pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_chains");
 /// One [`GOV_CHAINS`] key's length: the chain ref alone.
@@ -848,6 +871,8 @@ pub enum RoomScopedIndexTable {
     GovCheckpoints,
     /// P-SPACE-CHECKPOINTS (schema 91): [`GOV_ATTESTATIONS`].
     GovAttestations,
+    /// P-SPACE-CHECKPOINTS SC4b (schema 94): [`GOV_STUBS`].
+    GovStubs,
 }
 
 impl RoomScopedIndexTable {
@@ -891,6 +916,7 @@ impl RoomScopedIndexTable {
             Self::GovChains => GOV_CHAINS,
             Self::GovCheckpoints => GOV_CHECKPOINTS,
             Self::GovAttestations => GOV_ATTESTATIONS,
+            Self::GovStubs => GOV_STUBS,
         }
     }
 }
@@ -1177,6 +1203,7 @@ mod tests {
         assert_eq!(gov_chains_key(chain).len(), 32);
         assert_eq!(gov_checkpoints_key(ROOM, OP).len(), 64);
         assert_eq!(gov_attestations_key(ROOM, OP, ACCOUNT, DEVICE).len(), 128);
+        assert_eq!(gov_stubs_key(TOPIC, OP).len(), 64);
     }
 
     /// ADR 0055 plan slice S46m: a room's governance records share its
@@ -1437,6 +1464,7 @@ mod tests {
             GOV_CHAINS.name().to_owned(),
             GOV_CHECKPOINTS.name().to_owned(),
             GOV_ATTESTATIONS.name().to_owned(),
+            GOV_STUBS.name().to_owned(),
         ];
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len());

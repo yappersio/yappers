@@ -3,8 +3,9 @@ use std::borrow::Cow;
 use hub_core::{
     codec::decode_canonical_body,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-        DirectMessageAttachments, DirectMessageReply,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -21,6 +22,10 @@ use crate::{Store, StoreError, schema};
 
 use super::{
     attachments::insert_attachment_rows_in_write,
+    changes::{
+        ChangeOutcome, DeleteChange, EditChange, PreparedEdit, apply_delete_in_write,
+        apply_edit_in_write, prepare_edit, settle_pending_in_write, write_overlay_in_write,
+    },
     codec::{decode_record, encode_record},
     history::{LogSubject, append_log_in_write},
     keys::{
@@ -151,6 +156,99 @@ fn copied_activity(
     })
 }
 
+/// What one DM packet does to the archive, prepared outside the write: archives a message, or
+/// edits or deletes one (P-MULTI-DEVICE-DM, D4).
+pub(crate) enum PreparedDirectMessage {
+    Message(PreparedMessageArchiveInsert),
+    Edit(PreparedEdit),
+    Delete(DeleteChange),
+}
+
+/// Validates `envelope` as packet admission does and prepares what its `plaintext` does to the
+/// archive: an edit is sealed here, a message as [`prepare_insert`] seals it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_direct_message(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+    admitted_at_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedDirectMessage, MessageArchiveStoreError> {
+    let content_type = envelope.content_type.as_str();
+    if content_type != DIRECT_MESSAGE_EDIT_CONTENT_TYPE
+        && content_type != DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+    {
+        return prepare_insert(
+            store,
+            device,
+            account_id,
+            direction,
+            envelope,
+            plaintext,
+            admitted_at_ms,
+            entropy,
+        )
+        .map(PreparedDirectMessage::Message);
+    }
+    let peer_account_id =
+        validate_envelope(device, account_id, direction, envelope, admitted_at_ms)?;
+    let author_account_id = match direction {
+        LocalMessageDirection::Outgoing => account_id,
+        LocalMessageDirection::Incoming => peer_account_id,
+    };
+    if content_type == DIRECT_MESSAGE_EDIT_CONTENT_TYPE {
+        let edit = decode_canonical_body::<DirectMessageEdit>(plaintext)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        let change = EditChange {
+            author_account_id,
+            peer_account_id,
+            target: edit.target,
+            edit_delivery_id: envelope.delivery_id,
+            edit_packet_id: envelope.packet_id,
+            edited_at_ms: envelope.created_at_ms,
+            text: edit.text.as_str(),
+        };
+        return prepare_edit(device, account_id, change, admitted_at_ms, entropy)
+            .map(PreparedDirectMessage::Edit);
+    }
+    let delete = decode_canonical_body::<DirectMessageDelete>(plaintext)
+        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+    if delete.target == envelope.delivery_id {
+        return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    Ok(PreparedDirectMessage::Delete(DeleteChange {
+        account_id,
+        author_account_id,
+        peer_account_id,
+        target: delete.target,
+        delete_delivery_id: envelope.delivery_id,
+        deleted_at_ms: envelope.created_at_ms,
+        admitted_at_ms,
+    }))
+}
+
+/// Writes a prepared DM packet: a message is archived (or kept out by its delete), an edit or
+/// delete applied or left waiting for its DM. A message counts as applied.
+pub(crate) fn apply_prepared_direct_message_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedDirectMessage,
+) -> Result<ChangeOutcome, MessageArchiveStoreError> {
+    match prepared {
+        PreparedDirectMessage::Message(prepared) => {
+            Ok(match apply_prepared_in_write_default(write, prepared)? {
+                MessageArchiveInsertOutcome::Deleted => ChangeOutcome::Dropped,
+                MessageArchiveInsertOutcome::Inserted { .. }
+                | MessageArchiveInsertOutcome::AlreadyPresent { .. } => ChangeOutcome::Applied,
+            })
+        }
+        PreparedDirectMessage::Edit(prepared) => apply_edit_in_write(write, prepared),
+        PreparedDirectMessage::Delete(change) => apply_delete_in_write(write, change),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_insert(
     store: &Store,
@@ -207,7 +305,9 @@ pub(crate) fn prepare_insert(
 }
 
 /// Writes a prepared admission: every DM is kept (R-STORE-1), so this is a fixed number of
-/// point writes and never scans the archive. The usage counters only count.
+/// point writes and never scans the archive. The usage counters only count. A DM its author
+/// deleted is kept out ([`MessageArchiveInsertOutcome::Deleted`]), and the newest edit that
+/// waited for it is applied with it (P-MULTI-DEVICE-DM, D4).
 pub(crate) fn apply_prepared_in_write_default(
     write: &redb::WriteTransaction,
     prepared: &PreparedMessageArchiveInsert,
@@ -232,6 +332,10 @@ pub(crate) fn apply_prepared_in_write_default(
     let mut global = load_global_usage_in_write(write)?;
     if global != expected_global || message.archive_seq != global.next_seq {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    let settled = settle_pending_in_write(write, message)?;
+    if settled.deleted {
+        return Ok(MessageArchiveInsertOutcome::Deleted);
     }
     let next_seq = message
         .archive_seq
@@ -311,6 +415,9 @@ pub(crate) fn apply_prepared_in_write_default(
     conversation_usage.add(encoded_bytes)?;
     persist_conversation_usage(write, conversation, conversation_usage)?;
     persist_global_usage(write, global)?;
+    if let Some(edit) = settled.edit {
+        write_overlay_in_write(write, &edit)?;
+    }
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
     })
@@ -586,6 +693,24 @@ fn validate_admission<'plaintext>(
     plaintext: &'plaintext [u8],
     admitted_at_ms: u64,
 ) -> Result<(AccountId, ArchiveBody<'plaintext>), MessageArchiveStoreError> {
+    let peer = validate_envelope(device, account_id, direction, envelope, admitted_at_ms)?;
+    let body = archive_body(
+        envelope.content_type.as_str(),
+        envelope.delivery_id,
+        plaintext,
+    )?;
+    Ok((peer, body))
+}
+
+/// The envelope and recipient checks of packet admission: the conversation's peer. An outgoing
+/// packet must come from this very device.
+fn validate_envelope(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    envelope: &PacketEnvelope,
+    admitted_at_ms: u64,
+) -> Result<AccountId, MessageArchiveStoreError> {
     envelope
         .validate_integrity()
         .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?;
@@ -597,11 +722,6 @@ fn validate_admission<'plaintext>(
     {
         return Err(MessageArchiveStoreError::InvalidEnvelope);
     }
-    let body = archive_body(
-        envelope.content_type.as_str(),
-        envelope.delivery_id,
-        plaintext,
-    )?;
     let peer = if direction == LocalMessageDirection::Outgoing {
         if envelope.from_account != account_id
             || envelope.from_device != device.device_id()
@@ -622,7 +742,7 @@ fn validate_admission<'plaintext>(
         envelope.from_account
     };
     validate_conversation(account_id, peer)?;
-    Ok((peer, body))
+    Ok(peer)
 }
 
 /// The body checks every admission runs, from a packet or a sibling: what a DM of

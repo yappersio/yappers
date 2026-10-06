@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::decode_canonical_body,
-    direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+    },
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
         FriendRequestPayload,
@@ -99,14 +102,22 @@ impl<'app> FriendPacketAuthoring<'app> {
             device_generation: device.generation(),
         };
         // Test round 1, T20: a DM reply is archived like a plain DM; T29h: so
-        // is a DM that carries files.
+        // is a DM that carries files. P-MULTI-DEVICE-DM, D4: an edit or delete
+        // changes the own DM it names in the same commit, or is refused.
         let archive_text = payload_class == PayloadClass::INLINE
             && matches!(
                 content_type.as_str(),
                 MESSAGE_ARCHIVE_CONTENT_TYPE
                     | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
                     | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                    | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
+                    | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
             );
+        let changes_dm = matches!(
+            content_type.as_str(),
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+        );
+        let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
             let envelope = encrypt_packet_for_devices(
                 device,
@@ -160,10 +171,22 @@ impl<'app> FriendPacketAuthoring<'app> {
             )
         }?;
         crate::dm_attachment_audience::note_authored_dm(self.app, device, &delivery);
-        // The enqueue wrote the packet's activity row (P-ACCOUNT-LOG AL2).
+        if deletes_dm {
+            // A deleted DM's files lose their pins unless another DM names them.
+            self.app
+                .dm_pin_cleanup_requested
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        // The enqueue wrote the packet's activity row (P-ACCOUNT-LOG AL2), and an edit or delete
+        // changed the conversation.
+        let conversation = changes_dm.then_some(crate::StateInvalidationScope::Conversation {
+            peer_account_id: peer_account,
+        });
         let _ = self.app.publish_state_invalidation(
             delivery.envelope.from_account,
-            [crate::StateInvalidationScope::Activity],
+            conversation
+                .into_iter()
+                .chain([crate::StateInvalidationScope::Activity]),
         );
         Ok(delivery)
     }

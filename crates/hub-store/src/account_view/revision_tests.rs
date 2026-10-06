@@ -11,10 +11,10 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
         SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
     relationship_store::RelationshipQuarantineFrontier,
-    view::SpaceDirectoryViews,
-    wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
+    view::{ContactView, SpaceDirectoryViews},
+    wire::{ContactState, DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
@@ -107,6 +107,15 @@ impl Identity {
 
     /// Publishes a checkpoint of the account at its current governance.
     fn publish_checkpoint(&self, store: &Store) -> AccountViewCheckpoint {
+        self.publish_checkpoint_with_contacts(store, Vec::new())
+    }
+
+    /// [`Self::publish_checkpoint`] with `contacts` in the view.
+    fn publish_checkpoint_with_contacts(
+        &self,
+        store: &Store,
+        contacts: Vec<ContactView>,
+    ) -> AccountViewCheckpoint {
         let manifest = self.manifest().manifest().clone();
         let account = self.account;
         let id_body = AccountViewIdBody {
@@ -116,7 +125,7 @@ impl Identity {
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
             relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
             profile: None,
-            contacts: BoundedVec::new(Vec::new()).unwrap(),
+            contacts: BoundedVec::new(contacts).unwrap(),
             space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
         };
         let checkpoint = AccountViewCheckpoint {
@@ -426,6 +435,48 @@ fn space_member_governance_leaves_the_view_current() {
         .unwrap();
     assert_eq!(revision(&store, identity.account), before);
     assert_eq!(current(&store, identity.account), Some(checkpoint));
+}
+
+/// P-NO-CAPS D2: schema 95 fills the block index from the blocked contacts of the stored
+/// checkpoints.
+#[test]
+fn schema_94_store_fills_the_block_index_from_its_checkpoints() {
+    let temp = tempfile::tempdir().unwrap();
+    let identity = Identity::new(1);
+    let blocked = AccountId::from_bytes([3; 32]);
+    let block = OperationId::from_bytes([5; 32]);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        identity.install(&store);
+        // A blocked contact names its block and nothing of a request.
+        identity.publish_checkpoint_with_contacts(
+            &store,
+            vec![ContactView {
+                version: WireVersion::new(),
+                peer_account: blocked,
+                state: ContactState::BLOCKED,
+                request_id: None,
+                requested: None,
+                accepted: None,
+                private_policy_operation_id: Some(block),
+            }],
+        );
+    }
+    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 94);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.account_blocks(identity.account).unwrap(),
+        BTreeMap::from([(blocked, block)])
+    );
 }
 
 #[test]

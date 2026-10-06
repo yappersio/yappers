@@ -92,14 +92,15 @@ use crate::{
         ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
         ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS,
         ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
-        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
-        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
-        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
+        ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
+        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_VIEWERS, ROOM_SCOPED_SESSION_VOICE_STATES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -169,6 +170,30 @@ extensions! {
     pub struct JoinLinkRequestExt {
         /// The requester's note, ignorable: an older issuer shows the request without it.
         2 => note: RoomScopedJoinLinkNote,
+    }
+}
+
+/// P-RANGED-HISTORY D3: one writer-lane chain the responder of a `WantOps`
+/// holds only from a floor above what was asked: nothing of the chain below
+/// `held_from` is held there, so the asker turns to another peer for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedNotHeld {
+    pub lane_scope: RoomScopeId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub held_from: u64,
+}
+
+/// The chains an `OpsPush` names not held below a floor, ascending by chain.
+pub type RoomScopedNotHeldChains =
+    BoundedVec<RoomScopedNotHeld, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS>;
+
+extensions! {
+    /// An [`RoomScopedFrameKind::OpsPush`]'s extension region (P-RANGED-HISTORY D3).
+    pub struct OpsPushExt {
+        /// The asked chains the responder holds only from a floor, ignorable: an older asker
+        /// stops at what it got.
+        2 => not_held_below: RoomScopedNotHeldChains,
     }
 }
 
@@ -1383,6 +1408,7 @@ pub enum RoomScopedFrameKind {
     OpsPush {
         ops: RoomScopedOpsList,
         objects: RoomScopedObjectBatch,
+        ext: OpsPushExt,
     },
     WantOps {
         operation_ids: RoomScopedWantOpsList,
@@ -1789,13 +1815,30 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
-            Self::OpsPush { ops, objects } => {
+            Self::OpsPush { ops, objects, ext } => {
                 for op in ops.as_slice() {
                     op.validate_integrity()
                         .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
                 }
                 for object in objects.as_slice() {
                     object.validate_shape()?;
+                }
+                if let Some(chains) = &ext.not_held_below {
+                    let chain = |entry: &RoomScopedNotHeld| {
+                        (entry.lane_scope, entry.device_id, entry.device_generation)
+                    };
+                    let chains = chains.as_slice();
+                    if chains.iter().any(|entry| {
+                        all_zero(entry.lane_scope.as_bytes())
+                            || all_zero(entry.device_id.as_bytes())
+                            || entry.device_generation == 0
+                            || entry.held_from <= 1
+                    }) || chains
+                        .windows(2)
+                        .any(|pair| chain(&pair[0]) >= chain(&pair[1]))
+                    {
+                        return Err(RoomScopedSessionShapeError::InvalidNotHeld);
+                    }
                 }
                 Ok(())
             }
@@ -2200,6 +2243,7 @@ impl RoomScopedFrameKind {
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         match self {
             Self::JoinLinkRequest { ext, .. } => Some(ext),
+            Self::OpsPush { ext, .. } => Some(ext),
             _ => None,
         }
     }
@@ -2225,11 +2269,11 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(heads)?;
                 tuple.serialize_element(page)?;
             }
-            Self::OpsPush { ops, objects } => {
+            Self::OpsPush { ops, objects, ext } => {
                 tuple.serialize_element(&2_u16)?;
                 tuple.serialize_element(ops)?;
                 tuple.serialize_element(objects)?;
-                tuple.serialize_element(&())?;
+                tuple.serialize_element(ext)?;
                 tuple.serialize_element(&())?;
             }
             Self::WantOps { operation_ids } => {
@@ -2688,13 +2732,13 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         let objects = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
+                        let ext = sequence
+                            .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(3, &self))?;
                         sequence
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::OpsPush { ops, objects }
+                        RoomScopedFrameKind::OpsPush { ops, objects, ext }
                     }
                     3 => {
                         let operation_ids = sequence
@@ -3642,6 +3686,11 @@ pub enum RoomScopedSessionShapeError {
          free of control characters other than a line break"
     )]
     InvalidJoinLinkNote,
+    /// P-RANGED-HISTORY D3.
+    #[error(
+        "room scoped not-held chains must be nonzero, held from above position 1 and ascending"
+    )]
+    InvalidNotHeld,
     #[error("room scoped join-link invite operation failed integrity checks")]
     InvalidJoinLinkInvite,
     #[error("room scoped authority request/unavailable account id or nonce must not be zero")]

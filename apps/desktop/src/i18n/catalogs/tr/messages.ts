@@ -240,6 +240,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   today: "Bugün",
   yesterday: "Dün",
   newMessagesDivider: "Yeni mesajlar",
+  needsNewerVersion: "Bu mesaj için Yappers'ın daha yeni bir sürümü gerekiyor",
   jumpToNew: (count: number) =>
     count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
   newMessagesFrom: (name: string, count: number) => `${name} kişisinden ${count} yeni mesaj`,
@@ -248,6 +249,30 @@ export const messagesMessages: MessageCatalog["messages"] = {
   copyText: "Metni kopyala",
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
+  // Edit and delete of the reader's own DMs (P-MULTI-DEVICE-DM, D4).
+  editMessage: "Mesajı düzenle",
+  deleteMessage: "Mesajı sil",
+  editedMarker: "(düzenlendi)",
+  saveEdit: "Kaydet",
+  cancelEdit: "Vazgeç",
+  editFailed: "Düzenleme kaydedilemedi",
+  deleteMessageTitle: "Bu mesaj silinsin mi?",
+  deleteMessageDetail:
+    "Herkesin cihazına silme ulaştıkça kaldırılır. Değiştirilmiş bir uygulama kopyasını saklayabilir.",
+  changeError: (code: string) => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
+    switch (code) {
+      case "direct_message_change_unavailable":
+        return "Yalnızca kendi mesajlarını değiştirebilirsin.";
+      case "direct_message_edit_empty":
+        return "Mesaj boş olamaz.";
+      case "packet_payload_too_large":
+        return "Mesaj çok uzun.";
+      default:
+        return "Birazdan yeniden dene.";
+    }
+  },
 
   // Composer.
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,

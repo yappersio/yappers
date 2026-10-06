@@ -10,6 +10,7 @@ import {
   conversationStore,
   type ConversationStore,
 } from "./conversationStore";
+import { dmPlaceholderStore, loadDmPlaceholders } from "./dmPlaceholderStore";
 
 export interface ConversationBridge {
   getPage(
@@ -42,9 +43,14 @@ export class ConversationQueryAdapter {
    */
   private readonly trailing = new Map<string, Promise<boolean>>();
 
+  /**
+   * `readPlaceholders` reads the conversation's parked DMs beside each newest-page load, so the
+   * invalidation a parked DM raises shows its line.
+   */
   constructor(
     private readonly store: ConversationStore = conversationStore,
     private readonly bridge: ConversationBridge = backendBridge,
+    private readonly readPlaceholders: (key: string, peerAccountId: string) => void = () => {},
   ) {}
 
   async loadNewest(
@@ -91,6 +97,7 @@ export class ConversationQueryAdapter {
     strategy: "refresh" | "replace",
     invalidationRevision: number | undefined,
   ): Promise<boolean> {
+    this.readPlaceholders(key, peerAccountId);
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       const applied = this.store
@@ -290,4 +297,8 @@ export class ConversationQueryAdapter {
   }
 }
 
-export const conversationQueryAdapter = new ConversationQueryAdapter();
+export const conversationQueryAdapter = new ConversationQueryAdapter(
+  conversationStore,
+  backendBridge,
+  (key, peerAccountId) => void loadDmPlaceholders(dmPlaceholderStore, key, peerAccountId),
+);

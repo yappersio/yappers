@@ -227,6 +227,57 @@ fn channel_key_epoch_announcement_rejects_reason_previous_epoch_mismatch() {
     assert!(encode_canonical_body(&action).is_err());
 }
 
+/// `action` announced in the Space scope, by its issuer.
+fn space_epoch_announcement_operation(
+    action: &ChannelKeyEpochAnnouncementAction,
+) -> SignedRoomScopedOperation {
+    let mut operation = epoch_announcement_operation(action);
+    let body = &mut operation.unsigned.id_body;
+    body.scope = scope(RoomScopeKind::SPACE_GOVERNANCE, action.epoch.room_id, None);
+    body.authority.channel_proof = None;
+    body.authority.authorizing_grant = RoomScopedGrantReference {
+        kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+        operation_id: Some(RoomOperationId::from_bytes([51; 32])),
+    };
+    operation.unsigned.operation_id =
+        derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
+    operation
+}
+
+/// P-KEY-BUNDLE section 1: an epoch of the Space's key line is announced in
+/// the Space scope, and decodes and binds there; one naming a channel there
+/// is in the wrong scope.
+#[test]
+fn space_line_epoch_announcement_lives_in_the_space_scope() {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let space_line = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: ChannelKeyEpochIdBody {
+            channel_id: derive_space_key_line_id(room_id),
+            ..epoch_id_body(1, 1)
+        },
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [13; 32],
+        ext: Default::default(),
+    };
+    let announced = space_epoch_announcement_operation(&space_line);
+    assert_eq!(
+        decode_room_scoped_control_action(&announced).unwrap(),
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(space_line.clone())
+    );
+    validate_channel_key_epoch_context(&announced, None).unwrap();
+
+    let channel_line = ChannelKeyEpochAnnouncementAction {
+        epoch: epoch_id_body(1, 1),
+        ..space_line
+    };
+    assert!(matches!(
+        decode_room_scoped_control_action(&space_epoch_announcement_operation(&channel_line)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+}
+
 #[test]
 fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
     let action = ChannelKeyEpochAnnouncementAction {

@@ -280,9 +280,13 @@
 //! [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`]; and a total, bounded by
 //! the much larger [`SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS`]; both start afresh
 //! with each [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`]. Past either bound the
-//! session stops chasing until the next interval, whose digests and pulls
-//! repair what the chase would have (SYNC-ROBUST: it used to end the
-//! session, and under load that turned a slow peer into a dial storm). The
+//! session's own chase stops until the next interval (SYNC-ROBUST: it used
+//! to end the session, and under load that turned a slow peer into a dial
+//! storm). What it would have asked still goes to the room's repairs at once
+//! ([`want_missing`], [`InboundOpsPushOutcome::parked_references`]): a
+//! parked operation never waits for the next digest round for a reference
+//! a peer can bring, and the repairs' single flight per operation and their
+//! in-flight bounds per session pace it. The
 //! split matters: a cold peer's very first sync
 //! legitimately walks a whole causal chain (Space genesis, invite,
 //! acceptance, channel creation, every channel-access grant, a writer
@@ -561,9 +565,9 @@ use hub_core::{
     limits::{
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES,
         ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -571,15 +575,16 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
+        OpsPushExt, RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
         RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage,
         RoomScopedCheckpointAttestations, RoomScopedCloseCode, RoomScopedFrame,
         RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedHeadsList,
-        RoomScopedKeyBundlePartBytes, RoomScopedObjectBatch, RoomScopedObjectPush,
-        RoomScopedOpsList, RoomScopedSessionRole, RoomScopedTopicPull, RoomScopedTopicPullPart,
-        RoomScopedTopicPullTip, RoomScopedTopicPullTips, RoomScopedWantOpsList,
-        derive_room_scoped_gossip_topic, derive_room_scoped_heads_digest,
+        RoomScopedKeyBundlePartBytes, RoomScopedNotHeld, RoomScopedNotHeldChains,
+        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
+        RoomScopedTopicPull, RoomScopedTopicPullPart, RoomScopedTopicPullTip,
+        RoomScopedTopicPullTips, RoomScopedWantOpsList, derive_room_scoped_gossip_topic,
+        derive_room_scoped_heads_digest,
     },
     space_blob_get::SpaceBlobChunkRanges,
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
@@ -1957,7 +1962,16 @@ async fn handle_inbound_frame(
             .await?;
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::OpsPush { ops, objects } => {
+        RoomScopedFrameKind::OpsPush { ops, objects, ext } => {
+            // P-RANGED-HISTORY D3: what the peer holds only from a floor goes
+            // to another peer.
+            if let Some(chains) = &ext.not_held_below {
+                repair.not_held(chains.as_slice());
+            }
+            // An answer naming only what the peer does not hold.
+            if ops.as_slice().is_empty() {
+                return Ok(LoopControl::Continue);
+            }
             handle_ops_push(
                 app,
                 room_id,
@@ -5048,7 +5062,8 @@ async fn serve_want_ops(
         );
     }
     let room = SCOPED_SYNC_WANT_ANSWER_OPERATIONS.saturating_sub(answer.len());
-    let lanes_answer = lane_answer(store, peer, wanted, room)?;
+    let mut lanes_answer = lane_answer(store, peer, wanted, room)?;
+    let not_held = std::mem::take(&mut lanes_answer.not_held);
     unfinished.extend(
         lanes_answer
             .unfinished
@@ -5057,7 +5072,7 @@ async fn serve_want_ops(
     );
     answer.extend(lanes_answer.operations);
 
-    if answer.is_empty() {
+    if answer.is_empty() && not_held.is_empty() {
         // SR-A1 (M1): nothing to send is never silence: the heads of what was
         // asked for show the peer where this side stands.
         for (lane_scope, scope) in asked_lanes {
@@ -5071,9 +5086,10 @@ async fn serve_want_ops(
         return send_heads_for_scopes(store, &unfinished, queue).await;
     }
     let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
-    let frames = ops_push_frames_for(store, answer, |operation| {
+    let mut frames = ops_push_frames_for(store, answer, |operation| {
         Ok(entitlement.sends(app, room_id, operation)?)
     })?;
+    name_not_held(&mut frames, not_held)?;
     // SR-A1 (B1): only what the writer queued counts as sent; a frame it
     // refused ends the answer there, and the peer, missing the rest, asks
     // again.
@@ -5172,6 +5188,10 @@ fn want_chain(
 struct LaneAnswer {
     operations: Vec<SignedRoomScopedOperation>,
     unfinished: BTreeSet<RoomScopeId>,
+    /// P-RANGED-HISTORY D3: the asked chains this side holds only from a
+    /// floor above the asked position, ascending, at most
+    /// [`ROOM_SCOPED_SESSION_NOT_HELD_CHAINS`].
+    not_held: Vec<RoomScopedNotHeld>,
 }
 
 /// ADR 0055 plan slice S46g: one chain of a [`lane_answer`]: the positions
@@ -5213,8 +5233,34 @@ fn lane_answer(
         return Ok(LaneAnswer {
             operations: Vec::new(),
             unfinished: wanted.values().map(|want| want.lane_scope).collect(),
+            not_held: Vec::new(),
         });
     }
+    // P-RANGED-HISTORY D3: a chain asked for below the floor this side holds
+    // it from is not answered at all -- what lies above the floor would only
+    // wait at the peer for what lies below it -- but named, so the peer asks
+    // another.
+    let mut not_held = Vec::new();
+    wanted.retain(|_, want| {
+        let floor = store
+            .room_scoped_lane_floor(want.lane_scope, want.device_id, want.device_generation)
+            .ok()
+            .flatten();
+        match floor {
+            Some(floor) if want.lowest < floor.seq => {
+                if not_held.len() < ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+                    not_held.push(RoomScopedNotHeld {
+                        lane_scope: want.lane_scope,
+                        device_id: want.device_id,
+                        device_generation: want.device_generation,
+                        held_from: floor.seq,
+                    });
+                }
+                false
+            }
+            _ => true,
+        }
+    });
     let mut chains: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], AnswerChain> = BTreeMap::new();
     let mut fronts = BinaryHeap::new();
     let mut work: Vec<[u8; LANE_CHAIN_KEY_BYTES]> = wanted.keys().copied().collect();
@@ -5324,6 +5370,7 @@ fn lane_answer(
     Ok(LaneAnswer {
         operations,
         unfinished,
+        not_held,
     })
 }
 
@@ -5822,8 +5869,16 @@ async fn handle_ops_push(
     // pending or rejected here goes no further.
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
-    if answers_nudge && !outcome.missing.is_empty() {
-        gossip.note_nudge_pulls(&outcome.missing);
+    if answers_nudge {
+        let asked: Vec<RoomOperationId> = outcome
+            .missing
+            .iter()
+            .chain(&outcome.parked_references)
+            .copied()
+            .collect();
+        if !asked.is_empty() {
+            gossip.note_nudge_pulls(&asked);
+        }
     }
     want_missing(app, gossip, repair, &outcome)?;
     repair.arrived(&received);
@@ -5963,7 +6018,14 @@ fn want_missing(
     repair: &RepairSession,
     outcome: &InboundOpsPushOutcome,
 ) -> Result<(), ScopedSyncError> {
-    let missing: BTreeSet<RoomOperationId> = outcome.missing.iter().copied().collect();
+    // The chase's own, and every parked reference its bounds left out: a
+    // parked operation never waits for the next digest round.
+    let missing: BTreeSet<RoomOperationId> = outcome
+        .missing
+        .iter()
+        .chain(&outcome.parked_references)
+        .copied()
+        .collect();
     // SR-A1 (m3): every chain gap goes to repair, whether or not this
     // session's chase budget let it ask -- bar one whose missing position
     // waits in the pending buffer itself, whose own gap lies lower.
@@ -6723,6 +6785,10 @@ impl PeerKnowledge {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct InboundOpsPushOutcome {
     pub(super) missing: Vec<RoomOperationId>,
+    /// Every reference a pending operation waits for that this session's
+    /// peer may bring -- the chase's and those its bounds left out -- which
+    /// the room's repairs ask for at once ([`want_missing`]).
+    pub(super) parked_references: BTreeSet<RoomOperationId>,
     pub(super) unknown_author_authorities: BTreeSet<AccountId>,
     pub(super) report: admission::ScopedAdmissionReport,
 }
@@ -7107,6 +7173,8 @@ fn inbound_outcome(
         .admitted
         .iter()
         .any(|operation_id| !foreign.contains(operation_id));
+    let parked_references: BTreeSet<RoomOperationId> =
+        missing_ids.union(&earlier_missing_ids).copied().collect();
     if !missing_ids.is_empty() && !chase_budget.record_round(progressed) {
         missing_ids.clear();
         earlier_missing_ids.clear();
@@ -7146,6 +7214,7 @@ fn inbound_outcome(
 
     Ok(InboundOpsPushOutcome {
         missing: wanted.into_iter().collect(),
+        parked_references,
         unknown_author_authorities,
         report,
     })
@@ -7289,8 +7358,33 @@ fn ops_push_frame(
         kind: RoomScopedFrameKind::OpsPush {
             ops: RoomScopedOpsList::new(std::mem::take(ops))?,
             objects: RoomScopedObjectBatch::new(std::mem::take(objects))?,
+            ext: OpsPushExt::default(),
         },
     })
+}
+
+/// P-RANGED-HISTORY D3: names `not_held`, the asked chains this side holds
+/// only from a floor, in the last of `frames`, the answer to one `WantOps`
+/// -- or in an `OpsPush` of its own when the answer carries nothing else.
+fn name_not_held(
+    frames: &mut Vec<RoomScopedFrame>,
+    not_held: Vec<RoomScopedNotHeld>,
+) -> Result<(), ScopedSyncError> {
+    if not_held.is_empty() {
+        return Ok(());
+    }
+    let chains = RoomScopedNotHeldChains::new(not_held)?;
+    if frames.is_empty() {
+        frames.push(ops_push_frame(&mut Vec::new(), &mut Vec::new())?);
+    }
+    if let Some(RoomScopedFrame {
+        kind: RoomScopedFrameKind::OpsPush { ext, .. },
+        ..
+    }) = frames.last_mut()
+    {
+        ext.not_held_below = Some(chains);
+    }
+    Ok(())
 }
 
 /// Reads one frame within `deadline`. A frame whose kind or critical field

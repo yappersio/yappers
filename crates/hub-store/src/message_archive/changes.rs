@@ -1,0 +1,925 @@
+//! Edits and deletes of archived DMs (P-MULTI-DEVICE-DM, D4).
+//!
+//! Only a DM's author changes it: the account that wrote it, the peer for a received DM and the
+//! local account for a sent one, in the DM's own conversation. An edit keeps the newest overlay
+//! by `(edited_at_ms, edit delivery)` beside the untouched record. A delete removes the record
+//! with every row derived from it, its overlay included, and leaves a tombstone naming the
+//! peer, the author and when, which refuses a late original, edit or copy for as long as the
+//! store keeps it; a clear keeps tombstones.
+//!
+//! An edit or delete whose DM has not arrived waits as a pending row naming its author, at most
+//! [`MAX_PENDING_CHANGES_PER_CONVERSATION`] per conversation (the oldest goes first), and when the
+//! DM is admitted it applies or is dropped. An edit's text is sealed with this device's key as
+//! it arrives, bound to the edit's own delivery, packet and time
+//! ([`super::model::EDIT_BINDING_SEQ`]), so the same sealed text moves from a pending row to the
+//! overlay unopened: applying a change never runs message crypto.
+//!
+//! The pending table holds two key spaces: each row by account, DM and the change's own
+//! delivery, and the same rows by account, peer, arrival time and delivery, which orders a
+//! conversation's rows for the bound.
+
+use hub_core::{
+    direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+};
+use hub_crypto::{
+    DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
+    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, seal_local_message,
+};
+use redb::{ReadableDatabase, ReadableTable};
+
+use crate::{StoreError, schema};
+
+use super::{
+    codec::{
+        CHECKSUM_BYTES, SliceReader, checksum, decode_direction, decode_record, direction_code,
+    },
+    history::{LogSubject, append_log_in_write},
+    keys::{
+        ACCOUNT_BYTES, DELIVERY_BYTES, conversation_key, decode_sequence, delivery_index_key,
+        record_key,
+    },
+    model::{
+        ArchivedEdit, ArchivedMessage, ArchivedMessageBody, EDIT_BINDING_SEQ,
+        MessageArchiveRepository, MessageArchiveStoreError,
+    },
+    usage::{
+        load_conversation_usage_in_write, load_global_usage_in_write, metadata_from_record,
+        persist_conversation_usage, persist_global_usage, remove_record_in_write,
+    },
+};
+
+/// How many edits and deletes may wait for their DMs in one conversation.
+pub(crate) const MAX_PENDING_CHANGES_PER_CONVERSATION: usize = 1_024;
+
+const VALUE_VERSION: u16 = 1;
+const EDIT_CHECKSUM_CONTEXT: &str = "hub.message-archive-edit.v1";
+const TOMBSTONE_CHECKSUM_CONTEXT: &str = "hub.message-archive-tombstone.v1";
+const PENDING_CHECKSUM_CONTEXT: &str = "hub.message-archive-pending.v1";
+const TOMBSTONE_BYTES: usize = 2 + ACCOUNT_BYTES * 2 + 8 + CHECKSUM_BYTES;
+const MAX_EDIT_BYTES: usize = 2
+    + DeviceId::BYTE_LEN
+    + 4
+    + ACCOUNT_BYTES
+    + 1
+    + DELIVERY_BYTES
+    + PacketId::BYTE_LEN
+    + 8
+    + 8
+    + 4
+    + MAX_SEALED_LOCAL_MESSAGE_BYTES
+    + CHECKSUM_BYTES;
+const PENDING_EDIT_KIND: u8 = 1;
+const PENDING_DELETE_KIND: u8 = 2;
+const PENDING_TARGET_TAG: u8 = 1;
+const PENDING_ORDER_TAG: u8 = 2;
+const PENDING_TARGET_KEY_BYTES: usize = 1 + ACCOUNT_BYTES + DELIVERY_BYTES * 2;
+const PENDING_ORDER_KEY_BYTES: usize = 1 + ACCOUNT_BYTES * 2 + 8 + DELIVERY_BYTES;
+
+/// An edit of the DM delivered as `target`, delivered itself as `edit_delivery_id` in packet
+/// `edit_packet_id`, written by `author_account_id` at `edited_at_ms`.
+pub(crate) struct EditChange<'text> {
+    pub author_account_id: AccountId,
+    pub peer_account_id: AccountId,
+    pub target: DeliveryId,
+    pub edit_delivery_id: DeliveryId,
+    pub edit_packet_id: PacketId,
+    pub edited_at_ms: u64,
+    pub text: &'text str,
+}
+
+/// An edit whose text is sealed, ready to apply without crypto.
+pub(crate) struct PreparedEdit {
+    author_account_id: AccountId,
+    edit: ArchivedEdit,
+}
+
+/// A delete for everyone of the DM delivered as `target`, delivered itself as
+/// `delete_delivery_id`, written by `author_account_id` at `deleted_at_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeleteChange {
+    pub account_id: AccountId,
+    pub author_account_id: AccountId,
+    pub peer_account_id: AccountId,
+    pub target: DeliveryId,
+    pub delete_delivery_id: DeliveryId,
+    pub deleted_at_ms: u64,
+    pub admitted_at_ms: u64,
+}
+
+/// What one edit or delete did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChangeOutcome {
+    /// The DM is changed.
+    Applied,
+    /// The DM has not arrived: the change waits for it.
+    Pending,
+    /// Nothing changed: the DM is deleted, the change is not its author's or not of its
+    /// conversation, or a newer edit is applied.
+    Dropped,
+}
+
+/// A DM deleted for everyone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Tombstone {
+    pub peer_account_id: AccountId,
+    pub author_account_id: AccountId,
+    pub deleted_at_ms: u64,
+}
+
+/// One change waiting for its DM.
+enum PendingChange {
+    Edit(PreparedEdit),
+    Delete(DeleteChange),
+}
+
+impl PendingChange {
+    fn author_account_id(&self) -> AccountId {
+        match self {
+            Self::Edit(edit) => edit.author_account_id,
+            Self::Delete(delete) => delete.author_account_id,
+        }
+    }
+
+    fn peer_account_id(&self) -> AccountId {
+        match self {
+            Self::Edit(edit) => edit.edit.peer_account_id,
+            Self::Delete(delete) => delete.peer_account_id,
+        }
+    }
+
+    fn admitted_at_ms(&self) -> u64 {
+        match self {
+            Self::Edit(edit) => edit.edit.admitted_at_ms,
+            Self::Delete(delete) => delete.admitted_at_ms,
+        }
+    }
+
+    fn source(&self) -> DeliveryId {
+        match self {
+            Self::Edit(edit) => edit.edit.edit_delivery_id,
+            Self::Delete(delete) => delete.delete_delivery_id,
+        }
+    }
+}
+
+/// What the changes that waited for a DM do as it is admitted.
+pub(super) struct SettledChanges {
+    /// A delete of its author removed it: the DM is not archived.
+    pub deleted: bool,
+    /// The newest edit of its author, applied once the record is written.
+    pub edit: Option<ArchivedEdit>,
+}
+
+/// The account that wrote `message`: the local account for a sent DM, the peer for a received
+/// one.
+pub(super) const fn author_of(message: &ArchivedMessage) -> AccountId {
+    match message.direction {
+        LocalMessageDirection::Outgoing => message.account_id,
+        LocalMessageDirection::Incoming => message.peer_account_id,
+    }
+}
+
+/// Whether `edit`, written by `author`, may change `message`: its author, in its conversation,
+/// and for a DM that carries files a caption within that DM's bound.
+pub(super) fn edit_fits(message: &ArchivedMessage, author: AccountId, edit: &ArchivedEdit) -> bool {
+    message.peer_account_id == edit.peer_account_id
+        && message.direction == edit.direction
+        && author_of(message) == author
+        && (message.body != ArchivedMessageBody::Attachments
+            || edit.text_bytes() <= DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES)
+}
+
+/// Seals `change`'s text with this device's key for `account_id`.
+pub(crate) fn prepare_edit(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    change: EditChange<'_>,
+    admitted_at_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedEdit, MessageArchiveStoreError> {
+    let direction = if change.author_account_id == account_id {
+        LocalMessageDirection::Outgoing
+    } else if change.author_account_id == change.peer_account_id {
+        LocalMessageDirection::Incoming
+    } else {
+        return Err(MessageArchiveStoreError::InvalidEnvelope);
+    };
+    if account_id == change.peer_account_id
+        || change.target == change.edit_delivery_id
+        || change.target.as_bytes() == &[0; DELIVERY_BYTES]
+        || change.edited_at_ms == 0
+        || admitted_at_ms == 0
+        || change.text.trim().is_empty()
+    {
+        return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    let binding = LocalMessageBinding::new(
+        device,
+        account_id,
+        change.peer_account_id,
+        direction,
+        change.edit_delivery_id,
+        change.edit_packet_id,
+        change.edited_at_ms,
+        admitted_at_ms,
+        EDIT_BINDING_SEQ,
+    );
+    let sealed = seal_local_message(device, &binding, change.text.as_bytes(), entropy)?;
+    Ok(PreparedEdit {
+        author_account_id: change.author_account_id,
+        edit: ArchivedEdit {
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            peer_account_id: change.peer_account_id,
+            direction,
+            target: change.target,
+            edit_delivery_id: change.edit_delivery_id,
+            edit_packet_id: change.edit_packet_id,
+            edited_at_ms: change.edited_at_ms,
+            admitted_at_ms,
+            sealed,
+        },
+    })
+}
+
+/// Applies `prepared` (see the module documentation).
+pub(crate) fn apply_edit_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedEdit,
+) -> Result<ChangeOutcome, MessageArchiveStoreError> {
+    let edit = &prepared.edit;
+    if tombstone_in_write(write, edit.account_id, edit.target)?.is_some() {
+        return Ok(ChangeOutcome::Dropped);
+    }
+    match record_in_write(write, edit.account_id, edit.target)? {
+        Some((message, _)) if edit_fits(&message, prepared.author_account_id, edit) => {
+            write_overlay_in_write(write, edit)
+        }
+        Some(_) => Ok(ChangeOutcome::Dropped),
+        None => {
+            insert_pending_in_write(
+                write,
+                edit.account_id,
+                edit.target,
+                &PendingChange::Edit(PreparedEdit {
+                    author_account_id: prepared.author_account_id,
+                    edit: edit.clone(),
+                }),
+            )?;
+            Ok(ChangeOutcome::Pending)
+        }
+    }
+}
+
+/// Applies `change` (see the module documentation).
+pub(crate) fn apply_delete_in_write(
+    write: &redb::WriteTransaction,
+    change: &DeleteChange,
+) -> Result<ChangeOutcome, MessageArchiveStoreError> {
+    if change.account_id == change.peer_account_id
+        || change.target == change.delete_delivery_id
+        || change.deleted_at_ms == 0
+        || change.admitted_at_ms == 0
+        || (change.author_account_id != change.account_id
+            && change.author_account_id != change.peer_account_id)
+    {
+        return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    if tombstone_in_write(write, change.account_id, change.target)?.is_some() {
+        return Ok(ChangeOutcome::Dropped);
+    }
+    let Some((message, encoded_bytes)) = record_in_write(write, change.account_id, change.target)?
+    else {
+        insert_pending_in_write(
+            write,
+            change.account_id,
+            change.target,
+            &PendingChange::Delete(*change),
+        )?;
+        return Ok(ChangeOutcome::Pending);
+    };
+    if message.peer_account_id != change.peer_account_id
+        || author_of(&message) != change.author_account_id
+    {
+        return Ok(ChangeOutcome::Dropped);
+    }
+    let record = metadata_from_record(&message, encoded_bytes);
+    remove_record_in_write(write, &record)?;
+    let mut global = load_global_usage_in_write(write)?;
+    global.remove(encoded_bytes)?;
+    persist_global_usage(write, global)?;
+    let conversation = conversation_key(message.account_id, message.peer_account_id);
+    let mut usage = load_conversation_usage_in_write(write, conversation)?;
+    usage.remove(encoded_bytes)?;
+    persist_conversation_usage(write, conversation, usage)?;
+    take_pending_in_write(write, change.account_id, change.target)?;
+    write_tombstone_in_write(
+        write,
+        change.account_id,
+        change.target,
+        Tombstone {
+            peer_account_id: change.peer_account_id,
+            author_account_id: change.author_account_id,
+            deleted_at_ms: change.deleted_at_ms,
+        },
+    )?;
+    Ok(ChangeOutcome::Applied)
+}
+
+/// Settles the changes that waited for `message` as it is admitted: a tombstone or a delete of
+/// its author keeps it out (the delete leaves its tombstone), and the newest edit of its author
+/// is handed back for after the record is written. Every waiting row of it goes.
+pub(super) fn settle_pending_in_write(
+    write: &redb::WriteTransaction,
+    message: &ArchivedMessage,
+) -> Result<SettledChanges, MessageArchiveStoreError> {
+    if tombstone_in_write(write, message.account_id, message.delivery_id)?.is_some() {
+        return Ok(SettledChanges {
+            deleted: true,
+            edit: None,
+        });
+    }
+    let author = author_of(message);
+    let mut delete = None;
+    let mut newest: Option<ArchivedEdit> = None;
+    for pending in take_pending_in_write(write, message.account_id, message.delivery_id)? {
+        if pending.author_account_id() != author
+            || pending.peer_account_id() != message.peer_account_id
+        {
+            continue;
+        }
+        match pending {
+            PendingChange::Delete(change) => {
+                if delete.is_none() {
+                    delete = Some(change);
+                }
+            }
+            PendingChange::Edit(prepared) => {
+                let fits = edit_fits(message, prepared.author_account_id, &prepared.edit);
+                if fits
+                    && newest
+                        .as_ref()
+                        .is_none_or(|kept| prepared.edit.supersedes(kept))
+                {
+                    newest = Some(prepared.edit);
+                }
+            }
+        }
+    }
+    if let Some(change) = delete {
+        write_tombstone_in_write(
+            write,
+            message.account_id,
+            message.delivery_id,
+            Tombstone {
+                peer_account_id: message.peer_account_id,
+                author_account_id: author,
+                deleted_at_ms: change.deleted_at_ms,
+            },
+        )?;
+        return Ok(SettledChanges {
+            deleted: true,
+            edit: None,
+        });
+    }
+    Ok(SettledChanges {
+        deleted: false,
+        edit: newest,
+    })
+}
+
+/// Writes `edit` as its DM's overlay unless the overlay it has is newer.
+pub(super) fn write_overlay_in_write(
+    write: &redb::WriteTransaction,
+    edit: &ArchivedEdit,
+) -> Result<ChangeOutcome, MessageArchiveStoreError> {
+    let key = delivery_index_key(edit.account_id, edit.target);
+    let mut edits = write
+        .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+        .map_err(StoreError::from)?;
+    let current = edits
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_edit(edit.account_id, edit.target, value.value()))
+        .transpose()?;
+    if current.is_some_and(|current| !edit.supersedes(&current)) {
+        return Ok(ChangeOutcome::Dropped);
+    }
+    edits
+        .insert(key.as_slice(), encode_edit(edit)?.as_slice())
+        .map_err(StoreError::from)?;
+    drop(edits);
+    append_log_in_write(
+        write,
+        LogSubject::Edit {
+            account_id: edit.account_id,
+            peer_account_id: edit.peer_account_id,
+            target: edit.target,
+        },
+    )?;
+    Ok(ChangeOutcome::Applied)
+}
+
+/// Writes the tombstone of `target` and its history log row.
+fn write_tombstone_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+    tombstone: Tombstone,
+) -> Result<(), MessageArchiveStoreError> {
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?
+        .insert(
+            delivery_index_key(account_id, target).as_slice(),
+            encode_tombstone(tombstone).as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    append_log_in_write(
+        write,
+        LogSubject::Delete {
+            account_id,
+            peer_account_id: tombstone.peer_account_id,
+            target,
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn tombstone_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+) -> Result<Option<Tombstone>, MessageArchiveStoreError> {
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?
+        .get(delivery_index_key(account_id, target).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_tombstone(value.value()))
+        .transpose()
+}
+
+/// The record `account_id` archived under `delivery_id`, with its encoded size.
+fn record_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<Option<(ArchivedMessage, u64)>, MessageArchiveStoreError> {
+    let sequence = write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?
+        .get(delivery_index_key(account_id, delivery_id).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_sequence(value.value()))
+        .transpose()?;
+    let Some(archive_seq) = sequence else {
+        return Ok(None);
+    };
+    let records = write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let value = records
+        .get(record_key(account_id, archive_seq).as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "delivery index record is missing",
+        ))?;
+    let message = decode_record(account_id, archive_seq, value.value())?;
+    if message.delivery_id != delivery_id {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "delivery index does not match its record",
+        ));
+    }
+    let encoded_bytes = u64::try_from(value.value().len())
+        .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
+    Ok(Some((message, encoded_bytes)))
+}
+
+fn pending_target_key(
+    account_id: AccountId,
+    target: DeliveryId,
+    source: DeliveryId,
+) -> [u8; PENDING_TARGET_KEY_BYTES] {
+    let mut key = [0; PENDING_TARGET_KEY_BYTES];
+    key[0] = PENDING_TARGET_TAG;
+    key[1..1 + ACCOUNT_BYTES].copy_from_slice(account_id.as_bytes());
+    key[1 + ACCOUNT_BYTES..1 + ACCOUNT_BYTES + DELIVERY_BYTES].copy_from_slice(target.as_bytes());
+    key[1 + ACCOUNT_BYTES + DELIVERY_BYTES..].copy_from_slice(source.as_bytes());
+    key
+}
+
+fn pending_order_key(
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    admitted_at_ms: u64,
+    source: DeliveryId,
+) -> [u8; PENDING_ORDER_KEY_BYTES] {
+    let mut key = [0; PENDING_ORDER_KEY_BYTES];
+    key[0] = PENDING_ORDER_TAG;
+    key[1..1 + ACCOUNT_BYTES].copy_from_slice(account_id.as_bytes());
+    key[1 + ACCOUNT_BYTES..1 + ACCOUNT_BYTES * 2].copy_from_slice(peer_account_id.as_bytes());
+    key[1 + ACCOUNT_BYTES * 2..1 + ACCOUNT_BYTES * 2 + 8]
+        .copy_from_slice(&admitted_at_ms.to_be_bytes());
+    key[1 + ACCOUNT_BYTES * 2 + 8..].copy_from_slice(source.as_bytes());
+    key
+}
+
+/// Writes `pending` for `target` in both key spaces, then drops the conversation's oldest rows
+/// past [`MAX_PENDING_CHANGES_PER_CONVERSATION`].
+fn insert_pending_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+    pending: &PendingChange,
+) -> Result<(), MessageArchiveStoreError> {
+    let peer_account_id = pending.peer_account_id();
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    table
+        .insert(
+            pending_target_key(account_id, target, pending.source()).as_slice(),
+            encode_pending(pending)?.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    table
+        .insert(
+            pending_order_key(
+                account_id,
+                peer_account_id,
+                pending.admitted_at_ms(),
+                pending.source(),
+            )
+            .as_slice(),
+            target.as_bytes().as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    let start = pending_order_key(
+        account_id,
+        peer_account_id,
+        0,
+        DeliveryId::from_bytes([0; 16]),
+    );
+    let end = pending_order_key(
+        account_id,
+        peer_account_id,
+        u64::MAX,
+        DeliveryId::from_bytes([u8::MAX; 16]),
+    );
+    let mut rows = Vec::new();
+    for row in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = row.map_err(StoreError::from)?;
+        rows.push((key.value().to_vec(), value.value().to_vec()));
+    }
+    let excess = rows
+        .len()
+        .saturating_sub(MAX_PENDING_CHANGES_PER_CONVERSATION);
+    for (key, value) in rows.into_iter().take(excess) {
+        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        let (Ok(evicted), Ok(source)) = (
+            <[u8; DELIVERY_BYTES]>::try_from(value.as_slice()),
+            <[u8; DELIVERY_BYTES]>::try_from(&key[key.len() - DELIVERY_BYTES..]),
+        ) else {
+            continue;
+        };
+        table
+            .remove(
+                pending_target_key(
+                    account_id,
+                    DeliveryId::from_bytes(evicted),
+                    DeliveryId::from_bytes(source),
+                )
+                .as_slice(),
+            )
+            .map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
+/// Removes every change waiting for `target` and returns those that decode.
+fn take_pending_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    let start = pending_target_key(account_id, target, DeliveryId::from_bytes([0; 16]));
+    let end = pending_target_key(account_id, target, DeliveryId::from_bytes([u8::MAX; 16]));
+    let mut rows = Vec::new();
+    for row in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = row.map_err(StoreError::from)?;
+        rows.push((key.value().to_vec(), value.value().to_vec()));
+    }
+    let mut taken = Vec::with_capacity(rows.len());
+    for (key, value) in rows {
+        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        let Ok(pending) = decode_pending(account_id, target, &value) else {
+            continue;
+        };
+        table
+            .remove(
+                pending_order_key(
+                    account_id,
+                    pending.peer_account_id(),
+                    pending.admitted_at_ms(),
+                    pending.source(),
+                )
+                .as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        taken.push(pending);
+    }
+    Ok(taken)
+}
+
+pub(super) fn encode_edit(edit: &ArchivedEdit) -> Result<Vec<u8>, MessageArchiveStoreError> {
+    let sealed = edit.sealed.encode()?;
+    let sealed_len =
+        u32::try_from(sealed.len()).map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    let mut encoded = Vec::with_capacity(MAX_EDIT_BYTES);
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(edit.device_id.as_bytes());
+    encoded.extend_from_slice(&edit.device_generation.to_be_bytes());
+    encoded.extend_from_slice(edit.peer_account_id.as_bytes());
+    encoded.push(direction_code(edit.direction));
+    encoded.extend_from_slice(edit.edit_delivery_id.as_bytes());
+    encoded.extend_from_slice(edit.edit_packet_id.as_bytes());
+    encoded.extend_from_slice(&edit.edited_at_ms.to_be_bytes());
+    encoded.extend_from_slice(&edit.admitted_at_ms.to_be_bytes());
+    encoded.extend_from_slice(&sealed_len.to_be_bytes());
+    encoded.extend_from_slice(&sealed);
+    let checksum = checksum(EDIT_CHECKSUM_CONTEXT, &encoded);
+    encoded.extend_from_slice(checksum.as_bytes());
+    Ok(encoded)
+}
+
+/// An edit overlay of `account_id`'s DM `target`, as stored.
+pub(super) fn decode_edit(
+    account_id: AccountId,
+    target: DeliveryId,
+    encoded: &[u8],
+) -> Result<ArchivedEdit, MessageArchiveStoreError> {
+    if encoded.len() < 2 + CHECKSUM_BYTES || encoded.len() > MAX_EDIT_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(EDIT_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes() != &encoded[body_len..] {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != VALUE_VERSION {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let device_id = DeviceId::from_bytes(reader.array()?);
+    let device_generation = reader.u32()?;
+    let peer_account_id = AccountId::from_bytes(reader.array()?);
+    let direction = decode_direction(reader.u8()?)?;
+    let edit_delivery_id = DeliveryId::from_bytes(reader.array()?);
+    let edit_packet_id = PacketId::from_bytes(reader.array()?);
+    let edited_at_ms = reader.u64()?;
+    let admitted_at_ms = reader.u64()?;
+    let sealed_len = reader.u32()? as usize;
+    if reader.remaining() != sealed_len {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let sealed = SealedLocalMessage::decode(reader.take(sealed_len)?)?;
+    if device_generation == 0
+        || edited_at_ms == 0
+        || admitted_at_ms == 0
+        || account_id == peer_account_id
+        || edit_delivery_id == target
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(ArchivedEdit {
+        account_id,
+        device_id,
+        device_generation,
+        peer_account_id,
+        direction,
+        target,
+        edit_delivery_id,
+        edit_packet_id,
+        edited_at_ms,
+        admitted_at_ms,
+        sealed,
+    })
+}
+
+fn encode_tombstone(tombstone: Tombstone) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(TOMBSTONE_BYTES);
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(tombstone.peer_account_id.as_bytes());
+    encoded.extend_from_slice(tombstone.author_account_id.as_bytes());
+    encoded.extend_from_slice(&tombstone.deleted_at_ms.to_be_bytes());
+    let checksum = checksum(TOMBSTONE_CHECKSUM_CONTEXT, &encoded);
+    encoded.extend_from_slice(checksum.as_bytes());
+    encoded
+}
+
+pub(super) fn decode_tombstone(encoded: &[u8]) -> Result<Tombstone, MessageArchiveStoreError> {
+    if encoded.len() != TOMBSTONE_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(TOMBSTONE_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes() != &encoded[body_len..]
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != VALUE_VERSION {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let tombstone = Tombstone {
+        peer_account_id: AccountId::from_bytes(reader.array()?),
+        author_account_id: AccountId::from_bytes(reader.array()?),
+        deleted_at_ms: reader.u64()?,
+    };
+    if tombstone.deleted_at_ms == 0 || reader.remaining() != 0 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(tombstone)
+}
+
+fn encode_pending(pending: &PendingChange) -> Result<Vec<u8>, MessageArchiveStoreError> {
+    let mut encoded = Vec::new();
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    match pending {
+        PendingChange::Edit(prepared) => {
+            encoded.push(PENDING_EDIT_KIND);
+            encoded.extend_from_slice(prepared.author_account_id.as_bytes());
+            encoded.extend_from_slice(&encode_edit(&prepared.edit)?);
+        }
+        PendingChange::Delete(change) => {
+            encoded.push(PENDING_DELETE_KIND);
+            encoded.extend_from_slice(change.author_account_id.as_bytes());
+            encoded.extend_from_slice(change.peer_account_id.as_bytes());
+            encoded.extend_from_slice(change.delete_delivery_id.as_bytes());
+            encoded.extend_from_slice(&change.deleted_at_ms.to_be_bytes());
+            encoded.extend_from_slice(&change.admitted_at_ms.to_be_bytes());
+        }
+    }
+    let checksum = checksum(PENDING_CHECKSUM_CONTEXT, &encoded);
+    encoded.extend_from_slice(checksum.as_bytes());
+    Ok(encoded)
+}
+
+fn decode_pending(
+    account_id: AccountId,
+    target: DeliveryId,
+    encoded: &[u8],
+) -> Result<PendingChange, MessageArchiveStoreError> {
+    if encoded.len() < 3 + ACCOUNT_BYTES + CHECKSUM_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(PENDING_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes() != &encoded[body_len..] {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != VALUE_VERSION {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let kind = reader.u8()?;
+    let author_account_id = AccountId::from_bytes(reader.array()?);
+    let pending = match kind {
+        PENDING_EDIT_KIND => {
+            let rest = reader.remaining();
+            let edit = decode_edit(account_id, target, reader.take(rest)?)?;
+            PendingChange::Edit(PreparedEdit {
+                author_account_id,
+                edit,
+            })
+        }
+        PENDING_DELETE_KIND => {
+            let change = DeleteChange {
+                account_id,
+                author_account_id,
+                peer_account_id: AccountId::from_bytes(reader.array()?),
+                target,
+                delete_delivery_id: DeliveryId::from_bytes(reader.array()?),
+                deleted_at_ms: reader.u64()?,
+                admitted_at_ms: reader.u64()?,
+            };
+            if reader.remaining() != 0 || change.deleted_at_ms == 0 || change.admitted_at_ms == 0 {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            PendingChange::Delete(change)
+        }
+        _ => return Err(MessageArchiveStoreError::InvalidRecord),
+    };
+    if pending.peer_account_id() == account_id {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(pending)
+}
+
+/// The DM `account_id` and target of an edit or tombstone key.
+pub(super) fn decode_change_key(
+    key: &[u8],
+) -> Result<(AccountId, DeliveryId), MessageArchiveStoreError> {
+    if key.len() != ACCOUNT_BYTES + DELIVERY_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let account_id = AccountId::from_bytes(
+        key[..ACCOUNT_BYTES]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+    );
+    let target = DeliveryId::from_bytes(
+        key[ACCOUNT_BYTES..]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+    );
+    Ok((account_id, target))
+}
+
+/// Whether a pending table row decodes and its other key space holds its twin.
+pub(super) fn pending_row_is_paired(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: &[u8],
+    value: &[u8],
+) -> Result<bool, MessageArchiveStoreError> {
+    let twin = match key.first() {
+        Some(&PENDING_TARGET_TAG) if key.len() == PENDING_TARGET_KEY_BYTES => {
+            let account_id = AccountId::from_bytes(
+                key[1..1 + ACCOUNT_BYTES]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let target = DeliveryId::from_bytes(
+                key[1 + ACCOUNT_BYTES..1 + ACCOUNT_BYTES + DELIVERY_BYTES]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let Ok(pending) = decode_pending(account_id, target, value) else {
+                return Ok(false);
+            };
+            if key[1 + ACCOUNT_BYTES + DELIVERY_BYTES..] != *pending.source().as_bytes() {
+                return Ok(false);
+            }
+            pending_order_key(
+                account_id,
+                pending.peer_account_id(),
+                pending.admitted_at_ms(),
+                pending.source(),
+            )
+            .to_vec()
+        }
+        Some(&PENDING_ORDER_TAG) if key.len() == PENDING_ORDER_KEY_BYTES => {
+            let (Ok(account), Ok(target), Ok(source)) = (
+                <[u8; ACCOUNT_BYTES]>::try_from(&key[1..1 + ACCOUNT_BYTES]),
+                <[u8; DELIVERY_BYTES]>::try_from(value),
+                <[u8; DELIVERY_BYTES]>::try_from(&key[key.len() - DELIVERY_BYTES..]),
+            ) else {
+                return Ok(false);
+            };
+            pending_target_key(
+                AccountId::from_bytes(account),
+                DeliveryId::from_bytes(target),
+                DeliveryId::from_bytes(source),
+            )
+            .to_vec()
+        }
+        _ => return Ok(false),
+    };
+    Ok(table
+        .get(twin.as_slice())
+        .map_err(StoreError::from)?
+        .is_some())
+}
+
+impl MessageArchiveRepository<'_> {
+    /// The newest edit of the DM `account_id` archived under `delivery_id`, `None` for a DM
+    /// never edited or not held.
+    pub fn edit(
+        &self,
+        account_id: AccountId,
+        delivery_id: DeliveryId,
+    ) -> Result<Option<ArchivedEdit>, MessageArchiveStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let edits = read
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+            .map_err(StoreError::from)?;
+        edits
+            .get(delivery_index_key(account_id, delivery_id).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_edit(account_id, delivery_id, value.value()))
+            .transpose()
+    }
+}

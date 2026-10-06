@@ -38,6 +38,9 @@ export type PreviewScenarioName =
   | "screen-share-native-denied"
   | "screen-share-dm"
   | "message-body"
+  | "dm-update-required"
+  | "dm-edited"
+  | "space-several-typing"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.

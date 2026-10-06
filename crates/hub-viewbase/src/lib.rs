@@ -137,7 +137,8 @@ pub use served_devices::served_devices;
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
     MAX_SOURCE_OPERATIONS, MAX_SOURCE_TRAVERSAL_STEPS, RejectedSourceOperation, SourceBufferReason,
-    SourceReduceError, SourceReduction, SourceRejectionReason, reduce_source_generation,
+    SourceReduceError, SourceReduction, SourceRejectionReason, VerifiedSignatures,
+    reduce_source_generation, verified_signature_digest,
 };
 pub use space_directory::{SpaceDirectoryReduction, reduce_space_directory};
 pub use validated_governance::{

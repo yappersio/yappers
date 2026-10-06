@@ -157,8 +157,9 @@ mod member_profiles_tests;
 // P-PRESENCE-SCALE D4: the notices that tell a mentioned member's devices
 // of a message naming them, and the fetch they start.
 mod mention_notice;
-// ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
-#[cfg(test)]
+// ADR 0055 plan slice B1a: test-only phase timers the measurement reads; its
+// session event counters serve the scale lab too.
+#[cfg(any(test, feature = "scale-lab"))]
 mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
@@ -4399,4 +4400,59 @@ fn require_channel_manager(
         });
     }
     Ok(())
+}
+
+/// The scale lab's view of how `room_id`'s operations reach this device
+/// (`crate::lab_support::LabAdmissionPaths`): each operation the room newly
+/// admits, as it is admitted, with how it came -- `"authored"`, `"pushed"`
+/// (an eager push, or a graft's answer), `"released"` from the pending
+/// buffer, or `"pulled"` through anti-entropy or a repair.
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_admission_paths(
+    app: &HubApp,
+    room_id: RoomId,
+) -> tokio::sync::mpsc::UnboundedReceiver<(RoomOperationId, &'static str)> {
+    let mut live = app.scoped_room_runtime.subscribe_live(room_id);
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            match live.recv().await {
+                Ok(admission) => {
+                    for admitted in admission.operations {
+                        let path = match admitted.path {
+                            registry::ScopedAdmissionPath::Broadcast => "authored",
+                            registry::ScopedAdmissionPath::Pushed { .. } => "pushed",
+                            registry::ScopedAdmissionPath::Released => "released",
+                            registry::ScopedAdmissionPath::Pulled => "pulled",
+                        };
+                        let id = admitted.operation.unsigned.operation_id;
+                        if sender.send((id, path)).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    receiver
+}
+
+/// The scale lab: why `operation_id` last waited in one of `app`'s pending
+/// buffers, as its pending reason reads, and what it was missing, if it
+/// ever waited.
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_pending_reason(
+    app: &HubApp,
+    operation_id: RoomOperationId,
+) -> Option<(String, Vec<RoomOperationId>)> {
+    app.scoped_room_runtime.lab_pending_reason(operation_id)
+}
+
+/// The scale lab: every session event counted so far, as `name=count`
+/// pairs (`metrics::SessionEvent`).
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_session_events() -> String {
+    metrics::session_events().to_string()
 }

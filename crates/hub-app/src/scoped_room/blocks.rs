@@ -1,7 +1,7 @@
 //! Plan slice S40: blocks in Spaces. A block is the local account's own
-//! contact decision -- `AccountContactState::Blocked` in its account view,
-//! the state DMs and the mailbox already refuse a sender by -- and it stays
-//! local: nothing is authored, sent or filtered in a Space's governance or
+//! decision -- a row of the block index its account view writes
+//! (P-NO-CAPS D2), the index DMs and the mailbox already refuse a sender by
+//! -- and it stays local: nothing is authored, sent or filtered in a Space's governance or
 //! sync for it. Only what this device does itself changes:
 //!
 //! - **Sessions.** The session runtime never dials a device of a blocked
@@ -38,10 +38,10 @@
 //! ## The cached set
 //!
 //! Every check above reads [`blocked_accounts`]: the set as last read from
-//! the local account's current account view, shared behind an `Arc`, so a
-//! check costs one lock and one lookup, never a store read. Every change of
-//! the account view's contacts -- a block authored here, one a sibling's
-//! account sync brought -- publishes the local account's `AccountProjection`
+//! the block index of the local account's current account view, shared
+//! behind an `Arc`, so a check costs one lock and one lookup, never a store
+//! read. Every change of the account view -- a block authored here, one a
+//! sibling's account sync brought -- publishes the local account's `AccountProjection`
 //! invalidation, and publishing one marks the set stale before anyone hears
 //! of it (`HubApp::publish_state_invalidation`), so the next check reads it
 //! again, once, whoever asks. A read that raced an invalidation is used but
@@ -53,7 +53,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use hub_core::{ids::AccountId, view::ContactView, wire::ContactState};
+use hub_core::ids::AccountId;
 
 use crate::{HubApp, StateInvalidation, StateInvalidationScope};
 
@@ -141,18 +141,10 @@ pub(super) fn changes_blocks(
             .contains(&StateInvalidationScope::AccountProjection)
 }
 
-/// The accounts `contacts`, an account view's, holds blocked.
-pub(super) fn blocked_in(contacts: &[ContactView]) -> BTreeSet<AccountId> {
-    contacts
-        .iter()
-        .filter(|contact| contact.state == ContactState::BLOCKED)
-        .map(|contact| contact.peer_account)
-        .collect()
-}
-
-/// Reads the blocked accounts from the local account's current account
-/// view, rebuilding a stale one (`HubApp::current_account_view`): `None`
-/// when it does not read. Without a local account nobody is blocked.
+/// Reads the blocked accounts from the block index of the local account's
+/// current account view, rebuilding a stale one first
+/// (`HubApp::current_account_view`): `None` when either does not read.
+/// Without a local account nobody is blocked.
 fn read_blocked_accounts(app: &HubApp) -> Option<BTreeSet<AccountId>> {
     #[cfg(test)]
     {
@@ -167,12 +159,19 @@ fn read_blocked_accounts(app: &HubApp) -> Option<BTreeSet<AccountId>> {
     let Ok(account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return Some(BTreeSet::new());
     };
-    match app.current_account_view(account_id) {
-        Ok(checkpoint) => Some(blocked_in(checkpoint.snapshot.id_body.contacts.as_slice())),
+    if let Err(error) = app.current_account_view(account_id) {
+        tracing::warn!(
+            ?error,
+            "scoped blocks: the account view did not read; the blocks last read stand"
+        );
+        return None;
+    }
+    match app.store().account_blocks(account_id) {
+        Ok(blocks) => Some(blocks.into_keys().collect()),
         Err(error) => {
             tracing::warn!(
                 ?error,
-                "scoped blocks: the account view did not read; the blocks last read stand"
+                "scoped blocks: the block index did not read; the blocks last read stand"
             );
             None
         }
@@ -182,8 +181,8 @@ fn read_blocked_accounts(app: &HubApp) -> Option<BTreeSet<AccountId>> {
 /// Test-only: the local account of `app` blocks exactly `blocked` from now
 /// on, as if its account view said so, and the change is announced as a
 /// real block's is -- the session runtime and the voice links react to it.
-/// A block authored for real needs a contact relationship first, which a
-/// Space member need not have.
+/// A block authored for real is a signed account-core record and a rebuilt
+/// account view, which these tests skip.
 #[cfg(test)]
 pub(super) fn set_blocked_for_test(app: &HubApp, blocked: &[AccountId]) {
     app.scoped_room_runtime.blocks().state().set_for_test = Some(blocked.iter().copied().collect());

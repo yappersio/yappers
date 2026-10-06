@@ -233,12 +233,15 @@ impl FriendRequestIngress {
             .app
             .current_account_view(local_account)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
-        let contacts = view.snapshot.id_body.contacts.as_slice();
-        if contacts.iter().any(|contact| {
-            contact.peer_account == peer_account && contact.state == ContactState::BLOCKED
-        }) {
+        if self
+            .app
+            .account_block(local_account, peer_account)
+            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?
+            .is_some()
+        {
             return Ok(false);
         }
+        let contacts = view.snapshot.id_body.contacts.as_slice();
         let pending_inbound = contacts
             .iter()
             .filter(|contact| {

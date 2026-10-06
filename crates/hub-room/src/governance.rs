@@ -257,6 +257,7 @@ mod rules;
 mod sharded;
 mod state;
 mod store;
+mod stub;
 mod subject;
 mod view;
 
@@ -267,10 +268,11 @@ pub use checkpoint::CheckpointDigest;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
-    GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord, GovernanceState,
-    GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    BundleEpochStanding, GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord,
+    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
+pub use stub::GovernanceStub;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;
@@ -393,6 +395,9 @@ pub enum GovernanceRefusal {
     Duplicate,
     /// Its chain is past [`REMOVED_CHAIN_BOUND`] above a removing loss.
     StoreBound,
+    /// It was pruned below a final checkpoint, and its stub stands in for it
+    /// (P-SPACE-CHECKPOINTS slice SC4b): settled, never stored again.
+    Settled,
 }
 
 /// What one [`GovernanceEvaluator::remove`] did.
@@ -740,12 +745,12 @@ impl GovernanceEvaluator {
         if body.operation_kind != RoomOperationKind::GOVERNANCE {
             return Err(GovernanceRefusal::NotGovernance);
         }
-        if self
-            .graph
-            .get(record.operation.unsigned.operation_id)
-            .is_some()
-        {
+        let operation_id = record.operation.unsigned.operation_id;
+        if self.graph.get(operation_id).is_some() {
             return Err(GovernanceRefusal::Duplicate);
+        }
+        if self.graph.stubs.contains_key(&operation_id) {
+            return Err(GovernanceRefusal::Settled);
         }
         if record.header.validate_shape().is_err() {
             return Err(GovernanceRefusal::InvalidHeader);

@@ -24,7 +24,7 @@ const ATTACHMENTS_RECORD_VERSION: u16 = 3;
 /// [`REPLY_RECORD_VERSION`] layout whose sealed body is
 /// [`ArchivedMessageBody::Attachments`].
 const ATTACHMENTS_REPLY_RECORD_VERSION: u16 = 4;
-const CHECKSUM_BYTES: usize = 32;
+pub(super) const CHECKSUM_BYTES: usize = 32;
 const RECORD_HEADER_BYTES: usize = 2
     + DeviceId::BYTE_LEN
     + 4
@@ -310,14 +310,16 @@ pub(super) fn decode_history_cursor(
     Ok(cursor)
 }
 
-const fn direction_code(direction: LocalMessageDirection) -> u8 {
+pub(super) const fn direction_code(direction: LocalMessageDirection) -> u8 {
     match direction {
         LocalMessageDirection::Incoming => 1,
         LocalMessageDirection::Outgoing => 2,
     }
 }
 
-fn decode_direction(value: u8) -> Result<LocalMessageDirection, MessageArchiveStoreError> {
+pub(super) fn decode_direction(
+    value: u8,
+) -> Result<LocalMessageDirection, MessageArchiveStoreError> {
     match value {
         1 => Ok(LocalMessageDirection::Incoming),
         2 => Ok(LocalMessageDirection::Outgoing),
@@ -325,23 +327,23 @@ fn decode_direction(value: u8) -> Result<LocalMessageDirection, MessageArchiveSt
     }
 }
 
-fn checksum(context: &str, bytes: &[u8]) -> blake3::Hash {
+pub(super) fn checksum(context: &str, bytes: &[u8]) -> blake3::Hash {
     let mut hasher = blake3::Hasher::new_derive_key(context);
     hasher.update(bytes);
     hasher.finalize()
 }
 
-struct SliceReader<'a> {
+pub(super) struct SliceReader<'a> {
     bytes: &'a [u8],
     offset: usize,
 }
 
 impl<'a> SliceReader<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
+    pub(super) const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, offset: 0 }
     }
 
-    fn take(&mut self, length: usize) -> Result<&'a [u8], MessageArchiveStoreError> {
+    pub(super) fn take(&mut self, length: usize) -> Result<&'a [u8], MessageArchiveStoreError> {
         let end = self
             .offset
             .checked_add(length)
@@ -354,29 +356,29 @@ impl<'a> SliceReader<'a> {
         Ok(value)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], MessageArchiveStoreError> {
+    pub(super) fn array<const N: usize>(&mut self) -> Result<[u8; N], MessageArchiveStoreError> {
         self.take(N)?
             .try_into()
             .map_err(|_| MessageArchiveStoreError::InvalidRecord)
     }
 
-    fn u8(&mut self) -> Result<u8, MessageArchiveStoreError> {
+    pub(super) fn u8(&mut self) -> Result<u8, MessageArchiveStoreError> {
         Ok(self.array::<1>()?[0])
     }
 
-    fn u16(&mut self) -> Result<u16, MessageArchiveStoreError> {
+    pub(super) fn u16(&mut self) -> Result<u16, MessageArchiveStoreError> {
         Ok(u16::from_be_bytes(self.array()?))
     }
 
-    fn u32(&mut self) -> Result<u32, MessageArchiveStoreError> {
+    pub(super) fn u32(&mut self) -> Result<u32, MessageArchiveStoreError> {
         Ok(u32::from_be_bytes(self.array()?))
     }
 
-    fn u64(&mut self) -> Result<u64, MessageArchiveStoreError> {
+    pub(super) fn u64(&mut self) -> Result<u64, MessageArchiveStoreError> {
         Ok(u64::from_be_bytes(self.array()?))
     }
 
-    fn remaining(&self) -> usize {
+    pub(super) fn remaining(&self) -> usize {
         self.bytes.len() - self.offset
     }
 }

@@ -225,6 +225,7 @@ export const messagesMessages = {
   today: "Today",
   yesterday: "Yesterday",
   newMessagesDivider: "New messages",
+  needsNewerVersion: "This message needs a newer version of Yappers",
   jumpToNew: (count: number) =>
     count === 0
       ? "Jump to the newest"
@@ -238,6 +239,30 @@ export const messagesMessages = {
   copyText: "Copy text",
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",
+  // Edit and delete of the reader's own DMs (P-MULTI-DEVICE-DM, D4).
+  editMessage: "Edit message",
+  deleteMessage: "Delete message",
+  editedMarker: "(edited)",
+  saveEdit: "Save",
+  cancelEdit: "Cancel",
+  editFailed: "Couldn't save the edit",
+  deleteMessageTitle: "Delete this message?",
+  deleteMessageDetail:
+    "It's removed for everyone as their devices receive the deletion. A modified app could keep a copy.",
+  changeError: (code: string) => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
+    switch (code) {
+      case "direct_message_change_unavailable":
+        return "Only your own messages can be changed.";
+      case "direct_message_edit_empty":
+        return "A message can't be empty.";
+      case "packet_payload_too_large":
+        return "Message is too large.";
+      default:
+        return "Try again in a moment.";
+    }
+  },
 
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,

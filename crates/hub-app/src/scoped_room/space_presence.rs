@@ -142,10 +142,20 @@
 //! `PresenceGraft` (38) and `PresencePrune` (39). A state this device
 //! authors starts a broadcast; one taken newly from a push, or sent unasked
 //! in a `PresenceState`, goes on as a push from its sender, never back to
-//! it, and a push of a state the book already holds prunes its sender. An
+//! it, and a push of a state the book already holds prunes its sender --
+//! checked by gossip id before anything is validated, so a duplicate costs
+//! no signature check and the tree settles instead of flooding -- unless it
+//! is the sender's own state, which its greeting may have brought first. An
 //! announcement of a state the book holds is not grafted. A graft is
 //! answered from the book: the state it names, while it is still the one
-//! held for its device. The core's timers run on the Space's task.
+//! held for its device. The announcements the tree asks for, and its pushes
+//! of other devices' states, wait up to [`PUSH_BATCH`] and go to each peer
+//! together -- this device's own goes at once, with its greeting -- in as few
+//! `PresencePush` and `PresenceIHave` frames as their bounds allow, each
+//! state as the book holds it then: one superseded meanwhile is left out,
+//! its successor going on its own, and one pushed to a peer is not also
+//! announced to it. The core's timers, and that flush, run on the Space's
+//! task.
 //!
 //! A change of who is online, or of an offline account's last seen,
 //! publishes `StateInvalidationScope::SpacePresence` for the Space, at most
@@ -213,6 +223,11 @@ pub(super) const ANSWER_WINDOW_MS: u64 = 10_000;
 
 /// The least time between two presence invalidations of one Space.
 pub(super) const INVALIDATION_INTERVAL_MS: u64 = 1_000;
+
+/// How long the pushes and announcements the presence tree asks for wait to
+/// go to each peer together (see the module doc's "Gossip"): every state
+/// arriving within it shares a frame, and presence is never this urgent.
+pub(super) const PUSH_BATCH: Duration = Duration::from_secs(1);
 
 /// How long after its creation an expired state stays its device's
 /// supersession floor: past it, nothing the state superseded is fresh any
@@ -458,6 +473,24 @@ struct PresenceGossip {
     core: RoomGossipCore,
     neighbours: BTreeSet<AccountId>,
     timers: Vec<(std::time::Instant, RoomGossipTimer)>,
+    /// The pushes and announcements waiting for the flush, by peer: each
+    /// state's gossip id and round.
+    pushes: BTreeMap<AccountId, BTreeMap<RoomOperationId, u16>>,
+    announcements: BTreeMap<AccountId, BTreeMap<RoomOperationId, u16>>,
+    /// When the waiting frames go, while any wait ([`PUSH_BATCH`]).
+    flush_at: Option<tokio::time::Instant>,
+}
+
+impl PresenceGossip {
+    /// Has the waiting frames go [`PUSH_BATCH`] from now, unless a flush is
+    /// due already; whether this armed one.
+    fn arm_flush(&mut self) -> bool {
+        if self.flush_at.is_some() {
+            return false;
+        }
+        self.flush_at = Some(tokio::time::Instant::now() + PUSH_BATCH);
+        true
+    }
 }
 
 /// What the gossip tree is handed (see the module doc's "Gossip").
@@ -1095,6 +1128,9 @@ impl RoomBook {
             core: RoomGossipCore::new(me, gossip_seed()),
             neighbours: BTreeSet::new(),
             timers: Vec::new(),
+            pushes: BTreeMap::new(),
+            announcements: BTreeMap::new(),
+            flush_at: None,
         });
         let mut actions = Vec::new();
         let gone: Vec<AccountId> = gossip.neighbours.difference(peers).copied().collect();
@@ -1151,23 +1187,114 @@ impl RoomBook {
             }
             None => {}
         }
+        let own_id = self.own_id;
         let mut scheduled = false;
         for action in &actions {
-            if let RoomGossipAction::ScheduleTimer { at, timer } = action {
-                gossip.timers.push((*at, *timer));
-                scheduled = true;
+            match action {
+                RoomGossipAction::ScheduleTimer { at, timer } => {
+                    gossip.timers.push((*at, *timer));
+                    scheduled = true;
+                }
+                // This device's own state goes at once: one per renewal, it
+                // shares a frame with nothing, and the session's greeting
+                // carries it at the same moment.
+                RoomGossipAction::Push { operation, .. } if Some(*operation) == own_id => {}
+                RoomGossipAction::Push {
+                    to,
+                    operation,
+                    round,
+                    ..
+                } => {
+                    gossip
+                        .pushes
+                        .entry(*to)
+                        .or_default()
+                        .insert(*operation, *round);
+                    scheduled |= gossip.arm_flush();
+                }
+                RoomGossipAction::IHave {
+                    to, announcements, ..
+                } => {
+                    let waiting = gossip.announcements.entry(*to).or_default();
+                    for announcement in announcements {
+                        waiting.insert(announcement.operation, announcement.round);
+                    }
+                    scheduled |= gossip.arm_flush();
+                }
+                _ => {}
             }
         }
-        // The Space's task waits for the new timer too.
+        // The Space's task waits for the new timer, or flush, too.
         if scheduled {
             self.wake();
         }
         self.gossip_frames(room_id, topic, actions, effects);
     }
 
-    /// The frames the gossip tree's `actions` ask for, each to its peer: the
-    /// states a push names, while they are still the ones held, in pushes
-    /// of at most [`ROOM_SCOPED_SESSION_PRESENCE_STATES`] per peer.
+    /// Sends every push waiting for the flush once it is due at `now` (see
+    /// the module doc's "Gossip"): to each peer, the states it waits for that
+    /// the book still holds, in as few frames as their bound allows.
+    fn flush_pushes(
+        &mut self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        now: tokio::time::Instant,
+        effects: &mut Effects,
+    ) {
+        let Some(gossip) = self.gossip.as_mut() else {
+            return;
+        };
+        if gossip.flush_at.is_none_or(|at| at > now) {
+            return;
+        }
+        gossip.flush_at = None;
+        let pushes = std::mem::take(&mut gossip.pushes);
+        let announcements = std::mem::take(&mut gossip.announcements);
+        for (to, mut ids) in announcements {
+            if let Some(pushed) = pushes.get(&to) {
+                ids.retain(|id, _| !pushed.contains_key(id));
+            }
+            let announced: Vec<RoomScopedGossipAnnouncement> = ids
+                .into_iter()
+                .filter(|(id, _)| self.holds_id(*id))
+                .map(|(operation_id, round)| RoomScopedGossipAnnouncement {
+                    operation_id,
+                    round,
+                })
+                .collect();
+            for chunk in announced.chunks(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
+                if let Ok(announcements) = RoomScopedGossipAnnouncements::new(chunk.to_vec()) {
+                    let kind = RoomScopedFrameKind::PresenceIHave {
+                        topic,
+                        announcements,
+                    };
+                    effects.to_peers.push((room_id, to, presence_frame(kind)));
+                }
+            }
+        }
+        for (to, ids) in pushes {
+            let entries: Vec<RoomScopedPresencePushEntry> = ids
+                .into_iter()
+                .filter_map(|(id, round)| {
+                    self.state_by_id(id)
+                        .map(|state| RoomScopedPresencePushEntry {
+                            round,
+                            state: state.clone(),
+                        })
+                })
+                .collect();
+            for chunk in entries.chunks(ROOM_SCOPED_SESSION_PRESENCE_STATES) {
+                if let Ok(entries) = RoomScopedPresencePushEntries::new(chunk.to_vec()) {
+                    let kind = RoomScopedFrameKind::PresencePush { topic, entries };
+                    effects.to_peers.push((room_id, to, presence_frame(kind)));
+                }
+            }
+        }
+    }
+
+    /// The frames the gossip tree's `actions` ask for, each to its peer, but
+    /// its announcements and the pushes of other devices' states, which wait
+    /// for the flush ([`Self::flush_pushes`]).
     fn gossip_frames(
         &self,
         room_id: RoomId,
@@ -1175,45 +1302,8 @@ impl RoomBook {
         actions: Vec<RoomGossipAction>,
         effects: &mut Effects,
     ) {
-        let mut pushes: BTreeMap<AccountId, Vec<RoomScopedPresencePushEntry>> = BTreeMap::new();
         for action in actions {
             match action {
-                RoomGossipAction::Push {
-                    to,
-                    operation,
-                    round,
-                    ..
-                } => {
-                    if let Some(state) = self.state_by_id(operation) {
-                        pushes
-                            .entry(to)
-                            .or_default()
-                            .push(RoomScopedPresencePushEntry {
-                                round,
-                                state: state.clone(),
-                            });
-                    }
-                }
-                RoomGossipAction::IHave {
-                    to, announcements, ..
-                } => {
-                    for chunk in announcements.chunks(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
-                        let announced = chunk
-                            .iter()
-                            .map(|announcement| RoomScopedGossipAnnouncement {
-                                operation_id: announcement.operation,
-                                round: announcement.round,
-                            })
-                            .collect();
-                        if let Ok(announcements) = RoomScopedGossipAnnouncements::new(announced) {
-                            let kind = RoomScopedFrameKind::PresenceIHave {
-                                topic,
-                                announcements,
-                            };
-                            effects.to_peers.push((room_id, to, presence_frame(kind)));
-                        }
-                    }
-                }
                 RoomGossipAction::Graft {
                     to,
                     operation,
@@ -1231,15 +1321,27 @@ impl RoomBook {
                     let kind = RoomScopedFrameKind::PresencePrune { topic };
                     effects.to_peers.push((room_id, to, presence_frame(kind)));
                 }
-                RoomGossipAction::ScheduleTimer { .. } | RoomGossipAction::Delivered { .. } => {}
-            }
-        }
-        for (to, entries) in pushes {
-            for chunk in entries.chunks(ROOM_SCOPED_SESSION_PRESENCE_STATES) {
-                if let Ok(entries) = RoomScopedPresencePushEntries::new(chunk.to_vec()) {
-                    let kind = RoomScopedFrameKind::PresencePush { topic, entries };
-                    effects.to_peers.push((room_id, to, presence_frame(kind)));
+                RoomGossipAction::Push {
+                    to,
+                    operation,
+                    round,
+                    ..
+                } if Some(operation) == self.own_id => {
+                    if let Some(state) = &self.own
+                        && let Ok(entries) =
+                            RoomScopedPresencePushEntries::new(vec![RoomScopedPresencePushEntry {
+                                round,
+                                state: state.clone(),
+                            }])
+                    {
+                        let kind = RoomScopedFrameKind::PresencePush { topic, entries };
+                        effects.to_peers.push((room_id, to, presence_frame(kind)));
+                    }
                 }
+                RoomGossipAction::Push { .. }
+                | RoomGossipAction::IHave { .. }
+                | RoomGossipAction::ScheduleTimer { .. }
+                | RoomGossipAction::Delivered { .. } => {}
             }
         }
     }
@@ -1488,6 +1590,19 @@ impl ScopedSpacePresence {
         effects
     }
 
+    /// Of `ids`, the gossip ids of states `room_id`'s book holds.
+    fn held_ids(
+        &self,
+        room_id: RoomId,
+        ids: impl IntoIterator<Item = RoomOperationId>,
+    ) -> BTreeSet<RoomOperationId> {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return BTreeSet::new();
+        };
+        ids.into_iter().filter(|id| room.holds_id(*id)).collect()
+    }
+
     /// Whether the book would take `unsigned` at `now_ms` in `room_id`: as a
     /// state when `fresh`, else as last-seen evidence.
     fn wants(
@@ -1680,17 +1795,13 @@ impl ScopedSpacePresence {
         effects
     }
 
-    /// When `room_id`'s gossip tree next has a timer due.
+    /// When `room_id`'s gossip tree next has a timer, or its pushes' flush,
+    /// due.
     fn next_timer(&self, room_id: RoomId) -> Option<std::time::Instant> {
-        self.state()
-            .rooms
-            .get(&room_id)?
-            .gossip
-            .as_ref()?
-            .timers
-            .iter()
-            .map(|(at, _)| *at)
-            .min()
+        let book = self.state();
+        let gossip = book.rooms.get(&room_id)?.gossip.as_ref()?;
+        let flush = gossip.flush_at.map(tokio::time::Instant::into_std);
+        gossip.timers.iter().map(|(at, _)| *at).chain(flush).min()
     }
 
     /// Whether `room_id`'s stored last seen is still to be read: `true` once
@@ -1882,6 +1993,7 @@ impl ScopedSpacePresence {
             let input = (!broadcast.is_empty()).then_some(GossipInput::Broadcast(broadcast));
             room.run_gossip(room_id, topic, me, peers, input, &mut effects);
         }
+        room.flush_pushes(room_id, topic, tokio::time::Instant::now(), &mut effects);
 
         let publish_due = room.publish_due
             && room
@@ -2254,30 +2366,50 @@ impl SessionPresence {
         let Some(now_ms) = presence_now_ms() else {
             return;
         };
+        let presence = self.app.scoped_room_runtime.space_presence();
         let mut rounds = BTreeMap::new();
         let mut states = Vec::with_capacity(entries.len());
         for entry in entries {
             if let Ok(id) = derive_presence_gossip_id(&entry.state) {
                 rounds.insert(id, entry.round);
-                states.push(entry.state);
+                states.push((id, entry.state));
             }
         }
+        // A copy of a state the book holds prunes its sender before anything
+        // is validated (see the module doc's "Gossip") -- but the peer's own
+        // state, which its greeting may have brought first, shows no second
+        // path to it and prunes nothing.
+        let held_ids = presence.held_ids(self.room_id, rounds.keys().copied());
+        let mut forwarded_held = BTreeSet::new();
+        let states = states
+            .into_iter()
+            .filter(|(id, state)| {
+                if !held_ids.contains(id) {
+                    return true;
+                }
+                if state.unsigned.account_id != self.peer {
+                    forwarded_held.insert(*id);
+                }
+                false
+            })
+            .map(|(_, state)| state)
+            .collect();
         let (fresh, _) = self.validated(states, false, now_ms);
-        if fresh.is_empty() {
-            return;
-        }
-        let mut effects = self.app.scoped_room_runtime.space_presence().admit(
-            self.room_id,
-            fresh,
-            Vec::new(),
-            now_ms,
-        );
-        let taken = std::mem::take(&mut effects.taken)
+        let mut effects = if fresh.is_empty() {
+            Effects::default()
+        } else {
+            presence.admit(self.room_id, fresh, Vec::new(), now_ms)
+        };
+        let taken: Vec<(RoomOperationId, u16)> = std::mem::take(&mut effects.taken)
             .into_iter()
             .map(|id| (id, rounds.get(&id).copied().unwrap_or(0)))
             .collect();
-        let held = std::mem::take(&mut effects.already_held);
+        let mut held = std::mem::take(&mut effects.already_held);
+        held.extend(forwarded_held);
         effects.apply(&self.app);
+        if taken.is_empty() && held.is_empty() {
+            return;
+        }
         self.gossip(GossipInput::Pushed {
             from: self.peer,
             taken,
@@ -3532,33 +3664,51 @@ mod tests {
         );
     }
 
-    /// P-PRESENCE-SCALE D1: a state taken newly goes down the Space's
-    /// presence tree to every eager neighbour once, and a second copy of it
-    /// prunes its sender instead of going anywhere.
-    #[test]
-    fn a_state_goes_down_the_tree_once_and_a_second_copy_prunes_its_sender() {
+    /// The states of every `PresencePush` `effects` sends `peer`, frame by
+    /// frame.
+    fn pushes_to(effects: &Effects, peer: AccountId) -> Vec<Vec<SignedPresenceState>> {
+        frames_to(effects, peer)
+            .into_iter()
+            .filter_map(|kind| match kind {
+                RoomScopedFrameKind::PresencePush { entries, .. } => Some(
+                    entries
+                        .into_inner()
+                        .into_iter()
+                        .map(|entry| entry.state)
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// P-PRESENCE-SCALE D1: states taken newly go down the Space's presence
+    /// tree to every eager neighbour once, together once [`PUSH_BATCH`] has
+    /// passed, and a second copy of one prunes its sender instead of going
+    /// anywhere.
+    #[tokio::test(start_paused = true)]
+    async fn states_go_down_the_tree_once_together_and_a_second_copy_prunes_its_sender() {
         let presence = ScopedSpacePresence::default();
         let me = account(0xEE);
         let peers = BTreeSet::from([account(7), account(8)]);
         let alice = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        let effects = presence.admit(room(), vec![alice.clone()], Vec::new(), NOW);
-        let input = GossipInput::Broadcast(effects.taken);
-        let effects = presence.gossip(room(), topic(), me, &peers, Some(input));
+        let bob = state(2, 1, 1, 1, PresenceFlags::NONE, NOW);
+        for held in [&alice, &bob] {
+            let effects = presence.admit(room(), vec![held.clone()], Vec::new(), NOW);
+            let input = GossipInput::Broadcast(effects.taken);
+            let effects = presence.gossip(room(), topic(), me, &peers, Some(input));
+            assert!(
+                pushes_to(&effects, account(7)).is_empty(),
+                "waits for the batch"
+            );
+        }
+        tokio::time::advance(PUSH_BATCH).await;
+        let effects = presence.tick(room(), topic(), &peers, NOW);
         for peer in [account(7), account(8)] {
-            let pushes: Vec<Vec<SignedPresenceState>> = frames_to(&effects, peer)
-                .into_iter()
-                .filter_map(|kind| match kind {
-                    RoomScopedFrameKind::PresencePush { entries, .. } => Some(
-                        entries
-                            .into_inner()
-                            .into_iter()
-                            .map(|entry| entry.state)
-                            .collect(),
-                    ),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(pushes, vec![vec![alice.clone()]], "pushed to {peer:?} once");
+            let mut pushed = pushes_to(&effects, peer);
+            assert_eq!(pushed.len(), 1, "one frame to {peer:?}");
+            pushed[0].sort_by_key(|held| held.unsigned.account_id);
+            assert_eq!(pushed[0], vec![alice.clone(), bob.clone()], "each once");
         }
 
         let again = presence.admit(room(), vec![alice.clone()], Vec::new(), NOW + 10);
@@ -3575,6 +3725,8 @@ mod tests {
                 .any(|kind| matches!(kind, RoomScopedFrameKind::PresencePrune { .. })),
             "the second copy prunes its sender"
         );
+        tokio::time::advance(PUSH_BATCH).await;
+        let effects = presence.tick(room(), topic(), &peers, NOW + 10);
         assert!(
             effects.to_peers.iter().all(|(_, _, frame)| !matches!(
                 frame.kind,

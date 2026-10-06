@@ -154,8 +154,6 @@ export const peopleMessages = {
     const shortCodeError = shortCodeErrorMessage(code);
     if (shortCodeError !== null) return shortCodeError;
     switch (code) {
-      case "contact_capacity":
-        return "Your contact list is full, so no one else can be blocked.";
       case "invalid_friend_invite":
         return "Friend invite is invalid.";
       case "legacy_friend_code_unsupported":

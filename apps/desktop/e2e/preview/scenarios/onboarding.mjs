@@ -3,9 +3,9 @@
 // later screen first presses Continue there. The create path runs on
 // product-shell-mock.mjs's `create_account` (the backup reveal and check);
 // the joiner side plays pairing-backend.mjs's default script, whose first
-// state is waiting. The later pairing states (catching up, installing,
-// cancelling, expired, failed, recovery, discard) need a step that picks a
-// pairing script and resumes it, which the preview's step runner does not
+// state is waiting. A "pairing-script" step picks another script first; the
+// states a script reaches only by resuming (catching up, installing,
+// cancelling, recovery, discard) need a resume step the runner does not
 // offer yet (reported to P0).
 
 const pickExperience = { kind: "click", role: "button", nameKey: "onboarding.continue" };
@@ -22,6 +22,11 @@ export const ONBOARDING_SCENARIOS = [
     steps: [pickExperience, { kind: "click", role: "button", nameKey: "onboarding.importWithSeed" }],
   },
   { id: "onboarding-pairing-waiting", world: "onboarding", steps: [pickExperience, startPairing] },
+  {
+    id: "onboarding-pairing-device-limit",
+    world: "onboarding",
+    steps: [pickExperience, { kind: "pairing-script", name: "deviceLimit" }, startPairing],
+  },
   { id: "onboarding-backup-reveal", world: "onboarding", steps: [pickExperience, createAccount] },
   {
     id: "onboarding-backup-verify",

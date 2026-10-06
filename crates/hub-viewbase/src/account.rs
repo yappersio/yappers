@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     account_view::{
@@ -6,10 +6,10 @@ use hub_core::{
         ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::LimitError,
-    ids::AccountId,
+    ids::{AccountId, OperationId},
     limits::{MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS},
     view::{ContactView, TrustedRelationshipLaneHead},
-    wire::WireVersion,
+    wire::{ContactState, WireVersion},
 };
 
 use crate::{
@@ -39,6 +39,7 @@ impl BuiltAccountView {
 pub struct ValidatedAccountViewCheckpoint {
     checkpoint: AccountViewCheckpoint,
     evidence_token: [u8; 32],
+    blocks: BTreeMap<AccountId, OperationId>,
 }
 
 impl ValidatedAccountViewCheckpoint {
@@ -50,6 +51,14 @@ impl ValidatedAccountViewCheckpoint {
     #[must_use]
     pub fn evidence_token(&self) -> [u8; 32] {
         self.evidence_token
+    }
+
+    /// P-NO-CAPS D2: every account the view's account blocks, with the block that stands, for
+    /// the store's block index: the contacts the view holds blocked and the accounts blocked
+    /// with no relationship between the two, which take no contact entry.
+    #[must_use]
+    pub fn blocks(&self) -> &BTreeMap<AccountId, OperationId> {
+        &self.blocks
     }
 }
 
@@ -185,9 +194,13 @@ pub fn build_account_view(
     })
 }
 
+/// The checkpoint of `built` under `frontier`, with its block index: the contacts `built` holds
+/// blocked and `unrelated_blocks`, the accounts blocked with no relationship between the two
+/// (P-NO-CAPS D2).
 pub fn prepare_account_view_checkpoint(
     built: &BuiltAccountView,
     frontier: AccountEvidenceFrontier,
+    unrelated_blocks: BTreeMap<AccountId, OperationId>,
 ) -> Result<ValidatedAccountViewCheckpoint, AccountViewBuildError> {
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),
@@ -198,9 +211,25 @@ pub fn prepare_account_view_checkpoint(
     checkpoint
         .validate_integrity()
         .map_err(|_| AccountViewBuildError::InvalidCheckpoint)?;
+    let mut blocks = unrelated_blocks;
+    for contact in checkpoint.snapshot.id_body.contacts.as_slice() {
+        if contact.state != ContactState::BLOCKED {
+            continue;
+        }
+        let block = contact
+            .private_policy_operation_id
+            .ok_or(AccountViewBuildError::InvalidCheckpoint)?;
+        if blocks.insert(contact.peer_account, block).is_some() {
+            return Err(AccountViewBuildError::DuplicatePeer);
+        }
+    }
+    if blocks.contains_key(&checkpoint.account_id) {
+        return Err(AccountViewBuildError::InvalidCheckpoint);
+    }
     Ok(ValidatedAccountViewCheckpoint {
         checkpoint,
         evidence_token: built.evidence_token,
+        blocks,
     })
 }
 

@@ -758,8 +758,23 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     .checked_add(ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES)
     .expect("room scoped ops-push byte budget overflowed")
+    .checked_add(ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES)
+    .expect("room scoped ops-push byte budget overflowed")
     .checked_add(128)
     .expect("room scoped ops-push byte budget overflowed");
+/// P-RANGED-HISTORY D3: an `OpsPush` names at most this many writer-lane chains its responder
+/// holds only from a floor above what was asked.
+pub const ROOM_SCOPED_SESSION_NOT_HELD_CHAINS: usize = 8;
+/// One such chain: lane scope (32), device (32), five-byte generation and ten-byte position.
+pub const ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES: usize = 32 + 32 + 5 + 10;
+/// An `OpsPush`'s whole extension region with every chain named: its length prefix (2), the
+/// field's number (1) and value length (2), the list's length (1) and its entries = 638.
+pub const ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES: usize =
+    2 + 1 + 2 + 1 + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES <= ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
+    "an OpsPush's region must fit a frame's region cap"
+);
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
 /// (`Heads`, `WantOps`, `ObjectFetch`, `Objects`, `JoinRequest`,
 /// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,

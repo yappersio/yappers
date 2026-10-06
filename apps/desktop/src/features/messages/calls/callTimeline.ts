@@ -6,6 +6,7 @@
 
 import type { DmCallLogEntry } from "../../../bridge/dmCallsBridge";
 import type { DirectMessageGroup } from "../messagesTimelineAdapter";
+import type { DmPlaceholderLineGroup } from "../placeholderTimeline";
 
 /** One call, as a group of the timeline: no author, no messages, one line. */
 export interface DmCallLineGroup {
@@ -16,7 +17,14 @@ export interface DmCallLineGroup {
   call: DmCallLogEntry;
 }
 
-export type DirectTimelineGroup = DirectMessageGroup | DmCallLineGroup;
+export type DirectTimelineGroup = DirectMessageGroup | DmCallLineGroup | DmPlaceholderLineGroup;
+
+/** A call's or a parked DM's line: no author and no messages. */
+export function isLineGroup(
+  group: DirectTimelineGroup,
+): group is DmCallLineGroup | DmPlaceholderLineGroup {
+  return !("messages" in group);
+}
 
 export function isCallLineGroup(group: DirectTimelineGroup): group is DmCallLineGroup {
   return "call" in group;

@@ -6,11 +6,11 @@ use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
     ContentResourcePreviewResponse, ContentResourceSettingsResponse, ConversationAroundResponse,
-    ConversationPageResponse, CurrentDeviceRevocationResponse, DeliveryActionResponse,
-    DesktopState, DesktopStateError, DeviceRevokeResponse, DiscardSpaceAttachmentSelectionResponse,
-    FriendControlResponse, JoinerPairingAction, JoinerPairingAttemptError,
-    MarkConversationReadResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    RecentActivityResponse, StartedJoinerPairing,
+    ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
+    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
+    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse, JoinerPairingAction,
+    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -104,6 +104,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReplyOutsideConversation => {
                 "direct_message_reply_outside_conversation"
             }
+            DesktopStateError::DirectMessageChangeUnavailable => {
+                "direct_message_change_unavailable"
+            }
+            DesktopStateError::DirectMessageEditEmpty => "direct_message_edit_empty",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
@@ -124,7 +128,6 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendDecision => "friend_decision_failed",
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ContactNotFriend => "contact_not_friend",
-            DesktopStateError::ContactCapacity => "contact_capacity",
             DesktopStateError::CodeMalformed => "code_malformed",
             DesktopStateError::CodeNotFound => "code_not_found",
             DesktopStateError::CodeExpired => "code_expired",
@@ -1168,6 +1171,19 @@ pub async fn get_conversation_page(
         .map_err(Into::into)
 }
 
+/// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
+/// which the timeline shows as rows needing a newer version.
+#[tauri::command]
+pub async fn get_conversation_placeholders(
+    peer_account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<ConversationPlaceholderSnapshot>, CommandError> {
+    state
+        .conversation_placeholders(peer_account_id)
+        .await
+        .map_err(Into::into)
+}
+
 /// Test round 1, T20: the page of a conversation that holds one DM, for
 /// jumping to a replied-to DM that is not loaded yet.
 #[tauri::command]
@@ -1194,6 +1210,55 @@ pub async fn send_direct_message(
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .send_direct_message(peer_account_id, text, reply_to)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// P-MULTI-DEVICE-DM, D4: edits one of the local account's own DMs to say
+/// `text`; emits the new revision as `send_packet` does.
+#[tauri::command]
+pub async fn edit_direct_message(
+    peer_account_id: String,
+    delivery_id: String,
+    text: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .edit_direct_message(peer_account_id, delivery_id, text)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// P-MULTI-DEVICE-DM, D4: deletes one of the local account's own DMs for
+/// everyone; emits the new revision as `send_packet` does.
+#[tauri::command]
+pub async fn delete_direct_message(
+    peer_account_id: String,
+    delivery_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .delete_direct_message(peer_account_id, delivery_id)
         .await;
     match result {
         Ok(response) => {
@@ -1700,6 +1765,14 @@ mod tests {
             (
                 DesktopStateError::DirectMessageReplyOutsideConversation,
                 "direct_message_reply_outside_conversation",
+            ),
+            (
+                DesktopStateError::DirectMessageChangeUnavailable,
+                "direct_message_change_unavailable",
+            ),
+            (
+                DesktopStateError::DirectMessageEditEmpty,
+                "direct_message_edit_empty",
             ),
         ];
         for (error, code) in cases {

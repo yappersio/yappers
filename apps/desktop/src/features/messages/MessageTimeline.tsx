@@ -1,4 +1,4 @@
-import { Ban, Copy, Reply, RotateCcw } from "lucide-react";
+import { Ban, Copy, Pencil, Reply, RotateCcw, Trash2 } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -15,10 +15,13 @@ import {
 } from "react";
 
 import { windowAttention } from "../../app/notifications/windowAttention";
-import type {
-  ActivityItemSnapshot,
-  ConversationMessageSnapshot,
-  PacketDeliveryResponse,
+import {
+  commandErrorCode,
+  deleteDirectMessage,
+  type ActivityItemSnapshot,
+  type ConversationMessageSnapshot,
+  type ConversationPlaceholderSnapshot,
+  type PacketDeliveryResponse,
 } from "../../bridge/backend";
 import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -57,10 +60,14 @@ import {
 } from "../scopedSpaces/scopedTimelineAdapter";
 import {
   isCallLineGroup,
+  isLineGroup,
   mergeCallLines,
   type DirectTimelineGroup,
 } from "./calls/callTimeline";
 import { DmCallLine } from "./calls/DmCallLine";
+import { conversationQueryAdapter } from "./ConversationQueryAdapter";
+import { DmMessageEditor } from "./DmMessageEditor";
+import { isPlaceholderLineGroup, mergePlaceholderLines } from "./placeholderTimeline";
 import {
   DeliveryIndicator,
   useDeliveryActions,
@@ -96,6 +103,7 @@ import {
 } from "./messagesTimelineAdapter";
 
 const NO_CALLS: readonly DmCallLogEntry[] = [];
+const NO_PLACEHOLDERS: readonly ConversationPlaceholderSnapshot[] = [];
 
 export interface MessageTimelineProps {
   /** The conversation (`conversationKey`): a new one resets the "New messages" divider. */
@@ -124,6 +132,8 @@ export interface MessageTimelineProps {
   onDeliveryChanged(): void;
   /** This device's finished calls with the peer, oldest first: each is a line in the timeline. */
   calls?: readonly DmCallLogEntry[];
+  /** The peer's DMs that need a newer Yappers, oldest written first: each is a line. */
+  placeholders?: readonly ConversationPlaceholderSnapshot[];
   /** A DM to scroll to and highlight for two seconds ("Show in chat"), by delivery id. */
   highlightKey?: string | null;
   /** The highlight of `deliveryId` ended: the owner clears it. */
@@ -199,6 +209,7 @@ export function MessageTimeline({
   activityItems,
   onDeliveryChanged,
   calls = NO_CALLS,
+  placeholders = NO_PLACEHOLDERS,
   highlightKey = null,
   onHighlightEnd,
 }: MessageTimelineProps) {
@@ -239,10 +250,16 @@ export function MessageTimeline({
     previousGroups.current = next;
     return next;
   }, [newestFirst, rowKeys, unreadKey]);
-  // The calls' lines among them, once the history reaches back to where they happened.
+  // The calls' and parked DMs' lines among them, once the history reaches back to where they
+  // happened.
   const timelineGroups = useMemo(
-    () => mergeCallLines(groups, calls, nextBeforeSeq !== null),
-    [groups, calls, nextBeforeSeq],
+    () =>
+      mergePlaceholderLines(
+        mergeCallLines(groups, calls, nextBeforeSeq !== null),
+        placeholders,
+        nextBeforeSeq !== null,
+      ),
+    [groups, calls, placeholders, nextBeforeSeq],
   );
   // Read while rendering rows (the groups change whenever these do).
   const pendingIds = useMemo(() => new Set(pending.map(directMessageKey)), [pending]);
@@ -320,10 +337,16 @@ export function MessageTimeline({
     (group: DirectTimelineGroup, info: TimelineGroupInfo) =>
       isCallLineGroup(group) ? (
         <DmCallLine entry={group.call} timeLabel={timeFormat.format(group.startedAtMs)} />
+      ) : isPlaceholderLineGroup(group) ? (
+        <PlaceholderLine
+          createdAtMs={group.startedAtMs}
+          timeLabel={timeFormat.format(group.startedAtMs)}
+          label={text.needsNewerVersion}
+        />
       ) : (
         renderMessageGroup(group, info)
       ),
-    [renderMessageGroup, timeFormat],
+    [renderMessageGroup, text.needsNewerVersion, timeFormat],
   );
 
   // As in a channel: the label, and beside "Today" or "Yesterday" the date written out (where the look shows it).
@@ -417,17 +440,58 @@ function groupKey(group: DirectTimelineGroup): string {
   return group.key;
 }
 
-// A call's line is no message: it never counts as one that arrived, or as the reader's own.
+// A call's or a parked DM's line is no message: it never counts as one that arrived, or as the
+// reader's own.
 function messageCount(group: DirectTimelineGroup): number {
-  return isCallLineGroup(group) ? 0 : group.messages.length;
+  return isLineGroup(group) ? 0 : group.messages.length;
 }
 
 function messageKeys(group: DirectTimelineGroup): readonly string[] {
-  return isCallLineGroup(group) ? [] : group.messages.map(directMessageKey);
+  return isLineGroup(group) ? [] : group.messages.map(directMessageKey);
 }
 
 function isOwn(group: DirectTimelineGroup): boolean {
-  return !isCallLineGroup(group) && group.own;
+  return !isLineGroup(group) && group.own;
+}
+
+/**
+ * A DM from the peer that a newer Yappers wrote: a system line in its place, with when it was
+ * written. An update shows the message itself.
+ */
+function PlaceholderLine({
+  createdAtMs,
+  timeLabel,
+  label,
+}: {
+  createdAtMs: number;
+  timeLabel: string;
+  label: string;
+}) {
+  return (
+    <div
+      data-scope="messages-timeline"
+      data-part="placeholder"
+      className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-placeholder"
+    >
+      <span
+        data-scope="messages-timeline"
+        data-part="placeholder-text"
+        data-type="caption"
+        className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-placeholder-text"
+      >
+        {label}
+      </span>
+      <time
+        data-scope="messages-timeline"
+        data-part="placeholder-time"
+        data-type="meta"
+        dateTime={new Date(createdAtMs).toISOString()}
+        className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-placeholder-time"
+      >
+        {timeLabel}
+      </time>
+    </div>
+  );
 }
 
 /**
@@ -538,6 +602,65 @@ const DirectMessageRow = memo(function DirectMessageRow({
     );
   }, [message.text, text]);
 
+  // Edit in place and delete for everyone (P-MULTI-DEVICE-DM, D4): the reader's own sent DMs.
+  const changeable = own && pendingId === null;
+  const [editing, setEditing] = useState(false);
+  const startEdit = useCallback(() => setEditing(true), []);
+  const endEdit = useCallback(() => setEditing(false), []);
+  const refreshConversation = useCallback(() => {
+    void conversationQueryAdapter.refreshNewest(accountId, message.peerAccountId);
+  }, [accountId, message.peerAccountId]);
+  const requestDelete = useCallback(
+    (from?: { shiftKey: boolean }) => {
+      void confirm(
+        {
+          title: text.deleteMessageTitle,
+          description: text.deleteMessageDetail,
+          confirmLabel: text.deleteMessage,
+          tone: "danger",
+          allowShiftSkip: true,
+          action: async () => {
+            try {
+              await deleteDirectMessage(message.peerAccountId, message.deliveryId);
+              refreshConversation();
+              return { ok: true };
+            } catch (error) {
+              return { ok: false, message: text.changeError(commandErrorCode(error)) };
+            }
+          },
+        },
+        from,
+      );
+    },
+    [confirm, message.deliveryId, message.peerAccountId, refreshConversation, text],
+  );
+  const changeItems: HubToolbarItem[] = changeable
+    ? [
+        {
+          id: "edit",
+          content: (
+            <HubIconButton
+              label={text.editMessage}
+              size="sm"
+              icon={<Pencil aria-hidden="true" />}
+              onClick={startEdit}
+            />
+          ),
+        },
+        {
+          id: "delete",
+          content: (
+            <HubIconButton
+              label={text.deleteMessage}
+              size="sm"
+              icon={<Trash2 aria-hidden="true" />}
+              onClick={(event) => requestDelete({ shiftKey: event.shiftKey })}
+            />
+          ),
+        },
+      ]
+    : [];
+
   /** Built when the menu opens, from the actions the toolbar holds right then. */
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
@@ -546,6 +669,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
     }
     if (message.text.trim().length > 0) {
       items.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
+    }
+    if (changeable) {
+      items.push({ id: "edit", label: text.editMessage, icon: <Pencil aria-hidden="true" />, onSelect: startEdit });
     }
     const current = actions.current;
     if (actionable && current !== null) {
@@ -566,17 +692,37 @@ const DirectMessageRow = memo(function DirectMessageRow({
         onSelect: current.cancel,
       });
     }
+    if (changeable) {
+      if (!(actionable && current !== null)) items.push({ kind: "separator", id: "danger" });
+      items.push({
+        id: "delete",
+        label: text.deleteMessage,
+        tone: "danger",
+        icon: <Trash2 aria-hidden="true" />,
+        onSelect: () => requestDelete(),
+      });
+    }
     return items;
   }
-  const hasMenu = message.text.trim().length > 0 || actionable || replyable;
+  const hasMenu = message.text.trim().length > 0 || actionable || replyable || changeable;
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
   const content: MessageRowContent = {
     kind: "available",
-    text: body.text,
+    text: editing ? null : body.text,
     body: body.body,
-    embeds: body.embeds,
+    embeds: editing ? (
+      <DmMessageEditor
+        peerAccountId={message.peerAccountId}
+        deliveryId={message.deliveryId}
+        initial={message.text}
+        onSaved={refreshConversation}
+        onDone={endEdit}
+      />
+    ) : (
+      body.embeds
+    ),
     attachments:
       files.length === 0 ? undefined : (
         <>
@@ -690,6 +836,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
       <HubMessageRow
         messageKey={directMessageKey(message)}
         content={content}
+        edited={message.editedAtMs != null && !editing ? text.editedMarker : undefined}
+        editing={editing}
         reply={reply}
         own={own}
         time={time}
@@ -698,7 +846,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
         metaPlacement={metaPlacement}
         tick={delivery === undefined ? undefined : <DeliveryIndicator state={delivery.tick} />}
         toolbar={
-          own && actionable ? (
+          editing ? undefined : own && actionable ? (
             <DeliveryToolbar
               message={message}
               peerName={peerName}
@@ -706,9 +854,16 @@ const DirectMessageRow = memo(function DirectMessageRow({
               actionsRef={actions}
               onDeliveryChanged={onDeliveryChanged}
               onReply={replyable ? startReply : null}
+              changeItems={changeItems}
             />
-          ) : replyable ? (
-            <HubToolbar items={[replyToolbarItem(composerText.reply, startReply)]} label={text.messageActions} />
+          ) : replyable || changeItems.length > 0 ? (
+            <HubToolbar
+              items={[
+                ...(replyable ? [replyToolbarItem(composerText.reply, startReply)] : []),
+                ...changeItems,
+              ]}
+              label={text.messageActions}
+            />
           ) : undefined
         }
         aria-haspopup={hasMenu ? "menu" : undefined}
@@ -757,6 +912,7 @@ function DeliveryToolbar({
   actionsRef,
   onDeliveryChanged,
   onReply,
+  changeItems,
 }: {
   message: ConversationMessageSnapshot;
   peerName: string;
@@ -764,6 +920,8 @@ function DeliveryToolbar({
   actionsRef: MutableRefObject<DeliveryActions | null>;
   onDeliveryChanged(): void;
   onReply: (() => void) | null;
+  /** Edit and Delete of the reader's own DM. */
+  changeItems: readonly HubToolbarItem[];
 }) {
   const { messages } = useI18n();
   const text = messages.messages;
@@ -808,6 +966,7 @@ function DeliveryToolbar({
         />
       ),
     },
+    ...changeItems,
   ];
   return <HubToolbar items={items} label={text.messageActions} />;
 }

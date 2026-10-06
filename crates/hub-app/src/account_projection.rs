@@ -188,7 +188,7 @@ impl HubApp {
             checkpoint.snapshot.id_body.profile.as_ref().map(|profile| {
                 account_profile(profile, self.projected_banner(account_id, profile))
             });
-        let contacts = checkpoint
+        let mut contacts = checkpoint
             .snapshot
             .id_body
             .contacts
@@ -216,6 +216,26 @@ impl HubApp {
                 })
             })
             .collect::<Result<Vec<_>, AccountProjectionError>>()?;
+        // P-NO-CAPS D2: an account blocked with nothing else between the two holds no contact
+        // entry, only its row of the block index; it is listed blocked, with no request and
+        // no profile.
+        for peer_account in self.store().account_blocks(account_id)?.into_keys() {
+            if contacts
+                .iter()
+                .all(|contact| contact.account_id != peer_account)
+            {
+                contacts.push(AccountContact {
+                    account_id: peer_account,
+                    state: AccountContactState::Blocked,
+                    request_id: None,
+                    profile: None,
+                    can_accept: false,
+                    can_ignore: false,
+                    can_block: false,
+                });
+            }
+        }
+        contacts.sort_by_key(|contact| contact.account_id);
 
         Ok(AccountProjection {
             manifest_id: Some(checkpoint.snapshot.id_body.manifest.manifest_id),

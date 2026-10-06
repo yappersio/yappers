@@ -1329,7 +1329,7 @@ async fn a_want_ops_answer_carries_no_object_from_before_a_from_grant_readers_an
     let mut sent = BTreeSet::new();
     let mut objects_sent = BTreeSet::new();
     while let Ok(queued) = frames.try_recv() {
-        if let RoomScopedFrameKind::OpsPush { ops, objects } = queued.frame.kind {
+        if let RoomScopedFrameKind::OpsPush { ops, objects, .. } = queued.frame.kind {
             sent.extend(
                 ops.as_slice()
                     .iter()

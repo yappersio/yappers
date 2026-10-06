@@ -4,6 +4,14 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 96 (P-RANGED-HISTORY part 1): the floor each writer-lane chain is held from, empty:
+/// every chain stored so far is held from position 1.
+/// Schema 95 (P-NO-CAPS D2): the block index, filled from the blocked contacts of the stored
+/// account view checkpoints.
+/// Schema 94 (P-SPACE-CHECKPOINTS SC4b): the stubs of governance records pruned below a final
+/// checkpoint, empty until one is pruned.
+/// Schema 93 (P-ACCOUNT-LOG AL3): the account source signatures this device
+/// verified, empty, so the next rebuild checks each signature once more.
 /// Schema 92 (P-FORWARD-COMPAT D9): what this build received but could not apply, empty.
 /// Schema 91 (P-SPACE-CHECKPOINTS SC4): the checkpoint attestations this device keeps, empty.
 /// Schema 90 (P-SPACE-CHECKPOINTS SC2): each stored governance checkpoint's verified
@@ -41,7 +49,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 92;
+pub const CURRENT_SCHEMA_VERSION: u64 = 96;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -60,7 +68,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 17] = [
+static MIGRATIONS: [Migration; 21] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -273,6 +281,46 @@ static MIGRATIONS: [Migration; 17] = [
         removed_tables: &[],
         apply: |write| {
             write.open_table(schema::PARKED_UNKNOWN)?;
+            Ok(())
+        },
+    },
+    // Starts empty: a cache the next rebuild fills.
+    Migration {
+        from: 92,
+        added_tables: &["account_verified_signatures"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ACCOUNT_VERIFIED_SIGNATURES)?;
+            Ok(())
+        },
+    },
+    // Starts empty: nothing was pruned before.
+    Migration {
+        from: 93,
+        added_tables: &["room_scoped_gov_stubs"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
+            Ok(())
+        },
+    },
+    // Filled from the checkpoints stored now, whose contacts still hold every block.
+    Migration {
+        from: 94,
+        added_tables: &["account_blocks"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ACCOUNT_BLOCKS)?;
+            crate::account_blocks::fill_from_checkpoints_in_write(write)
+        },
+    },
+    // Starts empty: every chain stored so far is held from its start.
+    Migration {
+        from: 95,
+        added_tables: &["room_scoped_lane_floors"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
             Ok(())
         },
     },
@@ -515,6 +563,10 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
     write.open_table(schema::PARKED_UNKNOWN)?;
+    write.open_table(schema::ACCOUNT_VERIFIED_SIGNATURES)?;
+    write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
+    write.open_table(schema::ACCOUNT_BLOCKS)?;
+    write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     Ok(())
 }
 

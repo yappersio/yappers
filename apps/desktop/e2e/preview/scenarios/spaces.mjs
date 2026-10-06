@@ -29,6 +29,11 @@ export const SPACES_SCENARIOS = [
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
   {
+    id: "spaces-text-several-typing",
+    world: "space-several-typing",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+  },
+  {
     id: "spaces-text-error",
     world: "error",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,

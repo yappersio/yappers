@@ -6,7 +6,9 @@ extern crate self as hub_store;
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
+mod account_blocks;
 mod account_evidence;
+mod account_verified_signatures;
 mod account_view;
 mod audio_session;
 mod authority_commit;
@@ -54,13 +56,14 @@ pub use room_scoped_delivery::{
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+mod room_scoped_held_from;
 mod room_scoped_index;
 pub use room_scoped_index::{
     ATTACHMENT_REFS_KEY_BYTES, CHAIN_POSITIONS_KEY_BYTES, CHAIN_TOUCHES_KEY_BYTES,
     CHAINS_KEY_BYTES, CONTENT_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
     EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, GOV_ATTESTATIONS_KEY_BYTES,
     GOV_CHAINS_KEY_BYTES, GOV_CHECKPOINTS_KEY_BYTES, GOV_DEPENDENTS_KEY_BYTES,
-    GOV_FRONTIERS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES, GOV_RECORDS_KEY_BYTES,
+    GOV_FRONTIERS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES, GOV_RECORDS_KEY_BYTES, GOV_STUBS_KEY_BYTES,
     GOV_SUBJECTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES, INDEX_META_KEY_BYTES, KEY_GRANTS_KEY_BYTES,
     LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES, LATE_UNREAD_KEY_BYTES, LOSS_SNAPSHOTS_KEY_BYTES,
     MENTIONS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES, MESSAGE_PAYLOAD_REFS_KEY_BYTES, MESSAGES_KEY_BYTES,
@@ -70,11 +73,12 @@ pub use room_scoped_index::{
     UNREAD_COUNTERS_KEY_BYTES, attachment_refs_key, chain_positions_key, chain_touches_key,
     chains_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key,
     gov_attestations_key, gov_chains_key, gov_checkpoints_key, gov_dependents_key,
-    gov_frontiers_key, gov_positions_key, gov_records_key, gov_subjects_key, held_chains_key,
-    index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
-    loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
-    objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key, refusals_key,
-    scope_revision_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
+    gov_frontiers_key, gov_positions_key, gov_records_key, gov_stubs_key, gov_subjects_key,
+    held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
+    late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key,
+    messages_key, objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key,
+    refusals_key, scope_revision_key, seal_recipients_key, timeline_key, touches_key,
+    unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
@@ -103,6 +107,8 @@ mod parked_unknown;
 pub use parked_unknown::{
     MAX_PARKED_UNKNOWN_PER_PEER, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey,
 };
+mod room_scoped_lane_floor;
+pub use room_scoped_lane_floor::RoomScopedLaneFloor;
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
@@ -238,8 +244,8 @@ pub use manifest_adoption::{
     SameAccountRouteOutcome,
 };
 pub use message_archive::{
-    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody,
-    AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
+    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
+    ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
     MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
     MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,

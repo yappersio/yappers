@@ -514,6 +514,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-PRESENCE-SCALE D2: what this device has on screen and what each
     /// session peer views; see [`Self::viewing`].
     viewing: super::viewing::ScopedViewing,
+    /// The scale lab: why each operation last waited in a pending buffer;
+    /// see [`Self::lab_note_pending`].
+    #[cfg(feature = "scale-lab")]
+    lab_pending: Mutex<HashMap<RoomOperationId, (String, Vec<RoomOperationId>)>>,
     /// P-PRESENCE-SCALE D4: the mention notices waiting for a session with
     /// their account; see [`Self::mentions`].
     mentions: super::mention_notice::ScopedMentions,
@@ -1470,6 +1474,44 @@ impl ScopedRoomRuntime {
     /// P-PRESENCE-SCALE D2: this app's viewing book (`super::viewing`).
     pub(super) const fn viewing(&self) -> &super::viewing::ScopedViewing {
         &self.viewing
+    }
+
+    /// The scale lab: notes why each operation `report` left pending waits.
+    #[cfg(feature = "scale-lab")]
+    pub(super) fn lab_note_pending(&self, report: &super::admission::ScopedAdmissionReport) {
+        let mut pending = self
+            .lab_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for waiting in &report.pending {
+            let missing = match &waiting.reason {
+                super::admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
+                    missing
+                        .iter()
+                        .map(|(_, operation_id)| *operation_id)
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            pending.insert(
+                waiting.operation_id,
+                (format!("{:?}", waiting.reason), missing),
+            );
+        }
+    }
+
+    /// The scale lab: why `operation_id` last waited in a pending buffer,
+    /// and the operations it was missing.
+    #[cfg(feature = "scale-lab")]
+    pub(super) fn lab_pending_reason(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(String, Vec<RoomOperationId>)> {
+        self.lab_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&operation_id)
+            .cloned()
     }
 
     /// P-PRESENCE-SCALE D4: the mention notices waiting for a session
