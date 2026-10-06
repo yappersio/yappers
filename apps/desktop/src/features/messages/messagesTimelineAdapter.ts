@@ -47,10 +47,12 @@ export function directMessageKey(message: ConversationMessageSnapshot): string {
 export function firstUnreadKey(
   newestFirst: readonly ConversationMessageSnapshot[],
   readThroughSeq: string | null,
+  readThroughCreatedAtMs: number | null = null,
 ): string | null {
   let oldest: ConversationMessageSnapshot | null = null;
   for (const message of newestFirst) {
     if (message.direction !== "incoming") continue;
+    if (readThroughCreatedAtMs !== null && message.createdAtMs <= readThroughCreatedAtMs) continue;
     if (
       readThroughSeq !== null &&
       compareDecimalStrings(message.archiveSeq, readThroughSeq) <= 0

@@ -57,7 +57,10 @@ pub(crate) use joiner_pairing::{
     JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
+mod dm_history_status;
 mod message;
+pub use dm_history_status::DmHistorySyncStatusResponse;
+pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
     ConversationPlaceholderSnapshot, MarkConversationReadResponse,

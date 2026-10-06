@@ -333,6 +333,15 @@ pub(crate) fn apply_prepared_in_write_default(
     if global != expected_global || message.archive_seq != global.next_seq {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     }
+    if super::sibling_changes::suppressed_in_write(
+        write,
+        message.account_id,
+        message.peer_account_id,
+        message.delivery_id,
+        message.created_at_ms,
+    )? {
+        return Ok(MessageArchiveInsertOutcome::Deleted);
+    }
     let settled = settle_pending_in_write(write, message)?;
     if settled.deleted {
         return Ok(MessageArchiveInsertOutcome::Deleted);

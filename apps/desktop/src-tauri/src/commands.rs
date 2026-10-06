@@ -669,6 +669,13 @@ pub async fn get_account_sync_diagnostic(
     }))
 }
 
+#[tauri::command]
+pub async fn get_dm_history_sync_status(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::DmHistorySyncStatusResponse, CommandError> {
+    state.get_dm_history_sync_status().await.map_err(Into::into)
+}
+
 fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnostic {
     DeviceSyncDiagnostic {
         occurred_at_ms: record.occurred_at_ms,

@@ -904,4 +904,5 @@ mod changes_tests;
 mod history_tests;
 mod own_floor_tests;
 mod repair_tests;
+mod sibling_changes_tests;
 mod unbounded_tests;

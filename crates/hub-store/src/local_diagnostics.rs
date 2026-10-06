@@ -59,6 +59,7 @@ pub enum LocalDiagnosticProtocol {
     ByteStream,
     LiveAudio,
     AccountRecovery,
+    DmHistory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1239,6 +1240,7 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::ByteStream => 14,
         LocalDiagnosticProtocol::LiveAudio => 15,
         LocalDiagnosticProtocol::AccountRecovery => 16,
+        LocalDiagnosticProtocol::DmHistory => 20,
         // 17-19: reserved, formerly RoomSiblingBootstrap/
         // RoomTerminalGovernance/RoomJoin. Same rule as 10-12 above.
     }
@@ -1260,6 +1262,7 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         14 => Ok(LocalDiagnosticProtocol::ByteStream),
         15 => Ok(LocalDiagnosticProtocol::LiveAudio),
         16 => Ok(LocalDiagnosticProtocol::AccountRecovery),
+        20 => Ok(LocalDiagnosticProtocol::DmHistory),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -1326,6 +1329,48 @@ pub enum LocalDiagnosticStoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dm_history_adds_tag_twenty_without_reusing_old_or_reserved_tags() {
+        let old = [
+            (LocalDiagnosticProtocol::FriendRequest, 1),
+            (LocalDiagnosticProtocol::FriendPacket, 2),
+            (LocalDiagnosticProtocol::DeviceSync, 3),
+            (LocalDiagnosticProtocol::Pairing, 4),
+            (LocalDiagnosticProtocol::DeviceCatalog, 5),
+            (LocalDiagnosticProtocol::ManifestRefresh, 6),
+            (LocalDiagnosticProtocol::PeerGovernance, 7),
+            (LocalDiagnosticProtocol::Mailbox, 8),
+            (LocalDiagnosticProtocol::Resolver, 9),
+            (LocalDiagnosticProtocol::ContentProvider, 13),
+            (LocalDiagnosticProtocol::ByteStream, 14),
+            (LocalDiagnosticProtocol::LiveAudio, 15),
+            (LocalDiagnosticProtocol::AccountRecovery, 16),
+        ];
+        for (protocol, tag) in old {
+            assert_eq!(protocol_tag(protocol), tag);
+            assert_eq!(decode_protocol(tag).unwrap(), protocol);
+        }
+        for reserved in [10, 11, 12, 17, 18, 19] {
+            assert!(decode_protocol(reserved).is_err());
+        }
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::DmHistory), 20);
+        let observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Inbound,
+            protocol: LocalDiagnosticProtocol::DmHistory,
+            outcome: LocalDiagnosticOutcome::TimedOut,
+            room_sync_failure: None,
+            byte_count: 1,
+            provider_detail: None,
+            stream_detail: None,
+        };
+        let account = AccountId::from_bytes([18; 32]);
+        let encoded = encode_record(10, observation, None);
+        let decoded = decode_record(account, &diagnostic_key(account, 45), &encoded).unwrap();
+        assert_eq!(decoded.observation, observation);
+        assert_eq!(decoded.occurred_at_ms, 10);
+        assert_eq!(decoded.sequence, 45);
+    }
 
     #[test]
     fn fixed_record_codec_matches_golden_bytes() {

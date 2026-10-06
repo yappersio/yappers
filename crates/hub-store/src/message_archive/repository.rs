@@ -17,8 +17,7 @@ use super::{
     },
     usage::{
         conversation_records_in_write, durable_write, load_conversation_usage_in_read,
-        load_global_usage_in_read, load_global_usage_in_write, persist_global_usage,
-        remove_record_in_write,
+        load_global_usage_in_read,
     },
 };
 
@@ -184,6 +183,12 @@ impl MessageArchiveRepository<'_> {
         // Duplicate/backdated authoring cannot change the archive sequence of a held
         // delivery. A foreign arrival after this exact own sequence stays unread.
         let read_through_seq = read_through_seq.into_iter().chain(own_floor).max();
+        let read_through_created_at_ms = read
+            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
+            .map_err(StoreError::from)?
+            .get(cursor_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value());
         let next_before = has_more
             .then(|| messages.last().map(ArchivedMessage::cursor))
             .flatten();
@@ -192,6 +197,7 @@ impl MessageArchiveRepository<'_> {
             edits: page_edits,
             next_before,
             read_through_seq,
+            read_through_created_at_ms,
         })
     }
 
@@ -330,6 +336,16 @@ impl MessageArchiveRepository<'_> {
         peer_account_id: AccountId,
         archive_seq: u64,
     ) -> Result<u64, MessageArchiveStoreError> {
+        self.mark_read_through_with_outcome(account_id, peer_account_id, archive_seq)
+            .map(|(sequence, _)| sequence)
+    }
+
+    pub fn mark_read_through_with_outcome(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        archive_seq: u64,
+    ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if archive_seq == 0 {
             return Err(MessageArchiveStoreError::InvalidCursor);
@@ -366,12 +382,35 @@ impl MessageArchiveRepository<'_> {
             .map(|value| value.value())
             .unwrap_or(0);
         let next = current.max(archive_seq);
+        let previous_time = write
+            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value());
+        if next == current && previous_time.is_some() {
+            return Ok((current, false));
+        }
         cursors
             .insert(key.as_slice(), next)
             .map_err(StoreError::from)?;
         drop(cursors);
+        let through = super::sibling_changes::incoming_prefix_time_in_write(
+            &write,
+            account_id,
+            peer_account_id,
+            if previous_time.is_some() { current } else { 0 },
+            next,
+        )?
+        .max(previous_time.unwrap_or(0));
+        let shared_changed = super::sibling_changes::read_through_in_write(
+            &write,
+            account_id,
+            peer_account_id,
+            through,
+        )?;
         write.commit().map_err(StoreError::from)?;
-        Ok(next)
+        Ok((next, next != current || shared_changed))
     }
 
     pub fn clear_conversation(
@@ -379,6 +418,15 @@ impl MessageArchiveRepository<'_> {
         account_id: AccountId,
         peer_account_id: AccountId,
     ) -> Result<u64, MessageArchiveStoreError> {
+        self.clear_conversation_with_outcome(account_id, peer_account_id)
+            .map(|(removed, _)| removed)
+    }
+
+    pub fn clear_conversation_with_outcome(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+    ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         let mut write = self
             .store
@@ -387,26 +435,18 @@ impl MessageArchiveRepository<'_> {
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
         let records = conversation_records_in_write(&write, account_id, peer_account_id)?;
-        let mut global = load_global_usage_in_write(&write)?;
-        let removed = u64::try_from(records.len())
-            .map_err(|_| MessageArchiveStoreError::Corrupt("archive count overflow"))?;
-        for record in &records {
-            remove_record_in_write(&write, record)?;
-            global.remove(record.encoded_bytes)?;
-        }
-        let conversation_key = conversation_key(account_id, peer_account_id);
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
-            .map_err(StoreError::from)?
-            .remove(conversation_key.as_slice())
-            .map_err(StoreError::from)?;
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
-            .map_err(StoreError::from)?
-            .remove(conversation_key.as_slice())
-            .map_err(StoreError::from)?;
-        persist_global_usage(&write, global)?;
+        let (removed, changed) =
+            if let Some(through) = records.iter().map(|record| record.created_at_ms).max() {
+                super::sibling_changes::clear_through_in_write(
+                    &write,
+                    account_id,
+                    peer_account_id,
+                    through,
+                )?
+            } else {
+                (0, false)
+            };
         write.commit().map_err(StoreError::from)?;
-        Ok(removed)
+        Ok((removed, changed))
     }
 }

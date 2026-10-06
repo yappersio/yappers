@@ -417,6 +417,13 @@ pub(crate) const MESSAGE_ARCHIVE_OWN_FLOORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_own_floors");
 pub(crate) const MESSAGE_ARCHIVE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_quarantine");
+// Schema 97: monotonic conversation watermarks and author-neutral trusted sibling tombstones.
+pub(crate) const MESSAGE_ARCHIVE_READ_THROUGH_MS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_read_through_ms");
+pub(crate) const MESSAGE_ARCHIVE_CLEAR_THROUGH_MS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_clear_through_ms");
+pub(crate) const MESSAGE_ARCHIVE_COPIED_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_copied_tombstones");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
@@ -452,7 +459,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 180] = [
+pub(crate) const TABLE_NAMES: [&str; 183] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -588,6 +595,9 @@ pub(crate) const TABLE_NAMES: [&str; 180] = [
     "message_archive_attachments",
     "message_archive_own_floors",
     "message_archive_quarantine",
+    "message_archive_read_through_ms",
+    "message_archive_clear_through_ms",
+    "message_archive_copied_tombstones",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",

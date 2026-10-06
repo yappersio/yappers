@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomId};
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, RoomChannelId, RoomId};
 use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
@@ -14,6 +14,11 @@ pub enum StateInvalidationScope {
     AccountProjection,
     ProfilePhoto {
         account_id: AccountId,
+    },
+    DmHistory,
+    DmHistoryPeerReady {
+        device_id: DeviceId,
+        device_generation: u32,
     },
     NetworkRoutes,
     Conversation {

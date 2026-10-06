@@ -271,6 +271,8 @@ pub struct MessageArchivePage {
     pub edits: Vec<ArchivedEdit>,
     pub next_before: Option<MessageArchiveCursor>,
     pub read_through_seq: Option<u64>,
+    /// Incoming backfill at or before this sibling-synced creation time is already read.
+    pub read_through_created_at_ms: Option<u64>,
 }
 
 /// A DM a sibling device of the same account holds, copied into this device's archive
@@ -339,6 +341,16 @@ pub enum MessageArchiveHistoryEntry {
         target: DeliveryId,
         deleted_at_ms: u64,
     },
+    Read {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        through_created_at_ms: u64,
+    },
+    Clear {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        through_created_at_ms: u64,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -347,7 +359,9 @@ impl MessageArchiveHistoryEntry {
         match self {
             Self::Message { history_seq, .. }
             | Self::Edit { history_seq, .. }
-            | Self::Delete { history_seq, .. } => *history_seq,
+            | Self::Delete { history_seq, .. }
+            | Self::Read { history_seq, .. }
+            | Self::Clear { history_seq, .. } => *history_seq,
         }
     }
 }
@@ -641,6 +655,8 @@ pub enum MessageArchiveStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
+    Outbox(Box<crate::OutboxStoreError>),
+    #[error(transparent)]
     LocalMessage(#[from] hub_crypto::LocalMessageError),
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
@@ -658,6 +674,8 @@ pub enum MessageArchiveStoreError {
     InvalidCursor,
     #[error("message archive history log request is invalid")]
     InvalidHistoryRequest,
+    #[error("copied edit without a direction hint needs its original message first")]
+    CopiedEditNeedsOriginal,
     #[error("message archive delivery id conflicts with an existing record")]
     DeliveryConflict,
     /// P-MULTI-DEVICE-DM, D4: this device's own edit or delete names no DM of its own in the

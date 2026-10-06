@@ -117,6 +117,13 @@ describe("groupDirectMessages", () => {
 });
 
 describe("firstUnreadKey", () => {
+  it("keeps a newer unread message when older backfill has a higher local archive sequence", () => {
+    const newer = message(1, "incoming", 3);
+    const backfill = message(100, "incoming", 1);
+    expect(firstUnreadKey([newer, backfill], null, BASE + 2 * MINUTE)).toBe("d1");
+    expect(firstUnreadKey([newer, backfill], "1", BASE + 2 * MINUTE)).toBeNull();
+    expect(firstUnreadKey([newer, backfill], null, null)).toBe("d1");
+  });
   it("is the oldest incoming message past the read mark", () => {
     const history = newestFirst(
       message(1, "incoming", 0),

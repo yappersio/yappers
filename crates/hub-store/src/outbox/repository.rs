@@ -1613,6 +1613,24 @@ impl<'store> OutboxRepository<'store> {
         cancelled_at_ms: u64,
     ) -> Result<bool, OutboxStoreError> {
         let write = durable_write(self.store.database())?;
+        let cancelled = self.cancel_pending_for_route_in_write(
+            &write,
+            local_account,
+            peer_account,
+            delivery_id,
+            cancelled_at_ms,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(cancelled)
+    }
+
+    pub(crate) fn pending_for_route_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+    ) -> Result<bool, OutboxStoreError> {
         {
             let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
             let Some(value) = outbox
@@ -1625,18 +1643,28 @@ impl<'store> OutboxRepository<'store> {
             if meta.sender.account_id != local_account || meta.to_account != peer_account {
                 return Err(OutboxStoreError::EnvelopeMismatch);
             }
-            if meta.state != OutboxState::Pending {
-                return Ok(false);
-            }
+            Ok(meta.state == OutboxState::Pending)
+        }
+    }
+
+    pub(crate) fn cancel_pending_for_route_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<bool, OutboxStoreError> {
+        if !self.pending_for_route_in_write(write, local_account, peer_account, delivery_id)? {
+            return Ok(false);
         }
         self.transition_terminal_in_write(
-            &write,
+            write,
             delivery_id,
             OutboxState::Cancelled,
             cancelled_at_ms,
             false,
         )?;
-        write.commit().map_err(StoreError::from)?;
         Ok(true)
     }
 

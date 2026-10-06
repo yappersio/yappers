@@ -667,6 +667,16 @@ impl DesktopNetwork {
         }
     }
 
+    pub(crate) fn dm_history_snapshot(&self) -> Option<hub_app::DmHistoryRuntimeSnapshot> {
+        self.full_supervisor()?.dm_history_snapshot()
+    }
+
+    pub(crate) fn subscribe_dm_history(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<hub_app::DmHistoryRuntimeSnapshot>> {
+        self.full_supervisor()?.subscribe_dm_history()
+    }
+
     pub fn diagnostic_snapshot(&self) -> DesktopNetworkDiagnosticSnapshot {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => DesktopNetworkDiagnosticSnapshot {

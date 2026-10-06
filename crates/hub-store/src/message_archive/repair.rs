@@ -89,10 +89,13 @@ enum Phase {
     PruneTombstones,
     PrunePending,
     Done,
+    SiblingCopiedDeletes,
+    SiblingReads,
+    SiblingClears,
 }
 
 impl Phase {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 22] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -112,6 +115,10 @@ impl Phase {
         Self::PruneTombstones,
         Self::PrunePending,
         Self::Done,
+        // Append codes: persisted repair phases of older schemas keep their meanings.
+        Self::SiblingCopiedDeletes,
+        Self::SiblingReads,
+        Self::SiblingClears,
     ];
 
     fn code(self) -> u8 {
@@ -126,7 +133,12 @@ impl Phase {
     }
 
     fn next(self) -> Self {
-        Self::from_code(self.code() + 1).unwrap_or(Self::Done)
+        match self {
+            Self::PrunePending => Self::SiblingCopiedDeletes,
+            Self::SiblingClears => Self::Done,
+            Self::Done => Self::Done,
+            _ => Self::from_code(self.code() + 1).unwrap_or(Self::Done),
+        }
     }
 }
 
@@ -277,6 +289,9 @@ fn run_batch(
         Phase::PruneTombstones => prune_tombstones(&write, cursor)?,
         Phase::PrunePending => prune_pending(&write, cursor)?,
         Phase::Done => None,
+        Phase::SiblingCopiedDeletes => sibling_subjects(&write, cursor, 0)?,
+        Phase::SiblingReads => sibling_subjects(&write, cursor, 1)?,
+        Phase::SiblingClears => sibling_subjects(&write, cursor, 2)?,
     };
     match next {
         Some(cursor) => state.cursor = Some(cursor),
@@ -1092,8 +1107,32 @@ fn subject_held(
             account_id,
             peer_account_id,
             target,
-        } => tombstone_kept(write, account_id, target)?
-            .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id),
+        } => {
+            tombstone_kept(write, account_id, target)?
+                .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id)
+                || super::sibling_changes::copied_tombstone_in_write(write, account_id, target)?
+                    .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id)
+        }
+        LogSubject::Read {
+            account_id,
+            peer_account_id,
+        }
+        | LogSubject::Clear {
+            account_id,
+            peer_account_id,
+        } => {
+            let table = if matches!(subject, LogSubject::Read { .. }) {
+                schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
+            } else {
+                schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
+            };
+            write
+                .open_table(table)
+                .map_err(StoreError::from)?
+                .get(conversation_key(account_id, peer_account_id).as_slice())
+                .map_err(StoreError::from)?
+                .is_some_and(|value| value.value() > 0)
+        }
     })
 }
 
@@ -1140,6 +1179,68 @@ fn tombstone_kept(
         return Ok(None);
     }
     Ok(tombstone)
+}
+
+/// Appends `subject`'s log row when it has none.
+fn sibling_subjects(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    kind: u8,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    if kind == 0 {
+        let rows = byte_rows(
+            &write
+                .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+                .map_err(StoreError::from)?,
+            cursor.as_deref(),
+            &[],
+        )?;
+        for (key, value) in &rows {
+            let (account_id, target) = decode_change_key(key)?;
+            let tombstone = super::sibling_changes::decode_copied_tombstone(value)?;
+            ensure_log_subject(
+                write,
+                LogSubject::Delete {
+                    account_id,
+                    peer_account_id: tombstone.peer_account_id,
+                    target,
+                },
+            )?;
+        }
+        return Ok(resume_after(&rows));
+    }
+    let table = if kind == 1 {
+        schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
+    } else {
+        schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
+    };
+    let rows = u64_rows(
+        &write.open_table(table).map_err(StoreError::from)?,
+        cursor.as_deref(),
+    )?;
+    for (key, value) in &rows {
+        let (account_id, peer_account_id) = decode_conversation_key(key)?;
+        if *value == 0 || account_id == peer_account_id {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "invalid sibling conversation watermark",
+            ));
+        }
+        ensure_log_subject(
+            write,
+            if kind == 1 {
+                LogSubject::Read {
+                    account_id,
+                    peer_account_id,
+                }
+            } else {
+                LogSubject::Clear {
+                    account_id,
+                    peer_account_id,
+                }
+            },
+        )?;
+    }
+    Ok(resume_after(&rows))
 }
 
 /// Appends `subject`'s log row when it has none.

@@ -17,7 +17,7 @@ use hub_core::{
     message::MessageType,
     wire::{ActivityDirection, ContentType, WireVersion},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const LOG: DmHistoryLogId = [0x11; 16];
 
@@ -131,6 +131,44 @@ fn edit_record(text: &str) -> DmHistoryEdit {
         text: DirectMessageText::new(text.to_owned()).unwrap(),
         ext: Default::default(),
     }
+}
+
+#[test]
+fn optional_edit_direction_preserves_legacy_wire_and_unknown_even_fields() {
+    #[derive(Serialize, Deserialize)]
+    struct LegacyEdit {
+        target: DeliveryId,
+        edit_delivery_id: DeliveryId,
+        edit_packet_id: PacketId,
+        edited_at_ms: u64,
+        text: DirectMessageText,
+        ext: hub_core::codec::OpaqueExtensions,
+    }
+    let legacy = edit_record("before optional direction");
+    let stored = encode_canonical_body(&legacy).unwrap();
+    let decoded = decode_canonical_body::<DmHistoryEdit>(&stored).unwrap();
+    assert_eq!(decoded.ext.direction, None);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), stored);
+    let mut hinted = legacy;
+    hinted.ext.direction = Some(ActivityDirection::RECEIVED);
+    let opaque: hub_core::codec::OpaqueExtensions = postcard::from_bytes(&[3, 6, 1, 9]).unwrap();
+    hinted.ext.unknown = opaque.unknown;
+    let encoded = encode_canonical_body(&hinted).unwrap();
+    let old_reader: LegacyEdit = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(
+        old_reader
+            .ext
+            .unknown
+            .iter()
+            .map(|(field, _)| field)
+            .collect::<Vec<_>>(),
+        vec![2, 6]
+    );
+    assert_eq!(postcard::to_allocvec(&old_reader).unwrap(), encoded);
+    assert_eq!(
+        decode_canonical_body::<DmHistoryEdit>(&encoded).unwrap(),
+        hinted
+    );
 }
 
 fn read(seq: u64) -> DmHistoryEntry {

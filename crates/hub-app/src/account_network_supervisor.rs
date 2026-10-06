@@ -398,6 +398,21 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn dm_history_snapshot(&self) -> Option<crate::dm_history::DmHistoryRuntimeSnapshot> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::dm_history_snapshot)
+    }
+
+    pub fn subscribe_dm_history(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::dm_history::DmHistoryRuntimeSnapshot>> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::subscribe_dm_history)
+    }
+
+    #[must_use]
     pub fn delivery_retry_snapshot(&self) -> Option<crate::DeliveryRetryRuntimeSnapshot> {
         self.active_runtime()
             .ok()

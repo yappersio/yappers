@@ -4,6 +4,8 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 97 (MD5): additive read/clear conversation watermarks and trusted copied tombstones;
+/// legacy read cursors and archive encodings remain intact.
 /// Schema 96 (P-RANGED-HISTORY part 1): the floor each writer-lane chain is held from, empty:
 /// every chain stored so far is held from position 1.
 /// Schema 95 (P-NO-CAPS D2): the block index, filled from the blocked contacts of the stored
@@ -49,7 +51,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 96;
+pub const CURRENT_SCHEMA_VERSION: u64 = 97;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -68,7 +70,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 21] = [
+static MIGRATIONS: [Migration; 22] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -324,6 +326,16 @@ static MIGRATIONS: [Migration; 21] = [
             Ok(())
         },
     },
+    Migration {
+        from: 96,
+        added_tables: &[
+            "message_archive_read_through_ms",
+            "message_archive_clear_through_ms",
+            "message_archive_copied_tombstones",
+        ],
+        removed_tables: &[],
+        apply: crate::message_archive::migrate_to_97_in_write,
+    },
 ];
 
 #[cfg(test)]
@@ -512,6 +524,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
     write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;

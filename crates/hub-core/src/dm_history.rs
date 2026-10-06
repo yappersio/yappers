@@ -26,7 +26,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        UnknownPart, WireBody, decode_canonical_body, encode_canonical_body, private,
+        UnknownPart, WireBody, decode_canonical_body, encode_canonical_body, extensions, private,
     },
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_BYTES, DIRECT_MESSAGE_REPLY_BYTES, DIRECT_MESSAGE_TEXT_BYTES,
@@ -335,6 +335,13 @@ impl DmHistoryMessage {
     }
 }
 
+extensions! {
+    pub struct DmHistoryEditExt {
+        /// Routing/sealing context supplied by an authenticated current sibling.
+        2 => direction: ActivityDirection,
+    }
+}
+
 /// The newest edit of `target`, itself delivered as `edit_delivery_id` in
 /// packet `edit_packet_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,7 +351,7 @@ pub struct DmHistoryEdit {
     pub edit_packet_id: PacketId,
     pub edited_at_ms: u64,
     pub text: DirectMessageText,
-    pub ext: OpaqueExtensions,
+    pub ext: DmHistoryEditExt,
 }
 
 impl DmHistoryEdit {

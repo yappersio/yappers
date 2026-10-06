@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 180] = [
+const EXPECTED_TABLES: [&str; 183] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -206,6 +206,9 @@ const EXPECTED_TABLES: [&str; 180] = [
     "message_archive_attachments",
     "message_archive_own_floors",
     "message_archive_quarantine",
+    "message_archive_read_through_ms",
+    "message_archive_clear_through_ms",
+    "message_archive_copied_tombstones",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",
@@ -255,7 +258,7 @@ const EXPECTED_TABLES: [&str; 180] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 96);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 97);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

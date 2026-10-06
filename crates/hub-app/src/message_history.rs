@@ -10,7 +10,10 @@ use hub_core::{
         DirectMessageAttachmentsText, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
         DirectMessageText,
     },
-    dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryMessage},
+    dm_history::{
+        DecodedDmHistoryEntry, DmHistoryClear, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt,
+        DmHistoryEntry, DmHistoryMessage, DmHistoryRead,
+    },
     ids::{AccountId, ContentId, DeliveryId, PacketId},
     packet::PacketEnvelope,
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
@@ -21,8 +24,8 @@ use hub_crypto::{
 };
 use hub_store::{
     ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE,
-    MessageArchiveCursor, MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
-    OutboxStoreError, ParkedUnknownCategory,
+    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveStoreError,
+    MessageArchiveUsage, OutboxStoreError, ParkedUnknownCategory,
 };
 
 use crate::{
@@ -189,6 +192,7 @@ pub struct ConversationHistoryPage {
     pub messages: Vec<ConversationMessage>,
     pub next_before: Option<String>,
     pub read_through_seq: Option<u64>,
+    pub read_through_created_at_ms: Option<u64>,
 }
 
 /// The conversation page that holds one DM (test round 1, T20), for jumping
@@ -581,17 +585,93 @@ impl<'app> MessageHistoryUseCases<'app> {
         )?)
     }
 
+    pub(crate) fn history_entry(
+        &self,
+        device: &DeviceKeyBundle,
+        entry: &MessageArchiveHistoryEntry,
+    ) -> Result<DmHistoryEntry, MessageHistoryError> {
+        match entry {
+            MessageArchiveHistoryEntry::Message {
+                history_seq,
+                message,
+            } => self.history_message_entry(device, *history_seq, message),
+            MessageArchiveHistoryEntry::Edit { history_seq, edit } => {
+                let text = open_local_message(device, &edit.binding(device)?, edit.sealed())?;
+                let body = DmHistoryEdit {
+                    target: edit.target(),
+                    edit_delivery_id: edit.edit_delivery_id(),
+                    edit_packet_id: edit.edit_packet_id(),
+                    edited_at_ms: edit.edited_at_ms(),
+                    text: DirectMessageText::new(text)?,
+                    ext: DmHistoryEditExt {
+                        direction: Some(match edit.direction() {
+                            LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+                            LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+                        }),
+                        ..Default::default()
+                    },
+                };
+                Ok(DmHistoryEntry::encode(
+                    *history_seq,
+                    edit.peer_account_id(),
+                    &DecodedDmHistoryEntry::Edit(body),
+                )?)
+            }
+            MessageArchiveHistoryEntry::Delete {
+                history_seq,
+                peer_account_id,
+                target,
+                deleted_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+                    target: *target,
+                    deleted_at_ms: *deleted_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+            MessageArchiveHistoryEntry::Read {
+                history_seq,
+                peer_account_id,
+                through_created_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Read(DmHistoryRead {
+                    through_created_at_ms: *through_created_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+            MessageArchiveHistoryEntry::Clear {
+                history_seq,
+                peer_account_id,
+                through_created_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Clear(DmHistoryClear {
+                    through_created_at_ms: *through_created_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+        }
+    }
+
     pub fn mark_read_through(
         &self,
         local_account: AccountId,
         peer: AccountId,
         archive_seq: u64,
     ) -> Result<u64, MessageHistoryError> {
-        let read_through_seq = self.app.store().message_archive().mark_read_through(
-            local_account,
-            peer,
-            archive_seq,
-        )?;
+        let (read_through_seq, changed) = self
+            .app
+            .store()
+            .message_archive()
+            .mark_read_through_with_outcome(local_account, peer, archive_seq)?;
+        if changed {
+            self.app.notify_dm_history_changed(local_account);
+        }
         tracing::info!(
             local = %crate::latency_trace::Short(local_account.as_bytes()),
             peer = %crate::latency_trace::Short(peer.as_bytes()),
@@ -606,14 +686,17 @@ impl<'app> MessageHistoryUseCases<'app> {
         local_account: AccountId,
         peer: AccountId,
     ) -> Result<u64, MessageHistoryError> {
-        let removed = self
+        let (removed, changed) = self
             .app
             .store()
             .message_archive()
-            .clear_conversation(local_account, peer)?;
+            .clear_conversation_with_outcome(local_account, peer)?;
         self.app
             .dm_pin_cleanup_requested
             .store(true, std::sync::atomic::Ordering::Release);
+        if changed {
+            self.app.notify_dm_history_changed(local_account);
+        }
         Ok(removed)
     }
 
@@ -732,6 +815,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             messages,
             next_before: page.next_before.map(encode_page_cursor),
             read_through_seq: page.read_through_seq,
+            read_through_created_at_ms: page.read_through_created_at_ms,
         })
     }
 

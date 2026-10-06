@@ -223,7 +223,7 @@ impl AccountProtocolServer {
         let shutdown_endpoint = endpoint.clone();
         let voice_link_dialer = IrohVoiceLinkDialer::new(endpoint.clone());
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
-            HubRouterBuilder::new(endpoint)
+            HubRouterBuilder::new(endpoint.clone())
                 // R-NET-1: the account's devices, contacts and Space members
                 // keep a handshake budget strangers cannot use up.
                 .with_known_peers(app.known_peer_endpoints())
@@ -251,6 +251,16 @@ impl AccountProtocolServer {
                         DeviceSyncRuntimeConfig::production(),
                     )
                     .with_local_diagnostics(identity.account_id()),
+                )?
+                .accept_handler(
+                    HubProtocol::DmHistory,
+                    crate::dm_history::DmHistoryHandler::new(
+                        Arc::clone(&app),
+                        identity,
+                        Arc::clone(&device),
+                        crate::dm_history::DmHistorySessionConfig::production(),
+                    )
+                    .with_endpoint(endpoint.clone()),
                 )?
                 .accept_handler(
                     HubProtocol::PeerGovernance,

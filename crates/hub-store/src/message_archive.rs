@@ -12,6 +12,7 @@ mod model;
 mod rebuild;
 mod repair;
 mod repository;
+mod sibling_changes;
 mod usage;
 
 pub use model::{
@@ -31,6 +32,7 @@ pub(crate) use changes::ChangeOutcome;
 pub(crate) use history::migrate_to_76_in_write;
 pub(crate) use rebuild::migrate_to_77_in_write;
 pub(crate) use repair::repair;
+pub(crate) use sibling_changes::migrate_to_97_in_write;
 pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]

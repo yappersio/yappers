@@ -210,7 +210,8 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
         return Err(corrupt("archive allocator metadata is invalid"));
     }
     let changes = audit_changes(&read, &records, &deliveries, &log, meta.next_seq)?;
-    audit_log_counts(&log, messages + changes, meta.next_seq)?;
+    let sibling_subjects = audit_sibling_subjects(&read, &deliveries, &log, meta.next_seq)?;
+    audit_log_counts(&log, messages + changes + sibling_subjects, meta.next_seq)?;
     audit_attachments(&read)?;
     audit_history_cursors(&read)?;
     audit_read_cursors(&read, &records)?;
@@ -319,7 +320,80 @@ fn audit_changes(
 }
 
 /// `subject` has its history log row under the allocator.
-fn audit_subject(
+fn audit_sibling_subjects(
+    read: &redb::ReadTransaction,
+    deliveries: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    log: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    next_seq: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    let mut subjects = 0;
+    for (table, is_read) in [
+        (schema::MESSAGE_ARCHIVE_READ_THROUGH_MS, true),
+        (schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS, false),
+    ] {
+        for row in read
+            .open_table(table)
+            .map_err(StoreError::from)?
+            .iter()
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = row.map_err(StoreError::from)?;
+            let (account_id, peer_account_id) = decode_conversation_key(key.value())?;
+            if account_id == peer_account_id || value.value() == 0 {
+                return Err(corrupt("invalid sibling conversation watermark"));
+            }
+            let subject = if is_read {
+                LogSubject::Read {
+                    account_id,
+                    peer_account_id,
+                }
+            } else {
+                LogSubject::Clear {
+                    account_id,
+                    peer_account_id,
+                }
+            };
+            audit_subject(log, subject, next_seq)?;
+            subjects += 1;
+        }
+    }
+    let legacy = read
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    let copied = read
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    for row in copied.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let (account_id, target) = decode_change_key(key.value())?;
+        let tombstone = super::sibling_changes::decode_copied_tombstone(value.value())?;
+        if account_id == tombstone.peer_account_id
+            || deliveries
+                .get(key.value())
+                .map_err(StoreError::from)?
+                .is_some()
+            || legacy.get(key.value()).map_err(StoreError::from)?.is_some()
+        {
+            return Err(corrupt(
+                "copied tombstone conflicts with its conversation or held target",
+            ));
+        }
+        audit_subject(
+            log,
+            LogSubject::Delete {
+                account_id,
+                peer_account_id: tombstone.peer_account_id,
+                target,
+            },
+            next_seq,
+        )?;
+        subjects += 1;
+    }
+    Ok(subjects)
+}
+
+/// `subject` has its history log row under the allocator.
+pub(super) fn audit_subject(
     log: &redb::ReadOnlyTable<&[u8], &[u8]>,
     subject: LogSubject,
     next_seq: u64,

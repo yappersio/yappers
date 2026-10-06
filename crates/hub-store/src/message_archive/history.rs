@@ -39,6 +39,8 @@ const LOG_META_KEY: &[u8] = b"log";
 const MESSAGE_KIND: u8 = 1;
 const EDIT_KIND: u8 = 2;
 const DELETE_KIND: u8 = 3;
+const CLEAR_KIND: u8 = 4;
+const READ_KIND: u8 = 5;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 
 /// What one history log row is about. Its encoding is the row's value and, behind a tag, its
@@ -66,6 +68,14 @@ pub(super) enum LogSubject {
         peer_account_id: AccountId,
         target: DeliveryId,
     },
+    Clear {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+    },
+    Read {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+    },
 }
 
 impl LogSubject {
@@ -73,7 +83,9 @@ impl LogSubject {
         match self {
             Self::Message { account_id, .. }
             | Self::Edit { account_id, .. }
-            | Self::Delete { account_id, .. } => *account_id,
+            | Self::Delete { account_id, .. }
+            | Self::Clear { account_id, .. }
+            | Self::Read { account_id, .. } => *account_id,
         }
     }
 
@@ -83,23 +95,33 @@ impl LogSubject {
                 account_id,
                 peer_account_id,
                 delivery_id,
-            } => (MESSAGE_KIND, account_id, peer_account_id, delivery_id),
+            } => (MESSAGE_KIND, account_id, peer_account_id, Some(delivery_id)),
             Self::Edit {
                 account_id,
                 peer_account_id,
                 target,
-            } => (EDIT_KIND, account_id, peer_account_id, target),
+            } => (EDIT_KIND, account_id, peer_account_id, Some(target)),
             Self::Delete {
                 account_id,
                 peer_account_id,
                 target,
-            } => (DELETE_KIND, account_id, peer_account_id, target),
+            } => (DELETE_KIND, account_id, peer_account_id, Some(target)),
+            Self::Clear {
+                account_id,
+                peer_account_id,
+            } => (CLEAR_KIND, account_id, peer_account_id, None),
+            Self::Read {
+                account_id,
+                peer_account_id,
+            } => (READ_KIND, account_id, peer_account_id, None),
         };
         let mut encoded = Vec::with_capacity(SUBJECT_HEADER_BYTES + DELIVERY_BYTES);
         encoded.push(kind);
         encoded.extend_from_slice(account_id.as_bytes());
         encoded.extend_from_slice(peer_account_id.as_bytes());
-        encoded.extend_from_slice(delivery_id.as_bytes());
+        if let Some(delivery_id) = delivery_id {
+            encoded.extend_from_slice(delivery_id.as_bytes());
+        }
         encoded
     }
 
@@ -119,6 +141,19 @@ impl LogSubject {
         );
         if account_id == peer_account_id {
             return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        if encoded.len() == SUBJECT_HEADER_BYTES {
+            return match encoded[0] {
+                CLEAR_KIND => Ok(Self::Clear {
+                    account_id,
+                    peer_account_id,
+                }),
+                READ_KIND => Ok(Self::Read {
+                    account_id,
+                    peer_account_id,
+                }),
+                _ => Err(MessageArchiveStoreError::InvalidRecord),
+            };
         }
         let delivery_id = DeliveryId::from_bytes(
             encoded[SUBJECT_HEADER_BYTES..]
@@ -401,6 +436,15 @@ impl MessageArchiveRepository<'_> {
         let tombstones = read
             .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
             .map_err(StoreError::from)?;
+        let copied_tombstones = read
+            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let read_watermarks = read
+            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
+            .map_err(StoreError::from)?;
+        let clear_watermarks = read
+            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+            .map_err(StoreError::from)?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
         let mut consumed = after_seq;
@@ -483,14 +527,32 @@ impl MessageArchiveRepository<'_> {
                     peer_account_id,
                     target,
                 } => {
-                    let value = tombstones
+                    let legacy = tombstones
                         .get(delivery_index_key(account_id, target).as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names a delete the archive does not hold",
-                        ))?;
-                    let tombstone = decode_tombstone(value.value())?;
-                    if tombstone.peer_account_id != peer_account_id {
+                        .map_err(StoreError::from)?;
+                    let (stored_peer, deleted_at_ms, entry_bytes) = if let Some(value) = legacy {
+                        let tombstone = decode_tombstone(value.value())?;
+                        (
+                            tombstone.peer_account_id,
+                            tombstone.deleted_at_ms,
+                            value.value().len(),
+                        )
+                    } else {
+                        let value = copied_tombstones
+                            .get(delivery_index_key(account_id, target).as_slice())
+                            .map_err(StoreError::from)?
+                            .ok_or(MessageArchiveStoreError::Corrupt(
+                                "history log names a delete the archive does not hold",
+                            ))?;
+                        let tombstone =
+                            super::sibling_changes::decode_copied_tombstone(value.value())?;
+                        (
+                            tombstone.peer_account_id,
+                            tombstone.deleted_at_ms,
+                            value.value().len(),
+                        )
+                    };
+                    if stored_peer != peer_account_id {
                         return Err(MessageArchiveStoreError::Corrupt(
                             "history log row does not match its tombstone",
                         ));
@@ -500,9 +562,48 @@ impl MessageArchiveRepository<'_> {
                             history_seq,
                             peer_account_id,
                             target,
-                            deleted_at_ms: tombstone.deleted_at_ms,
+                            deleted_at_ms,
                         },
-                        value.value().len(),
+                        entry_bytes,
+                    )
+                }
+                LogSubject::Read {
+                    account_id,
+                    peer_account_id,
+                }
+                | LogSubject::Clear {
+                    account_id,
+                    peer_account_id,
+                } => {
+                    let is_read = matches!(subject, LogSubject::Read { .. });
+                    let table = if is_read {
+                        &read_watermarks
+                    } else {
+                        &clear_watermarks
+                    };
+                    let through_created_at_ms = table
+                        .get(super::keys::conversation_key(account_id, peer_account_id).as_slice())
+                        .map_err(StoreError::from)?
+                        .map(|value| value.value())
+                        .filter(|through| *through > 0)
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names no conversation watermark",
+                        ))?;
+                    (
+                        if is_read {
+                            MessageArchiveHistoryEntry::Read {
+                                history_seq,
+                                peer_account_id,
+                                through_created_at_ms,
+                            }
+                        } else {
+                            MessageArchiveHistoryEntry::Clear {
+                                history_seq,
+                                peer_account_id,
+                                through_created_at_ms,
+                            }
+                        },
+                        8,
                     )
                 }
             };

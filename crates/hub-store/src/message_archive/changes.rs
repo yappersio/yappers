@@ -24,7 +24,7 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
-    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, seal_local_message,
+    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, seal_local_message,
 };
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -245,11 +245,72 @@ pub(crate) fn prepare_edit(
 }
 
 /// Applies `prepared` (see the module documentation).
+pub(super) fn copied_edit_is_replay_in_write(
+    write: &redb::WriteTransaction,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    direction: LocalMessageDirection,
+    body: &hub_core::dm_history::DmHistoryEdit,
+) -> Result<bool, MessageArchiveStoreError> {
+    let pending = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    let existing = pending
+        .get(pending_target_key(account, body.target, body.edit_delivery_id).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_pending(account, body.target, value.value()))
+        .transpose()?;
+    let edit = match existing {
+        Some(PendingChange::Edit(prepared)) => Some(prepared.edit),
+        Some(_) => return Err(MessageArchiveStoreError::DeliveryConflict),
+        None => write
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+            .map_err(StoreError::from)?
+            .get(delivery_index_key(account, body.target).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_edit(account, body.target, value.value()))
+            .transpose()?
+            .filter(|edit| edit.edit_delivery_id() == body.edit_delivery_id),
+    };
+    let Some(edit) = edit else {
+        return Ok(false);
+    };
+    if edit.peer_account_id != peer
+        || edit.direction != direction
+        || edit.edit_packet_id != body.edit_packet_id
+        || edit.edited_at_ms != body.edited_at_ms
+        || open_local_message(device, &edit.binding(device)?, &edit.sealed)? != body.text.as_str()
+    {
+        return Err(MessageArchiveStoreError::DeliveryConflict);
+    }
+    Ok(true)
+}
+
+pub(super) fn discard_pending_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    target: DeliveryId,
+) -> Result<(), MessageArchiveStoreError> {
+    let _pending = take_pending_in_write(write, account, target)?;
+    Ok(())
+}
+
+/// Applies `prepared` (see the module documentation).
 pub(crate) fn apply_edit_in_write(
     write: &redb::WriteTransaction,
     prepared: &PreparedEdit,
 ) -> Result<ChangeOutcome, MessageArchiveStoreError> {
     let edit = &prepared.edit;
+    if let Some(tombstone) =
+        super::sibling_changes::copied_tombstone_in_write(write, edit.account_id, edit.target)?
+    {
+        return if tombstone.peer_account_id == edit.peer_account_id {
+            Ok(ChangeOutcome::Dropped)
+        } else {
+            Err(MessageArchiveStoreError::DeliveryConflict)
+        };
+    }
     if tombstone_in_write(write, edit.account_id, edit.target)?.is_some() {
         return Ok(ChangeOutcome::Dropped);
     }
@@ -286,6 +347,15 @@ pub(crate) fn apply_delete_in_write(
             && change.author_account_id != change.peer_account_id)
     {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    if let Some(tombstone) =
+        super::sibling_changes::copied_tombstone_in_write(write, change.account_id, change.target)?
+    {
+        return if tombstone.peer_account_id == change.peer_account_id {
+            Ok(ChangeOutcome::Dropped)
+        } else {
+            Err(MessageArchiveStoreError::DeliveryConflict)
+        };
     }
     if tombstone_in_write(write, change.account_id, change.target)?.is_some() {
         return Ok(ChangeOutcome::Dropped);
@@ -423,7 +493,7 @@ pub(super) fn write_overlay_in_write(
 }
 
 /// Writes the tombstone of `target` and its history log row.
-fn write_tombstone_in_write(
+pub(super) fn write_tombstone_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
     target: DeliveryId,
@@ -463,7 +533,7 @@ pub(super) fn tombstone_in_write(
 }
 
 /// The record `account_id` archived under `delivery_id`, with its encoded size.
-fn record_in_write(
+pub(super) fn record_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
     delivery_id: DeliveryId,
@@ -539,6 +609,15 @@ fn insert_pending_in_write(
     let mut table = write
         .open_table(schema::MESSAGE_ARCHIVE_PENDING)
         .map_err(StoreError::from)?;
+    // A replay must retain its original arrival/order row, rather than leave an orphan order
+    // key while replacing a freshly sealed duplicate under the same source delivery.
+    if table
+        .get(pending_target_key(account_id, target, pending.source()).as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Ok(());
+    }
     table
         .insert(
             pending_target_key(account_id, target, pending.source()).as_slice(),

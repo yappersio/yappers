@@ -22,6 +22,7 @@ pub struct ConversationPageResponse {
     messages: Vec<ConversationMessageSnapshot>,
     next_before_seq: Option<String>,
     read_through_seq: Option<String>,
+    read_through_created_at_ms: Option<u64>,
 }
 
 /// P-FORWARD-COMPAT slice 3: a DM the peer sent with a content type this
@@ -57,6 +58,7 @@ pub struct ConversationAroundResponse {
     messages: Vec<ConversationMessageSnapshot>,
     next_before_seq: Option<String>,
     read_through_seq: Option<String>,
+    read_through_created_at_ms: Option<u64>,
     has_newer: bool,
 }
 
@@ -480,6 +482,7 @@ impl ConversationPageResponse {
                 .collect(),
             next_before_seq: page.next_before,
             read_through_seq: page.read_through_seq.map(|value| value.to_string()),
+            read_through_created_at_ms: page.read_through_created_at_ms,
         }
     }
 }
@@ -496,6 +499,7 @@ impl ConversationAroundResponse {
             messages: page.messages,
             next_before_seq: page.next_before_seq,
             read_through_seq: page.read_through_seq,
+            read_through_created_at_ms: page.read_through_created_at_ms,
             has_newer: around.has_newer,
         }
     }

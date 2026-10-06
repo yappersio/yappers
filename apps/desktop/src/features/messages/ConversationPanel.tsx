@@ -328,6 +328,7 @@ export const ConversationPanel = memo(function ConversationPanel({
           rowKeys={sendAliases}
           nextBeforeSeq={entry.nextBeforeSeq}
           readThroughSeq={entry.readThroughSeq}
+          readThroughCreatedAtMs={entry.readThroughCreatedAtMs}
           olderStatus={entry.older.status}
           olderErrorCode={entry.older.status === "error" ? entry.older.code : null}
           onLoadOlder={loadOlder}

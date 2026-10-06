@@ -122,6 +122,7 @@ export interface MessageTimelineProps {
   rowKeys: ReadonlyMap<string, string>;
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
+  readThroughCreatedAtMs?: number | null;
   olderStatus: OlderStatus;
   olderErrorCode: string | null;
   onLoadOlder(): void;
@@ -202,6 +203,7 @@ export function MessageTimeline({
   rowKeys,
   nextBeforeSeq,
   readThroughSeq,
+  readThroughCreatedAtMs = null,
   olderStatus,
   olderErrorCode,
   onLoadOlder,
@@ -229,10 +231,10 @@ export function MessageTimeline({
   // stays for the visit, as in a Space channel.
   const [divider, setDivider] = useState(() => ({
     scopeKey,
-    key: firstUnreadKey(history, readThroughSeq),
+    key: firstUnreadKey(history, readThroughSeq, readThroughCreatedAtMs),
   }));
   if (divider.scopeKey !== scopeKey) {
-    setDivider({ scopeKey, key: firstUnreadKey(history, readThroughSeq) });
+    setDivider({ scopeKey, key: firstUnreadKey(history, readThroughSeq, readThroughCreatedAtMs) });
   }
   const unreadKey = divider.scopeKey === scopeKey ? divider.key : null;
 

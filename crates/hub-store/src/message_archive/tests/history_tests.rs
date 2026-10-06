@@ -84,9 +84,10 @@ fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
                 history_seq,
                 message,
             } => Some((history_seq, message.archive_seq())),
-            MessageArchiveHistoryEntry::Edit { .. } | MessageArchiveHistoryEntry::Delete { .. } => {
-                None
-            }
+            MessageArchiveHistoryEntry::Edit { .. }
+            | MessageArchiveHistoryEntry::Delete { .. }
+            | MessageArchiveHistoryEntry::Read { .. }
+            | MessageArchiveHistoryEntry::Clear { .. } => None,
         })
         .collect()
 }
@@ -626,7 +627,7 @@ fn log_keeps_one_row_per_subject() {
         1
     );
 
-    // A DM that leaves the archive takes its row; one admitted again appends a new one.
+    // A clear removes each DM's row but keeps its durable conversation cutoff in the log.
     store
         .message_archive()
         .clear_conversation(account, peer)
@@ -636,9 +637,18 @@ fn log_keeps_one_row_per_subject() {
         .message_archive()
         .history_page(account, 3, 64, usize::MAX)
         .unwrap();
-    assert!(drained.entries.is_empty());
-    assert_eq!((drained.next_seq, drained.head_seq), (4, 4));
-    store
+    let cutoff = packets[..2]
+        .iter()
+        .map(|packet| packet.created_at_ms)
+        .max()
+        .unwrap();
+    assert!(
+        matches!(drained.entries.as_slice(), [MessageArchiveHistoryEntry::Clear {
+        history_seq: 5, peer_account_id, through_created_at_ms,
+    }] if *peer_account_id == peer && *through_created_at_ms == cutoff)
+    );
+    assert_eq!((drained.next_seq, drained.head_seq), (5, 5));
+    let suppressed = store
         .message_archive()
         .admit_copied(
             &device,
@@ -653,8 +663,32 @@ fn log_keeps_one_row_per_subject() {
             &mut TestEntropy(170),
         )
         .unwrap();
-    assert_eq!(logged(&store, account), [(3, 3), (5, 4)]);
-    assert_eq!(log_rows(&store).len(), 2);
+    assert_eq!(suppressed, MessageArchiveInsertOutcome::Deleted);
+    assert_eq!(store.message_archive().history_log().unwrap().1, 5);
+    assert_eq!(logged(&store, account), [(3, 3)]);
+    let mut newer = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 58);
+    newer.created_at_ms = cutoff + 1;
+    refresh_packet_id(&mut newer);
+    assert!(matches!(
+        store
+            .message_archive()
+            .admit_copied(
+                &device,
+                account,
+                copy_of(
+                    &newer,
+                    peer,
+                    LocalMessageDirection::Outgoing,
+                    b"new after clear"
+                ),
+                4_200,
+                &mut TestEntropy(171),
+            )
+            .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { archive_seq: 4 }
+    ));
+    assert_eq!(logged(&store, account), [(3, 3), (6, 4)]);
+    assert_eq!(log_rows(&store).len(), 3);
 
     // Another account's rows are skipped.
     assert!(

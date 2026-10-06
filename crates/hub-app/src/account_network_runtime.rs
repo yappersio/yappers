@@ -133,6 +133,7 @@ pub enum AccountNetworkChildRuntime {
     ScopedRoomSessions,
     ProfilePublication,
     ProfilePhotos,
+    DmHistory,
     AccountSync,
     RoutePublication,
     ManifestRefresh,
@@ -153,6 +154,7 @@ impl AccountNetworkChildRuntime {
             Self::ScopedRoomSessions => "scoped_room_sessions",
             Self::ProfilePublication => "profile_publication",
             Self::ProfilePhotos => "profile_photos",
+            Self::DmHistory => "dm_history",
             Self::AccountSync => "account_sync",
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
@@ -304,6 +306,7 @@ pub struct AccountNetworkRuntime {
     /// Plan slice S47a: sends the local profile to contacts and Spaces.
     profile_publication: ProfilePublicationRuntime,
     profile_photos: crate::profile_photo::ProfilePhotoRuntime,
+    dm_history: crate::dm_history::DmHistoryRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -533,6 +536,13 @@ impl AccountNetworkRuntime {
             server.signing_device(),
             content.as_ref().map(|content| content.blobs.clone()),
         );
+        let dm_history = crate::dm_history::DmHistoryRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            server.identity(),
+            server.signing_device(),
+            crate::dm_history::DmHistorySessionConfig::production(),
+        );
         Ok(Self {
             app,
             mode,
@@ -551,6 +561,7 @@ impl AccountNetworkRuntime {
             scoped_room_sessions: backgrounds.scoped_room_sessions,
             profile_publication: backgrounds.profile_publication,
             profile_photos,
+            dm_history,
             inbox_processing,
             recovery_discovery: backgrounds.recovery_discovery,
             relationship_publication,
@@ -849,6 +860,17 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn account_sync_snapshot(&self) -> Option<crate::AccountSyncRuntimeSnapshot> {
         *self.account_sync.subscribe().borrow()
+    }
+
+    #[must_use]
+    pub fn dm_history_snapshot(&self) -> crate::dm_history::DmHistoryRuntimeSnapshot {
+        self.dm_history.snapshot()
+    }
+
+    pub fn subscribe_dm_history(
+        &self,
+    ) -> tokio::sync::watch::Receiver<crate::dm_history::DmHistoryRuntimeSnapshot> {
+        self.dm_history.subscribe()
     }
 
     #[must_use]
@@ -1281,6 +1303,7 @@ impl AccountNetworkRuntime {
             scoped_room_sessions,
             profile_publication,
             profile_photos,
+            dm_history,
             relationship_publication,
             inbox_processing,
             recovery_discovery,
@@ -1292,6 +1315,11 @@ impl AccountNetworkRuntime {
             ..
         } = self;
         let mut first_failed = None;
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::DmHistory,
+            dm_history.shutdown().await.is_err(),
+        );
         observe_child_shutdown(
             &mut first_failed,
             AccountNetworkChildRuntime::ProfilePhotos,

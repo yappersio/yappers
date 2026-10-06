@@ -102,6 +102,7 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::FriendRequest => LocalDiagnosticProtocol::FriendRequest,
             HubProtocol::FriendPacket => LocalDiagnosticProtocol::FriendPacket,
             HubProtocol::DeviceSync => LocalDiagnosticProtocol::DeviceSync,
+            HubProtocol::DmHistory => LocalDiagnosticProtocol::DmHistory,
             HubProtocol::Pairing => LocalDiagnosticProtocol::Pairing,
             HubProtocol::Mailbox => LocalDiagnosticProtocol::Mailbox,
             HubProtocol::DeviceCatalog => LocalDiagnosticProtocol::DeviceCatalog,

@@ -392,6 +392,7 @@ export interface ConversationPageResponse {
   messages: ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
+  readThroughCreatedAtMs?: number | null;
 }
 
 /**

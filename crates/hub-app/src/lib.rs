@@ -46,6 +46,7 @@ mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
+mod dm_history;
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
 mod friend_ingress;
@@ -269,6 +270,10 @@ pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,
     DmCallNetwork, DmCallOutcome, DmCallOwner, DmCallPhase, DmCallRecord, DmCallUseCases,
     DmCallView,
+};
+pub use dm_history::{
+    DmHistoryError, DmHistoryHandler, DmHistoryPeerStatus, DmHistoryRuntimeSnapshot,
+    DmHistorySessionConfig, DmHistorySyncReport, sync_dm_history_peer,
 };
 pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
@@ -595,6 +600,7 @@ pub struct HubApp {
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
+    dm_history_sessions: dm_history::SessionAdmission,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
@@ -713,6 +719,7 @@ impl HubApp {
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
+            dm_history_sessions: dm_history::SessionAdmission::default(),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
@@ -824,6 +831,25 @@ impl HubApp {
                 [StateInvalidationScope::ProfilePhoto { account_id: owner }],
             );
         }
+    }
+
+    pub(crate) fn notify_dm_history_changed(&self, account_id: hub_core::ids::AccountId) {
+        let _ = self.publish_state_invalidation(account_id, [StateInvalidationScope::DmHistory]);
+    }
+
+    pub(crate) fn notify_dm_history_peer_ready(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        device_id: hub_core::ids::DeviceId,
+        device_generation: u32,
+    ) {
+        let _ = self.publish_state_invalidation(
+            account_id,
+            [StateInvalidationScope::DmHistoryPeerReady {
+                device_id,
+                device_generation,
+            }],
+        );
     }
 
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {

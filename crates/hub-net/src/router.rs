@@ -8,8 +8,8 @@ use std::{
 
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
-    ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK,
+    ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -211,6 +211,7 @@ pub enum HubProtocol {
     FriendRequest,
     FriendPacket,
     DeviceSync,
+    DmHistory,
     Pairing,
     Mailbox,
     DeviceCatalog,
@@ -228,6 +229,7 @@ impl HubProtocol {
             Self::FriendRequest => ALPN_FRIEND_REQUEST,
             Self::FriendPacket => ALPN_FRIEND_PACKET,
             Self::DeviceSync => ALPN_DEVICE_SYNC,
+            Self::DmHistory => ALPN_DM_HISTORY,
             Self::Pairing => ALPN_PAIRING,
             Self::Mailbox => ALPN_MAILBOX,
             Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
@@ -245,6 +247,7 @@ impl HubProtocol {
             Self::FriendRequest => "friend-request",
             Self::FriendPacket => "friend-packet",
             Self::DeviceSync => "device-sync",
+            Self::DmHistory => "dm-history",
             Self::Pairing => "pairing",
             Self::Mailbox => "mailbox",
             Self::DeviceCatalog => "device-catalog",

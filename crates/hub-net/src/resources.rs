@@ -412,6 +412,7 @@ impl ProtocolLimits {
                 ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
             ),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
+            HubProtocol::DmHistory => Self::dm_history(),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
             HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
                 16,
@@ -448,6 +449,13 @@ impl ProtocolLimits {
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
         }
+    }
+
+    const fn dm_history() -> Self {
+        let mut limits = Self::new(8, 1, 1, 10, 65, 60, 15);
+        limits.receive_window_bytes =
+            Some((2 * (hub_core::limits::DM_HISTORY_PAGE_BODY_BYTES + FRAME_HEADER_LEN)) as u32);
+        limits
     }
 
     const fn new(
@@ -1321,6 +1329,21 @@ mod authority_transfer_tests {
             ProtocolLimits::for_protocol(HubProtocol::PeerGovernance).handler_timeout,
             Some(PEER_GOVERNANCE_EXCHANGE_HARD_MAX)
         );
+    }
+
+    #[test]
+    fn dm_history_keeps_one_stream_and_room_for_bounded_pages_and_idle_close() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::DmHistory);
+        assert_eq!(limits.max_bi_streams, 1);
+        assert_eq!(limits.max_uni_streams, 0);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
+        assert!(
+            limits.receive_window_bytes.unwrap() as usize
+                >= 2 * (hub_core::limits::DM_HISTORY_PAGE_BODY_BYTES
+                    + hub_core::frame::FRAME_HEADER_LEN)
+        );
+        assert!(limits.frame_read_timeout >= std::time::Duration::from_secs(60));
+        assert!(limits.handler_timeout.unwrap() > limits.frame_read_timeout);
     }
 }
 

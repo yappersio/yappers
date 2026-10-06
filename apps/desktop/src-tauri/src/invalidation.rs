@@ -25,6 +25,7 @@ const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
 )]
 pub(crate) enum InvalidationScope {
     Account,
+    DmHistory,
     ProfilePhoto {
         account_id: String,
     },
@@ -62,6 +63,7 @@ pub(crate) struct AppInvalidatedEvent {
 }
 
 pub(crate) fn spawn(app: AppHandle) {
+    crate::state::spawn_status_forwarder(app.clone());
     spawn_device_revocations(app.clone());
     let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
     let network_refresh = spawn_network_refresh(app.clone());
@@ -339,6 +341,7 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
     matches!(
         scope,
         InvalidationScope::SpaceList
+            | InvalidationScope::DmHistory
             | InvalidationScope::ProfilePhoto { .. }
             | InvalidationScope::Space { .. }
             | InvalidationScope::SpaceChannel { .. }
@@ -354,6 +357,9 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
         StateInvalidationScope::ProfilePhoto { account_id } => InvalidationScope::ProfilePhoto {
             account_id: encode_id(account_id.as_bytes()),
         },
+        StateInvalidationScope::DmHistory | StateInvalidationScope::DmHistoryPeerReady { .. } => {
+            InvalidationScope::DmHistory
+        }
         StateInvalidationScope::Conversation { peer_account_id } => {
             InvalidationScope::Conversation {
                 peer_account_id: encode_id(peer_account_id.as_bytes()),
