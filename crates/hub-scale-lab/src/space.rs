@@ -1,0 +1,400 @@
+//! Space generators: an owner device and a member device ("the reader", the
+//! device most scenarios measure) in one or more Spaces, each with N
+//! members, C channels and message history, built through the public APIs
+//! as fast as they allow: the generated members join in groups and are
+//! admitted in one import per group, and the reader catches up in chunks.
+//!
+//! Every Space starts the same way: the owner creates it, the reader joins
+//! first through the ordinary invite path, then the generated members join
+//! ([`PoolMember::accept`]), then the owner creates the channels (each
+//! sealed to every member device) and authors the history, and the reader
+//! imports everything the owner holds.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use hub_app::HubApp;
+use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{RoomChannelId, RoomId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_scope::{derive_room_scope_generation_id, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
+};
+use hub_room::AcceptedRoomAccountAuthority;
+use hub_store::RoomScopedAdmissionObject;
+
+use crate::{
+    LabClock, LabContext, LabError, LabResult,
+    device::LabDevice,
+    disk,
+    member::{self, PoolMember},
+};
+
+/// How many members join at once: every acceptance of a group stays a head
+/// of the Space scope until the owner's next record names it, and a record
+/// names at most 32 causal parents.
+const JOIN_GROUP: usize = 30;
+
+/// Operations one import hands admission at once, within its pending bound
+/// of 256.
+const IMPORT_CHUNK: usize = 200;
+
+/// The bound the lab's own reads of the owner's history run under: the lab
+/// copies whole scopes, which may exceed the app's own per-read limit.
+const LAB_WORK_LIMIT: u64 = 100_000_000;
+
+/// What one Space holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpaceSpec {
+    /// Members, the owner and the reader included; at least 2.
+    pub members: usize,
+    pub channels: usize,
+    /// Messages the owner writes in every channel.
+    pub messages_per_channel: usize,
+}
+
+/// One Space of a fixture.
+pub struct LabSpace {
+    pub room_id: RoomId,
+    pub channels: Vec<RoomChannelId>,
+    /// The generated members, in join order.
+    pub members: Vec<Arc<PoolMember>>,
+    /// Every member's authority in this Space: the owner's, the reader's,
+    /// then the generated members'.
+    pub authorities: Vec<Arc<AcceptedRoomAccountAuthority>>,
+}
+
+/// An owner and a reader in one or more Spaces.
+pub struct SpaceFixture {
+    pub clock: LabClock,
+    pub owner: LabDevice,
+    pub reader: LabDevice,
+    pub spaces: Vec<LabSpace>,
+    /// How long building every Space took.
+    pub build_time: Duration,
+}
+
+/// An operation and the channel object it publishes, if any.
+pub type Carried = (SignedRoomScopedOperation, Option<RoomScopedAdmissionObject>);
+
+impl SpaceFixture {
+    /// A fresh owner and reader, in no Space yet.
+    pub fn new(label: &str) -> LabResult<Self> {
+        Ok(Self {
+            clock: LabClock::new(1_000_000),
+            owner: LabDevice::create(&format!("{label}-owner"))?,
+            reader: LabDevice::create(&format!("{label}-reader"))?,
+            spaces: Vec::new(),
+            build_time: Duration::ZERO,
+        })
+    }
+
+    /// A fresh owner and reader in one Space of `spec`.
+    pub fn build(label: &str, spec: SpaceSpec) -> LabResult<Self> {
+        let mut fixture = Self::new(label)?;
+        fixture.add_space(spec)?;
+        Ok(fixture)
+    }
+
+    /// Builds one more Space of `spec` with this owner and reader.
+    pub fn add_space(&mut self, spec: SpaceSpec) -> LabResult<()> {
+        if spec.members < 2 {
+            return Err(LabError::new("a lab Space needs the owner and the reader"));
+        }
+        let start = Instant::now();
+        let space = build_space(&self.clock, &self.owner, &self.reader, spec)?;
+        self.build_time += start.elapsed();
+        disk::sample_peak();
+        self.spaces.push(space);
+        Ok(())
+    }
+
+    /// The first Space.
+    pub fn space(&self) -> LabResult<&LabSpace> {
+        self.spaces
+            .first()
+            .ok_or_else(|| LabError::new("the fixture holds no Space"))
+    }
+
+    /// Every authority of every Space, for a reopened device to register.
+    #[must_use]
+    pub fn authorities(&self) -> Vec<Arc<AcceptedRoomAccountAuthority>> {
+        self.spaces
+            .iter()
+            .flat_map(|space| space.authorities.iter().cloned())
+            .collect()
+    }
+
+    /// Imports everything the reader lacks of `room_id`.
+    pub fn sync_reader(&self, room_id: RoomId) -> LabResult<()> {
+        let reader = self.reader.app()?;
+        import(
+            reader,
+            room_id,
+            missing(self.owner.app()?, reader, room_id)?,
+        )
+    }
+}
+
+/// Joins the generated `member` to `space` through `owner`: an invite and
+/// the member's own acceptance, which the owner admits. Returns the owner's
+/// part, the invite and the admission, without the member's signing.
+pub fn join_member(
+    clock: &LabClock,
+    owner: &LabDevice,
+    space: &mut LabSpace,
+    member: &Arc<PoolMember>,
+) -> LabResult<Duration> {
+    let owner_app = owner.app()?;
+    let rooms = owner_app.scoped_rooms();
+    let authority = member.authority(space.room_id)?;
+    rooms.register_account_authority(Arc::clone(&authority));
+    let start = Instant::now();
+    let ticket = rooms
+        .invite(
+            owner.signing(),
+            space.room_id,
+            member.account_id(),
+            clock.now(),
+        )
+        .lab("invite a member")?;
+    let invited = start.elapsed();
+    let acceptance = member.accept(&ticket, clock.now())?;
+    let start = Instant::now();
+    import(owner_app, space.room_id, vec![(acceptance, None)])?;
+    let admitted = start.elapsed();
+    space.authorities.push(authority);
+    space.members.push(Arc::clone(member));
+    Ok(invited + admitted)
+}
+
+fn build_space(
+    clock: &LabClock,
+    owner: &LabDevice,
+    reader: &LabDevice,
+    spec: SpaceSpec,
+) -> LabResult<LabSpace> {
+    let owner_app = owner.app()?;
+    let reader_app = reader.app()?;
+    let owner_rooms = owner_app.scoped_rooms();
+    let reader_rooms = reader_app.scoped_rooms();
+    let room_id = owner_rooms
+        .create_space(owner.signing(), "Lab Space", clock.now())
+        .lab("create a Space")?
+        .room_id;
+    let owner_authority = owner_rooms
+        .local_account_authority(room_id)
+        .lab("the owner's authority")?;
+    let reader_authority = reader_rooms
+        .local_account_authority(room_id)
+        .lab("the reader's authority")?;
+    reader_rooms.register_account_authority(Arc::clone(&owner_authority));
+    owner_rooms.register_account_authority(Arc::clone(&reader_authority));
+    let mut authorities = vec![owner_authority, reader_authority];
+
+    let ticket = owner_rooms
+        .invite(owner.signing(), room_id, reader.account_id(), clock.now())
+        .lab("invite the reader")?;
+    import(
+        reader_app,
+        room_id,
+        missing(owner_app, reader_app, room_id)?,
+    )?;
+    let request = reader_rooms
+        .request_join(reader.signing(), &ticket, clock.now())
+        .lab("the reader's join request")?;
+    let acceptance = reader_rooms
+        .accept_join(reader.signing(), &ticket, request, clock.now())
+        .lab("the reader accepts")?;
+    import(owner_app, room_id, vec![(acceptance, None)])?;
+
+    let members = member::pool(spec.members - 2)?;
+    for group in members.chunks(JOIN_GROUP) {
+        let mut acceptances = Vec::with_capacity(group.len());
+        for member in group {
+            let authority = member.authority(room_id)?;
+            owner_rooms.register_account_authority(Arc::clone(&authority));
+            authorities.push(authority);
+            let ticket = owner_rooms
+                .invite(owner.signing(), room_id, member.account_id(), clock.now())
+                .lab("invite a member")?;
+            acceptances.push((member.accept(&ticket, clock.now())?, None));
+        }
+        import(owner_app, room_id, acceptances)?;
+    }
+
+    let mut channels = Vec::with_capacity(spec.channels);
+    for index in 0..spec.channels {
+        let channel_id = owner_rooms
+            .create_channel(
+                owner.signing(),
+                room_id,
+                &format!("lab-{index}"),
+                clock.now(),
+            )
+            .lab("create a channel")?;
+        owner_rooms
+            .ensure_writer_lane(owner.signing(), room_id, channel_id, clock.now())
+            .lab("open the owner's writer lane")?;
+        channels.push(channel_id);
+    }
+    for channel_id in &channels {
+        for index in 0..spec.messages_per_channel {
+            owner_rooms
+                .send_text(
+                    owner.signing(),
+                    room_id,
+                    *channel_id,
+                    &format!("lab message {index}"),
+                    clock.now(),
+                )
+                .lab("send a history message")?;
+        }
+    }
+
+    reader.register(&authorities)?;
+    import(
+        reader_app,
+        room_id,
+        missing(owner_app, reader_app, room_id)?,
+    )?;
+    Ok(LabSpace {
+        room_id,
+        channels,
+        members,
+        authorities,
+    })
+}
+
+/// Every operation of `room_id` that `from` holds and `to` does not, with
+/// the channel objects they publish, in causal order. Reads whole scopes:
+/// harness work, never timed.
+pub fn missing(from: &HubApp, to: &HubApp, room_id: RoomId) -> LabResult<Vec<Carried>> {
+    let from_store = from.store();
+    let to_store = to.store();
+    let mut carried = Vec::new();
+    for scope in from_store
+        .room_scoped_known_scopes(room_id)
+        .lab("list the room's scopes")?
+    {
+        let scope_id = derive_room_scope_id(&scope).lab("derive a scope id")?;
+        let generation_id = derive_room_scope_generation_id(&member::genesis_generation(&scope)?)
+            .lab("derive a genesis generation id")?;
+        let operations = from_store
+            .room_scoped_admission_operations(scope_id, generation_id, LAB_WORK_LIMIT)
+            .lab("read a scope's operations")?;
+        for operation in operations {
+            let held = to_store
+                .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                .lab("look an operation up")?
+                .is_some();
+            if held {
+                continue;
+            }
+            let object = published_object(from, &operation)?;
+            carried.push((operation, object));
+        }
+    }
+    Ok(causal_order(carried))
+}
+
+/// The channel object `operation` publishes, when it is a message whose
+/// object `app` holds.
+fn published_object(
+    app: &HubApp,
+    operation: &SignedRoomScopedOperation,
+) -> LabResult<Option<RoomScopedAdmissionObject>> {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return Ok(None);
+    }
+    let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        return Ok(None);
+    };
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+        .lab("derive an object id")?;
+    app.store()
+        .room_scoped_object(object_id)
+        .lab("read a channel object")
+}
+
+/// Admits `carried` into `app`, [`IMPORT_CHUNK`] at a time, in the order
+/// given; every operation must be admitted.
+pub fn import(app: &Arc<HubApp>, room_id: RoomId, carried: Vec<Carried>) -> LabResult<()> {
+    let mut carried = carried.into_iter().peekable();
+    while carried.peek().is_some() {
+        let mut operations = Vec::with_capacity(IMPORT_CHUNK);
+        let mut objects = Vec::new();
+        for (operation, object) in carried.by_ref().take(IMPORT_CHUNK) {
+            operations.push(operation);
+            objects.extend(object);
+        }
+        let report = app
+            .scoped_rooms()
+            .import_operations(room_id, operations, objects)
+            .lab("import operations")?;
+        if !report.rejected.is_empty() || !report.pending.is_empty() {
+            return Err(LabError::new(format!(
+                "an import did not admit everything: {report:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `carried` ordered so each operation comes after every operation of the
+/// set it names as its predecessor or a causal parent.
+#[must_use]
+pub fn causal_order(carried: Vec<Carried>) -> Vec<Carried> {
+    let ids: BTreeSet<RoomOperationId> = carried
+        .iter()
+        .map(|(operation, _)| operation.unsigned.operation_id)
+        .collect();
+    let mut waiting: BTreeMap<RoomOperationId, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<RoomOperationId, Vec<RoomOperationId>> = BTreeMap::new();
+    let mut by_id: BTreeMap<RoomOperationId, Carried> = BTreeMap::new();
+    for item in carried {
+        let id = item.0.unsigned.operation_id;
+        let body = &item.0.unsigned.id_body;
+        let dependencies: BTreeSet<RoomOperationId> = body
+            .causal_parents
+            .as_slice()
+            .iter()
+            .copied()
+            .chain(body.previous_operation_id)
+            .filter(|dependency| ids.contains(dependency))
+            .collect();
+        for dependency in &dependencies {
+            dependents.entry(*dependency).or_default().push(id);
+        }
+        waiting.insert(id, dependencies.len());
+        by_id.insert(id, item);
+    }
+    let mut ready: VecDeque<RoomOperationId> = waiting
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut ordered = Vec::with_capacity(by_id.len());
+    while let Some(id) = ready.pop_front() {
+        for dependent in dependents.remove(&id).unwrap_or_default() {
+            if let Some(count) = waiting.get_mut(&dependent) {
+                *count -= 1;
+                if *count == 0 {
+                    ready.push_back(dependent);
+                }
+            }
+        }
+        if let Some(item) = by_id.remove(&id) {
+            ordered.push(item);
+        }
+    }
+    // Admitted operations never form a cycle; anything left is appended so
+    // the import reports it rather than the lab dropping it.
+    ordered.extend(by_id.into_values());
+    ordered
+}

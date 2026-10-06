@@ -3117,6 +3117,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-scale-lab"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "hub-app",
+ "hub-core",
+ "hub-crypto",
+ "hub-net",
+ "hub-room",
+ "hub-store",
+ "hub-viewbase",
+ "iroh",
+ "redb",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "hub-store"
 version = "0.1.0"
 dependencies = [

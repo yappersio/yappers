@@ -1,0 +1,27 @@
+[package]
+name = "hub-scale-lab"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Dev-only measurement crate (docs/design/proposals/P-SCALE-LAB.md): it builds
+# real stores through the public APIs and measures what one event costs. No
+# shipped crate depends on it.
+
+[dependencies]
+blake3.workspace = true
+hub-app.workspace = true
+hub-core.workspace = true
+hub-crypto.workspace = true
+hub-net.workspace = true
+hub-room.workspace = true
+hub-store.workspace = true
+hub-viewbase.workspace = true
+iroh.workspace = true
+redb.workspace = true
+tempfile = "=3.20.0"
+
+[dev-dependencies]
+tokio.workspace = true
