@@ -88,6 +88,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Bound,
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
@@ -203,13 +204,6 @@ pub const MAX_ROOM_SCOPED_ADMISSION_OBJECTS: usize = MAX_ROOM_SCOPED_ADMISSION_O
 /// `SCOPE_LOG` document rows already enforce on their head list, as this
 /// table's per-(scope, generation) head-set ceiling.
 const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
-/// Bounds [`Store::room_scoped_known_rooms`]'s result: the number of
-/// distinct rooms one store's `ROOM_SCOPED_ADMISSION_SCOPES` registry may
-/// hold before a read refuses rather than silently truncating. Nothing in
-/// this slice's data model caps how many rooms one device can locally know
-/// about, so this is a fresh, deliberately generous MVP ceiling rather than
-/// a reused, unrelated bound.
-pub const MAX_ROOM_SCOPED_KNOWN_ROOMS: usize = 4_096;
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP.
 /// Bounds the exact largest ciphertext
 /// [`hub_crypto::channel_object::encrypt_channel_object`] can ever produce:
@@ -560,6 +554,21 @@ thread_local! {
 #[cfg(test)]
 fn take_commit_durabilities() -> Vec<ScopedCommitDurability> {
     COMMIT_DURABILITIES.take()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many `ROOM_SCOPED_ADMISSION_SCOPES` rows
+    /// [`Store::room_scoped_known_rooms`] read on this thread since the last
+    /// [`take_known_rooms_rows_read`].
+    static KNOWN_ROOMS_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: what [`KNOWN_ROOMS_ROWS_READ`] counted on this thread, starting
+/// the count afresh.
+#[cfg(test)]
+fn take_known_rooms_rows_read() -> usize {
+    KNOWN_ROOMS_ROWS_READ.take()
 }
 
 pub(crate) fn configure_durable_write(
@@ -1220,29 +1229,55 @@ impl Store {
     /// here as soon as [`Store::commit_room_scoped_admission`] has admitted
     /// an operation or channel object naming any single scope for it --
     /// typically its own genesis first -- and stays here for as long
-    /// as this store exists; the registry is never pruned. Bounded by
-    /// [`MAX_ROOM_SCOPED_KNOWN_ROOMS`].
+    /// as this store exists; the registry is never pruned.
+    ///
+    /// Plan P-SPACE-SCALE R-SPACE-5: the registry holds one row per scope of
+    /// every room, so this skip-scans it instead of reading every row. Its
+    /// keys are `room_id ++ scope_id`, so after reading a room's first row the
+    /// next seek starts past `room_id ++ [0xff; 32]`, the room's last possible
+    /// key: one seek per room, whatever its scope count. Unbounded: a list of
+    /// 32-byte ids needs no failure mode.
     pub fn room_scoped_known_rooms(&self) -> Result<Vec<RoomId>, RoomScopedAdmissionError> {
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let table = read
             .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
             .map_err(StoreError::from)?;
-        let mut rooms = BTreeSet::new();
-        for entry in table.iter().map_err(StoreError::from)? {
-            let (key, _value) = entry.map_err(StoreError::from)?;
-            let bytes = key.value();
-            if bytes.len() != 64 {
-                return Err(corrupt().into());
-            }
-            let room_id_bytes: [u8; 32] = bytes[..32].try_into().map_err(|_| corrupt())?;
-            rooms.insert(RoomId::from_bytes(room_id_bytes));
-            if rooms.len() > MAX_ROOM_SCOPED_KNOWN_ROOMS {
-                return Err(RoomScopedAdmissionError::KnownRoomsLimit {
-                    limit: MAX_ROOM_SCOPED_KNOWN_ROOMS,
-                });
-            }
+        let mut rooms = Vec::new();
+        let mut past: Option<[u8; 64]> = None;
+        loop {
+            let next_room = {
+                let lower = match &past {
+                    Some(last_key) => Bound::Excluded(last_key.as_slice()),
+                    None => Bound::Unbounded,
+                };
+                let mut range = table
+                    .range::<&[u8]>((lower, Bound::Unbounded))
+                    .map_err(StoreError::from)?;
+                match range.next() {
+                    None => None,
+                    Some(entry) => {
+                        let (key, _value) = entry.map_err(StoreError::from)?;
+                        #[cfg(test)]
+                        KNOWN_ROOMS_ROWS_READ.with(|rows| rows.set(rows.get() + 1));
+                        let bytes = key.value();
+                        if bytes.len() != 64 {
+                            return Err(corrupt().into());
+                        }
+                        let room_id_bytes: [u8; 32] =
+                            bytes[..32].try_into().map_err(|_| corrupt())?;
+                        Some(room_id_bytes)
+                    }
+                }
+            };
+            let Some(room_id_bytes) = next_room else {
+                break;
+            };
+            rooms.push(RoomId::from_bytes(room_id_bytes));
+            let mut last_key = [u8::MAX; 64];
+            last_key[..32].copy_from_slice(&room_id_bytes);
+            past = Some(last_key);
         }
-        Ok(rooms.into_iter().collect())
+        Ok(rooms)
     }
 
     /// Every scope this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
@@ -1688,8 +1723,6 @@ pub enum RoomScopedAdmissionError {
         "room scoped admission promoted operation row does not stably re-read back as the bytes just written"
     )]
     StableReadMismatch,
-    #[error("room scoped admission has more distinct known rooms than the read bound of {limit}")]
-    KnownRoomsLimit { limit: usize },
 }
 
 #[cfg(test)]
@@ -2649,6 +2682,133 @@ mod tests {
 
         let scopes = store.room_scoped_known_scopes(ROOM).unwrap();
         assert_eq!(scopes.len(), total);
+    }
+
+    /// Writes one raw `ROOM_SCOPED_ADMISSION_SCOPES` row per `(room, scope)`
+    /// pair. [`Store::room_scoped_known_rooms`] reads only keys, so the value
+    /// is a placeholder.
+    fn seed_scope_registry_rows(store: &Store, rows: &[(RoomId, [u8; 32])]) {
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+                .unwrap();
+            for (room_id, scope_bytes) in rows {
+                let key = scope_registry_key(*room_id, RoomScopeId::from_bytes(*scope_bytes));
+                table.insert(key.as_slice(), [1_u8].as_slice()).unwrap();
+            }
+        }
+        write.commit().unwrap();
+    }
+
+    /// The pre-R-SPACE-5 read: every registry row, deduplicated by room.
+    fn known_rooms_by_full_scan(store: &Store) -> Vec<RoomId> {
+        let read = store.database().begin_read().unwrap();
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .unwrap();
+        let mut rooms = BTreeSet::new();
+        for entry in table.iter().unwrap() {
+            let (key, _value) = entry.unwrap();
+            let room_id_bytes: [u8; 32] = key.value()[..32].try_into().unwrap();
+            rooms.insert(RoomId::from_bytes(room_id_bytes));
+        }
+        rooms.into_iter().collect()
+    }
+
+    fn scope_bytes(marker: u32) -> [u8; 32] {
+        let mut bytes = [0x5a_u8; 32];
+        bytes[..4].copy_from_slice(&marker.to_be_bytes());
+        bytes
+    }
+
+    /// Plan P-SPACE-SCALE R-SPACE-5: the skip-scan lists exactly what the old
+    /// full scan listed -- rooms with one and with many scopes, rooms and
+    /// scopes at both key-space edges, and rooms a device has left, which
+    /// keep their rows -- while reading one row per room.
+    #[test]
+    fn known_rooms_skip_scan_lists_each_room_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(store.room_scoped_known_rooms().unwrap(), Vec::new());
+
+        let lowest = RoomId::from_bytes([0x00; 32]);
+        let highest = RoomId::from_bytes([0xff; 32]);
+        let single = RoomId::from_bytes([0x10; 32]);
+        let busy = RoomId::from_bytes([0x80; 32]);
+        let left = RoomId::from_bytes([0x81; 32]);
+        let mut rows = vec![
+            (lowest, [0x00; 32]),
+            (lowest, [0xff; 32]),
+            (highest, [0x00; 32]),
+            (highest, [0xff; 32]),
+            (single, scope_bytes(7)),
+        ];
+        for marker in 0..300 {
+            rows.push((busy, scope_bytes(marker)));
+            rows.push((left, scope_bytes(marker)));
+        }
+        rows.push((busy, [0xff; 32]));
+        seed_scope_registry_rows(&store, &rows);
+
+        take_known_rooms_rows_read();
+        let rooms = store.room_scoped_known_rooms().unwrap();
+        assert_eq!(take_known_rooms_rows_read(), 5, "one row per room");
+        assert_eq!(rooms, vec![lowest, single, busy, left, highest]);
+        assert_eq!(rooms, known_rooms_by_full_scan(&store));
+    }
+
+    /// Plan P-SPACE-SCALE R-SPACE-5: rows read per call follow the room count;
+    /// a hundredfold more scopes per room reads not one row more.
+    #[test]
+    fn known_rooms_rows_read_grow_with_rooms_not_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let rooms: Vec<RoomId> = (1..=3_u8)
+            .map(|byte| RoomId::from_bytes([byte; 32]))
+            .collect();
+        let first_scopes: Vec<(RoomId, [u8; 32])> = rooms
+            .iter()
+            .map(|room_id| (*room_id, scope_bytes(0)))
+            .collect();
+        seed_scope_registry_rows(&store, &first_scopes);
+
+        take_known_rooms_rows_read();
+        assert_eq!(store.room_scoped_known_rooms().unwrap(), rooms);
+        let rows_with_one_scope = take_known_rooms_rows_read();
+
+        let more_scopes: Vec<(RoomId, [u8; 32])> = rooms
+            .iter()
+            .flat_map(|room_id| (1..100).map(move |marker| (*room_id, scope_bytes(marker))))
+            .collect();
+        seed_scope_registry_rows(&store, &more_scopes);
+        assert_eq!(store.room_scoped_known_rooms().unwrap(), rooms);
+        assert_eq!(take_known_rooms_rows_read(), rows_with_one_scope);
+        assert_eq!(rows_with_one_scope, rooms.len());
+
+        let fourth = RoomId::from_bytes([4; 32]);
+        seed_scope_registry_rows(&store, &[(fourth, scope_bytes(0))]);
+        assert_eq!(store.room_scoped_known_rooms().unwrap().len(), 4);
+        assert_eq!(take_known_rooms_rows_read(), rows_with_one_scope + 1);
+    }
+
+    /// Plan P-SPACE-SCALE R-SPACE-5: the old 4,096-room read bound is gone.
+    #[test]
+    fn known_rooms_has_no_upper_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let rows: Vec<(RoomId, [u8; 32])> = (0..5_000_u32)
+            .map(|index| {
+                let mut room_bytes = [0_u8; 32];
+                room_bytes[..4].copy_from_slice(&index.to_be_bytes());
+                (RoomId::from_bytes(room_bytes), scope_bytes(index))
+            })
+            .collect();
+        seed_scope_registry_rows(&store, &rows);
+
+        let rooms = store.room_scoped_known_rooms().unwrap();
+        assert_eq!(rooms.len(), 5_000);
+        assert_eq!(rooms, known_rooms_by_full_scan(&store));
     }
 
     /// ADR 0055 plan slice S46d (design doc section 4.1 "one signature check

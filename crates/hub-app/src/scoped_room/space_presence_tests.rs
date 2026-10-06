@@ -1553,3 +1553,44 @@ async fn contact_presence_rechecks_current_device_generation_and_signature_of_lo
     assert!(!row.visibility_known);
     assert_eq!(row.last_seen_ms, None);
 }
+
+/// Plan P-SPACE-SCALE R-SPACE-5: contact presence reads at most 32 Spaces,
+/// taken from the Spaces the local account is still in. Thirty-two left
+/// Spaces, all with lower ids than the one live Space, neither use the 32 up
+/// nor make the answer partial.
+#[tokio::test(start_paused = true)]
+async fn presence_ignores_left_spaces_before_taking_thirty_two() {
+    let owner = TestAccount::create("space-scale-left-owner").await;
+    let member = TestAccount::create("space-scale-left-member").await;
+    let mut rooms: Vec<RoomId> = (0..33_u64)
+        .map(|index| space_with_members(&owner, &[&member], 1_000 + index * 1_000))
+        .collect();
+    rooms.sort_unstable();
+    let live = rooms.pop().expect("33 Spaces");
+    for (index, room_id) in (0_u64..).zip(&rooms) {
+        member
+            .app
+            .scoped_rooms()
+            .leave_space(&member.device, *room_id, 100_000 + index)
+            .expect("the member leaves a Space");
+    }
+
+    let at = presence_now_ms().saturating_sub(5);
+    member
+        .app
+        .store()
+        .put_room_scoped_last_seen(&[RoomScopedLastSeen {
+            state: signed_state(&owner, live, 1, PresenceFlags::OFFLINE, at),
+            last_seen_ms: at,
+        }])
+        .expect("store the owner's last seen in the live Space");
+    let (mut rows, partial) = member
+        .app
+        .scoped_rooms()
+        .contact_visible_presence(&[owner.account_id()])
+        .expect("read contact presence");
+    assert!(!partial, "left Spaces do not count toward the 32");
+    let row = rows.remove(0);
+    assert!(row.visibility_known, "the live Space is read");
+    assert_eq!(row.last_seen_ms, Some(at));
+}

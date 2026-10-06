@@ -2283,13 +2283,27 @@ impl ScopedRoomUseCases {
             .store()
             .room_scoped_known_rooms()
             .map_err(ScopedRoomError::from)?;
-        let partial = rooms.len() > 32 || too_many_wanted;
-        let mut evidence = Vec::new();
-        for room_id in rooms.into_iter().take(32) {
+        // Plan P-SPACE-SCALE R-SPACE-5: left and hidden Spaces are dropped before the 32 are
+        // taken, so a left Space with a low id never pushes a live one out.
+        let directory = self.space_directory().ok();
+        let mut spaces = Vec::new();
+        let mut partial = too_many_wanted;
+        for room_id in rooms {
             let state = governance::state(&self.app, room_id)?;
-            if !state.is_member(local) {
+            let hidden = directory.as_deref().is_some_and(|directory| {
+                super::space_directory::space_hidden(directory, &state, local)
+            });
+            if !state.is_member(local) || hidden {
                 continue;
             }
+            if spaces.len() == 32 {
+                partial = true;
+                break;
+            }
+            spaces.push((room_id, state));
+        }
+        let mut evidence = Vec::new();
+        for (room_id, state) in spaces {
             let members: BTreeSet<_> = wanted
                 .iter()
                 .copied()

@@ -43,10 +43,10 @@ mod peer_governance_refresh;
 mod room_scoped_admission;
 pub use room_scoped_admission::{
     MAX_ROOM_SCOPED_ADMISSION_OBJECTS, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS,
-    MAX_ROOM_SCOPED_KNOWN_ROOMS, ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS, RelayedFlushWaker,
-    RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionItem,
-    RoomScopedAdmissionObject, RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads,
-    RoomScopedAuthorChain, RoomScopedAuthorChainTip,
+    ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS, RelayedFlushWaker, RoomScopedAdmissionBatch,
+    RoomScopedAdmissionError, RoomScopedAdmissionItem, RoomScopedAdmissionObject,
+    RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads, RoomScopedAuthorChain,
+    RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
 pub use room_scoped_delivery::{
@@ -147,6 +147,7 @@ mod room_authority_guard;
 mod schema;
 mod schema_init;
 mod source_log;
+mod store_health;
 mod stream_resume;
 mod stream_resume_ticket;
 mod stream_session;
@@ -168,19 +169,19 @@ pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_meta::{
     ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
     ContentTransferRecord, ContentTransferRepository, ContentTransferState,
-    ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL, MAX_CONTENT_TRANSFER_RECORDS,
+    ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL,
 };
 pub use content_provider_store::{
     ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookPage,
     ContentProviderBookSnapshot, ContentProviderKey, ContentProviderRecord,
     ContentProviderRepository, ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
     MAX_CONTENT_PROVIDER_BOOK_PAGE, MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES,
-    MAX_CONTENT_PROVIDER_BOOK_RECORDS, MAX_CONTENT_PROVIDER_CANDIDATES,
-    MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
+    MAX_CONTENT_PROVIDER_CANDIDATES, MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
 };
 pub use content_resource_policy::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
+    MAX_CONTENT_RESOURCE_COPY_COUNT, MAX_CONTENT_RESOURCE_DISK_BYTES,
 };
 pub use content_staging::{
     ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
@@ -251,11 +252,11 @@ pub use manifest_adoption::{
     SameAccountRouteOutcome,
 };
 pub use message_archive::{
-    ArchivedMessage, ArchivedMessageBody, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_BYTES,
-    MAX_MESSAGE_ARCHIVE_PAGE, MAX_MESSAGE_ARCHIVE_RECORDS, MAX_MESSAGES_PER_CONVERSATION,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MESSAGE_ARCHIVE_RETENTION_MS, MessageArchiveCursor,
-    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
-    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody,
+    AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
+    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
+    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
+    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
     AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
@@ -284,25 +285,24 @@ pub use peer_governance::{
     PreparedPeerGovernanceOperation,
 };
 pub use peer_governance_refresh::{
-    PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
-    PeerGovernanceRefreshStoreError,
+    PeerGovernanceLeftoverCleanup, PeerGovernanceRefresh, PeerGovernanceRefreshRepository,
+    PeerGovernanceRefreshState, PeerGovernanceRefreshStoreError,
 };
 pub use physical_blobs::{
-    MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
-    MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
-    PhysicalBlobApply, PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput,
-    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-    PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass,
-    PhysicalBlobStoreError, PhysicalBlobTag,
+    MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
+    MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
+    PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput, PhysicalBlobLeaseKind,
+    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass, PhysicalBlobStoreError,
+    PhysicalBlobTag,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
     ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
-    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
-    MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT,
-    MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_RECORDS_TOTAL, MAX_CONTENT_PIN_REFERENCES,
+    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_LEASE_RECORDS,
+    MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,
@@ -323,9 +323,10 @@ pub use relationship::{
     MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
     MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
     PublishedRelationshipPublication, PublishedRelationshipRecovery, RelationshipAppendOutcome,
-    RelationshipHubCardReceiveError, RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot,
-    RelationshipPublicationPage, RelationshipPublicationPageRecord, RelationshipQuarantineOutcome,
-    RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
+    RelationshipHubCardReceiveError, RelationshipHubCardReceiveOutcome,
+    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipPublicationPage,
+    RelationshipPublicationPageRecord, RelationshipQuarantineOutcome, RelationshipRepository,
+    RelationshipSelectorQuarantineSnapshot, RelationshipStagingDisposition, RelationshipStoreError,
     RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
@@ -336,6 +337,10 @@ pub use source_log::{
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
+};
+pub use store_health::{
+    CONTENT_STORAGE_FREE_RESERVE_BYTES, DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus,
+    StoreHealthReport, StoreTableHealth, StoreTableState,
 };
 pub use stream_resume::{
     MAX_STREAM_RESUME_BYTES_TOTAL, MAX_STREAM_RESUME_LEASE_MS, MAX_STREAM_RESUME_PAGE,

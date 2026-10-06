@@ -505,9 +505,17 @@ impl ScopedRoomUseCases {
             }
         };
         // The newest card first, by its profile revision; a card of a Space
-        // either account left does not count.
+        // either account left does not count. Membership is checked first
+        // (plan P-SPACE-SCALE R-SPACE-5), so a left Space never loads its
+        // cards.
         let mut newest: Option<(RoomId, HeldCard)> = None;
         for room_id in rooms {
+            let members = governance::state(&self.app, room_id).is_ok_and(|state| {
+                state.is_member(local_account_id) && state.is_member(account_id)
+            });
+            if !members {
+                continue;
+            }
             let Some(card) = held(&self.app, room_id).get(&account_id).cloned() else {
                 continue;
             };
@@ -517,12 +525,7 @@ impl ScopedRoomUseCases {
             {
                 continue;
             }
-            let members = governance::state(&self.app, room_id).is_ok_and(|state| {
-                state.is_member(local_account_id) && state.is_member(account_id)
-            });
-            if members {
-                newest = Some((room_id, card));
-            }
+            newest = Some((room_id, card));
         }
         let (room_id, card) = newest?;
         if !card.has_avatar {
