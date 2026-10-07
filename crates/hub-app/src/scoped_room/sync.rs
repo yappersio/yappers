@@ -5088,6 +5088,14 @@ async fn serve_want_ops(
             .filter_map(|lane_scope| lanes.get(lane_scope).copied()),
     );
     answer.extend(lanes_answer.operations);
+    include_initial_anchor_in_first_answer(
+        store,
+        &state,
+        peer_account_id,
+        peer,
+        operation_ids,
+        &mut answer,
+    );
 
     #[cfg(feature = "scale-lab")]
     let mut lab_not_held = 0_u32;
@@ -5164,6 +5172,80 @@ async fn serve_want_ops(
     lab_record(&lab_sent, lab_not_held);
     // More of these scopes remains: their heads have the peer ask again.
     send_heads_for_scopes(store, &unfinished, queue).await
+}
+
+/// A first reply from a different live peer can overtake the initial anchor's
+/// gossip push. Carry at most one directly held, initial ANCHORED predecessor,
+/// using point reads only. Existing visibility, chain generation, floor and
+/// answer/frame limits apply; never walk older history or recurse predecessors.
+fn include_initial_anchor_in_first_answer(
+    store: &Store,
+    state: &GovernanceState,
+    peer_account: AccountId,
+    peer: &PeerKnowledge,
+    asked: &[RoomOperationId],
+    answer: &mut Vec<SignedRoomScopedOperation>,
+) {
+    if answer.len() >= SCOPED_SYNC_WANT_ANSWER_OPERATIONS {
+        return;
+    }
+    for position in 0..answer.len() {
+        let operation = &answer[position];
+        let body = &operation.unsigned.id_body;
+        if body.operation_kind != RoomOperationKind::MESSAGE
+            || !asked.contains(&operation.unsigned.operation_id)
+        {
+            continue;
+        }
+        let Some(previous) = body.previous_operation_id else {
+            continue;
+        };
+        if peer.knows(&previous) || answer.iter().any(|op| op.unsigned.operation_id == previous) {
+            continue;
+        }
+        let Ok(Some(place)) = index::content_place(store, operation.unsigned.operation_id) else {
+            continue;
+        };
+        let chain = place.chain_key();
+        if !lanes_visible(state, place.channel_id, peer_account)
+            || peer.positions.positions.contains_key(&chain)
+            || peer.sent_positions.positions.contains_key(&chain)
+        {
+            continue;
+        }
+        let Ok(Some(prior_place)) = index::content_place(store, previous) else {
+            continue;
+        };
+        if prior_place.chain_key() != chain || prior_place.seq.checked_add(1) != Some(place.seq) {
+            continue;
+        }
+        let Ok(floor) = store.room_scoped_lane_floor(
+            place.lane_scope,
+            place.device_id,
+            place.device_generation,
+        ) else {
+            continue;
+        };
+        if floor.is_some_and(|floor| prior_place.seq < floor.seq) {
+            continue;
+        }
+        let Ok(Some(anchor)) = store.room_scoped_durable_operation(place.lane_scope, previous)
+        else {
+            continue;
+        };
+        let prior_body = &anchor.unsigned.id_body;
+        if prior_body.scope != body.scope
+            || prior_body.author_account_id != body.author_account_id
+            || prior_body.author_device_id != body.author_device_id
+            || prior_body.author_device_generation != body.author_device_generation
+            || prior_body.previous_operation_id.is_some()
+            || hub_core::room_scoped_writer::decode_room_scoped_writer_anchored(&anchor).is_err()
+        {
+            continue;
+        }
+        answer.insert(position, anchor);
+        return;
+    }
 }
 
 /// SR-A1 (B1): notes that the writer queued `operations`, part of a

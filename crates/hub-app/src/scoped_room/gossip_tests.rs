@@ -3474,38 +3474,149 @@ async fn first_wantops_for_a_message_carries_its_held_initial_anchor() {
     let relay = TestAccount::create("first-anchor-relay").await;
     let author = TestAccount::create("first-anchor-author").await;
     let requester = TestAccount::create("first-anchor-requester").await;
-    let (room, channel) = join_space_with_members(&relay, &[&author,&requester],1_000);
+    let (room, channel) = join_space_with_members(&relay, &[&author, &requester], 1_000);
     // Populate only pre-existing prerequisites; neither observer has the author's new lane.
-    for observer in [&author,&requester] {
-        for scope in [authoring::space_scope(room),authoring::channel_scope(room,channel),own_lane(&relay,room,channel)] {
-            let report = observer.app.scoped_rooms().import_operations(room,authoring::fetch_scope_operations(relay.app.store(),scope).unwrap(),Vec::new()).unwrap();
-            assert!(report.rejected.is_empty()); assert!(report.pending.is_empty());
+    for observer in [&author, &requester] {
+        for scope in [
+            authoring::space_scope(room),
+            authoring::channel_scope(room, channel),
+            own_lane(&relay, room, channel),
+        ] {
+            let report = observer
+                .app
+                .scoped_rooms()
+                .import_operations(
+                    room,
+                    authoring::fetch_scope_operations(relay.app.store(), scope).unwrap(),
+                    Vec::new(),
+                )
+                .unwrap();
+            assert!(report.rejected.is_empty());
+            assert!(report.pending.is_empty());
         }
     }
-    let (message, objects) = authored(&author,room,channel,"cross-peer initial reply",2_500);
+    let (message, objects) = authored(&author, room, channel, "cross-peer initial reply", 2_500);
     let message_id = message.unsigned.operation_id;
     let previous = message.unsigned.id_body.previous_operation_id.unwrap();
-    let scope = own_lane(&author,room,channel); let scope_id = derive_room_scope_id(&scope).unwrap();
-    let anchor = authoring::find_scope_operation(author.app.store(),scope,previous).unwrap().unwrap();
+    let scope = own_lane(&author, room, channel);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let anchor = authoring::find_scope_operation(author.app.store(), scope, previous)
+        .unwrap()
+        .unwrap();
     assert!(anchor.unsigned.id_body.previous_operation_id.is_none());
-    assert_eq!(hub_core::room_scoped_writer::room_scoped_writer_action_kind(&anchor).unwrap(),hub_core::room_scoped_writer::RoomScopedWriterActionKind::ANCHORED);
-    let stored_objects = objects.into_iter().map(|object| RoomScopedAdmissionObject {commitment:object.commitment,ciphertext:object.ciphertext.into_inner()}).collect();
-    let report = relay.app.scoped_rooms().import_operations(room,vec![anchor,message],stored_objects).unwrap();
-    assert!(report.rejected.is_empty()); assert!(report.pending.is_empty());
-    assert!(!holds(&requester,scope_id,previous)); assert!(!holds(&requester,scope_id,message_id));
+    assert_eq!(
+        hub_core::room_scoped_writer::room_scoped_writer_action_kind(&anchor).unwrap(),
+        hub_core::room_scoped_writer::RoomScopedWriterActionKind::ANCHORED
+    );
+    let stored_objects = objects
+        .into_iter()
+        .map(|object| RoomScopedAdmissionObject {
+            commitment: object.commitment,
+            ciphertext: object.ciphertext.into_inner(),
+        })
+        .collect();
+    let report = relay
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![anchor, message.clone()], stored_objects)
+        .unwrap();
+    assert!(report.rejected.is_empty());
+    assert!(report.pending.is_empty());
+    assert!(!holds(&requester, scope_id, previous));
+    assert!(!holds(&requester, scope_id, message_id));
     let network = MemoryNetwork::new().with_link_delay(Duration::from_millis(50));
-    let mut peer = ManualPeer::connect(&network,&requester,&relay,room,(186,187)).await;
+    let mut peer = ManualPeer::connect(&network, &requester, &relay, room, (186, 187)).await;
     let began = tokio::time::Instant::now();
-    peer.write(RoomScopedFrameKind::WantOps {operation_ids:RoomScopedWantOpsList::new(vec![message_id]).unwrap()}).await;
-    let (ops, objects) = peer.next_frame(GOSSIP_ANNOUNCED_GRACE,|kind| match kind {
-        RoomScopedFrameKind::OpsPush {ops,objects,..} if ops.as_slice().iter().any(|op|op.unsigned.operation_id==message_id) => Some((ops.as_slice().to_vec(),objects.as_slice().to_vec())),
-        _=>None,
-    }).await.expect("first authenticated WantOps reply");
-    assert_eq!(ops.iter().map(|op|op.unsigned.operation_id).collect::<Vec<_>>(),vec![previous,message_id]);
-    let objects = objects.into_iter().map(|object|RoomScopedAdmissionObject {commitment:object.commitment,ciphertext:object.ciphertext.into_inner()}).collect();
-    let report = requester.app.scoped_rooms().import_operations(room,ops,objects).unwrap();
-    assert!(report.rejected.is_empty()); assert!(report.pending.is_empty(),"first answer must not wait for another peer's anchor");
-    assert!(holds(&requester,scope_id,previous)); assert!(holds(&requester,scope_id,message_id));
+    peer.write(RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(vec![message_id]).unwrap(),
+    })
+    .await;
+    let (ops, objects) = peer
+        .next_frame(GOSSIP_ANNOUNCED_GRACE, |kind| match kind {
+            RoomScopedFrameKind::OpsPush { ops, objects, .. }
+                if ops
+                    .as_slice()
+                    .iter()
+                    .any(|op| op.unsigned.operation_id == message_id) =>
+            {
+                Some((ops.as_slice().to_vec(), objects.as_slice().to_vec()))
+            }
+            _ => None,
+        })
+        .await
+        .expect("first authenticated WantOps reply");
+    assert_eq!(
+        ops.iter()
+            .map(|op| op.unsigned.operation_id)
+            .collect::<Vec<_>>(),
+        vec![previous, message_id]
+    );
+    let objects = objects
+        .into_iter()
+        .map(|object| RoomScopedAdmissionObject {
+            commitment: object.commitment,
+            ciphertext: object.ciphertext.into_inner(),
+        })
+        .collect();
+    let report = requester
+        .app
+        .scoped_rooms()
+        .import_operations(room, ops, objects)
+        .unwrap();
+    assert!(report.rejected.is_empty());
+    assert!(
+        report.pending.is_empty(),
+        "first answer must not wait for another peer's anchor"
+    );
+    assert!(holds(&requester, scope_id, previous));
+    assert!(holds(&requester, scope_id, message_id));
     assert!(began.elapsed() < GOSSIP_ANNOUNCED_GRACE);
     peer.stop().await;
+    // The retained body below a new floor must never be used by this shortcut.
+    // A new real session has no held/sent positions, so the floor is the guard.
+    relay
+        .app
+        .store()
+        .set_room_scoped_lane_floor(
+            scope_id,
+            message.unsigned.id_body.author_device_id,
+            message.unsigned.id_body.author_device_generation,
+            hub_store::RoomScopedLaneFloor::at(&message),
+        )
+        .unwrap();
+    assert!(
+        holds(&relay, scope_id, previous),
+        "fixture keeps anchor bytes to prove the floor guard"
+    );
+    let mut fresh_peer = ManualPeer::connect(&network, &requester, &relay, room, (188, 189)).await;
+    fresh_peer
+        .write(RoomScopedFrameKind::WantOps {
+            operation_ids: RoomScopedWantOpsList::new(vec![message_id]).unwrap(),
+        })
+        .await;
+    let ids = fresh_peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::OpsPush { ops, .. }
+                if ops
+                    .as_slice()
+                    .iter()
+                    .any(|op| op.unsigned.operation_id == message_id) =>
+            {
+                Some(
+                    ops.as_slice()
+                        .iter()
+                        .map(|op| op.unsigned.operation_id)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            _ => None,
+        })
+        .await
+        .expect("reply at held floor");
+    assert_eq!(
+        ids,
+        vec![message_id],
+        "first-answer shortcut must not cross the generation's held floor"
+    );
+    fresh_peer.stop().await;
 }
