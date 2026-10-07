@@ -6,6 +6,7 @@
 @import url("../reset.css") layer(hub.reset);
 
 @import url("../tokens/foundation.css") layer(hub.tokens);
+@import url("../tokens/previews.css") layer(hub.tokens);
 @import url("../tokens/looks/sky-light.css") layer(hub.tokens);
 @import url("../tokens/looks/sky-dark.css") layer(hub.tokens);
 @import url("../tokens/looks/night-dark.css") layer(hub.tokens);
