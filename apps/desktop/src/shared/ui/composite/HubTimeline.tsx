@@ -187,6 +187,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const lastTop = useRef(0);
   /** The reader's top row, recorded on every scroll in both modes. */
   const anchor = useRef<ReaderAnchor | null>(null);
+  const anchorDirty = useRef(true);
   const elements = useRef(new Map<string, HTMLLIElement>());
   const [pill, setPill] = useState({ visible: false, count: 0 });
   const pillState = useRef(pill);
@@ -402,17 +403,32 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
    * and are measured later never move it; a scroll by the reader always records afresh.
    */
   const recordAnchor = useCallback((fresh: boolean) => {
+    // Pinned readers follow the tail; no row anchor is needed until they scroll away.
+    if (stick.current.pinned) {
+      anchor.current = null;
+      anchorDirty.current = false;
+      return;
+    }
     const viewport = viewportRef.current;
     const list = listRef.current;
-    if (viewport === null || list === null || viewport.clientHeight === 0) return;
+    if (viewport === null || list === null) return;
+    const knownRow = anchor.current === null ? null : findRow(list, anchor.current.row);
+    // Range-only commits keep this row mounted. Reading its bounds again would force
+    // style/layout just after the spacers changed, duplicating the scroll event's read.
+    if (!fresh && !anchorDirty.current && knownRow !== null) return;
+    anchorDirty.current = true;
+    if (viewport.clientHeight === 0) return;
     if (!fresh && anchor.current !== null) {
-      const row = findRow(list, anchor.current.row);
-      if (row !== null && inView(row, viewport)) return;
+      if (knownRow !== null && inView(knownRow, viewport)) {
+        anchorDirty.current = false;
+        return;
+      }
     }
     const found = firstVisibleRow(viewport, list);
     if (found === null || found.offset >= viewport.clientHeight) return;
     const { row, group, index } = found.anchor;
     anchor.current = { row, group, fromEnd: groupCount.current - 1 - index };
+    anchorDirty.current = false;
   }, []);
 
   const handleScroll = useCallback(() => {
@@ -479,7 +495,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     [syncPill],
   );
 
-  // After every commit (a scroll-driven range change mounts new rows after the scroll event).
+  // Data/geometry changes invalidate the anchor. A range-only commit needs a read only
+  // when the scroll event could not find its new row among the previously mounted rows.
+  useLayoutEffect(() => {
+    anchorDirty.current = true;
+  }, [effective, groups, head, hasOlder, olderStatus, viewportWidth, listOrigin, windowed]);
   useLayoutEffect(() => recordAnchor(false));
 
   // Mount, and every reveal after React Activity hid the timeline: the stick state
@@ -497,6 +517,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       if (target !== null) viewport.scrollTop = target;
       applyHold(viewport);
       syncEngine(viewport.scrollTop);
+      anchorDirty.current = true;
+      recordAnchor(false);
       setViewportWidth(viewport.clientWidth);
       setListOrigin(list.offsetTop);
     });
@@ -509,8 +531,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       viewport.scrollTop = lastTop.current;
       syncEngine(viewport.scrollTop);
     }
-    return () => observer.disconnect();
-  }, [applyHold, scrollToBottom, syncEngine]);
+    return () => {
+      anchorDirty.current = true;
+      observer.disconnect();
+    };
+  }, [applyHold, scrollToBottom, syncEngine, recordAnchor]);
 
   // Windowing turned on: hand the mounted groups to the engine.
   useLayoutEffect(() => {
