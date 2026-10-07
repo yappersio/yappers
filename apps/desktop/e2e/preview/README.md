@@ -424,6 +424,32 @@ the ones that already exist in today's UI run for real (see the
 `TRANSITIONS` registry) -- the rest report "not wired yet" rather than
 fabricate a pass.
 
+## Experience loading verification
+
+Normal startup loads the common foundation, shared completion and one experience stylesheet.
+`experienceStyles.ts` resolves Vite URL assets and awaits stylesheet load; `packRegistry` also
+awaits the layout/decor JS. The old look stays applied until both are ready. Pack styles are
+inserted before shared completion to preserve specificity and source order. Successful resources
+stay cached; a failed stylesheet is removed and can be requested again. Optional art/accent
+preparation keeps its own timeout, separate from essential readiness.
+
+Picker SVG colours come from the small scoped `tokens/previews.css`; displaying cards does not
+load all six skins. Regenerate/check colours with existing Node:
+
+```powershell
+node scripts/generate-preview-tokens.mjs --check
+node e2e/preview/lazy-preview.mjs --port 5174 --part all
+node e2e/preview/lazy-retry.mjs --port 5174
+node e2e/preview/lazy-build-metrics.mjs .ui-local/lazy-after-final after-build-final
+```
+
+The main loading proof covers nine cold starts, all 81 origin/target pairs, both pickers and real
+CSS delay/abort/retry. It records screenshots, every-frame CSS/decor readiness, saved preference
+stability, resource URLs, CSSOM size/rules and cold/warm timings. The focused retry proof covers
+all nine looks in EN/TR and ensures the old load-error toast closes while another toast remains.
+Reports live under `out/lazy-2026-10-07/`. Build metrics distinguish static entry bytes from the
+completion/active CSS that startup also needs; static CSS alone is not the startup total.
+
 ## Current UI quality
 
 The owner's 2026-10-07 follow-up allows the current feature set to evolve beyond the original
