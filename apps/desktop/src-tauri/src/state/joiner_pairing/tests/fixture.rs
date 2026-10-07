@@ -117,12 +117,13 @@ pub(in crate::state) async fn seed_attempt(
         },
     };
     let proposal = create_pairing_authorization_proposal(&device, &transcript, None).unwrap();
-    let prepared = VaultRecord::prepare_device_platform_user(
+    let prepared = VaultRecord::prepare_device_platform_user_async(
         root.account_id(),
         &device,
         &endpoint,
         &mut OsEntropy,
     )
+    .await
     .unwrap();
     let paired = PairedIdentity::new(prepared.record().clone(), transcript, proposal).unwrap();
     let store = Arc::new(Store::open(Some(directory)).unwrap());

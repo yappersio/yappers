@@ -202,7 +202,9 @@ impl HubApp {
         new: VaultPassword,
         now_ms: u64,
     ) -> Result<(), AppPasswordError> {
-        if cfg!(any(target_os = "android", target_os = "ios")) {
+        // Android has the injected native Keystore protector; iOS still lacks
+        // an adapter and must not silently fall back to a password record.
+        if cfg!(target_os = "ios") {
             return Err(AppPasswordError::KeystoreUnavailable);
         }
         let _operation = self.app_password.operations.lock().await;
@@ -265,7 +267,9 @@ impl HubApp {
         reseal_fault(account_id, ResealStage::Replaced)?;
         if matches!(
             sealed.protector_kind(),
-            VaultProtectorKind::LinuxSecretService | VaultProtectorKind::MacOsUserKeychain
+            VaultProtectorKind::LinuxSecretService
+                | VaultProtectorKind::MacOsUserKeychain
+                | VaultProtectorKind::AndroidKeystore
         ) {
             // The old keystore credential opens nothing on disk any more; a
             // failed deletion only leaves it orphaned.
@@ -290,7 +294,7 @@ impl HubApp {
         current: VaultPassword,
         now_ms: u64,
     ) -> Result<(), AppPasswordError> {
-        if cfg!(any(target_os = "android", target_os = "ios")) {
+        if cfg!(target_os = "ios") {
             return Err(AppPasswordError::KeystoreUnavailable);
         }
         let _operation = self.app_password.operations.lock().await;
@@ -308,12 +312,13 @@ impl HubApp {
         self.remove_deadhand_settings()
             .map_err(AppPasswordError::TriggersOff)?;
         let account_id = identity.account_id();
-        let prepared = VaultRecord::prepare_device_platform_user(
+        let prepared = VaultRecord::prepare_device_platform_user_async(
             account_id,
             unlocked.vault().device(),
             unlocked.vault().iroh_endpoint_secret(),
             &mut OsEntropy,
         )
+        .await
         .map_err(keystore_error)?;
         // The new sealing's keystore credential is written before the swap:
         // until the swap is durable the password sealing stays in place.

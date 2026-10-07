@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Native registration and argument decoding use reflection; no JS API is exported.
+-keep class computer.iroh.hub.AndroidVaultPlugin { public <init>(android.app.Activity); @app.tauri.annotation.Command public *; }
+-keep class computer.iroh.hub.VaultAliasArgs { *; }
+-keep class computer.iroh.hub.VaultWrapArgs { *; }
+-keep class computer.iroh.hub.VaultUnwrapArgs { *; }

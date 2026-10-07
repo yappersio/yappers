@@ -1,4 +1,6 @@
 mod app_health_commands;
+#[cfg(target_os = "android")]
+mod android_vault;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
@@ -76,6 +78,8 @@ pub fn run() {
         .as_ref()
         .map(|guard| guard.data_dir().to_path_buf());
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_vault::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
         startup_guard

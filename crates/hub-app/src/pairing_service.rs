@@ -448,12 +448,13 @@ impl<E, C> PairingConfirmationService<E, C> {
                 return Err(PairingConfirmationServiceError::IdentityStagingConflict);
             }
         } else {
-            let prepared = VaultRecord::prepare_device_platform_user(
+            let prepared = VaultRecord::prepare_device_platform_user_async(
                 proposal.requested_account_id,
                 &self.initiator,
                 endpoint_secret,
                 &mut OsEntropy,
-            )?;
+            )
+            .await?;
             let identity = PairedIdentity::new_with_verified_approver_manifest(
                 prepared.record().clone(),
                 transcript.clone(),
