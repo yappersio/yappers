@@ -301,8 +301,12 @@ fn request_body_with_delivery_at(
     delivery_marker: u8,
     created_at_ms: u64,
 ) -> FriendRequestBody {
-    request_body_with_delivery_id_at(sender, receiver,
-        DeliveryId::from_bytes([delivery_marker; 16]), created_at_ms)
+    request_body_with_delivery_id_at(
+        sender,
+        receiver,
+        DeliveryId::from_bytes([delivery_marker; 16]),
+        created_at_ms,
+    )
 }
 
 fn request_body_with_delivery_id_at(
@@ -2626,9 +2630,14 @@ fn eleven_hundred_strangers_do_not_exhaust_peer_reservations() {
     let sender = AccountFixture::new(&mnemonic.expose_words(), 77);
     assert!(unique.insert(sender.root.account_id()));
     ingress
-        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_delivery_id_at(
-            &sender, &receiver, DeliveryId::from_bytes(1_101_u128.to_le_bytes()), 1_000,
-        )))
+        .receive_from_mailbox_test(FriendControlBody::Request(
+            request_body_with_delivery_id_at(
+                &sender,
+                &receiver,
+                DeliveryId::from_bytes(1_101_u128.to_le_bytes()),
+                1_000,
+            ),
+        ))
         .unwrap();
     let view = app.rebuild_account_view(account).unwrap();
     assert!(
