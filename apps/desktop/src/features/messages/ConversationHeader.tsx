@@ -1,6 +1,7 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
+import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -102,7 +103,7 @@ export function ConversationHeader({
           )}
         </span>
       </button>
-      <div data-scope="messages-header" data-part="actions"
+      <MobileHeaderActions data-scope="messages-header" data-part="actions"
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions"
       >
         <span data-scope="channel-header" data-part="tool" data-tool="shared"
@@ -165,7 +166,7 @@ export function ConversationHeader({
             }}
           />
         </span>
-      </div>
+      </MobileHeaderActions>
     </div>
   );
 }

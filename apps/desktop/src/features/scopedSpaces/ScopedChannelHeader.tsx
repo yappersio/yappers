@@ -1,5 +1,6 @@
 import { Hash, Images, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "lucide-react";
 import type { Ref } from "react";
+import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
@@ -140,7 +141,7 @@ export function ScopedChannelHeader({
         </div>
         {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
       </div>
-      <div data-scope="channel-header" data-part="actions" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-actions">
+      <MobileHeaderActions data-scope="channel-header" data-part="actions" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-actions">
         {effective.experience === "sky" && (
           <HubTooltip kind="description" content={text.channelE2eeTooltip}>
             <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-e2ee">
@@ -200,7 +201,7 @@ export function ScopedChannelHeader({
             onClick={onToggleMembers}
           />
         </span>
-      </div>
+      </MobileHeaderActions>
     </div>
   );
 }
