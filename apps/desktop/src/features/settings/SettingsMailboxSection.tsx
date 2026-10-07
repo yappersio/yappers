@@ -57,6 +57,7 @@ export function SettingsMailboxSection() {
   const [applied, setApplied] = useState(false);
   const [routeTest, setRouteTest] = useState<MailboxRouteTest>(IDLE_ROUTE_TEST);
   const loadGeneration = useRef(0);
+  const readBusy = useRef(false);
   const actionGeneration = useRef(0);
   const mounted = useRef(false);
   /** An apply is under way, a question to the person included: a second click starts nothing. */
@@ -64,18 +65,26 @@ export function SettingsMailboxSection() {
   const guard = useNetworkRestartGuard();
 
   async function loadCurrent(resetDraft: boolean) {
+    if (readBusy.current || !mounted.current) return;
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
+    readBusy.current = true;
+    if (resetDraft) setLoading(true);
     try {
       const value = await getMailboxSettings();
-      if (loadGeneration.current !== generation) return;
+      if (!mounted.current || loadGeneration.current !== generation) return;
       setSettings(value);
       if (resetDraft) setDraft(toMailboxDraft(value));
       setLoadError(null);
     } catch (error) {
-      if (loadGeneration.current === generation) setLoadError(commandErrorCode(error));
+      if (mounted.current && loadGeneration.current === generation) {
+        setLoadError(commandErrorCode(error));
+      }
     } finally {
-      if (loadGeneration.current === generation) setLoading(false);
+      if (mounted.current && loadGeneration.current === generation) {
+        readBusy.current = false;
+        setLoading(false);
+      }
     }
   }
 
@@ -84,6 +93,7 @@ export function SettingsMailboxSection() {
     void loadCurrent(true);
     return () => {
       mounted.current = false;
+      readBusy.current = false;
       loadGeneration.current += 1;
       actionGeneration.current += 1;
     };
@@ -157,6 +167,7 @@ export function SettingsMailboxSection() {
       }}
       onTest={() => void test()}
       onApply={() => void apply()}
+      onRetry={() => void loadCurrent(true)}
       onDiscard={() => {
         if (settings === null) return;
         setDraft(toMailboxDraft(settings));
@@ -201,6 +212,7 @@ export function MailboxSettingsView({
   onDraft,
   onTest,
   onApply,
+  onRetry,
   onDiscard,
 }: {
   settings: MailboxSettings | null;
@@ -215,6 +227,7 @@ export function MailboxSettingsView({
   onDraft(draft: MailboxDraft): void;
   onTest(): void;
   onApply(): void;
+  onRetry(): void;
   /** Returns the draft to the saved choice. */
   onDiscard(): void;
 }) {
@@ -267,7 +280,7 @@ export function MailboxSettingsView({
       title={text.title}
       description={text.description}
     >
-      {loading && settings === null && (
+      {loading && settings === null && loadError === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
         >
@@ -277,7 +290,11 @@ export function MailboxSettingsView({
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          {text.loadError}
+          <span>{text.loadError}</span>
+          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+            disabled={loading} busyLabel={messages.common.loading} onClick={onRetry}>
+            {messages.common.retry}
+          </HubButton>
         </SettingsResult>
       )}
       {settings !== null && draft !== null && (

@@ -80,6 +80,7 @@ function render({
         onDraft={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onRetry={() => {}}
         onDiscard={() => {}}
       />
     </I18nProvider>,
