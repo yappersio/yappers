@@ -765,6 +765,12 @@
     transition: opacity var(--_glide);
   }
 
+  /* Invisible arc entries stay reachable by the keys, but never capture an empty-area press. */
+  .hub-scope-switcher.hub-part-entry[data-arc][data-far],
+  .hub-scope-switcher.hub-part-entry[data-arc][data-far] * {
+    pointer-events: none;
+  }
+
   /* A beacon beyond reach leaves the keys and presses, not the arc: it fades where it stands. */
   .hub-scope-switcher.hub-part-entry[data-arc][data-overflow] {
     visibility: visible;
