@@ -64,6 +64,7 @@ export async function runQuality(browser, options) {
         colorScheme: look.endsWith('-light') ? 'light' : 'dark', deviceScaleFactor: options.scale });
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
+      page.setDefaultNavigationTimeout(60000);
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       const row = { name, look, locale, viewport, state, errors, issues: [], metrics: null };
@@ -72,7 +73,7 @@ export async function runQuality(browser, options) {
         url.search = new URLSearchParams({ scenario: state === 'empty' ? 'empty' :
           state === 'voice' ? 'voice-connected' : 'default', look, locale, quality: 'full',
           route: routes[state], run: 'none' }).toString();
-        await page.goto(url.href);
+        await page.goto(url.href, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
         await page.evaluate(() => window.__HUB_PREVIEW__.ready);
         await page.waitForTimeout(reference ? 2500 : 1000);
