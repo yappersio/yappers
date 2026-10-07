@@ -30,6 +30,7 @@ import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import type { UiLayoutDocument } from "../../state/layout/schema";
 import { orderHomeSpaces } from "./homeDockOrder";
 import { useHomeSpaceReorder } from "./useHomeSpaceReorder";
+import { homeSpacesPhase, HomeSpacesNotice } from "./HomeSpacesNotice";
 
 /** Each Home nav list shows its first rows, then "Show all" (design-system 10.10). */
 const MAX_HOME_LIST_ROWS = 8;
@@ -78,7 +79,9 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
   const listRef = useRef<HTMLUListElement>(null);
   const reorder = useHomeSpaceReorder(accountId, listRef, ordered.map((space) => space.spaceId));
   const visible = ordered.slice(0, MAX_HOME_LIST_ROWS);
-  const empty = visible.length === 0 && syncing.length === 0;
+  const phase = homeSpacesPhase(entry?.kind === "spaceList" ? entry : null,
+    visible.length + syncing.length);
+  const empty = phase === "empty";
 
   return (
     <section
@@ -97,7 +100,10 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
           {text.spacesSectionTitle}
         </h2>
       </div>
-      {empty ? (
+      {phase === "loading" || phase === "error" ? (
+        <HomeSpacesNotice accountId={accountId} failed={phase === "error"}
+          errorCode={entry?.errorCode ?? null} />
+      ) : empty ? (
         <p data-scope="home-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-note">
           {text.noSpacesYet}
         </p>
@@ -112,7 +118,7 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
         </ul>
       )}
       {reorder.menuNode}
-      {!empty && (
+      {!empty && phase !== "loading" && (
         <Link
           to={productRoutePaths.spaces}
           state={productLocationState(accountId)}
