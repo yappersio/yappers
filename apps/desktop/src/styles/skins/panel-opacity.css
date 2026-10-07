@@ -97,6 +97,13 @@
   }
 }
 
+/* Sky's outdoor voice header consists of two independent glass pills, with the place between. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark) .hub-scope-shell.hub-part-root
+  .hub-scope-shell.hub-part-stage[data-sky-voice-stage]
+  > .hub-scope-shell.hub-part-stage-header {
+  background: transparent;
+}
+
 /* Floating decisions and menus remain opaque. A docked complementary sheet
  * is a panel; its modal counterpart is an opaque dialog. */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
