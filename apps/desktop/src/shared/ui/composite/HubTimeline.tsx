@@ -188,6 +188,12 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   /** The reader's top row, recorded on every scroll in both modes. */
   const anchor = useRef<ReaderAnchor | null>(null);
   const anchorDirty = useRef(true);
+  const anchorOffset = useRef<number | null>(null);
+  const geometryScope = useRef<{ width: number; look: string } | null>(null);
+  const geometryTarget = useRef<{ row: string; offset: number; frames: number; quiet: number } | null>(null);
+  const geometryFrame = useRef<number | null>(null);
+  const currentLook = useRef(effective.look);
+  currentLook.current = effective.look;
   const elements = useRef(new Map<string, HTMLLIElement>());
   const [pill, setPill] = useState({ visible: false, count: 0 });
   const pillState = useRef(pill);
@@ -397,6 +403,44 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     syncEngine(viewport.scrollTop);
   }, [syncEngine]);
 
+  const stopGeometryRestore = useCallback(() => {
+    if (geometryFrame.current !== null) cancelAnimationFrame(geometryFrame.current);
+    geometryFrame.current = null;
+    geometryTarget.current = null;
+    anchorDirty.current = true;
+  }, []);
+  const restoreGeometry = useCallback(function restoreGeometry(): void {
+    geometryFrame.current = null;
+    const target = geometryTarget.current;
+    const viewport = viewportRef.current;
+    const row = target === null ? null : findRow(listRef.current, target.row);
+    if (target === null || viewport === null || row === null || viewport.clientHeight === 0 || stick.current.pinned) {
+      stopGeometryRestore();
+      return;
+    }
+    const drift = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - target.offset;
+    target.frames += 1;
+    target.quiet = Math.abs(drift) < 0.5 ? target.quiet + 1 : 0;
+    if (Math.abs(drift) >= 0.5) {
+      viewport.scrollTop += drift;
+      syncEngine(viewport.scrollTop);
+    }
+    // One owned frame; settle after two quiet frames, with a hard twelve-frame bound.
+    if (target.quiet >= 2 || target.frames >= 12) stopGeometryRestore();
+    else geometryFrame.current = requestAnimationFrame(restoreGeometry);
+  }, [stopGeometryRestore, syncEngine]);
+  const beginGeometryRestore = useCallback(() => {
+    if (!virtualizer.options.enabled || stick.current.pinned || anchor.current === null || anchorOffset.current === null) return;
+    geometryTarget.current ??= { row: anchor.current.row, offset: anchorOffset.current, frames: 0, quiet: 0 };
+    if (geometryFrame.current === null) geometryFrame.current = requestAnimationFrame(restoreGeometry);
+  }, [restoreGeometry, virtualizer]);
+  const observeGeometryScope = useCallback((width: number) => {
+    const previous = geometryScope.current;
+    const next = { width, look: currentLook.current };
+    if (previous !== null && (previous.width !== width || previous.look !== next.look)) beginGeometryRestore();
+    geometryScope.current = next;
+  }, [beginGeometryRestore]);
+
   /**
    * Records the reader's top row from the mounted rows, when one is really in view. After a
    * commit (`fresh` false) an anchor row still in view is kept, so the rows that land above it
@@ -406,9 +450,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     // Pinned readers follow the tail; no row anchor is needed until they scroll away.
     if (stick.current.pinned) {
       anchor.current = null;
+      anchorOffset.current = null;
       anchorDirty.current = false;
       return;
     }
+    // Geometry-owned scroll events must not replace the reader's original row mid-settle.
+    // Real wheel, pointer and keyboard input cancels this ownership before its scroll.
+    if (geometryTarget.current !== null) return;
     const viewport = viewportRef.current;
     const list = listRef.current;
     if (viewport === null || list === null) return;
@@ -420,6 +468,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (viewport.clientHeight === 0) return;
     if (!fresh && anchor.current !== null) {
       if (knownRow !== null && inView(knownRow, viewport)) {
+        anchorOffset.current = knownRow.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
         anchorDirty.current = false;
         return;
       }
@@ -428,6 +477,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (found === null || found.offset >= viewport.clientHeight) return;
     const { row, group, index } = found.anchor;
     anchor.current = { row, group, fromEnd: groupCount.current - 1 - index };
+    anchorOffset.current = found.offset;
     anchorDirty.current = false;
   }, []);
 
@@ -498,6 +548,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // Data/geometry changes invalidate the anchor. A range-only commit needs a read only
   // when the scroll event could not find its new row among the previously mounted rows.
   useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (viewport !== null) observeGeometryScope(viewport.clientWidth);
+  }, [effective.look, viewportWidth, observeGeometryScope]);
+  useLayoutEffect(() => {
     anchorDirty.current = true;
   }, [effective, groups, head, hasOlder, olderStatus, viewportWidth, listOrigin, windowed]);
   useLayoutEffect(() => recordAnchor(false));
@@ -513,17 +567,24 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     setListOrigin(list.offsetTop);
     const observer = new ResizeObserver(() => {
       if (viewport.clientHeight === 0) return;
+      const width = viewport.clientWidth;
+      observeGeometryScope(width);
       const target = stickOnResize(stick.current, metricsOf(viewport));
       if (target !== null) viewport.scrollTop = target;
       applyHold(viewport);
       syncEngine(viewport.scrollTop);
       anchorDirty.current = true;
       recordAnchor(false);
-      setViewportWidth(viewport.clientWidth);
+      setViewportWidth(width);
       setListOrigin(list.offsetTop);
     });
     observer.observe(viewport);
     observer.observe(content);
+    const timeline = viewport.closest<HTMLElement>('[data-scope="timeline"][data-part="root"]');
+    const intent = () => stopGeometryRestore();
+    for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
+      timeline?.addEventListener(kind, intent, { capture: true, passive: true });
+    }
     if (stick.current.pinned) {
       scrollToBottom();
       reachNewest.current?.();
@@ -533,9 +594,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     }
     return () => {
       anchorDirty.current = true;
+      stopGeometryRestore();
+      for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
+        timeline?.removeEventListener(kind, intent, true);
+      }
       observer.disconnect();
     };
-  }, [applyHold, scrollToBottom, syncEngine, recordAnchor]);
+  }, [applyHold, scrollToBottom, syncEngine, recordAnchor, observeGeometryScope, stopGeometryRestore]);
 
   // Windowing turned on: hand the mounted groups to the engine.
   useLayoutEffect(() => {
@@ -544,13 +609,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (stick.current.pinned) scrollToBottom();
   }, [windowed, virtualizer, scrollToBottom]);
 
-  // A new width bucket or experience: the engine's unscoped sizes are re-estimated from the scoped cache.
-  const measuredScope = useRef(estimateScope);
-  useEffect(() => {
-    if (measuredScope.current === estimateScope) return;
-    measuredScope.current = estimateScope;
-    if (virtualizer.options.enabled) virtualizer.measure();
-  }, [estimateScope, virtualizer]);
+  // Scope changes remeasure the mounted groups through ResizeObserver. Keep the engine's
+  // offscreen sizes as estimates: clearing them resets hundreds of offsets while the
+  // reader's scrollTop still belongs to the old geometry, losing their anchored row.
 
   // Appends: follow, count, announce, and remember the tail. Applied once per `groups`
   // (an Activity reveal re-runs the effect with the same data and must not re-apply it).
