@@ -318,6 +318,11 @@
       > .hub-part-layout[data-layout="horizon"] {
       grid-template-columns: var(--_lead) 0 0 minmax(0, 1fr) 0 0 var(--_trail);
     }
+
+    /* The ornament keeps its own lane; the channel drawer starts beside it. */
+    .hub-scope-shell.hub-part-nav[data-drawer] {
+      margin-inline-start: var(--_lead);
+    }
   }
 
   /* ---------------------------------------------------------------------------------------- */
