@@ -252,6 +252,12 @@ included -- until released, for loading, pending and late-arrival shots
 (`space-portal-late-arrival` holds the destination's first
 `scoped_channel_messages`).
 
+For shorter read-latency screenshots, `capture.mjs --delay 4000 --settle 500` forwards
+the existing preview `delay=` control. It waits for the preview's ready promise to be
+installed before awaiting it. An unknown app-lock status renders a named opaque loading
+cover in a separate portal, with private app children unmounted. That visible cover is
+a valid loading surface; an unnamed or hidden cover and an otherwise empty root fail.
+
 ### Wave 3: invites and short codes (T41, T29f)
 
 - `short-code-backend.mjs` answers `create_space_short_code({ spaceId,
