@@ -17,6 +17,7 @@ import { useMobileCopy } from "./mobileCopy";
 import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
+import { MobileVoiceContext } from "./MobileVoiceBar";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions"].map((key) => {
@@ -47,6 +48,7 @@ export function MobileShell({ accountId, profile, backend, spaces }: {
   const list = useRef<HTMLDivElement>(null);
   const placement = useMemo(() => ({ stage, navHeader, nav }), []);
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
+  const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
   const path = location.pathname;
   const channelOpen = path.includes("/channels/") || /^\/messages\/classic\/[^/]+$/u.test(path);
   const messagesList = path === "/messages" || path === "/messages/classic";
@@ -100,6 +102,7 @@ export function MobileShell({ accountId, profile, backend, spaces }: {
     <ContextColumnContext.Provider value={context}>
     <RegionHostsContext.Provider value={hosts}>
     <ScenePlacementContext.Provider value={placement}>
+    <MobileVoiceContext.Provider value={voiceOwner}>
       <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : undefined}
         data-drawer={drawer.side ?? "closed"} data-scope="shell" data-part="root"
@@ -123,7 +126,7 @@ export function MobileShell({ accountId, profile, backend, spaces }: {
               <Outlet />
             </div>
           </main>
-          <div className="mobile-call-bar"><VoiceChip accountId={accountId} spaces={spaces} /><DmCallChip /></div>
+          {!channelOpen && <div className="mobile-call-bar"><VoiceChip accountId={accountId} spaces={spaces} /><DmCallChip /></div>}
           {!channelOpen && !page && <nav className="mobile-tabs" aria-label={messages.shell.regions.sysnav}>
             {controls.map(({ id, path: destination, label, Icon }) => <button key={id} type="button" data-mobile-tab={id}
               aria-current={path.startsWith(destination) ? "page" : undefined} onClick={() => go(destination)}>
@@ -159,6 +162,7 @@ export function MobileShell({ accountId, profile, backend, spaces }: {
           <div ref={mountHost(hosts.context)} className="mobile-context-body hub-scope-shell hub-part-context-content" />
         </div>
       </div>
+    </MobileVoiceContext.Provider>
     </ScenePlacementContext.Provider>
     </RegionHostsContext.Provider>
     </ContextColumnContext.Provider>

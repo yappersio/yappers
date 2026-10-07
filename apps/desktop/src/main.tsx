@@ -9,10 +9,12 @@ import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
 import "./mobile/MobileSurfaces.css";
+import { installMobileNativeMetrics } from "./mobile/nativeMetrics";
 
 if (isMobileRuntime()) {
   document.documentElement.dataset.mobileRuntime = "";
   installMobileViewportMetrics();
+  installMobileNativeMetrics();
 }
 
 if (import.meta.env.DEV && import.meta.env.VITE_HUB_PREVIEW === "1") {

@@ -11,7 +11,8 @@ export function installMobileViewportMetrics(): () => void {
   let frame = 0;
   const publish = () => {
     frame = 0;
-    root.style.setProperty("--hub-mobile-viewport-height", `${Math.round(viewport.height)}px`);
+    const nativeHeight = Number.parseFloat(root.style.getPropertyValue("--hub-mobile-native-viewport-height"));
+    root.style.setProperty("--hub-mobile-viewport-height", `${Math.round(Number.isFinite(nativeHeight) ? Math.min(viewport.height, nativeHeight) : viewport.height)}px`);
     const keyboard = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
     root.style.setProperty("--hub-mobile-keyboard-inset", `${Math.round(keyboard)}px`);
   };

@@ -15,7 +15,8 @@ import { anatomyProps } from "../anatomy";
 // toast deck when the dialog closes.
 
 import { FloatingPortal } from "@floating-ui/react";
-import { Info, OctagonAlert, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Info, OctagonAlert, TriangleAlert } from "lucide-react";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { CloseIcon, SuccessIcon } from "../icons/HubIcons";
 import {
   useCallback,
@@ -339,7 +340,7 @@ function DialogSurface({
               if (!dismissLocked && !staticSpecimen && !closing) onClose();
             }} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-close"
           >
-            <CloseIcon aria-hidden="true" size={18} />
+            {isMobileRuntime() ? <ArrowLeft aria-hidden="true" size={18} /> : <CloseIcon aria-hidden="true" size={18} />}
           </button>
         </header>
         <div data-scope="dialog" data-part="body" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-body">

@@ -23,6 +23,7 @@ import { MobileAttachmentButton } from "../../../mobile/MobileAttachmentButton";
 // cancels an edit.
 
 import { Check, Paperclip, Pencil, Reply, SendHorizontal } from "lucide-react";
+import { MobileVoiceBar } from "../../../mobile/MobileVoiceBar";
 import { AlertIcon, CloseIcon } from "../icons/HubIcons";
 import {
   useCallback,
@@ -302,7 +303,7 @@ export function HubComposer({
     .join(" ");
 
   return (
-    <form
+    <><MobileVoiceBar /><form
       noValidate
       data-scope="composer"
       data-part="root"
@@ -477,7 +478,7 @@ export function HubComposer({
           {count.visible ? counterText(count.value, count.max) : null}
         </span>
       </div>
-    </form>
+    </form></>
   );
 }
 

@@ -25,13 +25,17 @@
     .hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-lead) { display: none; }
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root .content { min-block-size: 0; overflow-y: auto; }
   :root[data-mobile-runtime] .onboarding-shell-frame { min-block-size: 0; block-size: 100%; }
+  :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-fullscreen-layer {
+    position: fixed; block-size: var(--hub-mobile-viewport-height, 100dvh);
+    padding: var(--hub-mobile-safe-top) var(--hub-mobile-safe-right, 0px) var(--hub-mobile-safe-bottom) var(--hub-mobile-safe-left, 0px);
+  }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-toolbar { display: none; }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; min-block-size: 48px; }
   :root[data-mobile-runtime] :is(.hub-scope-composer.hub-part-footer, .hub-scope-composer.hub-part-counter) {
     min-block-size: 0;
   }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
-  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings],
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-presentation="overlay"],
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-person-card),
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
     position: fixed;
@@ -52,6 +56,7 @@
     overflow-y: auto;
     overscroll-behavior-y: contain;
   }
+  :root[data-mobile-runtime] .hub-scope-stream-stage:is(.hub-part-top, .hub-part-bar) { opacity: 1; visibility: visible; pointer-events: auto; }
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings][data-status="entering"] {
     animation: hub-mobile-page-in var(--hub-motion-utility) var(--hub-ease-standard);
   }
