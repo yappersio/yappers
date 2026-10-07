@@ -142,6 +142,7 @@ try {
       rows.push({ name, look, viewport, loaded, errors, phases });
       await writeFile(path.join(out, `${name}.json`), JSON.stringify(rows.at(-1), null, 2) + '\n');
       await writeFile(path.join(out, 'report.json'), JSON.stringify({ source, cpu, scale: 1,
+        concurrentHostLoad: 'Parent runs a separate one-hour baseline memory session concurrently; timing is not an isolated hardware benchmark.',
         protocol: '600 canonical crowd messages;24wheel actions;unsent69characters;6channel+6Space changes;idle control;real timers',
         caveat: 'React DEV preview costs and concurrent host load; rAF percentiles are not hardware frame guarantees.',
         rows }, null, 2) + '\n');
