@@ -13,7 +13,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appearanceStore, currentDocument, saveFailureIsNews } from "../../state/appearance/appearanceStore";
 import { utilityStore } from "../../state/utility/utilityStore";
-import { toast } from "../ui/overlay/toast";
+import { toast, type ToastId } from "../ui/overlay/toast";
 import { announceMessage } from "../ui/primitive/liveAnnouncer";
 import {
   MEDIA_QUERIES,
@@ -142,12 +142,18 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       announceMessage(copy.applied(lookLabel(copy, look)), { dedupeKey: `appearance-applied-${announcements}` });
     });
     cleanups.push(() => setSwitchAnnouncer(null));
+    let loadFailureToast: ToastId | null = null;
     setSwitchLoadFailure(() => {
-      toast.show({ tone: "danger", title: messagesRef.current.appearance.loadFailed,
+      loadFailureToast = toast.show({ tone: "danger", title: messagesRef.current.appearance.loadFailed,
         description: messagesRef.current.appearance.loadFailedDetail,
         dedupeKey: "appearance-load-failed", owner: "appearance" });
     });
     cleanups.push(() => setSwitchLoadFailure(null));
+    cleanups.push(appliedAppearanceStore.subscribe((state, previous) => {
+      if (loadFailureToast === null || effectiveEqual(state.effective, previous.effective)) return;
+      toast.dismiss(loadFailureToast);
+      loadFailureToast = null;
+    }));
 
     // A write that failed (design-system 2.3): the document stays in use in
     // memory. One user commit may write twice in the same task (the picker's
