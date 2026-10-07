@@ -8,6 +8,7 @@ import { HORIZON_ART_VERSION } from "./artVersion";
 import { HORIZON_MOTION } from "./motionProfile";
 import { HORIZON_PALETTES } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
+import { loadHorizonDockMotion } from "./decor/loadDockMotion";
 
 async function loadArt(): Promise<ArtKit> {
   const [place, thumb, avatar, empty] = await Promise.all([
@@ -47,7 +48,9 @@ export const horizonPack = definePack({
   palettes: HORIZON_PALETTES,
   motion: HORIZON_MOTION,
   art: loadArt,
-  decor: (): Promise<DecorKit> => import("./decor").then((module) => module.horizonDecorKit),
+  decor: (): Promise<DecorKit> => Promise.all([
+    import("./decor"), loadHorizonDockMotion(),
+  ]).then(([module]) => module.horizonDecorKit),
   portals: loadPortals,
   previewArt: PreviewArt,
   // The concept's #voice keeps the Space's own column (the members, with the call's people first).

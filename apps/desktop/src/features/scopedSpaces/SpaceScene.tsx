@@ -45,7 +45,7 @@ import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { HorizonDockMotionContext } from "../../shared/experiences/horizon/decor/contextDockMotion";
+import { HorizonDockMotionContext } from "../../app/shell/dockMotionContext";
 import { useHubMotion } from "../../shared/ui/motion/useHubMotion";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";

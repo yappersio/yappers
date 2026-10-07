@@ -20,7 +20,10 @@
 // idle after first paint, or in an experience switch) remounts only its own
 // wrappers: route state, drafts, scroll positions and the nav footer stay.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type ReactNode, type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
@@ -32,7 +35,8 @@ import { DmCallChip } from "../../features/messages/calls/DmCallChip";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { HorizonDockMotionProvider } from "../../shared/experiences/horizon/decor/contextDockMotion";
+import { loadHorizonDockMotion } from "../../shared/experiences/horizon/decor/loadDockMotion";
+import { HorizonDockMotionContext, type DockMotion } from "./dockMotionContext";
 import { isShort, widthClass } from "../../shared/theme/breakpoints";
 import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
 import type { WorldHandle } from "../../shared/theme/themePack";
@@ -531,6 +535,10 @@ interface DrawerState {
 
 const DRAWER_CLOSED: DrawerState = { open: false, focusVoice: false, opener: null };
 
+const LazyHorizonDockMotionOwner = lazy(() => loadHorizonDockMotion().then((module) => ({
+  default: module.HorizonDockMotionOwner,
+})));
+
 // ---------------------------------------------------------------------------
 
 export interface ShellFrameProps {
@@ -545,6 +553,7 @@ export interface ShellFrameProps {
 export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: ShellFrameProps) {
   const { messages } = useI18n();
   const horizonDockMotion = useStore(appliedAppearanceStore, (state) => state.effective.experience === "horizon");
+  const [dockMotion, setDockMotion] = useState<DockMotion | null>(null);
   const location = useLocation();
   const route = shellRouteOf(location.pathname);
   const currentSpaceId = spaceIdOfPath(location.pathname);
@@ -781,7 +790,12 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
         <ShellDrawerContext.Provider value={drawer}>
           <RegionHostsContext.Provider value={hosts}>
             <ScenePlacementContext.Provider value={scenePlacement}>
-            <HorizonDockMotionProvider root={root} enabled={horizonDockMotion}>
+            <HorizonDockMotionContext.Provider value={horizonDockMotion ? dockMotion : null}>
+              <Suspense fallback={null}>
+                {horizonDockMotion && (
+                  <LazyHorizonDockMotionOwner root={root} onMotion={setDockMotion} />
+                )}
+              </Suspense>
             <div ref={root} {...anatomyProps("div", {
         "data-scope": "shell",
         "data-part": "root",
@@ -850,7 +864,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 </>
               )}
             </div>
-            </HorizonDockMotionProvider>
+            </HorizonDockMotionContext.Provider>
             <ShortcutsDialog />
             <CommandSurface />
             <RelayStatusToast />
