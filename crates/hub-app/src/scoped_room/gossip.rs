@@ -535,6 +535,9 @@ impl RecentOperations {
 
 /// What one room's driver and sessions share.
 struct GossipShared {
+    /// Per-room fixture only: emulate a peer built before F1.
+    #[cfg(test)]
+    disable_new_lane_refresh: Mutex<bool>,
     #[cfg(feature = "scale-lab")]
     lab_context: Mutex<Option<(AccountId, RoomId)>>,
     #[cfg(feature = "scale-lab")]
@@ -638,6 +641,8 @@ impl GossipStateSize {
 impl GossipShared {
     fn new() -> Self {
         Self {
+            #[cfg(test)]
+            disable_new_lane_refresh: Mutex::new(false),
             #[cfg(feature = "scale-lab")]
             lab_context: Mutex::default(),
             #[cfg(feature = "scale-lab")]
@@ -905,6 +910,15 @@ impl ScopedGossipRoom {
     #[cfg(test)]
     pub(super) fn seen(&self, operation: RoomOperationId) -> Option<SeenState> {
         self.shared.seen().peek(&operation)
+    }
+
+    #[cfg(test)]
+    pub(super) fn disable_new_lane_refresh_for_test(&self) {
+        *self
+            .shared
+            .disable_new_lane_refresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = true;
     }
 
     /// Test-only: the heads digest the room caches for `topic`, if any.
@@ -2540,6 +2554,15 @@ impl GossipDriver {
     /// cache must not mask an older peer's missing lane. Recompute permissions
     /// through the ordinary visibility path, never append a scope directly.
     fn new_writer_lane_changes_readers(&self, operation: &SignedRoomScopedOperation) -> bool {
+        #[cfg(test)]
+        if *self
+            .shared
+            .disable_new_lane_refresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return false;
+        }
         let scope = &operation.unsigned.id_body.scope;
         if scope.kind != RoomScopeKind::WRITER_LANE {
             return false;
