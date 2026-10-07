@@ -1013,7 +1013,7 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-secondary {
-  color: var(--pixel-ink-500);
+  color: var(--hub-text-secondary);
   font: 400 12px/17px var(--hub-font-ui);
 }
 
