@@ -1,6 +1,91 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createLayerStack, type LayerEntryOptions, type LayerStackHost } from "./layerStack";
+import { createLayerStack, returnFocus, type LayerEntryOptions, type LayerStackHost } from "./layerStack";
+
+describe("focus return policy without a DOM renderer", () => {
+  type Flags = {
+    disconnected?: boolean; inert?: boolean; hidden?: boolean; disabled?: boolean;
+    ariaHidden?: boolean; closing?: boolean; noRect?: boolean; root?: boolean; visibility?: string;
+  };
+  const flags = new WeakMap<object, Flags>();
+  function target(name: string, state: Flags = {}): HTMLElement {
+    const element = {
+      id: name,
+      isConnected: !state.disconnected,
+      hasAttribute: (attribute: string) => attribute === "data-hub-layer-root" && state.root === true,
+      closest: () => state.inert || state.hidden || state.ariaHidden || state.closing ? {} : null,
+      matches: () => state.disabled === true,
+      getClientRects: () => state.noRect ? [] : [{}],
+      focus: vi.fn(),
+    };
+    flags.set(element, state);
+    return element as unknown as HTMLElement;
+  }
+  function host(active: HTMLElement | null, route: HTMLElement) {
+    const body = target("body");
+    const root = target("html");
+    vi.stubGlobal("document", { body, documentElement: root, activeElement: active ?? body,
+      querySelector: () => route });
+    vi.stubGlobal("getComputedStyle", (element: object) => ({
+      visibility: flags.get(element)?.visibility ?? "visible",
+    }));
+    return { body, root };
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a valid opener still has priority over another focused control", () => {
+    const opener = target("opener");
+    const current = target("current");
+    const route = target("route");
+    host(current, route);
+    returnFocus(opener);
+    expect(opener.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(route.focus).not.toHaveBeenCalled();
+  });
+
+  it("a stale inner layer does not override the parent's restored opener", () => {
+    const gone = target("inner-opener", { disconnected: true });
+    const parentOpener = target("New Canvas");
+    const route = target("Home");
+    const fallback = vi.fn(() => route);
+    host(parentOpener, route);
+    returnFocus(gone, fallback);
+    expect(parentOpener.focus).not.toHaveBeenCalled();
+    expect(route.focus).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { disconnected: true }, { inert: true }, { hidden: true }, { disabled: true },
+    { ariaHidden: true }, { closing: true }, { noRect: true }, { root: true }, { visibility: "hidden" },
+  ])("an unusable current target cannot suppress fallback (%j)", (state) => {
+    const gone = target("gone", { disconnected: true });
+    const current = target("current", state);
+    const route = target("route");
+    host(current, route);
+    returnFocus(gone);
+    expect(route.focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("body focus uses the owner's fallback before the route fallback", () => {
+    const owner = target("owner");
+    const route = target("route");
+    host(null, route);
+    returnFocus(null, () => owner);
+    expect(owner.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(route.focus).not.toHaveBeenCalled();
+  });
+
+  it("a disabled opener is unusable and root focus falls back to the route", () => {
+    const opener = target("opener", { disabled: true });
+    const route = target("route");
+    const { root } = host(null, route);
+    Reflect.set(document, "activeElement", root);
+    returnFocus(opener);
+    expect(opener.focus).not.toHaveBeenCalled();
+    expect(route.focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+});
 
 /** A node with `contains`, standing in for a DOM element. */
 class FakeNode {
