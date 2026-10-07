@@ -48,17 +48,31 @@ describe("empty command suggestions", () => {
       .toEqual(["space:missing"]);
   });
 
-  it("takes the dashboard's first five, then skips recent identities and shows each once", () => {
+  it("fills five dashboard suggestions after skipping recent identities and shows each once", () => {
     const registry = [result("place:home", "places", { kind: "navigate", route: { kind: "home" } }),
       ...["a", "b", "c", "d", "e", "f", "g", "h"].map(spaceResult)];
     const groups = emptyCommandGroups(registry, ["a", "b", "c", "d", "e", "f", "g", "h"], [recent("space:a")]);
     expect(groups[0]?.[0]).toBe("spaces");
-    expect(groups[0]?.[1].map((row) => row.id)).toEqual(["space:b", "space:c", "space:d", "space:e"]);
+    expect(groups[0]?.[1].map((row) => row.id))
+      .toEqual(["space:b", "space:c", "space:d", "space:e", "space:f"]);
     expect(groups[1]?.[0]).toBe("recents");
     expect(groups[1]?.[1].map((row) => row.id)).toEqual(["space:a"]);
-    expect(ids(groups)).toEqual(["space:b", "space:c", "space:d", "space:e", "space:a", "place:home"]);
+    expect(ids(groups))
+      .toEqual(["space:b", "space:c", "space:d", "space:e", "space:f", "space:a", "place:home"]);
     expect(groups[0]?.[1][0]).toBe(registry[2]);
     expect(registry[2]?.intent).toEqual({ kind: "open-space", spaceId: "b" });
+  });
+
+  it("fills past missing rows and duplicate Space ids without exceeding five suggestions", () => {
+    const registry = ["a", "b", "c", "d", "e", "f"].map(spaceResult);
+    const groups = emptyCommandGroups(
+      registry,
+      ["missing", "a", "a", "b", "c", "d", "e", "f"],
+      [recent("space:a")],
+    );
+    expect(groups[0]?.[1].map((row) => row.id))
+      .toEqual(["space:b", "space:c", "space:d", "space:e", "space:f"]);
+    expect(groups[1]?.[1].map((row) => row.id)).toEqual(["space:a"]);
   });
 
   it("holds text and voice channel destinations until a query, including a recorded channel recent", () => {

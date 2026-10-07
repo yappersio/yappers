@@ -22,7 +22,7 @@ export function commandSpaceSuggestionOrder(
     .map((space) => space.spaceId);
 }
 
-/** Dashboard top-five suggestions precede recents; each current destination appears only once. */
+/** Up to five eligible dashboard suggestions precede recents; each destination appears once. */
 export function emptyCommandGroups(
   registry: readonly CommandResult[],
   orderedSpaceIds: readonly string[],
@@ -42,7 +42,7 @@ export function emptyCommandGroups(
       ? [[result.intent.spaceId, result] as const] : []));
   const suggestions: CommandResult[] = [];
   const suggestedIds = new Set<string>();
-  for (const spaceId of orderedSpaceIds.slice(0, MAX_SPACE_SUGGESTIONS)) {
+  for (const spaceId of orderedSpaceIds) {
     const result = spaceResults.get(spaceId);
     if (result === undefined || recentIds.has(result.id) || suggestedIds.has(result.id)) continue;
     suggestions.push(result);
