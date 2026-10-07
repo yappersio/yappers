@@ -10,6 +10,12 @@
 
 /* Open Sky: soft white cards on the sky, rounded everything. */
 .hub-exp-sky {
+  .hub-scope-messages-conversation.hub-part-loading {
+    background: var(--hub-surface-reading-solid);
+    border-radius: var(--messages-plate-radius, var(--hub-radius-panel));
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+
   .hub-scope-messages-chooser.hub-part-card {
     box-shadow: var(--hub-shadow-raised);
   }
