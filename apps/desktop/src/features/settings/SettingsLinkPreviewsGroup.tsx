@@ -1,9 +1,11 @@
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubListRow } from "../../shared/ui/primitive/HubListRow";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
 import {
   linkPolicyStore,
   usePreviewsEnabled,
@@ -84,6 +86,9 @@ export function LinkPreviewsView({
  * Both are kept on this device, and a change takes effect at once.
  */
 export function SettingsLinkPreviewsGroup({ accountId }: { accountId: string }) {
+  const { messages } = useI18n();
+  const text = messages.messageBody.settings;
+  const confirm = useConfirm();
   const previews = usePreviewsEnabled();
   const trusted = useTrustedHosts(accountId);
   return (
@@ -91,7 +96,27 @@ export function SettingsLinkPreviewsGroup({ accountId }: { accountId: string }) 
       previews={previews}
       trusted={trusted}
       onPreviewsChange={(next) => linkPolicyStore.getState().setPreviews(next)}
-      onUntrust={(host) => linkPolicyStore.getState().untrustHost(accountId, host)}
+      onUntrust={(host) => {
+        void confirm({
+          title: text.untrustConfirmTitle(host),
+          description: text.untrustConfirmDescription,
+          confirmLabel: text.untrustConfirmAction,
+          tone: "danger",
+          action: async () => {
+            linkPolicyStore.getState().untrustHost(accountId, host);
+            return { ok: true };
+          },
+          target: {
+            key: `untrust:${accountId}:${host}`,
+            isCurrent: () => {
+              const state = canonicalStore.getState().loadState;
+              return state.kind === "ready" && state.snapshot.account.state === "ready" &&
+                state.snapshot.account.accountId === accountId &&
+                linkPolicyStore.getState().policy.trusted[accountId]?.includes(host) === true;
+            },
+          },
+        });
+      }}
     />
   );
 }

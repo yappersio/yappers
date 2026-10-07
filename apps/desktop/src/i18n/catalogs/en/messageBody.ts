@@ -117,5 +117,8 @@ export const messageBodyMessages = {
     trustedDescription: "Links to these sites open without asking.",
     trustedEmpty: "No trusted sites yet. Choose “Trust” when a link asks to open.",
     untrust: (host: string) => `Stop trusting ${host}`,
+    untrustConfirmTitle: (host: string) => `Stop trusting ${host}?`,
+    untrustConfirmDescription: "Links to this site will ask before opening on this device.",
+    untrustConfirmAction: "Remove trusted site",
   },
 } as const;
