@@ -8,6 +8,7 @@ import "requestidlecallback-polyfill/index.js";
 import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
+import "./mobile/MobileSurfaces.css";
 
 if (isMobileRuntime()) {
   document.documentElement.dataset.mobileRuntime = "";

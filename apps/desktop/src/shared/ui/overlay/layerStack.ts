@@ -19,6 +19,7 @@
 // tooltips, hover cards and comboboxes, and a confirmation (`alert`) opens with the warning.
 
 import { useLayoutEffect, useRef } from "react";
+import { useMobileLayer } from "../../../mobile/useMobileLayer";
 
 import { uiSound, type UISoundEvent } from "../../../app/sounds/uiSounds";
 import { APP_ROOT_ID, getLayerRoots, LAYER_ROOT_NAMES, type LayerRootName } from "./useLayerRoot";
@@ -513,6 +514,10 @@ export interface UseLayerOptions extends LayerEntryOptions {
 export function useLayer(open: boolean, options: UseLayerOptions): { current: LayerHandle | null } {
   const optionsRef = useRef(options);
   optionsRef.current = options;
+  useMobileLayer(open && !options.closing && options.kind !== "tooltip" && options.kind !== "hover-card", () => {
+    if (optionsRef.current.locked?.()) return false;
+    optionsRef.current.onDismiss("escape");
+  });
   const handleRef = useRef<LayerHandle | null>(null);
   const pendingReturn = useRef<{ cancelled: boolean } | null>(null);
 

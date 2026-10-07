@@ -1,0 +1,112 @@
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { layerStack, useLayer } from "../shared/ui/overlay/layerStack";
+
+export type MobileDrawerSide = "left" | "right";
+type Drag = {
+  id: number; x: number; y: number; lastX: number; time: number; velocity: number;
+  side: MobileDrawerSide | null; width: number; start: number; offset: number; captured: boolean;
+};
+
+/** Coordinates and animation writes stay out of React; state changes only when a gesture settles. */
+export function useMobileDrawer(enabled = true) {
+  const [side, setSide] = useState<MobileDrawerSide | null>(null);
+  const leftRef = useRef<HTMLDivElement | null>(null);
+  const rightRef = useRef<HTMLDivElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const frame = useRef(0);
+  const element = (which: MobileDrawerSide) => which === "left" ? leftRef.current : rightRef.current;
+
+  function paint(which: MobileDrawerSide, offset: number, width: number, moving: boolean) {
+    const target = element(which);
+    if (!target) return;
+    target.dataset.dragging = moving ? "true" : "false";
+    target.dataset.exposed = moving || offset > 0 ? "true" : "false";
+    target.style.transform = `translate3d(${(which === "left" ? 1 : -1) * (offset - width)}px,0,0)`;
+    if (scrimRef.current) {
+      scrimRef.current.dataset.dragging = moving ? "true" : "false";
+      scrimRef.current.style.opacity = String(Math.min(1, offset / width));
+    }
+  }
+
+  function settle(which: MobileDrawerSide, open: boolean) {
+    const target = element(which);
+    if (target) paint(which, open ? target.getBoundingClientRect().width : 0, target.getBoundingClientRect().width, false);
+  }
+
+  const layer = useLayer(side !== null, {
+    kind: "sheet", modal: true, element: () => side ? element(side) : null,
+    onDismiss: () => setSide(null), returnFocus: true, dismissOnOutsidePress: false,
+  });
+  useLayoutEffect(() => {
+    for (const which of ["left", "right"] as const) settle(which, which === side);
+    if (scrimRef.current) scrimRef.current.style.opacity = side === null ? "0" : "1";
+    if (side) element(side)?.querySelector<HTMLElement>('button,a[href],[tabindex="0"]')?.focus({ preventScroll: true });
+  }, [side]);
+  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
+
+  function onPointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (!enabled || event.pointerType === "mouse" || !event.isPrimary) return;
+    if (layerStack.top() !== null && layerStack.top()?.id !== layer.current?.id) return;
+    const target = event.target as Element;
+    if (target.closest('input,textarea,button,a,select,[role="slider"],[data-mobile-sheet]')) return;
+    if (window.getSelection()?.toString()) return;
+    const width = (side ? element(side) : leftRef.current)?.getBoundingClientRect().width ?? 0;
+    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX,
+      time: event.timeStamp, velocity: 0, side, width, start: side ? width : 0, offset: side ? width : 0, captured: false };
+  }
+
+  function onPointerMove(event: PointerEvent<HTMLDivElement>) {
+    const current = drag.current;
+    if (!current || current.id !== event.pointerId) return;
+    const dx = event.clientX - current.x;
+    const dy = event.clientY - current.y;
+    if (!current.captured) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { drag.current = null; return; }
+      if (Math.abs(dx) < 10 || Math.abs(dx) <= Math.abs(dy)) return;
+      current.side ??= dx > 0 ? "left" : "right";
+      const target = element(current.side);
+      if (!target) return;
+      current.width = target.getBoundingClientRect().width;
+      if (current.width === 0) return;
+      current.captured = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    const elapsed = Math.max(1, event.timeStamp - current.time);
+    current.velocity = (event.clientX - current.lastX) / elapsed;
+    current.lastX = event.clientX;
+    current.time = event.timeStamp;
+    const direction = current.side === "left" ? 1 : -1;
+    const distance = current.start + dx * direction;
+    // Overshoot has resistance and springs back on release.
+    current.offset = distance < 0 ? -Math.sqrt(-distance) * 2 : distance > current.width
+      ? current.width + Math.sqrt(distance - current.width) * 2 : distance;
+    event.preventDefault();
+    if (!frame.current) frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      const latest = drag.current;
+      if (latest?.side) paint(latest.side, latest.offset, latest.width, true);
+    });
+  }
+
+  function finish(event: PointerEvent<HTMLDivElement>, cancelled: boolean) {
+    const current = drag.current;
+    if (!current || current.id !== event.pointerId) return;
+    drag.current = null;
+    if (frame.current) { cancelAnimationFrame(frame.current); frame.current = 0; }
+    if (!current.side || !current.captured) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    const direction = current.side === "left" ? 1 : -1;
+    const velocity = event.timeStamp - current.time < 100 ? current.velocity * direction : 0;
+    const open = cancelled ? side === current.side : Math.abs(velocity) > 0.45
+      ? velocity > 0 : current.offset > current.width * 0.4;
+    settle(current.side, open);
+    setSide(open ? current.side : null);
+  }
+
+  return { side, setSide, leftRef, rightRef, scrimRef, gestureProps: {
+    onPointerDown, onPointerMove,
+    onPointerUp: (event: PointerEvent<HTMLDivElement>) => finish(event, false),
+    onPointerCancel: (event: PointerEvent<HTMLDivElement>) => finish(event, true),
+  } };
+}

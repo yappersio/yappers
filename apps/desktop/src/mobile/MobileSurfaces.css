@@ -1,0 +1,68 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] {
+    --hub-hit-min: 48px;
+    --hub-control-sm: 48px;
+    --hub-control-md: 48px;
+    --hub-control-compact: 48px;
+    --hub-control-default: 48px;
+  }
+  :root[data-mobile-runtime] :is(.hub-scope-button, .hub-scope-icon-button, .hub-scope-nav-item, .hub-scope-sheet.hub-part-close, .hub-scope-dialog.hub-part-close) {
+    min-block-size: 48px;
+    min-inline-size: 48px;
+  }
+  :root[data-mobile-runtime] :is(.hub-scope-button, .hub-scope-icon-button, .hub-scope-nav-item):active {
+    background: var(--hub-surface-pressed);
+  }
+  :root[data-mobile-runtime] .hub-scope-tooltip { display: none; }
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-time {
+    font-size: clamp(32px, 10vw, 48px);
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-toolbar { display: none; }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; }
+  :root[data-mobile-runtime] :is(.hub-scope-composer.hub-part-footer, .hub-scope-composer.hub-part-counter) {
+    min-block-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings],
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-person-card),
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
+    position: fixed;
+    inset: 0;
+    inline-size: 100%;
+    max-inline-size: none;
+    block-size: var(--hub-mobile-viewport-height, 100dvh);
+    max-block-size: none;
+    margin: 0;
+    padding-block-start: var(--hub-mobile-safe-top, env(safe-area-inset-top));
+    padding-block-end: var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+    border-radius: 0;
+    border: 0;
+    background: var(--hub-surface-reading-solid);
+  }
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings] .hub-scope-sheet.hub-part-body {
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings][data-status="entering"] {
+    animation: hub-mobile-page-in var(--hub-motion-utility) var(--hub-ease-standard);
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content {
+    max-inline-size: calc(100% - var(--hub-space-6));
+    max-block-size: calc(var(--hub-mobile-viewport-height, 100dvh) - var(--hub-mobile-safe-top) - var(--hub-mobile-safe-bottom));
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-person-card),
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
+    max-inline-size: none;
+    max-block-size: none;
+  }
+  @keyframes hub-mobile-page-in {
+    from { transform: translate3d(100%, 0, 0); }
+    to { transform: translate3d(0, 0, 0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings] { animation: none; }
+  }
+}
