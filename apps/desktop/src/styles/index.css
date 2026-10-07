@@ -1,7 +1,8 @@
 /*
  * Import-only entry stylesheet (design-system 2.5): the layer order, the
  * legacy stylesheets in hub.legacy, then one import manifest per package in a
- * fixed order. No package edits this file; each edits only its own manifest.
+ * fixed order. Experience skins and shared completion load through experienceStyles.ts;
+ * their links keep the original foundation / pack / completion cascade order.
  */
 @import url("./layers.css");
 @import url("./imports/legacy.css");
@@ -11,35 +12,3 @@
 @import url("./imports/p1d.css");
 @import url("./imports/p1e.css");
 @import url("./imports/p2a.css");
-@import url("./imports/sky.css");
-@import url("./imports/night.css");
-@import url("./imports/lens.css");
-@import url("./imports/horizon.css");
-@import url("./imports/pixel.css");
-@import url("./imports/relay.css");
-@import url("./imports/p3.css");
-@import url("./imports/p4.css");
-@import url("./imports/p5.css");
-@import url("./imports/p6.css");
-@import url("./imports/p7.css");
-@import url("./imports/p8.css");
-@import url("./imports/p9.css");
-@import url("./imports/p10.css");
-@import url("./imports/uib.css");
-@import url("./imports/mc3.css");
-@import url("./imports/onb2.css");
-@import url("./imports/ff1.css");
-@import url("./imports/theme2.css");
-@import url("./imports/av1.css");
-@import url("./imports/create-forms.css");
-@import url("./imports/invite-flow.css");
-@import url("./imports/typing.css");
-@import url("./imports/photos.css");
-@import url("./imports/dm-calls.css");
-@import url("./imports/screen-share.css");
-@import url("./imports/shared-content.css");
-@import url("./imports/app-lock.css");
-@import url("./imports/deadhand.css");
-@import url("./imports/word-filter.css");
-@import url("./imports/message-body.css");
-@import url("./imports/composer-extras.css");

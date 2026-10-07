@@ -2,8 +2,8 @@
 // own, and it never stutters because nothing expensive happens while it
 // animates.
 //
-//   1. Prepare (up to 300 ms, then busy, then at 1500 ms give up the
-//      flourish): the target pack's kits, its fonts, registered preparation
+//   1. Await the target styles and layout kit, keeping the current screen.
+//      Optional preparation (at 1500 ms give up the flourish): art, fonts, registered preparation
 //      (textures, artworks) and the pack's switch accent. A preparation that
 //      runs late drops only the accent; the standard animation still plays.
 //   2. Freeze: floating layers close, ambient loops pause, the input shield
@@ -59,7 +59,9 @@ import {
 } from "./experiencePickerModel";
 import type { ExperienceId, LookId } from "./experiences";
 import { FEATURES } from "./featureSupport";
-import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
+import {
+  FONT_SAMPLE, isPackEssentialsReady, loadPackEssentials, loadPackKits, packFonts,
+} from "./packRegistry";
 import { watchStall } from "./stallWatch";
 import type { EffectsWorker, SwitchAccent, TextureCache } from "./themePack";
 import { syncAnatomy } from "../ui/anatomy";
@@ -145,8 +147,10 @@ interface SwitchRequest extends SwitchQueueRequest {
   readonly controller: AbortController;
   cancelled: boolean;
   applied: boolean;
+  failed: boolean;
   readonly finished: Promise<void>;
   resolve(): void;
+  reject(error: unknown): void;
   /** Called by a cancel: the running transition skips itself. */
   onCancel: (() => void) | null;
 }
@@ -263,9 +267,13 @@ function appliedEffective(): EffectiveAppearance {
 
 function createRequest(patch: AppearancePatch, mode: Mode, options: SwitchOptions = {}): SwitchRequest {
   let resolve: () => void = () => undefined;
-  const finished = new Promise<void>((done) => {
+  let reject: (error: unknown) => void = () => undefined;
+  const finished = new Promise<void>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
+  // A fire-and-forget switch is still reported by the shared failure surface.
+  void finished.catch(ignore);
   const request: SwitchRequest = {
     patch,
     mode,
@@ -274,8 +282,10 @@ function createRequest(patch: AppearancePatch, mode: Mode, options: SwitchOption
     controller: new AbortController(),
     cancelled: false,
     applied: false,
+    failed: false,
     finished,
     resolve,
+    reject,
     onCancel: null,
     get look() {
       return resolveEffective(documentFor(request), environment).look;
@@ -321,15 +331,26 @@ function writeStore(request: SwitchRequest): void {
   // A preview of what is already stored is dropped (rule 3): no preview appears.
   const changed = changedFields(request.patch);
   if (Object.keys(changed).length > 0) store.previewPatch(changed);
-  if (request.mode === "commit") store.commitPreview();
+  if (request.mode === "commit") {
+    store.commitPreview();
+    const committed = appearanceStore.getState().committed;
+    appearanceStore.getState().pick({
+      selection: committed.selection, schemePreference: committed.schemePreference,
+    });
+  }
 }
 
 /** Puts the request on screen first, then in the store, so store listeners see it applied. Idempotent. */
 function applyRequest(request: SwitchRequest): void {
   if (request.cancelled || request.applied) return;
+  const next = documentFor(request);
+  if (!isPackEssentialsReady(resolveEffective(next, environment).experience)) {
+    request.failed = true;
+    throw new Error("Experience assets are not ready");
+  }
   request.applied = true;
   reapplyPending = false;
-  applyAppearanceToDocument(documentFor(request), environment);
+  applyAppearanceToDocument(next, environment);
   writeStore(request);
 }
 
@@ -350,7 +371,10 @@ function finish(request: SwitchRequest): void {
 
 /** A queued request replaced by a newer one: a commit still reaches the store. */
 function drop(request: SwitchRequest): void {
-  if (request.commit && !request.applied && !request.cancelled) writeStore(request);
+  if (request.commit && !request.applied && !request.cancelled &&
+    isPackEssentialsReady(resolveEffective(documentFor(request), environment).experience)) {
+    writeStore(request);
+  }
   else cancelRequest(request);
   request.resolve();
 }
@@ -368,8 +392,13 @@ function applyStep(step: SwitchQueueStep<SwitchRequest>): void {
   queue = step.state;
   if (step.dropped !== null) drop(step.dropped);
   if (step.instant !== null) {
-    applyRequest(step.instant);
-    finish(step.instant);
+    if (isPackEssentialsReady(resolveEffective(documentFor(step.instant), environment).experience)) {
+      applyRequest(step.instant);
+      finish(step.instant);
+    } else {
+      queue = { running: step.instant, pending: queue.pending };
+      startWhenClear(step.instant);
+    }
   }
   if (step.start !== null) startWhenClear(step.start);
 }
@@ -524,6 +553,10 @@ export function switchForEnvironment(next: AppearanceEnv): Promise<void> {
  */
 export function applyInstantly(next: AppearanceDocument, mode: Mode = "none"): void {
   cancelSwitches();
+  if (!isPackEssentialsReady(resolveEffective(next, environment).experience)) {
+    enqueue(createRequest(patchFrom(next), mode));
+    return;
+  }
   applyAppearanceToDocument(next, environment);
   if (mode === "none") return;
   const store = appearanceStore.getState();
@@ -545,7 +578,11 @@ export function rollbackInstantly(): void {
   cancelUncommitted();
   const { committed, preview } = appearanceStore.getState();
   if (!hasCommitInFlight() && !effectiveEqual(resolveEffective(committed, environment), appliedEffective())) {
-    applyAppearanceToDocument(committed, environment);
+    if (isPackEssentialsReady(resolveEffective(committed, environment).experience)) {
+      applyAppearanceToDocument(committed, environment);
+    } else {
+      reapplyPending = true;
+    }
   }
   if (preview !== null) appearanceStore.getState().rollbackPreview();
   drainReapply();
@@ -580,6 +617,39 @@ function abortable(signal: AbortSignal): Promise<"aborted"> {
     if (signal.aborted) resolve("aborted");
     else signal.addEventListener("abort", () => resolve("aborted"), { once: true });
   });
+}
+
+let loadFailure: ((look: LookId) => void) | null = null;
+
+export function setSwitchLoadFailure(handler: ((look: LookId) => void) | null): void {
+  loadFailure = handler;
+}
+
+/** Re-check after every await: a gate, OS change or another document can retarget the request. */
+async function ensureRequestReady(request: SwitchRequest): Promise<boolean> {
+  while (!request.cancelled) {
+    const target = resolveEffective(documentFor(request), environment);
+    if (isPackEssentialsReady(target.experience)) return true;
+    const ready = loadPackEssentials(target.experience).then(() => "ready" as const, (error) => {
+      request.failed = true;
+      throw error;
+    });
+    const result = await Promise.race([ready, abortable(request.controller.signal)]);
+    if (result === "aborted") return false;
+  }
+  return false;
+}
+
+async function applyReadyRequest(request: SwitchRequest, afterApply?: () => void): Promise<void> {
+  while (!request.cancelled && !request.applied) {
+    if (!await ensureRequestReady(request)) return;
+    // The resolved promise itself yielded; the environment may have changed in that microtask.
+    if (!isPackEssentialsReady(resolveEffective(documentFor(request), environment).experience)) continue;
+    flushSync(() => {
+      applyRequest(request);
+      afterApply?.();
+    });
+  }
 }
 
 /**
@@ -760,6 +830,7 @@ const ignore = () => undefined;
  * resident.
  */
 export function warmExperience(experience: ExperienceId): void {
+  void loadPackEssentials(experience).catch(ignore);
   void loadPackKits(experience).catch(ignore);
   for (const font of packFonts(experience)) void document.fonts.load(font, FONT_SAMPLE).catch(ignore);
 }
@@ -810,14 +881,19 @@ async function transitionTo(
   looks: { from: LookId; to: LookId },
 ): Promise<void> {
   let transition: ViewTransition | null = null;
-  const apply = () => {
+  let applyError: unknown = null;
+  const apply = async () => {
     if (request.cancelled) {
       transition?.skipTransition();
       return;
     }
     if (request.applied) return;
-    applyRequest(request);
-    if (accent !== null) mountAccent(accent);
+    try {
+      await applyReadyRequest(request, () => { if (accent !== null) mountAccent(accent); });
+    } catch (error) {
+      applyError = error;
+      throw error;
+    }
   };
   if (!FEATURES.viewTransitions) {
     await fallbackSwap(apply);
@@ -830,7 +906,7 @@ async function transitionTo(
   if (request.cancelled) return;
   if (!rendering) {
     performance.mark(SWITCH_MARKS.instant, { detail: { ...looks, reason: isHidden() ? "hidden" : "unfocused" } });
-    flushSync(apply);
+    await apply();
     return;
   }
   performance.mark(SWITCH_MARKS.start, { detail: { ...looks, plain, accent: accent !== null } });
@@ -840,10 +916,10 @@ async function transitionTo(
     performance.mark(SWITCH_MARKS.instant, { detail: { ...looks, reason: "stalled" } });
     transition?.skipTransition();
   });
-  const started = document.startViewTransition(() => {
+  const started = document.startViewTransition(async () => {
     const entered = performance.now();
     try {
-      flushSync(apply);
+      await apply();
     } finally {
       watch.progress(performance.now() - entered);
     }
@@ -860,7 +936,8 @@ async function transitionTo(
       // the queued callback run first, then make sure the change is on screen
       // exactly once (a cancelled request applies nothing).
       await started.updateCallbackDone.catch(ignore);
-      apply();
+      if (applyError !== null) throw applyError;
+      await apply();
       return;
     }
     watch.progress(ANIMATION_GRACE_MS);
@@ -893,7 +970,7 @@ async function animateAndFinish(
 }
 
 /** Without View Transitions: the classes swap under a 160 ms scrim fade. */
-async function fallbackSwap(apply: () => void): Promise<void> {
+async function fallbackSwap(apply: () => Promise<void>): Promise<void> {
   const scrim = document.createElement("div");
   scrim.setAttribute("aria-hidden", "true");
   Object.assign(scrim.style, {
@@ -908,7 +985,7 @@ async function fallbackSwap(apply: () => void): Promise<void> {
   try {
     const half = PLAIN_FADE_MS / 2;
     await scrim.animate({ opacity: [0, 1] }, { duration: half, fill: "forwards" }).finished.catch(ignore);
-    flushSync(apply);
+    await apply();
     await scrim.animate({ opacity: [1, 0] }, { duration: half, fill: "forwards" }).finished.catch(ignore);
   } finally {
     scrim.remove();
@@ -922,12 +999,16 @@ async function run(request: SwitchRequest): Promise<void> {
   try {
     if (request.cancelled) return;
     let target = resolveEffective(documentFor(request), environment);
+    switchStatusStore.setState({ phase: "preparing", target: target.look, trigger: request.trigger });
+    if (!await ensureRequestReady(request)) return;
+    target = resolveEffective(documentFor(request), environment);
     if (isHidden() || effectiveEqual(target, appliedEffective())) {
-      applyRequest(request);
+      await applyReadyRequest(request);
       return;
     }
     switchStatusStore.setState({ phase: "preparing", target: target.look, trigger: request.trigger });
     shield = mountShield();
+    const preparedLook = target.look;
     accent = await prepare(request, target);
     if (request.cancelled) return;
 
@@ -941,9 +1022,14 @@ async function run(request: SwitchRequest): Promise<void> {
     }
 
     // The store and the environment may have changed meanwhile.
+    if (!await ensureRequestReady(request)) return;
     target = resolveEffective(documentFor(request), environment);
+    if (target.look !== preparedLook) {
+      accent?.dispose();
+      accent = null;
+    }
     if (isHidden() || effectiveEqual(target, appliedEffective())) {
-      applyRequest(request);
+      await applyReadyRequest(request);
       return;
     }
     // Reduced motion alone plays the plain crossfade; a late preparation has
@@ -960,6 +1046,12 @@ async function run(request: SwitchRequest): Promise<void> {
     eachParticipant("freeze");
     shield.style.visibility = "visible";
     await transitionTo(request, accent, plain, { from: appliedEffective().look, to: target.look });
+  } catch (error) {
+    report(error);
+    if (request.failed && !request.cancelled) {
+      request.reject(error);
+      loadFailure?.(resolveEffective(documentFor(request), environment).look);
+    }
   } finally {
     // Step 5: settle, whatever happened above.
     waitingForGates = null;
@@ -971,7 +1063,10 @@ async function run(request: SwitchRequest): Promise<void> {
       performance.mark(SWITCH_MARKS.settled);
     }
     // A commit is never lost: whatever failed above, it reaches the screen and the store.
-    if (request.commit && !request.applied && !request.cancelled) applyRequest(request);
+    if (request.commit && !request.applied && !request.cancelled && !request.failed &&
+      isPackEssentialsReady(resolveEffective(documentFor(request), environment).experience)) {
+      applyRequest(request);
+    }
     settled(request);
   }
 }

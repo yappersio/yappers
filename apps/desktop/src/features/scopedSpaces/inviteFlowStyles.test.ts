@@ -12,7 +12,8 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 const FEATURES = readFileSync(new URL("../../styles/features/invite-flow.css", import.meta.url), "utf8");
 const SKINS = readFileSync(new URL("../../styles/skins/invite-flow.css", import.meta.url), "utf8");
 const MANIFEST = readFileSync(new URL("../../styles/imports/invite-flow.css", import.meta.url), "utf8");
-const INDEX = readFileSync(new URL("../../styles/index.css", import.meta.url), "utf8");
+const INDEX = readFileSync(new URL("../../styles/index.css", import.meta.url), "utf8") +
+  readFileSync(new URL("../../styles/completion.css", import.meta.url), "utf8");
 
 const LOOKS = ["sky", "night", "lens", "horizon", "pixel", "relay"] as const;
 

@@ -106,8 +106,12 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   useEffect(() => () => appearanceStore.getState().rollbackPreview(), []);
 
   async function keepChanges() {
+    try {
+      await pickerRef.current?.commit();
+    } catch {
+      return;
+    }
     persistHomeIntent();
-    await pickerRef.current?.commit();
     appearanceStore.getState().commitPreview();
   }
 

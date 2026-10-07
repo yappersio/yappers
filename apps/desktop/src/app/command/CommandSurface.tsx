@@ -111,7 +111,6 @@ function switchExperience(experience: ExperienceId): void {
   const current = { selection: committed.selection, schemePreference: committed.schemePreference };
   const next = applyPickerInput(current, { kind: "card", experience }, "settings", latchFor("settings", current));
   void commitSwitch({ selection: next.selection, schemePreference: next.schemePreference });
-  appearanceStore.getState().pick(next);
 }
 
 /** Reuses the Space photo owner and shared avatar at the existing command icon slot's size. */
