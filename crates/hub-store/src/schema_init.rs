@@ -4,6 +4,8 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 99 (ADR 0056 rule 3): copied-tombstone conversation/time order and counts; legacy
+/// rows are indexed later in durable batches of at most 512 rows, never during schema open.
 /// Schema 98 (MD5, ADR 0056 rule 1): the per-conversation incoming tip table, empty; step 97's
 /// eager legacy-watermark backfill is gone, and a store with history marks its tips lazily.
 /// Schema 97 (MD5): additive read/clear conversation watermarks and trusted copied tombstones;
