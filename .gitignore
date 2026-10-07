@@ -22,6 +22,7 @@
 
 # JavaScript and Tauri build output
 node_modules/
+/apps/desktop/.ui-local/
 dist/
 src-tauri/target/
 /apps/desktop/src-tauri/gen/
