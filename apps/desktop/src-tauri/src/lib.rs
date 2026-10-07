@@ -229,6 +229,7 @@ pub fn run() {
             scoped_commands::scoped_request_member_cards,
             scoped_commands::scoped_member_photo,
             scoped_commands::scoped_set_on_screen,
+            state::scoped_session_priority::scoped_update_session_priorities,
             scoped_commands::scoped_create_invite_link,
             scoped_commands::scoped_cancel_invite,
             scoped_commands::scoped_targeted_invites,

@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router";
+import { isTauri } from "@tauri-apps/api/core";
 
 import { followAppLock } from "../../bridge/appLockBridge";
 import { followNotificationClicks } from "../../bridge/notificationBridge";
@@ -21,12 +22,19 @@ import { installAudioPriming, soundPlayer } from "./notificationSounds";
 import { openConversationOf } from "./openConversation";
 import { useNoticeTargetOpener } from "./useNoticeTargetOpener";
 import { windowAttention } from "./windowAttention";
+import { scopedUpdateSessionPriorities } from "../../bridge/scopedSessionPriorityBridge";
+import { matchesSessionIdentity } from "../../bridge/sessionBinding";
+import { currentSessions } from "../../state/session/currentSession";
+import { deviceRevocationState } from "../../features/devices/deviceRevocationState";
+import { createNotificationPriorityOwner } from "./notificationPriorityOwner";
+import { notificationLevelsStore } from "./notificationLevels";
+import { notificationPreferencesStore } from "./notificationPreferences";
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
-  const latest = useRef({ copy: messages.notifications.toast, pathname });
-  latest.current = { copy: messages.notifications.toast, pathname };
+  const latest = useRef({ copy: messages.notifications.toast, pathname, accountId });
+  latest.current = { copy: messages.notifications.toast, pathname, accountId };
   const locked = useRef(true);
   const openTarget = useNoticeTargetOpener(accountId, locked);
 
@@ -49,6 +57,27 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     [],
   );
 
+  const priority = useMemo(() => createNotificationPriorityOwner({
+    binding() {
+      if (!isTauri() || (import.meta.env.DEV && import.meta.env.VITE_HUB_PREVIEW === "1")) return null;
+      const session = currentSessions.getSnapshot();
+      const native = deviceRevocationState.getSnapshot();
+      if (session === null || !session.current() || session.accountId !== latest.current.accountId ||
+        native === null || native.revoked || !matchesSessionIdentity(native, session)) return null;
+      return { accountId: native.accountId, localDeviceId: native.localDeviceId,
+        localDeviceGeneration: native.localDeviceGeneration, sessionId: native.sessionId,
+        networkGeneration: native.networkGeneration };
+    },
+    subscribeBinding(changed) {
+      const session = currentSessions.subscribe(changed);
+      const native = deviceRevocationState.subscribe(changed);
+      return () => { session(); native(); };
+    },
+    levels: notificationLevelsStore,
+    preferences: notificationPreferencesStore,
+    send: scopedUpdateSessionPriorities,
+  }), []);
+
   useEffect(
     () =>
       followAppLock((status) => {
@@ -68,8 +97,9 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
 
   useEffect(() => {
     engine.start(accountId);
-    return () => engine.stop();
-  }, [accountId, engine]);
+    priority.start();
+    return () => { priority.stop(); engine.stop(); };
+  }, [accountId, engine, priority]);
 
   useEffect(() => installAudioPriming(document, () => soundPlayer.prime()), []);
 

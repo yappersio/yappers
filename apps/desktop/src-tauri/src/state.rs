@@ -82,6 +82,8 @@ pub use content::{
 mod device_revocation;
 pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};
 mod app_health;
+#[path = "scoped_session_priority.rs"]
+pub(crate) mod scoped_session_priority;
 pub use app_health::AppHealthResponse;
 mod app_lock;
 pub use app_lock::AppLockStatusResponse;
