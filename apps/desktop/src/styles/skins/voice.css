@@ -2645,17 +2645,17 @@
   display: flex;
 }
 
-/* The foot pill (`.vfoot .pill`) stays translucent white over the stage, by day and night. */
+/* The foot pill pairs the active look's surface and readable text. */
 .hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status > span {
   block-size: 24px;
   padding: 0 8px;
   border-radius: var(--hub-radius-xs);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--hub-surface-raised);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 rgba(255, 255, 255, 0.92),
-    0 var(--hub-px) 0 rgba(255, 255, 255, 0.92),
-    calc(var(--hub-px) * -1) 0 0 rgba(255, 255, 255, 0.92),
-    var(--hub-px) 0 0 rgba(255, 255, 255, 0.92);
+    0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
+    0 var(--hub-px) 0 var(--hub-surface-raised),
+    calc(var(--hub-px) * -1) 0 0 var(--hub-surface-raised),
+    var(--hub-px) 0 0 var(--hub-surface-raised);
   color: var(--hub-text-secondary);
   font: 500 12px/20px var(--hub-font-ui);
 }
