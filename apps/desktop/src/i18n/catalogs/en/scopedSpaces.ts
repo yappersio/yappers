@@ -363,6 +363,7 @@ export const scopedSpacesMessages = {
   joinWithLink: "Join with a code or link",
   joinWithLinkTitle: "Join a Space",
   joinPreviewInviteOnly: "This Space requires a personal invitation.",
+  spaceFull: "This Space is full",
   joinLinkRequired: "Enter an invite code or paste a link.",
   joinDisplayNameLabel: "Name for the owner",
   joinDisplayNameHint: "Shown only if joining needs the owner's approval.",
@@ -560,6 +561,8 @@ export const scopedSpacesMessages = {
         return "That Space or channel could not be found.";
       case "scoped_rejected":
         return "The Space rejected this action.";
+      case "scoped_space_full":
+        return "This Space is full";
       case "scoped_network_unavailable":
         return "The network is unavailable right now.";
       case "attachment_fetch_intent_changed":

@@ -4,7 +4,7 @@
 //
 // A link's fate is read from a marker in its text, so a fixture message picks the state it wants
 // its card to show: `OPEN` (the default), `MEMBER` (the local account is in the Space), `EXPIRED`,
-// `REVOKED`, `NOTFORYOU`, `INVALID`, `UNREACHABLE`; a link with `SLOW` in it answers after two
+// `REVOKED`, `NOTFORYOU`, `INVALID`, `UNREACHABLE`, `FULL` (3,000 members); a link with `SLOW` in it answers after two
 // seconds. An image address is answered with a generated picture; `broken`, `toolarge`, `notimage`
 // and `private` in it refuse with the backend's own codes, `wide` and `tall` change its shape, and
 // `slow` holds it for two seconds. `preview_opened_urls` lists what the opener was asked to open
@@ -71,7 +71,7 @@ export function linkPreviewHandlers(context) {
         ...linked,
         spaceId: context.state.spaces[0]?.spaceId ?? spaceId,
         hintedName: null,
-        details: { ...OPEN_DETAILS, spaceName: "Tokyo Crew", memberCount: 7, onlineCount: 3, inviterName: null },
+        details: { ...OPEN_DETAILS, spaceName: "Tokyo Crew", memberCount: marker("MEMBERFULL") ? 3_000 : 7, onlineCount: 3, inviterName: null },
       };
     }
     return {
@@ -80,6 +80,8 @@ export function linkPreviewHandlers(context) {
       hintedName: "Kamakura Day Trip",
       details: {
         ...OPEN_DETAILS,
+        memberCount: (marker("FULL") && !marker("RACEFULL") && !marker("RACEREMOTEFULL") && !marker("PENDINGFULL")) || context.state.refusedFullLinks?.has(raw)
+          ? 3_000 : OPEN_DETAILS.memberCount,
         inviterName: kind === "join" ? "Kenji Sato" : "Aiko Tanaka",
         admission: kind === "join" ? "approval" : "invite",
         expiresAtMs: kind === "invite" ? Date.now() + 2 * 24 * 3_600_000 + 3_600_000 : null,

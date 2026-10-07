@@ -340,6 +340,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinWithLink: "Kodla katıl",
   joinWithLinkTitle: "Bir Space'e katıl",
   joinPreviewInviteOnly: "Bu Space için kişisel davet gerekir.",
+  spaceFull: "Bu Space dolu",
   joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
   joinDisplayNameLabel: "Sahibine görünecek ad",
   joinDisplayNameHint: "Yalnızca katılım sahibin onayını gerektirirse gösterilir.",
@@ -535,6 +536,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "O Space veya kanal bulunamadı.";
       case "scoped_rejected":
         return "Space bu işlemi reddetti.";
+      case "scoped_space_full":
+        return "Bu Space dolu";
       case "scoped_network_unavailable":
         return "Ağ şu anda kullanılamıyor.";
       case "attachment_fetch_intent_changed":

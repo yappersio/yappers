@@ -296,10 +296,17 @@ included -- until released, for loading, pending and late-arrival shots
   `fetch_link_image` (an embed's picture) and the opener plugin's `plugin:opener|open_url`, whose
   calls `preview_opened_urls` lists. No network is touched. A link's fate is read from a marker in
   its text: `OPEN` (the default), `MEMBER`, `EXPIRED`, `REVOKED`, `NOTFORYOU`, `INVALID`,
-  `UNREACHABLE`, and `SLOW` (answers after two seconds); an image address answers a generated PNG,
+  `UNREACHABLE`, `FULL` (an open preview with 3,000 members, Join disabled), and `SLOW` (answers after two seconds); an image address answers a generated PNG,
   `wide` and `tall` change its shape, `slow` holds it, and `broken`, `toolarge`, `notimage` and
   `private` refuse with the backend's own `link_image_*` codes. The reply quotes of
   `scoped_channel_messages` and `get_conversation_page` are resolved from the target as it stands.
+  `RACEFULL` starts below the cap, refuses redemption with `scoped_space_full`, and its one
+  refreshed preview reads 3,000 members, exercising the terminal full state after a race.
+  `RACEREMOTEFULL` exercises the cold joiner's generic remote refusal (`scoped_rejected`):
+  only the one refreshed preview's 3,000-member count establishes the full state.
+  `PENDINGFULL` first sends an approval request, then refuses Check approval as full;
+  the one refreshed preview disables further checks in the pending dialog.
+  `MEMBERFULL` is an already-member preview with 3,000 members; Open still opens the existing Space.
 
 ### Wave 5: saving files (T26, J)
 

@@ -34,6 +34,11 @@ export function previewInvite(context, targetAccountId) {
   };
 }
 const JOIN_LINK_PREFIX = "hubjoin1:";
+const MAX_SPACE_MEMBERS = 3_000;
+
+function refuseFullSpace(space) {
+  if (space.members.length >= MAX_SPACE_MEMBERS) refuse("scoped_space_full");
+}
 
 /** `ROOM_CHANNEL_TOPIC_BYTES`: a channel topic is at most this many UTF-8 bytes. */
 const TOPIC_MAX_BYTES = 1_024;
@@ -56,6 +61,16 @@ function linkSpaceId(linkText, prefix) {
 
 export function spaceHandlers(context) {
   const { state } = context;
+
+  // A catalogue/browser specimen of a Space filling between preview and redemption.
+  function refuseRacingFullLink(linkText) {
+    if (typeof linkText !== "string") return;
+    const remote = linkText.toUpperCase().includes("RACEREMOTEFULL");
+    if (!remote && !linkText.toUpperCase().includes("RACEFULL")) return;
+    state.refusedFullLinks ??= new Set();
+    state.refusedFullLinks.add(linkText);
+    refuse(remote ? "scoped_rejected" : "scoped_space_full");
+  }
 
   function channelsView(space) {
     const local = context.localAccountId();
@@ -422,6 +437,7 @@ export function spaceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
       if (findMember(space, args.targetAccountId) !== null) refuse("scoped_rejected");
+      refuseFullSpace(space);
       const invite = previewInvite(context, args.targetAccountId);
       space.invites.push(invite);
       context.invalidate(scope.space(space.spaceId));
@@ -477,6 +493,7 @@ export function spaceHandlers(context) {
       };
     },
     scoped_redeem_invite_link(args) {
+      refuseRacingFullLink(args.linkText);
       if (linkSpaceId(args.linkText, INVITE_LINK_PREFIX) === null) {
         refuse("scoped_invalid_input");
       }
@@ -488,6 +505,7 @@ export function spaceHandlers(context) {
       }
       const local = context.localAccountId();
       if (findMember(joined, local) === null) {
+        refuseFullSpace(joined);
         // An account created in the preview itself is not the fixtures' own.
         joined.members.push({
           accountId: local,
@@ -515,10 +533,22 @@ export function spaceHandlers(context) {
     scoped_create_join_link(args) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
+      refuseFullSpace(space);
       if (space.joinPolicy === "invite_only") refuse("scoped_rejected");
       return { linkText: `${JOIN_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}` };
     },
     scoped_redeem_join_link(args) {
+      if (typeof args.linkText === "string" && args.linkText.toUpperCase().includes("PENDINGFULL")) {
+        state.pendingFullLinks ??= new Set();
+        if (!state.pendingFullLinks.has(args.linkText)) {
+          state.pendingFullLinks.add(args.linkText);
+          return { outcome: "requestPending", spaceId: state.spaces[0].spaceId };
+        }
+        state.refusedFullLinks ??= new Set();
+        state.refusedFullLinks.add(args.linkText);
+        refuse("scoped_space_full");
+      }
+      refuseRacingFullLink(args.linkText);
       const linked = linkSpaceId(args.linkText, JOIN_LINK_PREFIX);
       if (linked === null) refuse("scoped_invalid_input");
       if (context.offline) refuse("scoped_network_unavailable");
@@ -526,6 +556,7 @@ export function spaceHandlers(context) {
       if (known !== undefined && findMember(known, context.localAccountId()) !== null) {
         return { outcome: "joined", spaceId: linked };
       }
+      if (known !== undefined) refuseFullSpace(known);
       return { outcome: "requestPending", spaceId: linked };
     },
     scoped_pending_join_requests(args) {
@@ -535,6 +566,7 @@ export function spaceHandlers(context) {
     scoped_approve_join_request(args) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
+      refuseFullSpace(space);
       const before = space.joinRequests.length;
       space.joinRequests = space.joinRequests.filter(
         (request) => request.requesterAccountId !== args.requesterAccountId,
