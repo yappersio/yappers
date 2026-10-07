@@ -2385,7 +2385,7 @@
     border-radius: 0;
     background: none;
     color: var(--hub-text-tertiary);
-    font: 500 9.5px/1 var(--hub-font-mono);
+    font: 500 11px/1 var(--hub-font-mono);
     font-variant-ligatures: none;
     letter-spacing: 0.12em;
     text-transform: uppercase;
@@ -2670,7 +2670,7 @@
       border-radius: 0;
       background: none;
       color: var(--hub-accent);
-      font: 500 8.5px/1 var(--hub-font-mono);
+      font: 500 9px/1 var(--hub-font-mono);
       letter-spacing: 0.12em;
       text-transform: uppercase;
     }
@@ -2695,7 +2695,7 @@
     }
 
     .hub-scope-message-row.hub-part-time {
-      font: 400 9.5px/1 var(--hub-font-mono);
+      font: 400 10px/1 var(--hub-font-mono);
     }
 
     .hub-scope-message-row.hub-part-edited {
@@ -2772,7 +2772,7 @@
 
     .hub-scope-attachment-card.hub-part-size {
       margin-block-start: 5px;
-      font: 500 9.5px/1 var(--hub-font-mono);
+      font: 500 10px/1 var(--hub-font-mono);
       letter-spacing: 0.12em;
       text-transform: uppercase;
     }
@@ -2897,7 +2897,7 @@
       align-items: flex-end;
       min-block-size: 22px;
       padding-inline: 0;
-      font: 500 9.5px/1 var(--hub-font-mono);
+      font: 500 10px/1 var(--hub-font-mono);
       font-variant-ligatures: none;
       letter-spacing: 0.12em;
       text-transform: uppercase;

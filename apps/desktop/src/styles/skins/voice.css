@@ -3328,7 +3328,7 @@
   padding: 0 24px;
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
+  font: 500 10px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }

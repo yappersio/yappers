@@ -1102,7 +1102,7 @@
 .hub-exp-relay .hub-scope-identity-strip.hub-part-secondary {
   margin-top: 5px;
   color: var(--hub-accent);
-  font: 500 9.5px/1 var(--hub-font-mono);
+  font: 500 10px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
