@@ -55,6 +55,14 @@ export function probeReference({ state, look }) {
     tiles.forEach((node, index) => {
       const key = `tile-${index}`;
       if (add(key, node)) {
+        // Speaking tint is volatile; compare the listening paint without changing the live frame.
+        const speaking = node.getAttribute('data-speaking');
+        try {
+          if (speaking !== null) node.removeAttribute('data-speaking');
+          nodes[key].style.backgroundColor = getComputedStyle(node).backgroundColor;
+        } finally {
+          if (speaking !== null) node.setAttribute('data-speaking', speaking);
+        }
         // Lens hides listening status but shows speaking status; total height is volatile.
         delete nodes[key].geometry.height;
       }
