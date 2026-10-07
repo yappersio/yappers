@@ -44,6 +44,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
     automatic: "Otomatik",
     use: "Binay\u0131 kullan",
     failed: "Bina bu cihazda kaydedilemedi.",
+    loadFailed: "Bina seçici açılamadı.",
     names: {
       "lattice-tower": "Kafes kule",
       "round-tower": "Yuvarlak kule",
