@@ -2567,12 +2567,17 @@ impl<'a> Ctx<'a> {
                 // node does not stand alone, the early return decides it before the race.
                 // Excluding descendants also prevents their cap read from reading this
                 // node's own verdict, while ancestors and concurrent rivals remain unchanged.
-                (*member == node || !self.graph.in_past(*member, node))
-                    && (acceptance(*member)
-                        || matches!(
-                            self.record(*member).action,
-                            Action::TargetInviteCancelled(_)
-                        ))
+                (acceptance(*member)
+                    || matches!(
+                        self.record(*member).action,
+                        Action::TargetInviteCancelled(_)
+                    ))
+                    && (*member == node
+                        // Presence assigns one plus the maximum dependency depth,
+                        // including named records and stubs (Graph::make_present).
+                        // A record no deeper than this node cannot descend from it.
+                        || self.record(*member).depth <= self.record(node).depth
+                        || !self.graph.in_past(*member, node))
             })
             .collect();
         members.sort_unstable_by_key(|member| self.record(*member).id());

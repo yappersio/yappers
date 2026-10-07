@@ -580,6 +580,28 @@ impl GovernanceEvaluator {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Actual record examinations in `in_past` and `reaches` ancestry walks,
+    /// including repeated stack entries and successful terminal comparisons.
+    /// Independent of member-count map or checkpoint diagnostics.
+    pub fn ancestry_walk_visits(&self) -> u64 {
+        self.graph
+            .ancestry_walk_visits
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ancestry_in_past_for_test(
+        &self,
+        operation: RoomOperationId,
+        ancestor: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(operation)?;
+        let other = self.graph.get(ancestor)?;
+        Some(self.graph.in_past(node, other))
+    }
+
     #[doc(hidden)]
     // Includes examined account-radix nodes when unioning ordinary causal maps.
     pub fn member_count_point_queries(&self) -> u64 {

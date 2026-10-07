@@ -258,6 +258,8 @@ pub(super) struct Graph {
     pub(super) member_count_walks: std::sync::atomic::AtomicU64,
     pub(super) member_count_cache_hits: std::sync::atomic::AtomicU64,
     pub(super) member_count_visits: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
     pub(super) member_frontier_views: Mutex<MemberFrontierViews>,
     pub(super) member_point_queries: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
@@ -1021,6 +1023,9 @@ impl Graph {
         let mut visited = BTreeSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
+            #[cfg(test)]
+            self.ancestry_walk_visits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if current == other && current != node {
                 return true;
             }
@@ -1045,6 +1050,9 @@ impl Graph {
         let mut visited = BTreeSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
+            #[cfg(test)]
+            self.ancestry_walk_visits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if current == other && current != node {
                 return true;
             }

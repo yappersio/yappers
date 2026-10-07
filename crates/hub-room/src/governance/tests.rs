@@ -5765,6 +5765,7 @@ mod member_cap_legacy_tests;
 
 #[test]
 fn no_checkpoint_member_queries_only_union_changed_account_paths() {
+    let mut admission_walks = Vec::new();
     for size in [50_u32, 500] {
         let mut authors = cast();
         for index in 0..=size {
@@ -5780,12 +5781,35 @@ fn no_checkpoint_member_queries_only_union_changed_account_paths() {
         }
         let mut story = Story::new(&authors, 87, member_bits());
         let mut last = story.genesis;
+        let mut last_invite = story.genesis;
         let first = cast().len();
         for author in first..authors.len() {
             let invite = story.invite(0, authors[author].account, vec![last]);
+            last_invite = invite;
             last = story.accept(author, invite, vec![invite]);
         }
-        let evaluator = evaluate(&story.inputs());
+        let inputs = story.inputs();
+        let fresh = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == last)
+            .unwrap()
+            .clone();
+        let prefix: Vec<_> = inputs
+            .iter()
+            .filter(|input| input.operation.unsigned.operation_id != last)
+            .cloned()
+            .collect();
+        let mut evaluator = evaluate(&prefix);
+        let visits = evaluator.ancestry_walk_visits();
+        let report = evaluator.insert(vec![fresh]);
+        assert!(report.refused.is_empty());
+        assert_eq!(report.capped, 0);
+        let admission_visits = evaluator.ancestry_walk_visits() - visits;
+        assert!(
+            admission_visits <= 16,
+            "a fresh acceptance must not walk its invite's {size}-member causal past: {admission_visits}"
+        );
+        admission_walks.push(admission_visits);
         assert_eq!(verdict(&evaluator, last), GovernanceVerdict::Effective);
         assert_eq!(evaluator.state().member_count(), size as usize + 2);
         let oracle = fold(&story);
@@ -5845,7 +5869,24 @@ fn no_checkpoint_member_queries_only_union_changed_account_paths() {
             "a validated cache hit does not recount membership"
         );
         assert_eq!(evaluator.member_count_visits(), visits);
+
+        // Prove the independent diagnostic counts real ancestry examinations:
+        // the invite predates the candidate, so searching its past for that
+        // candidate is impossible and really visits the long covered history.
+        let visits = evaluator.ancestry_walk_visits();
+        assert_eq!(
+            evaluator.ancestry_in_past_for_test(last_invite, last),
+            Some(false)
+        );
+        assert!(
+            evaluator.ancestry_walk_visits() - visits >= u64::from(size),
+            "the diagnostic must record the actual long impossible ancestry search"
+        );
     }
+    assert_eq!(
+        admission_walks[0], admission_walks[1],
+        "ten times as many earlier members must not add fresh-join ancestry work"
+    );
 }
 
 #[test]
