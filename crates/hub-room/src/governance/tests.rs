@@ -5794,19 +5794,57 @@ fn no_checkpoint_member_queries_only_union_changed_account_paths() {
             size as usize + 2,
             "the full fold must admit every unique join"
         );
+        let input = evaluator.stored(last).unwrap();
+        let body = &input.operation.unsigned.id_body;
+        let mut parents: BTreeSet<_> = body.causal_parents.as_slice().iter().copied().collect();
+        parents.extend(body.previous_operation_id);
+        for write in input.header.writes.as_slice() {
+            parents.extend(write.supersedes.as_slice().iter().copied());
+        }
+        for read in input.header.reads.as_slice() {
+            parents.extend(read.seen.as_slice().iter().copied());
+        }
+        parents.extend(input.header.authority.as_slice().iter().copied());
+        parents.remove(&last);
+        parents.retain(|id| {
+            evaluator
+                .stored(*id)
+                .is_some_and(|parent| parent.operation.unsigned.id_body.scope == body.scope)
+        });
+        assert!(
+            parents.len() <= 8,
+            "a fresh join has a bounded signed parent set"
+        );
         evaluator.forget_member_count_cache(last);
+        let walks = evaluator.member_count_walks();
         let visits = evaluator.member_count_visits();
         let points = evaluator.member_count_point_queries();
         assert_eq!(evaluator.causal_member_count(last).unwrap(), Some(size + 1));
         assert_eq!(
+            evaluator.member_count_walks() - walks,
+            1,
+            "a cache miss completes a real bounded causal-parent recount"
+        );
+        assert_eq!(
             evaluator.member_count_visits() - visits,
-            0,
-            "a fresh count query must not walk {size} earlier joins"
+            parents.len() as u64,
+            "a fresh count query reads its signed parents, not {size} earlier joins"
         );
         assert!(
             evaluator.member_count_point_queries() - points <= 256,
             "only overlapping changed account paths may be examined"
         );
+        let walks = evaluator.member_count_walks();
+        let visits = evaluator.member_count_visits();
+        let hits = evaluator.member_count_cache_hits();
+        assert_eq!(evaluator.causal_member_count(last).unwrap(), Some(size + 1));
+        assert_eq!(evaluator.member_count_cache_hits() - hits, 1);
+        assert_eq!(
+            evaluator.member_count_walks(),
+            walks,
+            "a validated cache hit does not recount membership"
+        );
+        assert_eq!(evaluator.member_count_visits(), visits);
     }
 }
 

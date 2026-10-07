@@ -519,14 +519,18 @@ impl<'a> Ctx<'a> {
     /// A parent's account map includes its own current effective action. Unioning
     /// only same-scope direct dependencies therefore gives exactly this record's
     /// causal past, including overlapping branches just once.
-    fn past_member_accounts(&self, node: NodeId) -> Option<MemberAccounts> {
+    fn past_member_accounts(&self, node: NodeId) -> Option<(MemberAccounts, u64)> {
         if matches!(self.record(node).action, Action::GovernanceCheckpoint(_))
             || self.graph.stub_edges_by_id(node).next().is_some()
         {
             return None;
         }
         let mut accounts = MemberAccounts::default();
-        for parent in self.graph.walk_edges(node) {
+        let mut parents: Vec<_> = self.graph.walk_edges(node).collect();
+        parents.sort_unstable();
+        parents.dedup();
+        let visited = parents.len() as u64;
+        for parent in parents {
             self.read(Watch::Id(self.record(parent).id()));
             let summary = self.record(parent).member_summary.as_ref()?;
             let parent_accounts = summary.accounts.as_ref()?;
@@ -536,7 +540,7 @@ impl<'a> Ctx<'a> {
                 .fetch_add(work, std::sync::atomic::Ordering::Relaxed);
             accounts = merged;
         }
-        Some(accounts)
+        Some((accounts, visited))
     }
 
     pub(super) fn member_summary(
@@ -634,7 +638,7 @@ impl<'a> Ctx<'a> {
                 complete = true;
             }
         }
-        let accounts = self.past_member_accounts(node).map(|accounts| {
+        let accounts = self.past_member_accounts(node).map(|(accounts, _)| {
             let account = match &record.action {
                 Action::SpaceCreated(action) => Some(action.genesis.creator_account_id),
                 Action::TargetInviteAccepted(action) => Some(action.target_account_id),
@@ -713,7 +717,16 @@ impl<'a> Ctx<'a> {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(Some(cached.members));
         }
-        if complete && let Some(accounts) = self.past_member_accounts(node) {
+        if complete && let Some((accounts, visited)) = self.past_member_accounts(node) {
+            // This completed recount read the unique direct causal parent records,
+            // then unioned their exact membership maps. Optional-map availability
+            // probes and summary maintenance are not member-count recount walks.
+            self.graph
+                .member_count_walks
+                .fetch_add(1, Ordering::Relaxed);
+            self.graph
+                .member_count_visits
+                .fetch_add(visited, Ordering::Relaxed);
             let members = accounts.members();
             self.graph
                 .member_counts

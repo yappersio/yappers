@@ -556,6 +556,8 @@ impl GovernanceEvaluator {
     }
 
     #[doc(hidden)]
+    /// Completed bounded parent-map recounts and ancestry-walk recount attempts.
+    /// Validated scalar cache hits do not recount and do not increment this metric.
     pub fn member_count_walks(&self) -> u64 {
         self.graph
             .member_count_walks
@@ -570,6 +572,8 @@ impl GovernanceEvaluator {
     }
 
     #[doc(hidden)]
+    /// Causal records visited by recount walks, including unique direct parents
+    /// read by completed bounded parent-map recounts.
     pub fn member_count_visits(&self) -> u64 {
         self.graph
             .member_count_visits
