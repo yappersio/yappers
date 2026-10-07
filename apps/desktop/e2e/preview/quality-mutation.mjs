@@ -12,6 +12,9 @@ const port = Number(process.argv[2] ?? 5174);
 const out = path.join(path.dirname(fileURLToPath(import.meta.url)), 'out', 'quality-mutations');
 const voice = `/spaces/${previewIds.space('tokyo')}/channels/${previewIds.channel('tokyo', 'lounge')}`;
 const mutations = [
+  { name: 'horizon-near-hit', look: 'horizon-dark', state: 'voice', route: voice,
+    css: '.hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc]:not([data-far]) button {' +
+      'pointer-events:none!important}', rule: 'CONTROL-HIT' },
   { name: 'pixel-status', look: 'pixel-dark', state: 'voice', route: voice,
     css: '.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status > span {' +
       'background:rgba(255,255,255,.92)!important}', rule: 'TEXT-CONTRAST' },
@@ -59,7 +62,30 @@ try {
       const restored = assessQuality(await sample());
       assert.equal(restored.length, 0, `${mutation.name}: restored UI must pass`);
       await page.screenshot({ path: path.join(out, `${mutation.name}-restored.png`) });
-      results.push({ name: mutation.name, pass: true, rejected });
+      let passiveFar = null;
+      if (mutation.name === 'horizon-near-hit') {
+        const first = page.locator('[data-scope="switcher"][data-part="entry"][data-arc] button').first();
+        const film = page.getByRole('button', { name: /Film Club/ }).first();
+        passiveFar = await film.evaluate((node) => ({
+          far: node.closest('[data-arc]')?.hasAttribute('data-far') === true,
+          pointer: getComputedStyle(node).pointerEvents,
+        }));
+        assert.equal(passiveFar.far, true);
+        assert.equal(passiveFar.pointer, 'none');
+        await first.focus();
+        for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowRight');
+        await page.waitForTimeout(900);
+        passiveFar.keyboard = await film.evaluate((node) => ({
+          focused: document.activeElement === node,
+          far: node.closest('[data-arc]')?.hasAttribute('data-far') === true,
+          pointer: getComputedStyle(node).pointerEvents,
+        }));
+        assert.equal(passiveFar.keyboard.focused, true);
+        assert.equal(passiveFar.keyboard.far, false);
+        assert.equal(passiveFar.keyboard.pointer, 'auto');
+        await page.screenshot({ path: path.join(out, `${mutation.name}-far-keyboard.png`) });
+      }
+      results.push({ name: mutation.name, pass: true, rejected, passiveFar });
       console.log(`ok ${mutation.name}: ${mutation.rule} rejected; restored PASS`);
     } finally {
       await context.close();

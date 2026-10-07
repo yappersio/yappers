@@ -87,6 +87,11 @@ export function probeQuality({ state, look }) {
   const controls = [];
   for (const node of document.querySelectorAll('button,input,textarea,[role="combobox"]')) {
     if (node.disabled || node.getAttribute('aria-disabled') === 'true') continue;
+    // Horizon's distant arc beacons are passive pointer hints; keys bring them into reach.
+    const farBeacon = node.closest(
+      '.hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc][data-far]',
+    );
+    if (farBeacon && getComputedStyle(node).pointerEvents === 'none') continue;
     const area = clipped(node); if (!area) continue;
     const box = node.getBoundingClientRect();
     // Scrollable rails intentionally reveal partial edge items; require the visible center to work.
