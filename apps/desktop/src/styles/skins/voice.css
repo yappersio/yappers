@@ -1982,6 +1982,13 @@
   --voice-gap: 14px;
 }
 
+/* The wide labelled dock leaves four pods less room; keep their arc on one row. */
+@container hub-stage (min-width: 620px) {
+  .hub-exp-horizon .hub-scope-voice-stage.hub-part-root[data-crowd="few"] {
+    --voice-pitch-min: 120px;
+  }
+}
+
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-top {
   block-size: 0;
   padding: 0;
