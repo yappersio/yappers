@@ -24,6 +24,32 @@ use crate::{HubApp, scoped_room::ScopedRoomSessionRuntime};
 /// starts it, but over `dialer` and `listener`.
 pub struct LabSessionRuntime(ScopedRoomSessionRuntime);
 
+/// Actual session counts and the requested, unactivated scheduling foundation.
+#[derive(Clone, Debug)]
+pub struct LabSessionBudgetSnapshot {
+    pub budget_enforced: bool,
+    pub fallback: &'static str,
+    pub unread_signal_available: bool,
+    pub requested_off_screen_limit: usize,
+    pub off_screen_live: usize,
+    pub on_screen_live: usize,
+    pub observed_peak_off_screen: usize,
+    pub in_flight: usize,
+    pub indexed_rooms: usize,
+    pub planned_persistent_rooms: usize,
+    pub planned_persistent_slots: usize,
+}
+/// Native inputs read from one room's event-updated priority cache.
+#[derive(Clone, Debug)]
+pub struct LabRoomSessionPriority {
+    pub room_id: RoomId,
+    pub pending_mention: bool,
+    pub unread_mention: bool,
+    pub unread_signal_available: bool,
+    pub mirrored: bool,
+    pub notification: &'static str,
+    pub activity_observed: bool,
+}
 impl LabSessionRuntime {
     /// Starts the runtime on the current tokio runtime.
     #[must_use]
@@ -44,6 +70,44 @@ impl LabSessionRuntime {
         self.0.connected_peers(room_id).await
     }
 
+    /// Exact handle counts; the parked activation is never represented as a cap.
+    pub async fn session_budget_snapshot(&self) -> LabSessionBudgetSnapshot {
+        let snapshot: crate::scoped_room::SessionBudgetSnapshot =
+            self.0.session_budget_snapshot(None).await;
+        LabSessionBudgetSnapshot {
+            budget_enforced: snapshot.budget_enforced,
+            fallback: snapshot.fallback.name(),
+            unread_signal_available: snapshot.unread_signal_available,
+            requested_off_screen_limit: snapshot.requested_off_screen_limit,
+            off_screen_live: snapshot.off_screen_live,
+            on_screen_live: snapshot.on_screen_live,
+            observed_peak_off_screen: snapshot.observed_peak_off_screen,
+            in_flight: snapshot.in_flight,
+            indexed_rooms: snapshot.indexed_rooms,
+            planned_persistent_rooms: snapshot.planned_persistent_rooms,
+            planned_persistent_slots: snapshot.planned_persistent_slots,
+        }
+    }
+    pub async fn room_session_priority(&self, room: RoomId) -> Option<LabRoomSessionPriority> {
+        let snapshot = self.0.session_budget_snapshot(Some(room)).await;
+        snapshot.room_priority.map(|input| LabRoomSessionPriority {
+            room_id: input.room_id,
+            pending_mention: input.pending_mention,
+            unread_mention: input.unread_mention,
+            unread_signal_available: snapshot.unread_signal_available,
+            mirrored: input.mirrored,
+            notification: input.notification.name(),
+            activity_observed: input.last_activity.is_some(),
+        })
+    }
+    /// Distinct event/audit work measured by this runtime.
+    pub async fn reconcile_work(&self, reset: bool) -> (u64, u64) {
+        self.0.reconcile_work(reset).await
+    }
+    /// Internal designation seam for future mirror workers and laboratory scenarios.
+    pub async fn set_mirror_priority(&self, room: RoomId, mirrored: bool) {
+        self.0.set_mirror_priority(room, mirrored).await
+    }
     /// Stops the runtime; whether its tasks ended cleanly.
     pub async fn shutdown(self) -> bool {
         self.0.shutdown().await.is_ok()

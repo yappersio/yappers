@@ -1,0 +1,601 @@
+//! Event-updated off-screen session priorities. The runtime owns leases, visits and deadlines;
+//! this book ranks changed rooms and allocates only the bounded active portion of the index.
+
+use std::{
+    cmp::{Ordering, Reverse},
+    collections::{BTreeMap, BTreeSet},
+};
+
+use hub_core::ids::RoomId;
+use tokio::time::Instant;
+
+const MAX_ROOMS: usize = 4_096;
+const ORDINARY_BUDGET: usize = 24;
+const MIRROR_TARGET: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotificationPriority {
+    All,
+    Mentions,
+    Nothing,
+}
+
+#[cfg(feature = "scale-lab")]
+impl NotificationPriority {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Mentions => "mentions",
+            Self::Nothing => "nothing",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoomPriorityInput {
+    pub room_id: RoomId,
+    pub pending_mention: bool,
+    pub unread_mention: bool,
+    pub mirrored: bool,
+    pub notification: NotificationPriority,
+    pub last_activity: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BudgetContext {
+    pub told: bool,
+    pub on_screen: Option<RoomId>,
+    pub full_outbound_target: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoomAllocation {
+    pub outbound_target: usize,
+    /// Includes inbound, outbound and sibling persistent sessions together.
+    pub total_persistent_limit: usize,
+    pub priority_rank: usize,
+    pub visit_only: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct BudgetPlan {
+    pub headless: bool,
+    pub off_screen_limit: usize,
+    /// Active off-screen allocations and the exempt on-screen room only.
+    pub rooms: BTreeMap<RoomId, RoomAllocation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BudgetError {
+    RoomLimit,
+    InvalidContext,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PriorityKey {
+    group: u8,
+    activity: Reverse<Option<Instant>>,
+    room_hash: [u8; 32],
+    room: RoomId,
+}
+
+impl PriorityKey {
+    fn of(input: RoomPriorityInput) -> Self {
+        let group = if input.pending_mention || input.unread_mention {
+            0
+        } else if input.mirrored {
+            1
+        } else if input.notification == NotificationPriority::All {
+            2
+        } else {
+            3
+        };
+        let mut hasher = blake3::Hasher::new_derive_key("hub.off-screen-session-priority.v1");
+        hasher.update(input.room_id.as_bytes());
+        Self {
+            group,
+            activity: Reverse(input.last_activity),
+            room_hash: *hasher.finalize().as_bytes(),
+            room: input.room_id,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SessionPriorityBook {
+    rooms: BTreeMap<RoomId, (RoomPriorityInput, PriorityKey)>,
+    priorities: BTreeSet<PriorityKey>,
+    mirrors: BTreeSet<PriorityKey>,
+    ordinary: BTreeSet<PriorityKey>,
+}
+
+impl SessionPriorityBook {
+    pub fn upsert(&mut self, input: RoomPriorityInput) -> Result<bool, BudgetError> {
+        if self
+            .rooms
+            .get(&input.room_id)
+            .is_some_and(|(old, _)| *old == input)
+        {
+            return Ok(false);
+        }
+        if !self.rooms.contains_key(&input.room_id) && self.rooms.len() == MAX_ROOMS {
+            return Err(BudgetError::RoomLimit);
+        }
+        self.remove(input.room_id);
+        let key = PriorityKey::of(input);
+        self.priorities.insert(key);
+        if input.mirrored {
+            self.mirrors.insert(key);
+        } else {
+            self.ordinary.insert(key);
+        }
+        self.rooms.insert(input.room_id, (input, key));
+        Ok(true)
+    }
+
+    pub fn remove(&mut self, room: RoomId) -> bool {
+        let Some((input, key)) = self.rooms.remove(&room) else {
+            return false;
+        };
+        self.priorities.remove(&key);
+        if input.mirrored {
+            self.mirrors.remove(&key);
+        } else {
+            self.ordinary.remove(&key);
+        }
+        true
+    }
+
+    pub fn compare_priority(&self, left: RoomId, right: RoomId) -> Ordering {
+        match (self.rooms.get(&left), self.rooms.get(&right)) {
+            (Some((_, left)), Some((_, right))) => left.cmp(right),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => left.cmp(&right),
+        }
+    }
+
+    /// Inclusive room-id cursor with one wrap; the scan budget precedes runtime filtering.
+    pub fn room_ids_from(
+        &self,
+        start: RoomId,
+        examined_budget: usize,
+    ) -> impl Iterator<Item = RoomId> + '_ {
+        self.rooms
+            .range(start..)
+            .chain(self.rooms.range(..start))
+            .map(|(room, _)| *room)
+            .take(examined_budget)
+    }
+
+    pub fn plan(&self, context: BudgetContext) -> Result<BudgetPlan, BudgetError> {
+        if context.full_outbound_target == 0
+            || (!context.told && context.on_screen.is_some())
+            || context
+                .on_screen
+                .is_some_and(|room| !self.rooms.contains_key(&room))
+        {
+            return Err(BudgetError::InvalidContext);
+        }
+        if !context.told {
+            return Ok(BudgetPlan {
+                headless: true,
+                off_screen_limit: 0,
+                rooms: BTreeMap::new(),
+            });
+        }
+        let exempt_mirror = context.on_screen.is_some_and(|room| {
+            self.rooms
+                .get(&room)
+                .is_some_and(|(input, _)| input.mirrored)
+        });
+        let mirror_count = self.mirrors.len() - usize::from(exempt_mirror);
+        let limit = if mirror_count > 2 {
+            mirror_count
+                .checked_mul(MIRROR_TARGET)
+                .and_then(|count| count.checked_add(8))
+                .ok_or(BudgetError::InvalidContext)?
+        } else {
+            ORDINARY_BUDGET
+        };
+        let mut remaining = limit;
+        let mut allocations = BTreeMap::new();
+        let mut selected = BTreeSet::new();
+        // Mirroring is an explicit local retention choice, so its eight-session claim is
+        // reserved before ordinary rooms use the remainder. Mention priority still ranks
+        // allocations and lease trimming within the selected set.
+        for key in &self.mirrors {
+            if Some(key.room) == context.on_screen {
+                continue;
+            }
+            if remaining == 0 {
+                break;
+            }
+            let target = MIRROR_TARGET.min(remaining);
+            remaining -= target;
+            selected.insert(*key);
+            allocations.insert(
+                key.room,
+                RoomAllocation {
+                    outbound_target: target,
+                    total_persistent_limit: target,
+                    priority_rank: 0,
+                    visit_only: false,
+                },
+            );
+        }
+        let mut ordinary_rank = 0;
+        for key in &self.ordinary {
+            if Some(key.room) == context.on_screen {
+                continue;
+            }
+            if remaining == 0 {
+                break;
+            }
+            let wanted = if ordinary_rank < 4 { 2 } else { 1 };
+            let target = wanted.min(remaining);
+            remaining -= target;
+            ordinary_rank += 1;
+            selected.insert(*key);
+            allocations.insert(
+                key.room,
+                RoomAllocation {
+                    outbound_target: target,
+                    total_persistent_limit: target,
+                    priority_rank: 0,
+                    visit_only: false,
+                },
+            );
+        }
+        for (rank, key) in selected.into_iter().enumerate() {
+            allocations
+                .get_mut(&key.room)
+                .expect("selected allocation")
+                .priority_rank = rank;
+        }
+        if let Some(room) = context.on_screen {
+            let target = if self
+                .rooms
+                .get(&room)
+                .is_some_and(|(input, _)| input.mirrored)
+            {
+                MIRROR_TARGET.max(context.full_outbound_target)
+            } else {
+                context.full_outbound_target
+            };
+            allocations.insert(
+                room,
+                RoomAllocation {
+                    outbound_target: target,
+                    total_persistent_limit: usize::MAX,
+                    priority_rank: 0,
+                    visit_only: false,
+                },
+            );
+        }
+        Ok(BudgetPlan {
+            headless: false,
+            off_screen_limit: limit,
+            rooms: allocations,
+        })
+    }
+
+    pub fn allocation_for(
+        &self,
+        room: RoomId,
+        plan: &BudgetPlan,
+        context: BudgetContext,
+    ) -> Option<RoomAllocation> {
+        self.rooms.get(&room)?;
+        if plan.headless {
+            return Some(RoomAllocation {
+                outbound_target: context.full_outbound_target,
+                total_persistent_limit: usize::MAX,
+                priority_rank: usize::MAX,
+                visit_only: false,
+            });
+        }
+        Some(plan.rooms.get(&room).copied().unwrap_or(RoomAllocation {
+            outbound_target: 0,
+            total_persistent_limit: 0,
+            priority_rank: usize::MAX,
+            visit_only: true,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(value: u32) -> RoomId {
+        let mut bytes = [1; 32];
+        bytes[..4].copy_from_slice(&value.to_be_bytes());
+        RoomId::from_bytes(bytes)
+    }
+    fn input(value: u32) -> RoomPriorityInput {
+        RoomPriorityInput {
+            room_id: room(value),
+            pending_mention: false,
+            unread_mention: false,
+            mirrored: false,
+            notification: NotificationPriority::Mentions,
+            last_activity: None,
+        }
+    }
+    fn context() -> BudgetContext {
+        BudgetContext {
+            told: true,
+            on_screen: None,
+            full_outbound_target: 5,
+        }
+    }
+
+    #[test]
+    fn ordinary_allocation_spends_twenty_four_and_visits_the_rest() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..200 {
+            book.upsert(input(value)).unwrap();
+        }
+        let plan = book.plan(context()).unwrap();
+        assert_eq!(plan.off_screen_limit, 24);
+        assert_eq!(plan.rooms.len(), 20);
+        assert_eq!(
+            plan.rooms
+                .values()
+                .map(|allocation| allocation.total_persistent_limit)
+                .sum::<usize>(),
+            24
+        );
+        assert_eq!(
+            plan.rooms
+                .values()
+                .filter(|allocation| allocation.outbound_target == 2)
+                .count(),
+            4
+        );
+        assert_eq!(
+            plan.rooms
+                .values()
+                .filter(|allocation| allocation.outbound_target == 1)
+                .count(),
+            16
+        );
+        let outside = *book
+            .rooms
+            .keys()
+            .find(|room| !plan.rooms.contains_key(room))
+            .unwrap();
+        let allocation = book.allocation_for(outside, &plan, context()).unwrap();
+        assert!(allocation.visit_only);
+        assert_eq!(allocation.total_persistent_limit, 0);
+    }
+
+    #[test]
+    fn priority_changes_are_point_updates_and_ties_are_room_hash_ordered() {
+        let mut book = SessionPriorityBook::default();
+        let now = Instant::now();
+        let mut ordinary = input(1);
+        ordinary.last_activity = Some(now);
+        let mut all = input(2);
+        all.notification = NotificationPriority::All;
+        let mut mirror = input(3);
+        mirror.mirrored = true;
+        let mut mention = input(4);
+        mention.unread_mention = true;
+        for value in [ordinary, all, mirror, mention] {
+            book.upsert(value).unwrap();
+        }
+        assert_eq!(
+            book.priorities
+                .iter()
+                .map(|key| key.room)
+                .collect::<Vec<_>>(),
+            vec![room(4), room(3), room(2), room(1)]
+        );
+        ordinary.pending_mention = true;
+        assert!(book.upsert(ordinary).unwrap());
+        assert!(!book.upsert(ordinary).unwrap());
+        assert_eq!(book.priorities.len(), 4);
+        assert_eq!(book.compare_priority(room(1), room(4)), Ordering::Less);
+        let mut reverse = SessionPriorityBook::default();
+        for value in (0..40).rev() {
+            reverse.upsert(input(value)).unwrap();
+        }
+        let mut forward = SessionPriorityBook::default();
+        for value in 0..40 {
+            forward.upsert(input(value)).unwrap();
+        }
+        assert_eq!(forward.priorities, reverse.priorities);
+        assert_eq!(
+            forward.plan(context()).unwrap().rooms,
+            reverse.plan(context()).unwrap().rooms
+        );
+        assert!(book.remove(room(1)));
+        assert!(!book.remove(room(1)));
+        assert_eq!(book.priorities.len(), 3);
+    }
+
+    #[test]
+    fn a_pending_mention_immediately_promotes_an_outside_room_and_clearing_restores_allocation() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..200 {
+            book.upsert(input(value)).unwrap();
+        }
+        let before = book.plan(context()).unwrap();
+        let outside = *book
+            .rooms
+            .keys()
+            .find(|room| !before.rooms.contains_key(room))
+            .unwrap();
+        let last_allocated = *before
+            .rooms
+            .iter()
+            .max_by_key(|(_, allocation)| allocation.priority_rank)
+            .unwrap()
+            .0;
+        let mut changed = book.rooms[&outside].0;
+        changed.pending_mention = true;
+        assert!(book.upsert(changed).unwrap());
+        let promoted = book.plan(context()).unwrap();
+        assert_eq!(promoted.rooms[&outside].priority_rank, 0);
+        assert_eq!(promoted.rooms[&outside].outbound_target, 2);
+        assert!(!promoted.rooms[&outside].visit_only);
+        let displaced = book
+            .allocation_for(last_allocated, &promoted, context())
+            .unwrap();
+        assert!(displaced.visit_only);
+        assert_eq!(displaced.total_persistent_limit, 0);
+        assert_eq!(
+            promoted
+                .rooms
+                .values()
+                .map(|allocation| allocation.total_persistent_limit)
+                .sum::<usize>(),
+            24
+        );
+        changed.pending_mention = false;
+        assert!(book.upsert(changed).unwrap());
+        let restored = book.plan(context()).unwrap();
+        assert_eq!(restored.rooms, before.rooms);
+        assert!(
+            book.allocation_for(outside, &restored, context())
+                .unwrap()
+                .visit_only
+        );
+    }
+
+    #[test]
+    fn on_screen_is_exempt_and_headless_uses_the_existing_full_target() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..40 {
+            book.upsert(input(value)).unwrap();
+        }
+        let mut viewed = context();
+        viewed.on_screen = Some(room(39));
+        let plan = book.plan(viewed).unwrap();
+        assert_eq!(plan.rooms[&room(39)].outbound_target, 5);
+        assert_eq!(plan.rooms[&room(39)].total_persistent_limit, usize::MAX);
+        assert_eq!(
+            plan.rooms
+                .iter()
+                .filter(|(key, _)| **key != room(39))
+                .map(|(_, allocation)| allocation.total_persistent_limit)
+                .sum::<usize>(),
+            24
+        );
+        let mut headless = context();
+        headless.told = false;
+        let plan = book.plan(headless).unwrap();
+        assert!(plan.headless);
+        assert!(plan.rooms.is_empty());
+        let allocation = book.allocation_for(room(39), &plan, headless).unwrap();
+        assert_eq!(allocation.outbound_target, 5);
+        assert_eq!(allocation.total_persistent_limit, usize::MAX);
+        assert!(!allocation.visit_only);
+    }
+
+    #[test]
+    fn mirrors_claim_eight_each_and_expand_only_past_two_off_screen_mirrors() {
+        for mirrors in [0, 1, 2, 3, 4] {
+            let mut book = SessionPriorityBook::default();
+            for value in 0..40 {
+                let mut room = input(value);
+                room.mirrored = value < mirrors;
+                book.upsert(room).unwrap();
+            }
+            let plan = book.plan(context()).unwrap();
+            assert_eq!(
+                plan.off_screen_limit,
+                if mirrors > 2 {
+                    mirrors as usize * 8 + 8
+                } else {
+                    24
+                }
+            );
+            for value in 0..mirrors {
+                assert_eq!(plan.rooms[&room(value)].outbound_target, 8);
+            }
+            assert_eq!(
+                plan.rooms
+                    .values()
+                    .map(|allocation| allocation.total_persistent_limit)
+                    .sum::<usize>(),
+                plan.off_screen_limit
+            );
+        }
+        let mut book = SessionPriorityBook::default();
+        for value in 0..3 {
+            let mut entry = input(value);
+            entry.mirrored = true;
+            book.upsert(entry).unwrap();
+        }
+        let mut viewed = context();
+        viewed.on_screen = Some(room(0));
+        let plan = book.plan(viewed).unwrap();
+        assert_eq!(plan.off_screen_limit, 24);
+        assert_eq!(plan.rooms[&room(0)].outbound_target, 8);
+    }
+
+    #[test]
+    fn room_cursor_is_inclusive_wrapped_and_bounded_before_filtering() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..5 {
+            book.upsert(input(value)).unwrap();
+        }
+        assert_eq!(
+            book.room_ids_from(room(3), 8).collect::<Vec<_>>(),
+            vec![room(3), room(4), room(0), room(1), room(2)]
+        );
+        let mut examined = 0;
+        assert_eq!(
+            book.room_ids_from(room(3), 3)
+                .filter(|_| {
+                    examined += 1;
+                    false
+                })
+                .take(2)
+                .count(),
+            0
+        );
+        assert_eq!(examined, 3);
+        assert!(book.room_ids_from(room(0), 0).next().is_none());
+    }
+
+    #[test]
+    fn room_limit_and_invalid_context_do_not_mutate_or_allocate() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..MAX_ROOMS as u32 {
+            book.upsert(input(value)).unwrap();
+        }
+        assert_eq!(
+            book.upsert(input(MAX_ROOMS as u32)),
+            Err(BudgetError::RoomLimit)
+        );
+        let mut update = input(0);
+        update.pending_mention = true;
+        assert!(book.upsert(update).unwrap());
+        assert_eq!(book.rooms.len(), MAX_ROOMS);
+        assert_eq!(book.priorities.len(), MAX_ROOMS);
+        for invalid in [
+            BudgetContext {
+                full_outbound_target: 0,
+                ..context()
+            },
+            BudgetContext {
+                told: false,
+                on_screen: Some(room(0)),
+                ..context()
+            },
+            BudgetContext {
+                on_screen: Some(room(MAX_ROOMS as u32)),
+                ..context()
+            },
+        ] {
+            assert!(matches!(
+                book.plan(invalid),
+                Err(BudgetError::InvalidContext)
+            ));
+        }
+    }
+}

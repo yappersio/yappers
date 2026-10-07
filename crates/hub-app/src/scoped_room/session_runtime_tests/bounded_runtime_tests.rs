@@ -655,3 +655,222 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
     rare_acceptor.abort();
     informer_task.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn native_priority_preferences_and_notice_expiry_are_point_events_while_activation_is_parked()
+{
+    use crate::{
+        ScopedSessionNotificationLevel as Level, ScopedSessionPriorityChannel,
+        ScopedSessionPriorityChoice, ScopedSessionPriorityUpdate as Update,
+    };
+    let owner = TestAccount::create("b2-priority-owner").await;
+    let member = TestAccount::create("b2-priority-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], test_now_ms());
+    let base = test_now_ms();
+    for index in 0..99 {
+        let generated = GeneratedViewerMember::generate();
+        owner
+            .app
+            .scoped_rooms()
+            .register_account_authority(generated.authority(room));
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room, generated.account, base + index * 2)
+            .unwrap();
+        let accepted = generated.accept(&ticket, base + index * 2 + 1);
+        let id = accepted.unsigned.operation_id;
+        assert!(
+            owner
+                .app
+                .scoped_rooms()
+                .import_operations(room, vec![accepted], Vec::new())
+                .unwrap()
+                .admitted
+                .contains(&id)
+        );
+    }
+    assert_eq!(
+        governance::state(&owner.app, room).unwrap().member_count(),
+        101
+    );
+    let network = MemoryNetwork::new();
+    let runtime = start_inbound_runtime(&owner, &network);
+    settle().await;
+    let initial: super::super::SessionBudgetSnapshot =
+        runtime.session_budget_snapshot(Some(room)).await;
+    assert!(!initial.budget_enforced);
+    assert!(!initial.unread_signal_available);
+    assert_eq!(initial.fallback.name(), "headless_compatibility");
+    assert_eq!(
+        initial.room_priority.unwrap().notification,
+        super::super::session_budget::NotificationPriority::Mentions,
+        "the runtime derives the >=100 native default"
+    );
+    owner
+        .app
+        .update_scoped_session_priorities(Update::Snapshot {
+            choices: vec![ScopedSessionPriorityChoice {
+                space_id: room,
+                level: Level::All,
+            }],
+            muted_spaces: vec![],
+            muted_channels: vec![],
+        })
+        .unwrap();
+    settle().await;
+    assert_eq!(
+        runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .notification,
+        super::super::session_budget::NotificationPriority::All
+    );
+    owner.app.scoped_room_runtime.note_pending_mention(
+        room,
+        channel,
+        RoomOperationId::from_bytes([0x21; 32]),
+    );
+    settle().await;
+    assert!(
+        runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .pending_mention
+    );
+    owner
+        .app
+        .update_scoped_session_priorities(Update::Snapshot {
+            choices: vec![],
+            muted_spaces: vec![],
+            muted_channels: vec![ScopedSessionPriorityChannel {
+                space_id: room,
+                channel_id: channel,
+            }],
+        })
+        .unwrap();
+    settle().await;
+    assert!(
+        !runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .pending_mention,
+        "a channel mute suppresses an existing pending hint immediately"
+    );
+    // A muted incoming notice cannot introduce a new pending-priority lease.
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert!(
+        !runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .pending_mention
+    );
+    owner.app.scoped_room_runtime.note_pending_mention(
+        room,
+        channel,
+        RoomOperationId::from_bytes([0x22; 32]),
+    );
+    settle().await;
+    assert!(
+        !runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .pending_mention
+    );
+    owner
+        .app
+        .update_scoped_session_priorities(Update::Snapshot {
+            choices: vec![],
+            muted_spaces: vec![room],
+            muted_channels: vec![],
+        })
+        .unwrap();
+    settle().await;
+    assert_eq!(
+        runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .notification,
+        super::super::session_budget::NotificationPriority::Nothing
+    );
+    runtime.set_mirror_priority(room, true).await;
+    assert!(
+        runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .mirrored
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn thirty_real_rooms_report_visit_fallback_and_real_sessions_without_claiming_a_cap() {
+    let owner = TestAccount::create("b2-fallback-owner").await;
+    let member = TestAccount::create("b2-fallback-member").await;
+    let mut rooms = Vec::new();
+    for _ in 0..30 {
+        rooms.push(join_space(&owner, &member, test_now_ms()).0);
+    }
+    owner.app.scoped_rooms().set_on_screen(None, None).unwrap();
+    let network = MemoryNetwork::new();
+    let count = Arc::new(AtomicUsize::new(0));
+    let acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&count),
+    );
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    let snapshot = loop {
+        let snapshot = runtime.session_budget_snapshot(None).await;
+        if snapshot.off_screen_live == 30 {
+            break snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the existing unbudgeted scheduler must still connect all thirty rooms"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!snapshot.budget_enforced);
+    assert_eq!(snapshot.fallback.name(), "visit_protocol_unavailable");
+    assert_eq!(snapshot.indexed_rooms, 30);
+    assert_eq!(snapshot.requested_off_screen_limit, 24);
+    assert_eq!(snapshot.planned_persistent_slots, 24);
+    assert_eq!(snapshot.planned_persistent_rooms, 20);
+    assert_eq!(snapshot.off_screen_live, 30);
+    assert!(snapshot.observed_peak_off_screen >= 30);
+    assert_eq!(snapshot.on_screen_live, 0);
+    let mut actual = 0;
+    for room in rooms {
+        actual += runtime.installed_session_count(room).await;
+    }
+    assert_eq!(
+        actual, snapshot.off_screen_live,
+        "diagnostics report actual session handles instead of the requested allocation"
+    );
+    runtime.shutdown().await.unwrap();
+    acceptor.abort();
+}

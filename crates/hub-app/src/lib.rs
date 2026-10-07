@@ -103,6 +103,7 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_link_display_hint;
 mod scoped_room;
+mod scoped_session_priorities;
 mod search;
 mod shared_content;
 mod short_codes;
@@ -467,6 +468,11 @@ pub use scoped_room::{
 };
 pub use scoped_room::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
+pub use scoped_session_priorities::{
+    ScopedSessionNotificationLevel, ScopedSessionPriorityChannel, ScopedSessionPriorityChannelMute,
+    ScopedSessionPriorityChoice, ScopedSessionPriorityChoiceDelta, ScopedSessionPriorityError,
+    ScopedSessionPrioritySpaceMute, ScopedSessionPriorityUpdate,
+};
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use shared_content::{
     MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, ScopedSharedContentPage, ScopedSharedEntry,

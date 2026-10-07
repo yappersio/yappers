@@ -140,8 +140,19 @@ pub(super) fn received(
     operation_id: RoomOperationId,
     queue: &WriterQueue,
 ) -> Result<(), ScopedSyncError> {
-    if !readers.reads(peer, &topic) || channel_of(app, room_id, &topic).is_none() {
+    if !readers.reads(peer, &topic) {
         return Ok(());
+    }
+    let Some(channel) = channel_of(app, room_id, &topic) else {
+        return Ok(());
+    };
+    if !app
+        .scoped_room_runtime
+        .session_priorities()
+        .channel_muted(room_id, channel)
+    {
+        app.scoped_room_runtime
+            .note_pending_mention(room_id, channel, operation_id);
     }
     if index::indexed_content_channel(app.store(), operation_id)?.is_none() {
         send_want_ops(queue, &[operation_id])?;

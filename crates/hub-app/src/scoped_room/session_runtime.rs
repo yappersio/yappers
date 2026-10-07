@@ -320,7 +320,11 @@ use hub_net::{
     EndpointHintError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError, ScopedListener,
     endpoint_addr_from_device_route,
 };
+mod priority_runtime;
 mod reconcile_book;
+use priority_runtime::PriorityRuntime;
+#[cfg(any(test, feature = "scale-lab"))]
+pub(crate) use priority_runtime::SessionBudgetSnapshot;
 use reconcile_book::{RetryBook, RetryStore, RoomWork};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
@@ -1043,6 +1047,17 @@ struct OutboundInstallPause {
 
 #[allow(clippy::large_enum_variant)]
 enum RuntimeCommand {
+    #[cfg(any(test, feature = "scale-lab"))]
+    BudgetSnapshot {
+        probe: Option<RoomId>,
+        reply: oneshot::Sender<SessionBudgetSnapshot>,
+    },
+    #[cfg(any(test, feature = "scale-lab"))]
+    MirrorPriority {
+        room: RoomId,
+        mirrored: bool,
+        reply: oneshot::Sender<()>,
+    },
     #[cfg(test)]
     PauseOutboundInstall { pause: OutboundInstallPause },
     #[cfg(test)]
@@ -1528,6 +1543,31 @@ impl ScopedRoomSessionClient {
     /// direction; no production caller needs anything this specific --
     /// [`Self::connected_peers`] already answers "who", not "which
     /// direction", for every real caller.
+    #[cfg(any(test, feature = "scale-lab"))]
+    pub(crate) async fn session_budget_snapshot(
+        &self,
+        probe: Option<RoomId>,
+    ) -> SessionBudgetSnapshot {
+        let (reply, receive) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::BudgetSnapshot { probe, reply })
+            .await
+            .expect("runtime alive");
+        receive.await.expect("runtime replies")
+    }
+    #[cfg(any(test, feature = "scale-lab"))]
+    pub(crate) async fn set_mirror_priority(&self, room: RoomId, mirrored: bool) {
+        let (reply, receive) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::MirrorPriority {
+                room,
+                mirrored,
+                reply,
+            })
+            .await
+            .expect("runtime alive");
+        receive.await.expect("runtime replies");
+    }
     #[cfg(test)]
     pub(crate) async fn pause_next_outbound_install(&self) -> (Arc<Notify>, Arc<Notify>) {
         let pause = OutboundInstallPause {
@@ -2138,6 +2178,7 @@ async fn run(
     let mut retries = RetryBook::default();
     let mut room_work = RoomWork::default();
     let mut covers = CoverCache::default();
+    let mut priorities = PriorityRuntime::new(fanout.outbound_target_per_room);
     let mut outbound_counts = BTreeMap::new();
     let mut completed_tasks = BTreeSet::new();
     let mut runtime_events = app.scoped_room_runtime.runtime_events().subscribe();
@@ -2309,6 +2350,9 @@ async fn run(
                             directory.entries().iter().map(|entry| entry.room_id)
                         }),
                 );
+                for room in &known {
+                    priorities.refresh(&app, *room);
+                }
                 room_work.replace_known(known);
             }
             let requested = introductions.take(local_account_id);
@@ -2535,6 +2579,11 @@ async fn run(
             bootstrapping.extend(plan.bootstrapping);
             update_outbound_counts(&active_sessions, &selected, &mut outbound_counts);
             sessions.append(&mut active_sessions);
+            priorities.observe(
+                &sessions,
+                &selected,
+                app.scoped_room_runtime.viewing().planning_state().1,
+            );
             for room in &selected {
                 if !bootstrapping.contains(room) {
                     bootstrap_failures.remove(room);
@@ -2927,17 +2976,25 @@ async fn run(
             _ = tick.tick() => { audit_due=true; reconcile_needed=true; }
             received=runtime_events.recv(),if !runtime_events_closed=>{
                 match received {
-                    Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{room_work.mark(room);reconcile_needed=true;}
-                    Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
+                    Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
+                    Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>priorities.refresh(&app,room),
+                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>priorities.activity(&app,room),
+                    Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>priorities.notice(&app,room_id,channel_id,operation_id),
+                    Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::SessionFinished{room_id,task_id})=>{if completed_tasks.len()>=512{completed_tasks.pop_first();}completed_tasks.insert(task_id);room_work.mark(room_id);reconcile_needed=true;}
                     Err(RecvError::Lagged(_))=>{room_work.audit_after_lag();covers.clear();reconcile_needed=true;}
                     Err(RecvError::Closed)=>runtime_events_closed=true,
                 }
             }
+            ()=retry_due(priorities.next_due())=>priorities.expire(&app),
             ()=retry_due(retries.next_due())=>{let(rooms,overflow)=retries.take_due(Instant::now());for room in rooms{room_work.mark(room);}if overflow{room_work.audit_after_lag();}reconcile_needed=true;}
             ()=retry_due(deferred_at)=>{deferred_at=None;for room in std::mem::take(&mut deferred_rooms){room_work.mark(room);}reconcile_needed=true;}
             maybe_command = commands.recv(), if !commands_closed => {
                 match maybe_command {
+                    #[cfg(any(test,feature="scale-lab"))]
+                    Some(RuntimeCommand::BudgetSnapshot{probe,reply})=>{let _=reply.send(priorities.snapshot(&app,fanout.outbound_target_per_room,&sessions,in_flight.len(),probe));}
+                    #[cfg(any(test,feature="scale-lab"))]
+                    Some(RuntimeCommand::MirrorPriority{room,mirrored,reply})=>{priorities.mirror(&app,room,mirrored);let _=reply.send(());}
                     #[cfg(test)]
                     Some(RuntimeCommand::PauseOutboundInstall{pause})=>outbound_install_pause=Some(pause),
                     #[cfg(test)]

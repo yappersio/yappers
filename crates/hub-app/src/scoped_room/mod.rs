@@ -233,6 +233,7 @@ mod search;
 #[cfg(test)]
 mod search_tests;
 mod session;
+mod session_budget;
 mod session_runtime;
 #[cfg(test)]
 mod session_runtime_tests;
@@ -378,6 +379,8 @@ pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // starts/stops it the same way it already does for every other background
 // runtime; it is not part of this crate's own public API, the same
 // visibility every other such runtime already has.
+#[cfg(any(test, feature = "scale-lab"))]
+pub(crate) use session_runtime::SessionBudgetSnapshot;
 pub(crate) use session_runtime::{
     ScopedAttachmentProvider, ScopedRoomSessionClient, ScopedRoomSessionRuntime,
 };

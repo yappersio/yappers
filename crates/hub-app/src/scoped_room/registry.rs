@@ -364,6 +364,13 @@ impl ScopedMembershipChanges {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ScopedRuntimeEvent {
     Room(RoomId),
+    Priority(RoomId),
+    Activity(RoomId),
+    MentionNotice {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    },
     Viewing {
         before: Option<RoomId>,
         after: Option<RoomId>,
@@ -463,6 +470,7 @@ struct CompleteChannelKeys {
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    session_priorities: crate::scoped_session_priorities::ScopedSessionPriorityStore,
     runtime_events: ScopedRuntimeEvents,
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
@@ -1416,6 +1424,8 @@ impl ScopedRoomRuntime {
             self.runtime_events
                 .publish(ScopedRuntimeEvent::Room(room_id));
         }
+        self.runtime_events
+            .publish(ScopedRuntimeEvent::Activity(room_id));
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let sender = live
             .entry(room_id)
@@ -1606,6 +1616,28 @@ impl ScopedRoomRuntime {
 
     /// ADR 0055 plan slices S37c and S37d: the local account's membership
     /// counter the session runtimes watch ([`ScopedMembershipChanges`]).
+    pub(crate) const fn session_priorities(
+        &self,
+    ) -> &crate::scoped_session_priorities::ScopedSessionPriorityStore {
+        &self.session_priorities
+    }
+    pub(crate) fn notify_session_priority_changed(&self, room: RoomId) {
+        self.runtime_events
+            .publish(ScopedRuntimeEvent::Priority(room));
+    }
+    pub(super) fn note_pending_mention(
+        &self,
+        room: RoomId,
+        channel: RoomChannelId,
+        operation: RoomOperationId,
+    ) {
+        self.runtime_events
+            .publish(ScopedRuntimeEvent::MentionNotice {
+                room_id: room,
+                channel_id: channel,
+                operation_id: operation,
+            });
+    }
     pub(super) const fn runtime_events(&self) -> &ScopedRuntimeEvents {
         &self.runtime_events
     }
