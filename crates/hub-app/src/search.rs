@@ -27,6 +27,8 @@ pub struct KnownProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub small_avatar: Option<Vec<u8>>,
+    /// Hash photo bytes are loaded on demand by the existing avatar loader.
+    pub small_avatar_ref: Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
     /// C25: the built-in backdrop key the profile names as its banner.
     pub banner: Option<String>,
     pub profile_revision: u64,
@@ -172,7 +174,7 @@ impl<'app> ProfileSearchUseCases<'app> {
             .search(local_account, query, limit)?
             .into_iter()
             .filter(|snapshot| visible_accounts.contains(&snapshot.card().unsigned.account_id))
-            .map(|snapshot| known_profile(self.app, snapshot))
+            .map(known_profile)
             .collect()
     }
 }
@@ -265,21 +267,8 @@ fn validate_manifest(
         .ok_or(ProfileSearchError::ManifestNotValidated)
 }
 
-fn known_profile(
-    app: &HubApp,
-    snapshot: ProfileCacheSnapshot,
-) -> Result<KnownProfile, ProfileSearchError> {
+fn known_profile(snapshot: ProfileCacheSnapshot) -> Result<KnownProfile, ProfileSearchError> {
     let card = snapshot.card();
-    let small_avatar = card
-        .unsigned
-        .ext
-        .small_avatar_ref
-        .and_then(|reference| {
-            crate::profile_photo::read_photo(app, card.unsigned.account_id, &reference)
-                .ok()
-                .flatten()
-        })
-        .or_else(|| card.unsigned.small_avatar.clone());
     Ok(KnownProfile {
         account_id: card.unsigned.account_id,
         display_name: card.unsigned.display_name.as_str().to_owned(),
@@ -293,7 +282,12 @@ fn known_profile(
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        small_avatar: small_avatar.map(|value| value.as_slice().to_vec()),
+        small_avatar: card
+            .unsigned
+            .small_avatar
+            .as_ref()
+            .map(|value| value.as_slice().to_vec()),
+        small_avatar_ref: card.unsigned.ext.small_avatar_ref,
         banner: card
             .unsigned
             .ext
@@ -485,6 +479,65 @@ mod tests {
         assert_eq!(profile.status.as_deref(), Some("busy"));
         assert!(profile.has_avatar);
         assert_eq!(profile.revision, Some(peer_profile.revision));
+    }
+
+    #[tokio::test]
+    async fn search_returns_photo_reference_without_materializing_present_blob_bytes() {
+        let friendship = pending_friendship().await;
+        accept_pending_friendship(&friendship).await;
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(data);
+            bytes.extend_from_slice(&[0; 4]);
+        };
+        let mut header = 1_u32.to_be_bytes().to_vec();
+        header.extend_from_slice(&1_u32.to_be_bytes());
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk(b"IHDR", &header);
+        chunk(b"IDAT", &[0x78; 8]);
+        chunk(b"IEND", &[]);
+        let photo = ProfileSmallAvatar::new(bytes).unwrap();
+        let reference = crate::profile_photo::store_photo(
+            &friendship.receiver_app,
+            friendship.sender_account,
+            &photo,
+        )
+        .unwrap();
+        let mut unsigned = peer_profile_card(&friendship, "Alice", "about", "busy", &[9, 8, 7])
+            .card
+            .unsigned;
+        unsigned.small_avatar = None;
+        unsigned.ext.small_avatar_ref = Some(reference);
+        let card = friendship
+            .sender_device
+            .sign_profile_card(unsigned)
+            .unwrap();
+        friendship
+            .receiver_app
+            .profile_search()
+            .cache_peer_profile_card(friendship.receiver_account, &card, 3_000)
+            .unwrap();
+        for _ in 0..3 {
+            let found = friendship
+                .receiver_app
+                .profile_search()
+                .search(friendship.receiver_account, "alice", 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].small_avatar_ref, Some(reference));
+            assert_eq!(found[0].small_avatar, None);
+        }
+        assert_eq!(
+            crate::profile_photo::read_photo(
+                &friendship.receiver_app,
+                friendship.sender_account,
+                &reference
+            )
+            .unwrap(),
+            Some(photo)
+        );
     }
 
     #[tokio::test]

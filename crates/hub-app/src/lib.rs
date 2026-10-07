@@ -1274,6 +1274,7 @@ impl HubApp {
         delivery_id: hub_core::ids::DeliveryId,
     ) -> Option<Arc<tokio::sync::Mutex<()>>> {
         let mut locks = self.delivery_locks.lock().ok()?;
+        locks.retain(|_, owner| owner.strong_count() != 0);
         if let Some(lock) = locks.get(&delivery_id).and_then(Weak::upgrade) {
             return Some(lock);
         }
@@ -1398,6 +1399,31 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+}
+
+#[cfg(test)]
+mod delivery_lock_retention_tests {
+    use super::*;
+
+    #[test]
+    fn imported_delete_locks_release_dead_entries_and_preserve_live_serialization() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let held_id = hub_core::ids::DeliveryId::from_bytes([255; 16]);
+        let held = app.delivery_lock(held_id).unwrap();
+        for number in 0_u128..2048 {
+            let id = hub_core::ids::DeliveryId::from_bytes(number.to_le_bytes());
+            drop(app.delivery_lock(id).unwrap());
+        }
+        assert!(Arc::ptr_eq(&held, &app.delivery_lock(held_id).unwrap()));
+        assert_eq!(app.delivery_locks.lock().unwrap().len(), 1);
+        drop(held);
+        drop(
+            app.delivery_lock(hub_core::ids::DeliveryId::from_bytes([254; 16]))
+                .unwrap(),
+        );
+        assert_eq!(app.delivery_locks.lock().unwrap().len(), 1);
     }
 }
 

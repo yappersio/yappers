@@ -1,7 +1,5 @@
 //! Read-only MD5 status and its own watch-driven event, separate from source-log nudges.
 
-use std::time::Duration;
-
 use hub_app::DmHistoryRuntimeSnapshot;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -103,12 +101,13 @@ impl DesktopState {
     }
 }
 
-/// A one-second lifecycle check binds replacement watch channels. Data changes use watch;
-/// the timer does not read the archive or trigger a sync, and no lock spans `changed()`.
+/// Owner and account lifecycle events bind replacement channels; snapshots use watch.
+/// No network/operation lock spans the event wait.
 pub(crate) fn spawn_status_forwarder(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut lifecycle = tokio::time::interval(Duration::from_secs(1));
-        lifecycle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let state = app.state::<DesktopState>();
+        let mut lifecycle = state.network.lock().await.subscribe_dm_history_lifecycle();
+        let mut generations = state.network_generation.subscribe();
         let mut receiver = None::<watch::Receiver<DmHistoryRuntimeSnapshot>>;
         let mut last = None::<DmHistorySyncStatusResponse>;
         loop {
@@ -150,26 +149,84 @@ pub(crate) fn spawn_status_forwarder(app: AppHandle) {
                     last = Some(response);
                 }
             }
-            let closed = match receiver.as_mut() {
-                Some(receiver) => tokio::select! {
-                    _ = lifecycle.tick() => false,
-                    changed = receiver.changed() => changed.is_err(),
-                },
-                None => {
-                    lifecycle.tick().await;
-                    false
-                }
-            };
-            if closed {
-                receiver = None;
+            match wait_for_status_change(receiver.as_mut(), &mut lifecycle, &mut generations).await
+            {
+                Ok(true) => receiver = None,
+                Ok(false) => {}
+                Err(()) => break,
             }
         }
     });
 }
 
+async fn wait_for_status_change(
+    receiver: Option<&mut watch::Receiver<DmHistoryRuntimeSnapshot>>,
+    lifecycle: &mut watch::Receiver<()>,
+    generations: &mut tokio::sync::broadcast::Receiver<u64>,
+) -> Result<bool, ()> {
+    match receiver {
+        Some(receiver) => tokio::select! {
+            changed = receiver.changed() => Ok(changed.is_err()),
+            changed = lifecycle.changed() => changed.map(|_| false).map_err(|_| ()),
+            changed = generations.recv() => generation_event(changed),
+        },
+        None => tokio::select! {
+            changed = lifecycle.changed() => changed.map(|_| false).map_err(|_| ()),
+            changed = generations.recv() => generation_event(changed),
+        },
+    }
+}
+
+fn generation_event(
+    event: Result<u64, tokio::sync::broadcast::error::RecvError>,
+) -> Result<bool, ()> {
+    match event {
+        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Ok(false),
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => Err(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn forwarder_stays_asleep_until_a_snapshot_or_lifecycle_event() {
+        let (owner, mut lifecycle) = watch::channel(());
+        let (generation, mut generations) = tokio::sync::broadcast::channel(4);
+        let (snapshots, mut receiver) = watch::channel(DmHistoryRuntimeSnapshot::default());
+        let mut waiting = Box::pin(wait_for_status_change(
+            Some(&mut receiver),
+            &mut lifecycle,
+            &mut generations,
+        ));
+        tokio::select! {
+            _ = &mut waiting => panic!("idle forwarder woke without an event"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {},
+        }
+        snapshots.send_replace(DmHistoryRuntimeSnapshot::default());
+        assert_eq!(waiting.await, Ok(false));
+        owner.send_replace(());
+        assert_eq!(
+            wait_for_status_change(None, &mut lifecycle, &mut generations).await,
+            Ok(false)
+        );
+        generation.send(2).unwrap();
+        assert_eq!(
+            wait_for_status_change(None, &mut lifecycle, &mut generations).await,
+            Ok(false)
+        );
+        drop(snapshots);
+        assert_eq!(
+            wait_for_status_change(Some(&mut receiver), &mut lifecycle, &mut generations).await,
+            Ok(true)
+        );
+        drop(owner);
+        assert_eq!(
+            wait_for_status_change(None, &mut lifecycle, &mut generations).await,
+            Err(())
+        );
+    }
 
     #[test]
     fn status_sequences_preserve_full_u64_precision_in_json() {

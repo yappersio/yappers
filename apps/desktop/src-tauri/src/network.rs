@@ -148,6 +148,7 @@ pub struct DesktopNetwork {
     cleanup: CleanupLatch,
     lifecycle_generation: u64,
     full_owner_generation: u64,
+    dm_history_lifecycle: tokio::sync::watch::Sender<()>,
 }
 
 enum DesktopNetworkOwner {
@@ -420,6 +421,7 @@ impl DesktopNetwork {
             cleanup: CleanupLatch::new(process_session),
             lifecycle_generation: 0,
             full_owner_generation: 0,
+            dm_history_lifecycle: tokio::sync::watch::channel(()).0,
         }
     }
 
@@ -543,6 +545,7 @@ impl DesktopNetwork {
             account_id,
             runtime,
         });
+        self.notify_dm_history_lifecycle();
         Ok(snapshots)
     }
 
@@ -564,6 +567,9 @@ impl DesktopNetwork {
                 return Err(DesktopRecoveryNetworkError::ShuttingDown);
             }
             _ => {}
+        }
+        if self.owner.is_some() {
+            self.notify_dm_history_lifecycle();
         }
         Ok(match self.owner.take() {
             Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(DetachedRecoveryRuntime {
@@ -677,6 +683,14 @@ impl DesktopNetwork {
         self.full_supervisor()?.subscribe_dm_history()
     }
 
+    pub(crate) fn subscribe_dm_history_lifecycle(&self) -> tokio::sync::watch::Receiver<()> {
+        self.dm_history_lifecycle.subscribe()
+    }
+
+    fn notify_dm_history_lifecycle(&self) {
+        self.dm_history_lifecycle.send_replace(());
+    }
+
     pub fn diagnostic_snapshot(&self) -> DesktopNetworkDiagnosticSnapshot {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => DesktopNetworkDiagnosticSnapshot {
@@ -758,6 +772,7 @@ impl DesktopNetwork {
                 );
                 let result = Box::pin(supervisor.recover()).await;
                 guard.complete(supervisor_result_disposition(&result));
+                self.notify_dm_history_lifecycle();
                 result?;
                 Ok(true)
             }
@@ -834,6 +849,7 @@ impl DesktopNetwork {
                 let supervisor = result?;
                 self.full_owner_generation = attempted_generation;
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
+                self.notify_dm_history_lifecycle();
                 Ok(true)
             }
         }
@@ -871,6 +887,7 @@ impl DesktopNetwork {
                 .map(|_: AccountNetworkRefresh| ())
         };
         guard.complete(supervisor_result_disposition(&result));
+        self.notify_dm_history_lifecycle();
         result?;
         Ok(true)
     }
@@ -1102,6 +1119,7 @@ impl DesktopNetwork {
                 }
             });
             self.owner = Some(DesktopNetworkOwner::ShuttingDown { task, attempt });
+            self.notify_dm_history_lifecycle();
         }
         let (result, attempt) = match self.owner.as_mut() {
             Some(DesktopNetworkOwner::ShuttingDown { task, attempt }) => (
@@ -1113,6 +1131,7 @@ impl DesktopNetwork {
             _ => unreachable!("network owner must be a shutdown task"),
         };
         self.owner = None;
+        self.notify_dm_history_lifecycle();
         let disposition = result.as_ref().err().map_or(
             CleanupDisposition::ProvenClean,
             DesktopNetworkShutdownError::cleanup_disposition,

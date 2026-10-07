@@ -394,26 +394,28 @@ fn serve_page(
         head_seq: head,
         ext: Default::default(),
     };
-    let mut entries = Vec::new();
+    let mut entries = Vec::<hub_core::dm_history::DmHistoryEntry>::new();
+    // The bounded vector has <=64 rows, so its length prefix remains one byte. All
+    // other page fields stay fixed while entries are selected. Measure each row once.
+    let mut encoded_bytes = encode_canonical_body(&page)?.len();
     for entry in &stored.entries {
         if entry.history_seq() > head {
             break;
         }
         let encoded = app.message_history().history_entry(device, entry)?;
-        entries.push(encoded);
-        page.entries = BoundedVec::new(entries.clone()).expect("store bounded page");
-        if encode_canonical_body(&page)?.len() > DM_HISTORY_PAGE_BODY_BYTES {
-            entries.pop();
-            page.entries = BoundedVec::new(entries).expect("bounded page");
-            page.next_seq = page
-                .entries
-                .as_slice()
+        let row_bytes = postcard::experimental::serialized_size(&encoded)
+            .map_err(hub_core::codec::CanonicalWireError::Encode)?;
+        if encoded_bytes.saturating_add(row_bytes) > DM_HISTORY_PAGE_BODY_BYTES {
+            page.next_seq = entries
                 .last()
                 .map(|entry| entry.seq)
                 .ok_or(DmHistoryError::InvalidPage)?;
             break;
         }
+        encoded_bytes += row_bytes;
+        entries.push(encoded);
     }
+    page.entries = BoundedVec::new(entries).expect("store bounded page");
     page.validate_shape()?;
     Ok(page)
 }
@@ -445,6 +447,32 @@ fn validate_page(
 #[cfg(test)]
 mod bounds_tests {
     use super::*;
+
+    #[test]
+    fn running_page_size_matches_wire_at_sequence_and_count_boundaries() {
+        use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryDelete};
+        let mut body = page();
+        body.next_seq = u64::MAX;
+        body.head_seq = u64::MAX;
+        let mut expected = encode_canonical_body(&body).unwrap().len();
+        let mut entries = Vec::new();
+        for index in 0..DM_HISTORY_PAGE_ENTRIES {
+            let entry = hub_core::dm_history::DmHistoryEntry::encode(
+                126 + index as u64,
+                hub_core::ids::AccountId::from_bytes([2; 32]),
+                &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+                    target: hub_core::ids::DeliveryId::from_bytes([3; 16]),
+                    deleted_at_ms: 128 + index as u64,
+                    ext: Default::default(),
+                }),
+            )
+            .unwrap();
+            expected += postcard::experimental::serialized_size(&entry).unwrap();
+            entries.push(entry);
+            body.entries = BoundedVec::new(entries.clone()).unwrap();
+            assert_eq!(encode_canonical_body(&body).unwrap().len(), expected);
+        }
+    }
 
     fn want() -> DmHistoryWant {
         DmHistoryWant {
