@@ -13,10 +13,11 @@ export function homeSpacesPhase(entry: ScopedQueryEntry | null, count: number) {
   return phase === "empty" && entry?.status !== "ready" ? "loading" : phase;
 }
 
-export function HomeSpacesNotice({ accountId, errorCode, failed }: {
+export function HomeSpacesNotice({ accountId, errorCode, failed, onRetryFocus }: {
   accountId: string;
   errorCode: string | null;
   failed: boolean;
+  onRetryFocus(origin: HTMLElement): void;
 }) {
   const { messages } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -58,7 +59,7 @@ export function HomeSpacesNotice({ accountId, errorCode, failed }: {
       className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-note">
       <p role="status">{messages.scopedSpaces.errorMessage(errorCode)}</p>
       <HubButton variant="quiet" size="compact" busy={busy} disabled={busy}
-        onClick={() => void retry()}>
+        onClick={(event) => { onRetryFocus(event.currentTarget); void retry(); }}>
         {messages.common.retry}
       </HubButton>
     </div>

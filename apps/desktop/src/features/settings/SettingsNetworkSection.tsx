@@ -15,6 +15,7 @@ import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
@@ -292,6 +293,8 @@ export function NetworkSettingsView({
 }) {
   const { messages } = useI18n();
   const text = messages.network;
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-network-title")
+    ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -326,7 +329,8 @@ export function NetworkSettingsView({
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           <span>{text.loadError}</span>
           <HubButton type="button" variant="secondary" size="sm" busy={loading}
-            disabled={loading} busyLabel={messages.common.loading} onClick={onRetry}>
+            disabled={loading} busyLabel={messages.common.loading}
+            onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
             {messages.common.retry}
           </HubButton>
         </SettingsResult>

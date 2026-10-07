@@ -11,6 +11,7 @@ import {
 import { formatBytes, formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
@@ -45,6 +46,8 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   const [settings, setSettings] = useState<ContentResourceSettings | null>(null);
   const [draft, replaceDraft] = useState<ContentSettingsDraft | null>(null);
   const [loading, setLoading] = useState(true);
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-contribution-title")
+    ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading, session);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -175,7 +178,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           <span>{text.error(errorCode)}</span>
           <HubButton type="button" variant="secondary" size="sm" busy={loading}
             disabled={loading} busyLabel={messages.common.loading}
-            onClick={() => void loadCurrent(true)}>
+            onClick={(event) => { retryFocus(event.currentTarget); void loadCurrent(true); }}>
             {messages.common.retry}
           </HubButton>
         </SettingsResult>

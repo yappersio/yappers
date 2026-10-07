@@ -19,6 +19,7 @@ import { useDecor } from "../../shared/theme/decorSlots";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { RefreshState } from "../../state/canonical/canonicalStore";
 import { deviceDisplayName } from "../devices/deviceModel";
@@ -212,6 +213,8 @@ function HomeContext({
   const mounted = useRef(false);
   const generation = useRef(0);
   const readBusy = useRef(false);
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("home-context-activity-title")
+    ?.closest("section") ?? null, reading);
 
   const loadActivity = useCallback(async () => {
     if (!mounted.current || readBusy.current) return;
@@ -271,6 +274,7 @@ function HomeContext({
       >
         <h3
           id="home-context-activity-title"
+          tabIndex={-1}
           data-scope="home-context"
           data-part="activity-title"
           data-type="section-label"
@@ -286,7 +290,8 @@ function HomeContext({
               {messages.home.recentActivityFailed(activity.code)}
             </p>
             <HubButton type="button" variant="quiet" size="compact" busy={reading}
-              busyLabel={messages.common.loading} onClick={() => void loadActivity()}
+              busyLabel={messages.common.loading}
+              onClick={(event) => { retryFocus(event.currentTarget); void loadActivity(); }}
             >
               {messages.common.retry}
             </HubButton>

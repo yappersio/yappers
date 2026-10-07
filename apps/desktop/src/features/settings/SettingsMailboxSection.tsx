@@ -12,6 +12,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { shortId } from "../../shared/format/shortId";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -233,6 +234,8 @@ export function MailboxSettingsView({
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.mailbox;
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-mailbox-title")
+    ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
   const graceEnds =
     settings === null || settings.graceEndsAtMs === null
       ? null
@@ -292,7 +295,8 @@ export function MailboxSettingsView({
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           <span>{text.loadError}</span>
           <HubButton type="button" variant="secondary" size="sm" busy={loading}
-            disabled={loading} busyLabel={messages.common.loading} onClick={onRetry}>
+            disabled={loading} busyLabel={messages.common.loading}
+            onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
             {messages.common.retry}
           </HubButton>
         </SettingsResult>
