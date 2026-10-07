@@ -39,7 +39,10 @@ use std::{
 
 use hub_app::{
     HubApp, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate,
-    lab_support::{LabAdmissionPaths, LabSessionRuntime},
+    lab_support::{
+        LabAdmissionPaths, LabCounterEvent, LabRotationReason, LabRotationSide, LabSessionRuntime,
+        drain_counters_for,
+    },
 };
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
@@ -65,6 +68,12 @@ use crate::{
 /// The open-channel gate: the 95th percentile of a message's delivery to
 /// the devices viewing its channel.
 pub const OPEN_CHANNEL_GATE: Duration = Duration::from_millis(500);
+
+/// How long gossip leaves an announced operation to its grafts before the
+/// pull path asks (`GOSSIP_ANNOUNCED_GRACE` in `hub-app`'s
+/// `scoped_room/gossip.rs`, kept in step by hand): the graft counters'
+/// answer latencies read against it.
+pub const GOSSIP_ANNOUNCED_GRACE: Duration = Duration::from_millis(1_500);
 
 /// The hard gate: a message in any Space reaches every member device.
 pub const ANY_SPACE_GATE: Duration = Duration::from_secs(10);
@@ -145,6 +154,41 @@ pub struct LivenessRun {
     pub measured: Measured,
 }
 
+/// The liveness-tail counters of one measured window (P-SCALE-LAB's
+/// "Liveness tail investigation", 2026-10-06): grafts, repair answers and
+/// session closes, derived from the lab's drained records, as the report's
+/// three sections print them.
+#[derive(Default, Debug)]
+pub struct WindowCounters {
+    /// Grafts naming an operation: sent by this window's askers, answered by
+    /// its answerers, and folded by the askers that asked, with the answer
+    /// latencies those admissions measured.
+    pub grafts_sent: u64,
+    pub grafts_answered: u64,
+    pub graft_answered_operations: u64,
+    pub graft_empty_answers: u64,
+    pub grafts_admitted: u64,
+    pub grafts_dropped: u64,
+    pub graft_drop_reasons: BTreeMap<&'static str, u64>,
+    pub graft_answer_latencies: Vec<Duration>,
+    /// Pulled open-channel deliveries, and those whose device sent a graft
+    /// for the message that no admission ever answered before the pull.
+    pub pulled_deliveries: u64,
+    pub pulled_with_graft_unanswered: u64,
+    /// Repair answers by their class name.
+    pub repair_asks: u64,
+    pub repair_asks_below_answerer_floor: u64,
+    pub repair_answers: BTreeMap<&'static str, u64>,
+    /// How many released open-channel deliveries' waits ended on each class,
+    /// or `"no repair"` when no ask named what the delivery missed.
+    pub released_waits: BTreeMap<&'static str, u64>,
+    /// Session closes by side and reason.
+    pub rotations: BTreeMap<(&'static str, &'static str), u64>,
+    /// The rotate_sessions and ended_by_peer closes that fired while the
+    /// room carried live traffic.
+    pub rotations_under_live_traffic: BTreeMap<(&'static str, &'static str), u64>,
+}
+
 /// What a run's devices measured once their runtimes ran.
 pub struct Measured {
     /// From the runtimes' start until every warm-up reached every device.
@@ -178,6 +222,9 @@ pub struct Measured {
     /// messages travelled: why sessions were dialed and ended, and what
     /// the live path shed.
     pub message_session_events: BTreeMap<String, u64>,
+    /// The liveness-tail counters of the same window: grafts, repair
+    /// answers and session closes.
+    pub message_counters: WindowCounters,
 }
 
 impl LivenessRun {
@@ -325,6 +372,93 @@ Open-channel deliveries by path: {}. One message with its object is {} bytes,   
                 events.join(", ")
             }
         );
+        let counters = &measured.message_counters;
+        let mut latencies = counters.graft_answer_latencies.clone();
+        let _ = writeln!(
+            text,
+            "Grafts naming an operation, the same window: {} sent, {} answered, {} admitted; \
+             answer latency p50 {} and p95 {} against the {} ms grace; {} of {} pulled deliveries \
+             waited the grace with their graft unanswered.",
+            counters.grafts_sent,
+            counters.grafts_answered,
+            counters.grafts_admitted,
+            shown(percentile_of(&mut latencies, 0.5)),
+            shown(percentile_of(&mut latencies, 0.95)),
+            GOSSIP_ANNOUNCED_GRACE.as_millis(),
+            counters.pulled_with_graft_unanswered,
+            counters.pulled_deliveries
+        );
+        let _ = writeln!(
+            text,
+            "Graft response operations: {}; empty attempts: {}.",
+            counters.graft_answered_operations, counters.graft_empty_answers
+        );
+        let _ = writeln!(
+            text,
+            "Graft outcomes: admitted {}, dropped {}, drop reasons {:?}.",
+            counters.grafts_admitted, counters.grafts_dropped, counters.graft_drop_reasons
+        );
+        let _ = writeln!(
+            text,
+            "Repair asks: {}; matched asks below the answerer's floor: {}.",
+            counters.repair_asks, counters.repair_asks_below_answerer_floor
+        );
+        let repair_classes = ["ids-returned", "empty", "not-held-floor", "timeout"];
+        let counts_of = |map: &BTreeMap<&'static str, u64>| {
+            repair_classes
+                .iter()
+                .map(|class| format!("{class} {}", map.get(class).copied().unwrap_or(0)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            text,
+            "Repair answers, the same window: {} (not-held-floor: asks below the answerer's \
+             floor); released deliveries' waits ended on: {}, no repair {}.",
+            counts_of(&counters.repair_answers),
+            counts_of(&counters.released_waits),
+            counters
+                .released_waits
+                .get("no repair")
+                .copied()
+                .unwrap_or(0)
+        );
+        let rotations = |side: LabRotationSide, reason: LabRotationReason| {
+            counters
+                .rotations
+                .get(&(side.name(), reason.name()))
+                .copied()
+                .unwrap_or(0)
+        };
+        let under_traffic = |side: LabRotationSide, reason: LabRotationReason| {
+            counters
+                .rotations_under_live_traffic
+                .get(&(side.name(), reason.name()))
+                .copied()
+                .unwrap_or(0)
+        };
+        let other: u64 = counters
+            .rotations
+            .iter()
+            .filter(|((side, reason), _)| {
+                !matches!(
+                    (*side, *reason),
+                    ("local", "rotate_sessions") | ("peer", "ended_by_peer") | ("local", "idle")
+                )
+            })
+            .map(|(_, count)| *count)
+            .sum();
+        let _ = writeln!(
+            text,
+            "Rotations, the same window: local rotate_sessions {} ({} under live traffic), peer \
+             ended_by_peer {} ({} under live traffic), local idle {}, {} other closes.",
+            rotations(LabRotationSide::Local, LabRotationReason::RotateSessions),
+            under_traffic(LabRotationSide::Local, LabRotationReason::RotateSessions),
+            rotations(LabRotationSide::Peer, LabRotationReason::EndedByPeer),
+            under_traffic(LabRotationSide::Peer, LabRotationReason::EndedByPeer),
+            rotations(LabRotationSide::Local, LabRotationReason::Idle),
+            other
+        );
         if !slow.is_empty() {
             let _ = writeln!(
                 text,
@@ -391,6 +525,151 @@ fn worst(samples: &[Option<Duration>]) -> Option<Duration> {
         .max()
 }
 
+/// The `p` percentile of `samples`, nearest rank, sorting them; `None` when
+/// there is none. The counter latencies' own percentile, none ever missing.
+fn percentile_of(samples: &mut Vec<Duration>, p: f64) -> Option<Duration> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort();
+    let rank = (((samples.len() - 1) as f64) * p).round() as usize;
+    Some(samples[rank.min(samples.len() - 1)])
+}
+
+/// Derives one window's [`WindowCounters`] from the lab's drained records,
+/// the window's pulled deliveries and the missing operations its released
+/// ones waited for: which grafts went unanswered to the pull, which class
+/// each released wait ended on, and how rotations split by side and reason.
+fn count_window(
+    records: Vec<LabCounterEvent>,
+    pulled: &[(AccountId, RoomOperationId)],
+    released: &[(AccountId, Vec<RoomOperationId>)],
+) -> WindowCounters {
+    // Per device and operation: whether a graft of it was sent in the
+    // window, and whether an admission answered one since the last sent.
+    let mut grafts: HashMap<(AccountId, RoomOperationId), (bool, bool)> = HashMap::new();
+    let mut counters = WindowCounters::default();
+    let mut repair_asks = HashMap::new();
+    for record in &records {
+        match record {
+            LabCounterEvent::GraftSent {
+                device, operation, ..
+            } => {
+                counters.grafts_sent += 1;
+                grafts.insert((*device, *operation), (true, false));
+            }
+            LabCounterEvent::GraftAnswered { operations, .. } => {
+                counters.grafts_answered += u64::from(*operations > 0);
+                counters.graft_answered_operations += u64::from(*operations);
+                counters.graft_empty_answers += u64::from(*operations == 0);
+            }
+            LabCounterEvent::GraftAnswerAdmitted {
+                device,
+                operation,
+                latency,
+                admitted,
+                dropped,
+                drop_reason,
+                ..
+            } => {
+                counters.grafts_admitted += u64::from(*admitted);
+                counters.grafts_dropped += u64::from(*dropped);
+                if let Some(reason) = drop_reason {
+                    *counters.graft_drop_reasons.entry(reason).or_default() += u64::from(*dropped);
+                }
+                counters.graft_answer_latencies.push(*latency);
+                match grafts.entry((*device, *operation)) {
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().1 = true;
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert((false, true));
+                    }
+                }
+            }
+            LabCounterEvent::RepairAsked {
+                device,
+                room,
+                peer,
+                operation,
+                from,
+                to,
+                ..
+            } => {
+                counters.repair_asks += 1;
+                repair_asks.insert((*device, *room, *peer, *operation), (*from, *to));
+            }
+            LabCounterEvent::RepairAnswered {
+                device,
+                room,
+                peer,
+                operation,
+                class,
+                ..
+            } => {
+                if let Some((from, to)) = repair_asks.remove(&(*device, *room, *peer, *operation)) {
+                    if matches!(class, hub_app::lab_support::LabRepairAnswer::NotHeldFloor)
+                        && to > from
+                    {
+                        counters.repair_asks_below_answerer_floor += 1;
+                    }
+                }
+                *counters.repair_answers.entry(class.name()).or_default() += 1;
+            }
+            LabCounterEvent::Rotation {
+                side,
+                reason,
+                carried_live_traffic,
+                ..
+            } => {
+                *counters
+                    .rotations
+                    .entry((side.name(), reason.name()))
+                    .or_default() += 1;
+                if *carried_live_traffic
+                    && matches!(
+                        reason,
+                        LabRotationReason::RotateSessions | LabRotationReason::EndedByPeer
+                    )
+                {
+                    *counters
+                        .rotations_under_live_traffic
+                        .entry((side.name(), reason.name()))
+                        .or_default() += 1;
+                }
+            }
+        }
+    }
+    for (device, operation) in pulled {
+        counters.pulled_deliveries += 1;
+        if grafts
+            .get(&(*device, *operation))
+            .is_some_and(|(sent, answered)| *sent && !*answered)
+        {
+            counters.pulled_with_graft_unanswered += 1;
+        }
+    }
+    for (device, missing) in released {
+        // The last answer naming what the delivery missed is the class its
+        // wait ended on; records keep their order.
+        let class = records
+            .iter()
+            .rev()
+            .find_map(|record| match record {
+                LabCounterEvent::RepairAnswered {
+                    device: answered_device,
+                    operation,
+                    class,
+                    ..
+                } if answered_device == device && missing.contains(operation) => Some(class.name()),
+                _ => None,
+            })
+            .unwrap_or("no repair");
+        *counters.released_waits.entry(class).or_default() += 1;
+    }
+    counters
+}
+
 fn shown(sample: Option<Duration>) -> String {
     sample.map_or_else(
         || "missing".to_owned(),
@@ -402,6 +681,19 @@ fn shown(sample: Option<Duration>) -> String {
 /// measures. The runtimes are stopped, whatever happened, before the
 /// stores close; only then is an error returned.
 pub async fn liveness(label: &str, spec: NetworkSpec) -> LabResult<LivenessRun> {
+    liveness_inner(label, spec, false).await
+}
+
+/// The same real multi-device network, with one deliberate nonempty graft request.
+pub async fn liveness_counter_probe(label: &str, spec: NetworkSpec) -> LabResult<LivenessRun> {
+    liveness_inner(label, spec, true).await
+}
+
+async fn liveness_inner(
+    label: &str,
+    spec: NetworkSpec,
+    graft_probe: bool,
+) -> LabResult<LivenessRun> {
     if spec.online < 2 || spec.members < spec.online || spec.spaces < 2 || spec.channels < 1 {
         return Err(LabError::new(
             "a network run needs 2 devices, 2 Spaces and a channel",
@@ -437,7 +729,7 @@ pub async fn liveness(label: &str, spec: NetworkSpec) -> LabResult<LivenessRun> 
         spaces: &spaces,
         wire: &wire,
     };
-    let measured = run.measure().await;
+    let measured = run.measure(graft_probe).await;
     let mut clean = true;
     for runtime in runtimes {
         clean &= runtime.shutdown().await;
@@ -534,7 +826,7 @@ struct Run<'run> {
 
 impl Run<'_> {
     /// Every measurement, in the order the module doc lists them.
-    async fn measure(&self) -> LabResult<Measured> {
+    async fn measure(&self, graft_probe: bool) -> LabResult<Measured> {
         let on_screen = &self.spaces[0];
         for node in self.nodes {
             node.app()?
@@ -543,8 +835,12 @@ impl Run<'_> {
                 .lab("put the first Space on screen")?;
         }
         let started = Instant::now();
+        let mut warm_operation = None;
         for space in self.spaces {
-            let (_, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
+            let (operation, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
+            if space.room_id == on_screen.room_id {
+                warm_operation = Some(operation);
+            }
             if deliveries.iter().any(Option::is_none) {
                 return Err(LabError::new(format!(
                     "the session graph did not reach every device within {SETTLE_BOUND:?}"
@@ -568,6 +864,10 @@ impl Run<'_> {
             .map(|node| Ok(LabAdmissionPaths::watch(node.app()?, on_screen.room_id)))
             .collect::<LabResult<Vec<_>>>()?;
         let events_before = session_events();
+        // The liveness-tail counters' baseline: everything before this window
+        // is not the window's.
+        let counter_devices = self.nodes.iter().map(|node| node.account_id()).collect();
+        drain_counters_for(&counter_devices);
         self.wire.start();
         let mut open_channel = Vec::new();
         let mut sent = Vec::new();
@@ -595,6 +895,64 @@ impl Run<'_> {
             })
             .filter(|(_, count)| *count > 0)
             .collect();
+        let mut probe_records = Vec::new();
+        if graft_probe {
+            let operation =
+                warm_operation.ok_or_else(|| LabError::new("missing probe operation"))?;
+            // Ask the actual author, which necessarily holds the signed body and its object.
+            let peer = self.nodes[0].account_id();
+            let mut selected = None;
+            for (index, node) in self.nodes.iter().enumerate().skip(1) {
+                let app = node.app()?;
+                let scope = scope_of(app, on_screen.room_id, operation)?;
+                let signed = app
+                    .store()
+                    .room_scoped_durable_operation(scope, operation)
+                    .lab("read the probe's actual signed operation")?
+                    .ok_or_else(|| LabError::new("probe operation not held"))?;
+                let topic = hub_core::room_scoped_session::derive_room_scoped_gossip_topic(
+                    &signed.unsigned.id_body.scope,
+                )
+                .lab("derive probe topic")?
+                .ok_or_else(|| LabError::new("probe topic unavailable"))?;
+                if hub_app::lab_support::graft_probe_peers(app, on_screen.room_id, topic)
+                    .lab("find probe peer")?
+                    .contains(&peer)
+                {
+                    selected = Some((index, topic));
+                    break;
+                }
+            }
+            let (asker_index, topic) =
+                selected.ok_or_else(|| LabError::new("no readable session to probe author"))?;
+            let asker = self.nodes[asker_index].app()?;
+            if !hub_app::lab_support::request_graft_probe(
+                asker,
+                on_screen.room_id,
+                topic,
+                peer,
+                operation,
+            )
+            .lab("send actual graft probe")?
+            {
+                return Err(LabError::new("probe gossip queue was full"));
+            }
+            let until = Instant::now() + DELIVERY_BOUND;
+            loop {
+                probe_records.extend(drain_counters_for(&counter_devices));
+                if probe_records.iter().any(|event| matches!(event,
+                    LabCounterEvent::GraftAnswerAdmitted { device, operation: found, admitted, dropped, .. }
+                    if *device == self.nodes[asker_index].account_id() && *found == operation && admitted + dropped > 0)) {
+                    break;
+                }
+                if Instant::now() >= until {
+                    return Err(LabError::new("nonempty graft probe received no verdict"));
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        let mut window_records = probe_records;
+        window_records.extend(drain_counters_for(&counter_devices));
         // In the order of `open_channel`: by message, then by receiving device.
         let paths: Vec<HashMap<RoomOperationId, &'static str>> = watches
             .iter_mut()
@@ -617,6 +975,30 @@ impl Run<'_> {
                 open_channel_paths.push(path);
             }
         }
+        // The liveness-tail counters' joins: which device pulled or released
+        // which message, and what each released one was missing.
+        let mut pulled = Vec::new();
+        let mut released = Vec::new();
+        for (sender, operation_id) in &sent {
+            for (node, held) in paths.iter().enumerate() {
+                if node == *sender {
+                    continue;
+                }
+                let account = self.nodes[node].account_id();
+                match held.get(operation_id).copied() {
+                    Some("pulled") => pulled.push((account, *operation_id)),
+                    Some("released") => {
+                        let app = self.nodes[node].app()?;
+                        let missing = LabAdmissionPaths::pending_reason(app, *operation_id)
+                            .map(|(_, missing)| missing)
+                            .unwrap_or_default();
+                        released.push((account, missing));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let message_counters = count_window(window_records, &pulled, &released);
 
         let mut any_space = Vec::new();
         for (index, space) in self.spaces.iter().enumerate().skip(1) {
@@ -646,6 +1028,7 @@ impl Run<'_> {
             message_bytes,
             message_size,
             message_session_events,
+            message_counters,
         })
     }
 
@@ -1070,6 +1453,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+    use hub_app::lab_support::LabRepairAnswer;
 
     #[test]
     fn a_variant_name_stops_at_its_fields() {
@@ -1094,5 +1478,199 @@ mod tests {
         assert_eq!(percentile(&samples, 0.95), None);
         assert_eq!(worst(&samples), None);
         assert_eq!(worst(&samples[2..]), millis(20));
+    }
+
+    /// One device of a graft's record set, with its ids: any bytes do.
+    fn lab_ids() -> (AccountId, AccountId, RoomOperationId) {
+        (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+            RoomOperationId::from_bytes([3; 32]),
+        )
+    }
+
+    #[test]
+    fn a_pulled_delivery_counts_unanswered_only_without_an_admission() {
+        let (device, peer, operation) = lab_ids();
+        let sent = |answered: bool| {
+            let mut records = vec![LabCounterEvent::GraftSent {
+                device,
+                to: peer,
+                topic: RoomScopeId::from_bytes([4; 32]),
+                operation,
+                at: std::time::Instant::now(),
+            }];
+            if answered {
+                records.push(LabCounterEvent::GraftAnswerAdmitted {
+                    device,
+                    from: peer,
+                    operation,
+                    admitted: 1,
+                    dropped: 0,
+                    drop_reason: None,
+                    latency: Duration::from_millis(120),
+                    at: std::time::Instant::now(),
+                });
+            }
+            records
+        };
+        let unanswered = count_window(sent(false), &[(device, operation)], &[]);
+        assert_eq!(unanswered.pulled_deliveries, 1);
+        assert_eq!(unanswered.pulled_with_graft_unanswered, 1);
+        assert_eq!(unanswered.grafts_admitted, 0);
+        let answered = count_window(sent(true), &[(device, operation)], &[]);
+        assert_eq!(answered.pulled_with_graft_unanswered, 0);
+        assert_eq!(answered.grafts_admitted, 1);
+        assert_eq!(
+            answered.graft_answer_latencies,
+            [Duration::from_millis(120)]
+        );
+        // A delivery no graft asked for is not one with the graft unanswered.
+        let ungrafted = count_window(Vec::new(), &[(device, operation)], &[]);
+        assert_eq!(ungrafted.pulled_with_graft_unanswered, 0);
+    }
+
+    #[test]
+    fn a_released_wait_ends_on_the_class_that_last_answered_it() {
+        let (_, peer, missing) = lab_ids();
+        let answers = |class: LabRepairAnswer| {
+            vec![LabCounterEvent::RepairAnswered {
+                device: peer,
+                room: RoomId::from_bytes([44; 32]),
+                peer,
+                operation: missing,
+                class,
+                ids: 3,
+                at: std::time::Instant::now(),
+            }]
+        };
+        // An answer that came back without the wanted operation classifies
+        // `empty`, and that is the class the released wait ended on.
+        let empty = count_window(
+            answers(LabRepairAnswer::Empty),
+            &[],
+            &[(peer, vec![missing])],
+        );
+        assert_eq!(empty.repair_answers.get("empty"), Some(&1));
+        assert_eq!(empty.released_waits.get("empty"), Some(&1));
+        // A later answer of another class is the one the wait ended on.
+        let mut records = answers(LabRepairAnswer::Empty);
+        records.push(LabCounterEvent::RepairAnswered {
+            device: peer,
+            room: RoomId::from_bytes([44; 32]),
+            peer,
+            operation: missing,
+            class: LabRepairAnswer::IdsReturned,
+            ids: 1,
+            at: std::time::Instant::now(),
+        });
+        let recovered = count_window(records, &[], &[(peer, vec![missing])]);
+        assert_eq!(recovered.released_waits.get("ids-returned"), Some(&1));
+        // Nothing asked for what it missed: no repair.
+        let none = count_window(Vec::new(), &[], &[(peer, vec![missing])]);
+        assert_eq!(none.released_waits.get("no repair"), Some(&1));
+    }
+
+    #[test]
+    fn rotations_split_by_side_and_reason_under_live_traffic() {
+        let (device, peer, _) = lab_ids();
+        let close = |reason, carried| LabCounterEvent::Rotation {
+            device,
+            peer: Some(peer),
+            side: if matches!(reason, LabRotationReason::EndedByPeer) {
+                LabRotationSide::Peer
+            } else {
+                LabRotationSide::Local
+            },
+            reason,
+            room: RoomId::from_bytes([5; 32]),
+            carried_live_traffic: carried,
+            at: std::time::Instant::now(),
+        };
+        let records = vec![
+            close(LabRotationReason::RotateSessions, true),
+            close(LabRotationReason::RotateSessions, false),
+            close(LabRotationReason::EndedByPeer, true),
+            close(LabRotationReason::Idle, false),
+            close(LabRotationReason::Other, false),
+        ];
+        let counters = count_window(records, &[], &[]);
+        assert_eq!(
+            counters.rotations.get(&("local", "rotate_sessions")),
+            Some(&2)
+        );
+        assert_eq!(
+            counters
+                .rotations_under_live_traffic
+                .get(&("local", "rotate_sessions")),
+            Some(&1)
+        );
+        assert_eq!(counters.rotations.get(&("peer", "ended_by_peer")), Some(&1));
+        assert_eq!(
+            counters
+                .rotations_under_live_traffic
+                .get(&("peer", "ended_by_peer")),
+            Some(&1)
+        );
+        assert_eq!(counters.rotations.get(&("local", "idle")), Some(&1));
+        assert_eq!(
+            counters
+                .rotations_under_live_traffic
+                .get(&("local", "idle")),
+            None
+        );
+        assert_eq!(counters.rotations.get(&("local", "other")), Some(&1));
+    }
+    #[test]
+    fn only_matching_device_and_range_asks_count_below_answerer_floor() {
+        let (device, peer, operation) = lab_ids();
+        let room = RoomId::from_bytes([46; 32]);
+        let at = std::time::Instant::now();
+        let asked = LabCounterEvent::RepairAsked {
+            device,
+            room,
+            peer,
+            operation,
+            from: 3,
+            to: 9,
+            at,
+        };
+        let answer = |device| LabCounterEvent::RepairAnswered {
+            device,
+            room,
+            peer,
+            operation,
+            class: LabRepairAnswer::NotHeldFloor,
+            ids: 0,
+            at,
+        };
+        let matched = count_window(vec![asked.clone(), answer(device)], &[], &[]);
+        assert_eq!(matched.repair_asks, 1);
+        assert_eq!(matched.repair_asks_below_answerer_floor, 1);
+        let other = count_window(
+            vec![asked.clone(), answer(peer)],
+            &[],
+            &[(device, vec![operation])],
+        );
+        assert_eq!(other.repair_asks_below_answerer_floor, 0);
+        assert_eq!(other.released_waits.get("no repair"), Some(&1));
+        let unsolicited = count_window(vec![answer(device)], &[], &[]);
+        assert_eq!(unsolicited.repair_asks_below_answerer_floor, 0);
+    }
+    #[test]
+    fn empty_graft_attempts_do_not_claim_payload_answers_or_verdicts() {
+        let (device, peer, _) = lab_ids();
+        let event = |operations| LabCounterEvent::GraftAnswered {
+            device,
+            to: peer,
+            topic: RoomScopeId::from_bytes([47; 32]),
+            operations,
+            at: std::time::Instant::now(),
+        };
+        let counted = count_window(vec![event(0), event(2)], &[], &[]);
+        assert_eq!(counted.grafts_answered, 1);
+        assert_eq!(counted.graft_empty_answers, 1);
+        assert_eq!(counted.graft_answered_operations, 2);
+        assert_eq!(counted.grafts_admitted + counted.grafts_dropped, 0);
     }
 }

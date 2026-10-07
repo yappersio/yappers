@@ -15,10 +15,23 @@
 
 use std::time::Duration;
 
-use hub_scale_lab::network::{LivenessRun, NetworkSpec, liveness};
+use hub_scale_lab::network::{LivenessRun, NetworkSpec, liveness, liveness_counter_probe};
 
 /// One-way link delay: a 100 ms round trip, the G2 gate's normal profile.
 const LINK_DELAY: Duration = Duration::from_millis(50);
+
+/// The liveness-tail counter tests' spec: 12 devices, tiny history, so a
+/// counter family's wiring shows without a big run's cost.
+fn counters_spec() -> NetworkSpec {
+    NetworkSpec {
+        online: 12,
+        members: 12,
+        spaces: 2,
+        channels: 1,
+        messages_per_channel: 1,
+        link_delay: LINK_DELAY,
+    }
+}
 
 /// Writes `run` and fails on every gate it missed, except the open-channel
 /// p95 gate, which is reported until the gossip repair path is tuned: the
@@ -54,6 +67,38 @@ async fn twelve_devices_hold_the_liveness_budget() {
         .await
         .unwrap_or_else(|error| panic!("{error}"));
     judge("liveness-12", &run);
+}
+
+/// One isolated multi-device run verifies real non-zero counter production. The focused
+/// derivation/unit tests cover individual floor, rejection and rotation edge cases.
+#[tokio::test(start_paused = true)]
+async fn liveness_counters_measure_a_nonzero_multi_device_window() {
+    let run = liveness_counter_probe("liveness-counters-isolated", counters_spec())
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    judge("liveness-counters-isolated", &run);
+    let counters = &run.measured.message_counters;
+    assert!(counters.grafts_sent > 0, "no real graft sent: {counters:?}");
+    assert!(
+        counters.grafts_answered > 0,
+        "no real graft answered: {counters:?}"
+    );
+    assert!(
+        counters.graft_answered_operations > 0,
+        "no real nonempty graft answer measured: {counters:?}"
+    );
+    assert!(
+        counters.grafts_admitted + counters.grafts_dropped > 0,
+        "no real graft verdict measured: {counters:?}"
+    );
+    assert!(
+        counters.repair_asks > 0,
+        "no real repair ask measured: {counters:?}"
+    );
+    assert!(
+        counters.repair_answers.values().sum::<u64>() > 0,
+        "no real repair answer measured: {counters:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

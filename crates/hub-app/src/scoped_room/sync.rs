@@ -5815,6 +5815,8 @@ async fn handle_ops_push(
     gossip: &gossip::SessionGossip,
     repair: &RepairSession,
 ) -> Result<(), ScopedSyncError> {
+    #[cfg(feature = "scale-lab")]
+    repair.lab_received(&ops);
     peer.note_held(ops.iter().map(|operation| operation.unsigned.operation_id));
     for operation in &ops {
         if operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE {
@@ -5971,7 +5973,9 @@ async fn handle_gossip_push(
             .iter()
             .map(|entry| (entry.operation.unsigned.operation_id, entry.round))
             .collect();
-        let ops = fresh.into_iter().map(|entry| entry.operation).collect();
+        let ops: Vec<_> = fresh.into_iter().map(|entry| entry.operation).collect();
+        #[cfg(feature = "scale-lab")]
+        repair.lab_received(&ops);
         let arrival = admission::ScopedArrival::Pushed {
             from: peer_account_id,
             rounds,

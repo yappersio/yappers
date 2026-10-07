@@ -3031,6 +3031,14 @@ async fn stop_hidden_space_sessions(
             );
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop().await;
         }
     }
@@ -3077,6 +3085,14 @@ async fn stop_off_screen_excess_sessions(
                 );
                 #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+                #[cfg(feature = "scale-lab")]
+                lab_note_session_end(
+                    local_account_id,
+                    slot.1,
+                    room_id,
+                    crate::lab_support::LabRotationSide::Local,
+                    crate::lab_support::LabRotationReason::Idle,
+                );
                 let _ = entry.handle.stop().await;
             }
         }
@@ -3149,6 +3165,14 @@ async fn stop_inactive_device_sessions(
             );
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop_revoked().await;
         }
     }
@@ -3196,6 +3220,14 @@ async fn stop_unproductive_sibling_sessions(
             );
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop().await;
             schedule_retry(retries, slot_key(&key), now, None);
         }
@@ -3303,6 +3335,14 @@ async fn install_session(
         );
         #[cfg(any(test, feature = "scale-lab"))]
         super::metrics::record_session_event(super::metrics::SessionEvent::StoppedDoubleDial);
+        #[cfg(feature = "scale-lab")]
+        lab_note_session_end(
+            local_account_id,
+            key.1,
+            key.0,
+            crate::lab_support::LabRotationSide::Local,
+            crate::lab_support::LabRotationReason::Other,
+        );
         if !keep_new {
             let _ = handle.stop().await;
             return;
@@ -3322,6 +3362,14 @@ async fn install_session(
                 outbound,
                 reason = "superseded",
                 "scoped session runtime: a new session with the same device replaces a live one"
+            );
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
             );
         }
         let _ = previous.handle.stop().await;
@@ -3380,6 +3428,28 @@ fn refresh_session_slots(
         .tracked = tracked;
 }
 
+/// The scale lab: one session close, as the liveness-tail rotation counter
+/// reads it (`crate::lab_support`): which side ended it, why, and whether the
+/// room had admitted anything here in the last 10 s -- the round-2 deferral
+/// window -- which the record fills itself.
+#[cfg(feature = "scale-lab")]
+fn lab_note_session_end(
+    local_account_id: AccountId,
+    peer: SessionPeer,
+    room_id: RoomId,
+    side: crate::lab_support::LabRotationSide,
+    reason: crate::lab_support::LabRotationReason,
+) {
+    crate::lab_support::record_rotation(
+        local_account_id,
+        peer.member(),
+        room_id,
+        side,
+        reason,
+        Instant::now().into_std(),
+    );
+}
+
 /// Removes every tracked session whose handle already reports finished,
 /// logging how it ended at info level and scheduling a retry for each.
 /// Awaiting `stop()` here never actually waits on live work: the handle
@@ -3412,6 +3482,22 @@ async fn reap_finished_sessions(
             let end = SessionEnd::of(&result);
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(end.event());
+            // The scale lab's rotation counter: the session ended from the
+            // peer's direction, its clean close its own rotation from here.
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Peer,
+                match end {
+                    SessionEnd::PeerDone => crate::lab_support::LabRotationReason::EndedByPeer,
+                    SessionEnd::Busy(_)
+                    | SessionEnd::Unauthorized
+                    | SessionEnd::Protocol
+                    | SessionEnd::Transport => crate::lab_support::LabRotationReason::Other,
+                },
+            );
             let mut floor = end.floor(key.1.is_sibling());
             if !dials_first(local_account_id, local_device_id, key.1) {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
@@ -3485,6 +3571,14 @@ async fn stop_removed_member_sessions(
             );
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop_revoked().await;
         }
     }
@@ -3519,6 +3613,14 @@ async fn stop_blocked_member_sessions(
             );
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                slot.1,
+                slot.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop().await;
         }
         recent.remove(&slot_key(&slot));
@@ -4076,6 +4178,14 @@ async fn rotate_sessions(
                 );
                 #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::StoppedRotation);
+                #[cfg(feature = "scale-lab")]
+                lab_note_session_end(
+                    local_account_id,
+                    SessionPeer::Member(victim),
+                    room_id,
+                    crate::lab_support::LabRotationSide::Local,
+                    crate::lab_support::LabRotationReason::RotateSessions,
+                );
                 let _ = entry.handle.stop().await;
             }
         }

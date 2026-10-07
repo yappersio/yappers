@@ -535,6 +535,11 @@ impl RecentOperations {
 
 /// What one room's driver and sessions share.
 struct GossipShared {
+    #[cfg(feature = "scale-lab")]
+    lab_context: Mutex<Option<(AccountId, RoomId)>>,
+    #[cfg(feature = "scale-lab")]
+    lab_grafts: Mutex<BTreeMap<(RoomOperationId, AccountId), Instant>>,
+
     seen: Mutex<GossipSeen>,
     /// The room's heads digests (ADR 0055 plan slice M11e).
     digests: Mutex<DigestCache>,
@@ -633,6 +638,10 @@ impl GossipStateSize {
 impl GossipShared {
     fn new() -> Self {
         Self {
+            #[cfg(feature = "scale-lab")]
+            lab_context: Mutex::default(),
+            #[cfg(feature = "scale-lab")]
+            lab_grafts: Mutex::default(),
             seen: Mutex::default(),
             digests: Mutex::default(),
             announced: Mutex::new(RecentOperations::new(ROOM_GOSSIP_DUPLICATE_WINDOW)),
@@ -808,6 +817,12 @@ enum GossipEvent {
     },
     /// `from` asked for announcements only on `topic`.
     Prune { from: AccountId, topic: RoomScopeId },
+    #[cfg(feature = "scale-lab")]
+    LabGraftProbe {
+        from: AccountId,
+        topic: RoomScopeId,
+        operation: RoomOperationId,
+    },
 }
 
 impl GossipEvent {
@@ -818,6 +833,8 @@ impl GossipEvent {
             | Self::IHave { from, topic, .. }
             | Self::Graft { from, topic, .. }
             | Self::Prune { from, topic } => (*from, *topic),
+            #[cfg(feature = "scale-lab")]
+            Self::LabGraftProbe { from, topic, .. } => (*from, *topic),
         }
     }
 }
@@ -841,6 +858,13 @@ impl ScopedGossipRoom {
             .ok_or(ScopedRoomError::AccountNotInitialized)?
             .account_id();
         let shared = Arc::new(GossipShared::new());
+        #[cfg(feature = "scale-lab")]
+        {
+            *shared
+                .lab_context
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((me, room_id));
+        }
         let (events, received) = mpsc::channel(GOSSIP_EVENT_CAPACITY);
         let driver = GossipDriver {
             app: Arc::downgrade(app),
@@ -939,6 +963,28 @@ pub(super) struct GossipReaders {
 }
 
 impl GossipReaders {
+    #[cfg(all(test, feature = "scale-lab"))]
+    pub(super) fn lab_test_context(
+        device: AccountId,
+        room: RoomId,
+        peer: AccountId,
+        topic: RoomScopeId,
+    ) -> Self {
+        let shared = Arc::new(GossipShared::new());
+        *shared.lab_context.lock().unwrap() = Some((device, room));
+        shared.peer_topics().insert(peer, BTreeSet::from([topic]));
+        Self { shared }
+    }
+
+    #[cfg(feature = "scale-lab")]
+    pub(super) fn lab_context(&self) -> Option<(AccountId, RoomId)> {
+        *self
+            .shared
+            .lab_context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether `peer` holds a session registered with the room and may read
     /// `topic`, by this device's state.
     pub(super) fn reads(&self, peer: AccountId, topic: &RoomScopeId) -> bool {
@@ -1239,6 +1285,52 @@ impl SessionGossip {
         report: Option<&ScopedAdmissionReport>,
     ) {
         let now = gossip_now();
+        #[cfg(feature = "scale-lab")]
+        if let Some((device, _)) = *self
+            .room
+            .shared
+            .lab_context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            for operation in in_flight {
+                let rejection = report.and_then(|report| {
+                    report
+                        .rejected
+                        .iter()
+                        .find(|rejection| rejection.operation_id == *operation)
+                });
+                let admitted = report.is_some_and(|report| report.admitted.contains(operation));
+                let reason = if report.is_none() {
+                    Some("processing-error")
+                } else {
+                    rejection.map(|rejection| lab_rejection_reason(&rejection.reason))
+                };
+                if admitted || reason.is_some() {
+                    let sent = self
+                        .room
+                        .shared
+                        .lab_grafts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&(*operation, self.peer));
+                    if let Some(sent) = sent {
+                        crate::lab_support::record(
+                            crate::lab_support::LabCounterEvent::GraftAnswerAdmitted {
+                                device,
+                                from: self.peer,
+                                operation: *operation,
+                                latency: now.saturating_duration_since(sent),
+                                admitted: u32::from(admitted),
+                                dropped: u32::from(!admitted),
+                                drop_reason: reason,
+                                at: now,
+                            },
+                        );
+                    }
+                }
+            }
+        }
         {
             let mut seen = self.room.shared.seen();
             if let Some(report) = report {
@@ -1280,6 +1372,39 @@ impl SessionGossip {
         } = triage;
         if duplicates.is_empty() && waiting.is_empty() {
             return;
+        }
+        #[cfg(feature = "scale-lab")]
+        if let Some((device, _)) = *self
+            .room
+            .shared
+            .lab_context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            for operation in &duplicates {
+                let sent = self
+                    .room
+                    .shared
+                    .lab_grafts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&(*operation, self.peer));
+                if let Some(sent) = sent {
+                    let at = gossip_now();
+                    crate::lab_support::record(
+                        crate::lab_support::LabCounterEvent::GraftAnswerAdmitted {
+                            device,
+                            from: self.peer,
+                            operation: *operation,
+                            latency: at.saturating_duration_since(sent),
+                            admitted: 0,
+                            dropped: 1,
+                            drop_reason: Some("already-present"),
+                            at,
+                        },
+                    );
+                }
+            }
         }
         let awaiting = waiting
             .into_iter()
@@ -1791,6 +1916,55 @@ impl GossipDriver {
     /// scopes' nudges instead, unless the admission answers a nudge (plan
     /// slice P1). The digest of every topic it admitted in is dropped first
     /// (see the module doc's "Heads digests").
+    #[cfg(feature = "scale-lab")]
+    fn lab_note_graft_sent(&self, operation: RoomOperationId, peer: AccountId, at: Instant) {
+        let mut tracked = self
+            .shared
+            .lab_grafts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tracked.insert((operation, peer), at);
+        if tracked.len() > GOSSIP_RECENT_CAPACITY {
+            if let Some(oldest) = tracked
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| *key)
+            {
+                tracked.remove(&oldest);
+            }
+        }
+    }
+
+    #[cfg(feature = "scale-lab")]
+    fn lab_graft_verdict(
+        &self,
+        operation: RoomOperationId,
+        from: AccountId,
+        now: Instant,
+        admitted: u32,
+        dropped: u32,
+        drop_reason: Option<&'static str>,
+    ) {
+        let sent = self
+            .shared
+            .lab_grafts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(operation, from));
+        if let Some(sent) = sent {
+            crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftAnswerAdmitted {
+                device: self.me,
+                from,
+                operation,
+                latency: now.saturating_duration_since(sent),
+                admitted,
+                dropped,
+                drop_reason,
+                at: now,
+            });
+        }
+    }
+
     async fn admitted(&mut self, admission: ScopedLiveAdmission) {
         #[cfg(test)]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipForward);
@@ -1810,6 +1984,12 @@ impl GossipDriver {
         }
         let origin = admission.origin;
         let now = gossip_now();
+        // The scale lab: the room admitted something, which the rotation
+        // counter reads as live traffic for the next 10 s.
+        #[cfg(feature = "scale-lab")]
+        if !admission.operations.is_empty() {
+            crate::lab_support::note_room_admission(self.me, self.room_id, now);
+        }
         // Plan slice P1: what a nudge's pull brought is nudged no further.
         let answers_nudge = {
             let nudge_pulls = self.shared.nudge_pulls();
@@ -1829,6 +2009,18 @@ impl GossipDriver {
         for live in admission.operations {
             let id = live.operation.unsigned.operation_id;
             let arrival = self.shared.seen().admitted(id, now);
+            #[cfg(feature = "scale-lab")]
+            match live.path {
+                ScopedAdmissionPath::Pushed { from, .. } => {
+                    self.lab_graft_verdict(id, from, now, 1, 0, None)
+                }
+                ScopedAdmissionPath::Released => {
+                    if let Some(GossipArrival { from, .. }) = arrival {
+                        self.lab_graft_verdict(id, from, now, 1, 0, None);
+                    }
+                }
+                _ => {}
+            }
             let scope = live.operation.unsigned.id_body.scope;
             let Ok(Some(topic)) = derive_room_scoped_gossip_topic(&scope) else {
                 continue;
@@ -2024,6 +2216,35 @@ impl GossipDriver {
         let mut actions = Vec::new();
         let mut in_hand = InHand::new();
         match event {
+            #[cfg(feature = "scale-lab")]
+            GossipEvent::LabGraftProbe {
+                from,
+                topic,
+                operation,
+            } => {
+                // Deliberately request a held operation even on a leaf. The normal deferred
+                // path suppresses held ids, so this fixture uses the same real control queue.
+                let frame = gossip_frame(RoomScopedFrameKind::GossipGraft {
+                    topic,
+                    operation_id: Some(operation),
+                    round: 0,
+                });
+                let queued = self
+                    .writers(from)
+                    .into_iter()
+                    .any(|queue| matches!(queue.enqueue_control(frame.clone()), Ok(true)));
+                if queued {
+                    self.lab_note_graft_sent(operation, from, now);
+                    crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftSent {
+                        device: self.me,
+                        to: from,
+                        topic,
+                        operation,
+                        at: now,
+                    });
+                }
+                return;
+            }
             GossipEvent::Duplicates {
                 from,
                 topic,
@@ -2089,7 +2310,18 @@ impl GossipDriver {
                 // An operation the core no longer caches is pushed from the
                 // store, the way a `WantOps` is answered.
                 let stale = operation.filter(|id| !answers(&grafted, from, *id));
+                // The scale lab's graft counter: the answer this device is
+                // about to send, and how many operations it carries.
+                #[cfg(feature = "scale-lab")]
+                let lab_answered = grafted
+                    .iter()
+                    .filter(
+                        |action| matches!(action, RoomGossipAction::Push { to, .. } if *to == from),
+                    )
+                    .count();
                 actions.extend(grafted);
+                #[cfg(feature = "scale-lab")]
+                let mut lab_stale_pushed = false;
                 if let Some(id) = stale
                     && let Some(found) = self.readable_operation(from, topic, id)
                 {
@@ -2100,6 +2332,23 @@ impl GossipDriver {
                         round,
                     });
                     in_hand.insert(id, found);
+                    #[cfg(feature = "scale-lab")]
+                    {
+                        lab_stale_pushed = true;
+                    }
+                }
+                #[cfg(feature = "scale-lab")]
+                {
+                    let operations = lab_answered + usize::from(lab_stale_pushed);
+                    crate::lab_support::record(
+                        crate::lab_support::LabCounterEvent::GraftAnswered {
+                            device: self.me,
+                            to: from,
+                            topic,
+                            operations: u32::try_from(operations).unwrap_or(u32::MAX),
+                            at: now,
+                        },
+                    );
                 }
             }
             GossipEvent::Prune { from, topic } => {
@@ -2337,6 +2586,18 @@ impl GossipDriver {
             super::metrics::record_session_event(
                 super::metrics::SessionEvent::GossipGraftDeferredSent,
             );
+            // The scale lab's graft counter: a deferred graft that went out.
+            #[cfg(feature = "scale-lab")]
+            {
+                self.lab_note_graft_sent(graft.operation, graft.to, now.into_std());
+                crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftSent {
+                    device: self.me,
+                    to: graft.to,
+                    topic: graft.topic,
+                    operation: graft.operation,
+                    at: now.into_std(),
+                });
+            }
         }
         let at = gossip_now();
         let actions = ended
@@ -2449,6 +2710,8 @@ impl GossipDriver {
                         operation,
                         round,
                     } => {
+                        #[cfg(feature = "scale-lab")]
+                        let mut lab_sent_at = None;
                         if let Some(operation) = operation {
                             // One graft per operation and announcer: the
                             // core's timer graft of an operation grafted at
@@ -2461,6 +2724,10 @@ impl GossipDriver {
                                 self.defer_graft(topic, to, operation, round);
                                 continue;
                             }
+                            #[cfg(feature = "scale-lab")]
+                            {
+                                lab_sent_at = Some((operation, now.into_std()));
+                            }
                         }
                         let graft = RoomScopedFrameKind::GossipGraft {
                             topic,
@@ -2468,6 +2735,21 @@ impl GossipDriver {
                             round,
                         };
                         self.send_control(to, graft, &mut ended);
+                        // The scale lab's graft counter: a graft naming an
+                        // operation that went out.
+                        #[cfg(feature = "scale-lab")]
+                        if let Some((operation, at)) = lab_sent_at {
+                            self.lab_note_graft_sent(operation, to, at);
+                            crate::lab_support::record(
+                                crate::lab_support::LabCounterEvent::GraftSent {
+                                    device: self.me,
+                                    to,
+                                    topic,
+                                    operation,
+                                    at,
+                                },
+                            );
+                        }
                     }
                     RoomGossipAction::Prune { topic, to } => {
                         let prune = RoomScopedFrameKind::GossipPrune { topic };
@@ -2939,4 +3221,104 @@ fn gossip_seed(me: AccountId, room_id: RoomId) -> u64 {
     let [a, b, c, d, e, f, g, h, ..] = *me.as_bytes();
     let [i, j, k, l, m, n, o, p, ..] = *room_id.as_bytes();
     u64::from_le_bytes([a, b, c, d, e, f, g, h]) ^ u64::from_le_bytes([i, j, k, l, m, n, o, p])
+}
+
+#[cfg(feature = "scale-lab")]
+fn lab_rejection_reason(reason: &ScopedAdmissionRejectReason) -> &'static str {
+    match reason {
+        ScopedAdmissionRejectReason::Integrity(_) => "integrity",
+        ScopedAdmissionRejectReason::WrongRoom => "wrong-room",
+        ScopedAdmissionRejectReason::Signature(_) => "signature",
+        ScopedAdmissionRejectReason::Authorization(_) => "authorization",
+        ScopedAdmissionRejectReason::InvalidHeader => "invalid-header",
+        ScopedAdmissionRejectReason::Governance(_) => "governance",
+        ScopedAdmissionRejectReason::StaleAuthorityExpired { .. } => "stale-authority-expired",
+        ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. } => "revoked-device-uncut",
+        ScopedAdmissionRejectReason::PendingBufferFull => "pending-buffer-full",
+        ScopedAdmissionRejectReason::DependencyDropped { .. } => "dependency-dropped",
+        ScopedAdmissionRejectReason::RefusedAboveCut => "above-cut",
+        ScopedAdmissionRejectReason::GovernanceThrottled => "governance-throttled",
+    }
+}
+
+#[cfg(all(test, feature = "scale-lab"))]
+mod lab_verdict_tests {
+    use super::*;
+    #[test]
+    fn late_rejected_graft_answer_keeps_latency_and_drop_reason() {
+        let device = AccountId::from_bytes([0xd1; 32]);
+        let peer = AccountId::from_bytes([0xd2; 32]);
+        let room = RoomId::from_bytes([0xd3; 32]);
+        let operation = RoomOperationId::from_bytes([0xd4; 32]);
+        let shared = Arc::new(GossipShared::new());
+        *shared.lab_context.lock().unwrap() = Some((device, room));
+        shared.lab_grafts.lock().unwrap().insert(
+            (operation, peer),
+            gossip_now() - GOSSIP_ANNOUNCED_GRACE - Duration::from_secs(1),
+        );
+        let (events, _receiver) = mpsc::channel(2);
+        let session = SessionGossip {
+            room: ScopedGossipRoom { shared, events },
+            peer,
+            session: 1,
+        };
+        let report = ScopedAdmissionReport {
+            rejected: vec![super::super::admission::ScopedAdmissionRejection {
+                operation_id: operation,
+                reason: ScopedAdmissionRejectReason::WrongRoom,
+            }],
+            ..Default::default()
+        };
+        session.settle(&[operation], Some(&report));
+        let records = crate::lab_support::drain_counters_for(&BTreeSet::from([device]));
+        assert!(
+            matches!(records.as_slice(), [crate::lab_support::LabCounterEvent::GraftAnswerAdmitted {
+            admitted: 0, dropped: 1, drop_reason: Some("wrong-room"), latency, ..
+        }] if *latency > GOSSIP_ANNOUNCED_GRACE)
+        );
+        session.settle(&[operation], Some(&report));
+        assert!(crate::lab_support::drain_counters_for(&BTreeSet::from([device])).is_empty());
+    }
+}
+
+#[cfg(feature = "scale-lab")]
+impl super::ScopedRoomUseCases {
+    pub(crate) fn lab_graft_probe_peers(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+    ) -> Result<Vec<AccountId>, ScopedRoomError> {
+        let room = self
+            .app
+            .scoped_room_runtime
+            .gossip_room(&self.app, room_id)?;
+        let peers = room
+            .shared
+            .peer_topics()
+            .iter()
+            .filter(|(_, topics)| topics.contains(&topic))
+            .map(|(peer, _)| *peer)
+            .collect();
+        Ok(peers)
+    }
+    pub(crate) fn lab_request_graft_probe(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        peer: AccountId,
+        operation: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let room = self
+            .app
+            .scoped_room_runtime
+            .gossip_room(&self.app, room_id)?;
+        Ok(room
+            .events
+            .try_send(GossipEvent::LabGraftProbe {
+                from: peer,
+                topic,
+                operation,
+            })
+            .is_ok())
+    }
 }
