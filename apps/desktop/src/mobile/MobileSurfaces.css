@@ -35,6 +35,34 @@
     min-block-size: 0;
   }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
+  :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root {
+    flex-shrink: 0;
+    padding-inline: 16px;
+    padding-block-end: 8px;
+  }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root {
+    --hub-composer-send-size: 48px;
+    --hub-layout-composer-h: 60px;
+    flex-shrink: 0;
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-bar {
+    grid-template-columns: 48px minmax(0, 1fr) 48px;
+    align-items: end;
+    gap: 4px;
+    min-block-size: 60px;
+    padding: 6px;
+  }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-bar[data-trailing] {
+    grid-template-columns: 48px minmax(0, 1fr) 48px 48px;
+  }
+  :root[data-mobile-runtime] .hub-scope-composer:is(.hub-part-leading, .hub-part-trailing, .hub-part-send-slot) {
+    inline-size: 48px;
+    block-size: 48px;
+  }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
+    min-block-size: 48px;
+  }
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-presentation="overlay"],
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-person-card),
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
