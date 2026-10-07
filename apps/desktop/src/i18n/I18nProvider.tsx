@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { syncTrayLocale } from "../bridge/trayLocaleBridge";
 
 import { enCatalog } from "./catalogs/en";
 import { trCatalog } from "./catalogs/tr";
@@ -49,6 +50,7 @@ export function I18nProvider({
   const [preference, setPreferenceState] = useState<LocalePreference>(initialPreference);
   const locale = resolveLocalePreference(preference, systemLanguages);
   const systemLocale = preferredLocale(systemLanguages);
+  useEffect(() => { void syncTrayLocale(locale); }, [locale]);
 
   const value = useMemo<I18nContextValue>(
     () => ({

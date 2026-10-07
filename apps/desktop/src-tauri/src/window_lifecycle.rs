@@ -17,6 +17,7 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const OPEN_MENU_ID: &str = "hub-tray-open";
 const QUIT_MENU_ID: &str = "hub-tray-quit";
 const TRAY_ID: &str = "hub-main";
+const TRAY_TOOLTIP: &str = "Yappers";
 const QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// The main window starts hidden and the frontend reveals it after its first
 /// painted frame (`reveal_main_window`); past this delay it is shown
@@ -90,10 +91,68 @@ impl RevealLatch {
     }
 }
 
+struct TrayMenuItems {
+    open: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayLocale {
+    En,
+    Tr,
+}
+
+impl TrayLocale {
+    fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::En => ("Open Yappers", "Quit"),
+            Self::Tr => ("Yappers'ı aç", "Çık"),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayLabels {
+    open: String,
+    quit: String,
+}
+
+/// Presentation only: the frontend resolves its existing device language preference.
+/// Read back the native menu texts so an isolated native client can verify the update.
+#[tauri::command]
+pub fn set_tray_locale(app: AppHandle, locale: TrayLocale) -> Result<TrayLabels, String> {
+    let items = app.state::<TrayMenuItems>();
+    let (open, quit) = locale.labels();
+    items
+        .open
+        .set_text(open)
+        .map_err(|error| error.to_string())?;
+    items
+        .quit
+        .set_text(quit)
+        .map_err(|error| error.to_string())?;
+    Ok(TrayLabels {
+        open: items.open.text().map_err(|error| error.to_string())?,
+        quit: items.quit.text().map_err(|error| error.to_string())?,
+    })
+}
+
+/// Reads the actual native menu labels without changing presentation or device state.
+#[tauri::command]
+pub fn get_tray_labels(app: AppHandle) -> Result<TrayLabels, String> {
+    let items = app.state::<TrayMenuItems>();
+    Ok(TrayLabels {
+        open: items.open.text().map_err(|error| error.to_string())?,
+        quit: items.quit.text().map_err(|error| error.to_string())?,
+    })
+}
+
 pub fn install(app: &mut App) -> tauri::Result<()> {
     app.manage(QuitCoordinator::default());
     app.manage(RevealLatch::default());
-    let open = MenuItem::with_id(app, OPEN_MENU_ID, "Open Hub", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, OPEN_MENU_ID, "Open Yappers", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let icon = app
@@ -104,7 +163,7 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .icon(icon)
-        .tooltip("Hub")
+        .tooltip(TRAY_TOOLTIP)
         .on_menu_event(|app, event| match event.id().as_ref() {
             OPEN_MENU_ID => show_main_window(app),
             QUIT_MENU_ID => request_quit(app),
@@ -123,6 +182,7 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    app.manage(TrayMenuItems { open, quit });
     spawn_reveal_watchdog(app.handle().clone());
     #[cfg(all(target_os = "windows", not(debug_assertions)))]
     disable_browser_accelerator_keys(app);
