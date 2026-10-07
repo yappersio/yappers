@@ -1056,6 +1056,15 @@ async fn fetch_with_targeted_retry(
     let Some(holder_account_id) = holder_account_id.filter(|_| retryable) else {
         return first_attempt;
     };
+    // The service pin owns the whole asynchronous handoff, including a caller
+    // paused between ensure and the permit retry. It remains bounded and is
+    // released on success, refusal, error or cancellation of this future.
+    let Some(_service) = scoped_room_sessions
+        .acquire_service_demand(room_id, holder_account_id)
+        .await
+    else {
+        return first_attempt;
+    };
     scoped_room_sessions
         .ensure_session_with(room_id, holder_account_id)
         .await;

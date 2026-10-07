@@ -874,3 +874,126 @@ async fn thirty_real_rooms_report_visit_fallback_and_real_sessions_without_claim
     runtime.shutdown().await.unwrap();
     acceptor.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_targeted_session_at_zero_fanout_serves_a_pending_permit_and_then_expires() {
+    let owner = TestAccount::create("service-zero-owner").await;
+    let member = TestAccount::create("service-zero-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let listener =
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>;
+    let app = Arc::clone(&member.app);
+    let device = Arc::clone(&member.device);
+    let (started, request_started) = tokio::sync::oneshot::channel();
+    let (release, reply_release) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let link = listener.accept().await.unwrap();
+        scoped_session_accept(&app, Arc::clone(&link), &device, test_now_ms())
+            .await
+            .unwrap();
+        let (mut send, mut recv) = link.accept_bi().await.unwrap();
+        let (origin, nonce) = loop {
+            let frame = hub_net::read_frame_generic(
+                &mut recv,
+                &[MessageType::RoomScoped],
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap();
+            let decoded: RoomScopedFrame =
+                hub_core::codec::decode_canonical_body(frame.body()).unwrap();
+            if let RoomScopedFrameKind::AttachmentPermitRequest {
+                origin_operation_id,
+                nonce,
+                ..
+            } = decoded.kind
+            {
+                break (origin_operation_id, nonce);
+            }
+        };
+        started.send(()).unwrap();
+        reply_release.await.unwrap();
+        let reply = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::AttachmentPermitResponse {
+                origin_operation_id: origin,
+                nonce,
+                result: hub_core::room_scoped_session::RoomScopedAttachmentPermitResult::Refused(
+                    RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
+                ),
+            },
+        };
+        let bytes = encode_canonical_body(&reply).unwrap();
+        write_frame_generic(
+            &mut send,
+            MessageType::RoomScoped,
+            &bytes,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let _ = tokio::io::copy(&mut recv, &mut tokio::io::sink()).await;
+    });
+    let runtime = start_inbound_runtime(&owner, &network);
+    settle().await;
+    let service = runtime
+        .acquire_service_demand(room, member.account_id())
+        .await
+        .expect("a bounded caller service pin");
+    assert!(runtime.ensure_session_with(room, member.account_id()).await);
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room).await,
+        1,
+        "explicit service survives the immediate zero-target reconcile"
+    );
+    tokio::time::advance(Duration::from_secs(6)).await;
+    settle().await;
+    let client = runtime.clone();
+    let peer = member.account_id();
+    let request = tokio::spawn(async move {
+        client
+            .request_attachment_permit(
+                room,
+                peer,
+                RoomOperationId::from_bytes([0x7b; 32]),
+                whole_blob_ranges(),
+            )
+            .await
+    });
+    request_started
+        .await
+        .expect("a real permit request reached the peer");
+    tokio::time::advance(Duration::from_secs(6)).await;
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room).await,
+        1,
+        "the pending-request pin survives the original idle lease deadline"
+    );
+    release.send(()).unwrap();
+    let error = request.await.unwrap().unwrap_err();
+    assert!(matches!(
+        error,
+        super::super::sync::ScopedAttachmentPermitRequestError::Refused(
+            RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT
+        )
+    ));
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room).await,
+        1,
+        "a short release grace preserves the fetch continuation"
+    );
+    drop(service);
+    tokio::time::advance(Duration::from_secs(6)).await;
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room).await,
+        0,
+        "service demand never becomes a permanent fanout exemption"
+    );
+    runtime.shutdown().await.unwrap();
+    server.abort();
+}

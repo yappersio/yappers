@@ -325,7 +325,7 @@ mod reconcile_book;
 use priority_runtime::PriorityRuntime;
 #[cfg(any(test, feature = "scale-lab"))]
 pub(crate) use priority_runtime::SessionBudgetSnapshot;
-use reconcile_book::{RetryBook, RetryStore, RoomWork};
+use reconcile_book::{RetryBook, RetryStore, RoomWork, ServingSessions};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
 use hub_room::GovernanceState;
@@ -1047,6 +1047,10 @@ struct OutboundInstallPause {
 
 #[allow(clippy::large_enum_variant)]
 enum RuntimeCommand {
+    AcquireServiceDemand {
+        key: SessionKey,
+        reply: oneshot::Sender<Option<ScopedSessionServiceDemand>>,
+    },
     #[cfg(any(test, feature = "scale-lab"))]
     BudgetSnapshot {
         probe: Option<RoomId>,
@@ -1157,6 +1161,12 @@ pub(crate) struct ScopedRoomSessionRuntime {
     /// ADR 0055 plan slice PB-B: the task putting what these sessions admit
     /// on disk (`super::relayed_flush`).
     relayed_flush: JoinHandle<()>,
+}
+
+/// A bounded explicit service pin spanning the caller's ensure/permit handoff.
+/// Dropping or cancelling the caller releases it to a short continuation grace.
+pub(crate) struct ScopedSessionServiceDemand {
+    _pin: reconcile_book::ServingPin,
 }
 
 /// The requests a [`ScopedRoomSessionRuntime`]'s loop answers, as a cheap
@@ -1543,6 +1553,21 @@ impl ScopedRoomSessionClient {
     /// direction; no production caller needs anything this specific --
     /// [`Self::connected_peers`] already answers "who", not "which
     /// direction", for every real caller.
+    pub(crate) async fn acquire_service_demand(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Option<ScopedSessionServiceDemand> {
+        let (reply, receive) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::AcquireServiceDemand {
+                key: (room_id, SessionPeer::Member(peer_account_id)),
+                reply,
+            })
+            .await
+            .ok()?;
+        receive.await.ok().flatten()
+    }
     #[cfg(any(test, feature = "scale-lab"))]
     pub(crate) async fn session_budget_snapshot(
         &self,
@@ -2176,6 +2201,7 @@ async fn run(
     let mut ensure_session_replies: HashMap<tokio::task::Id, Vec<oneshot::Sender<bool>>> =
         HashMap::new();
     let mut retries = RetryBook::default();
+    let serving = ServingSessions::default();
     let mut room_work = RoomWork::default();
     let mut covers = CoverCache::default();
     let mut priorities = PriorityRuntime::new(fanout.outbound_target_per_room);
@@ -2414,6 +2440,7 @@ async fn run(
                 fanout.outbound_target_per_room,
                 &mut active_sessions,
                 &mut covers,
+                &serving,
             )
             .await;
             // ADR 0055 plan slice S37d: a device a changed authority holds
@@ -2457,6 +2484,7 @@ async fn run(
                     Instant::now(),
                     &mut covers,
                     rotation_room,
+                    &serving,
                 )
                 .await
             } else {
@@ -2960,7 +2988,7 @@ async fn run(
                             }
                         }
                         if !ensure_session_waiters.is_empty() {
-                            let live = live_session(&sessions, key).is_some();
+                            let live = live_session(&sessions, key).is_some() && serving.hold(key,Instant::now());
                             for waiter in ensure_session_waiters {
                                 let _ = waiter.send(live);
                             }
@@ -2986,11 +3014,17 @@ async fn run(
                     Err(RecvError::Closed)=>runtime_events_closed=true,
                 }
             }
+            ()=serving.changed()=>{},
+            ()=retry_due(serving.next_due())=>{for room in serving.take_due(Instant::now()){room_work.mark(room);}reconcile_needed=true;},
             ()=retry_due(priorities.next_due())=>priorities.expire(&app),
             ()=retry_due(retries.next_due())=>{let(rooms,overflow)=retries.take_due(Instant::now());for room in rooms{room_work.mark(room);}if overflow{room_work.audit_after_lag();}reconcile_needed=true;}
             ()=retry_due(deferred_at)=>{deferred_at=None;for room in std::mem::take(&mut deferred_rooms){room_work.mark(room);}reconcile_needed=true;}
             maybe_command = commands.recv(), if !commands_closed => {
                 match maybe_command {
+                    Some(RuntimeCommand::AcquireServiceDemand{key,reply})=>{
+                        let lifetime=SCOPED_SESSION_ESTABLISH_DEADLINE+sync::SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT+Duration::from_secs(5);
+                        let demand=if key.1.member().is_some_and(|peer|peer!=local_account_id&&!blocks::is_blocked(&app,peer)){serving.pin_for(key,Instant::now(),lifetime).map(|_pin|ScopedSessionServiceDemand{_pin})}else{None};let _=reply.send(demand);
+                    }
                     #[cfg(any(test,feature="scale-lab"))]
                     Some(RuntimeCommand::BudgetSnapshot{probe,reply})=>{let _=reply.send(priorities.snapshot(&app,fanout.outbound_target_per_room,&sessions,in_flight.len(),probe));}
                     #[cfg(any(test,feature="scale-lab"))]
@@ -3053,11 +3087,11 @@ async fn run(
                         let key = (room_id, peer);
                         match live_session(&sessions, key) {
                             Some(entry) => {
+                                let Some(lease)=serving.pin(key,Instant::now()) else{let _=reply.send(Err(ScopedAttachmentPermitRequestError::TooManyOutstanding));continue;};
                                 let requester = entry.handle.attachment_permit_requester();
                                 permit_request_tasks.spawn(async move {
-                                    let result = requester
-                                        .request(origin_operation_id, chunk_ranges)
-                                        .await;
+                                    let _lease=lease;
+                                    let result=tokio::time::timeout(sync::SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT,requester.request(origin_operation_id,chunk_ranges)).await.unwrap_or(Err(ScopedAttachmentPermitRequestError::TimedOut));
                                     let _ = reply.send(result);
                                 });
                             }
@@ -3118,7 +3152,7 @@ async fn run(
                         {
                             let _ = reply.send(false);
                         } else if already_live {
-                            let _ = reply.send(true);
+                            let _ = reply.send(serving.hold(key,Instant::now()));
                         } else if let Some(task_id) = in_flight_task {
                             ensure_session_replies.entry(task_id).or_default().push(reply);
                         } else {
@@ -3621,6 +3655,7 @@ async fn stop_off_screen_excess_sessions(
     full_target: usize,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     covers: &mut CoverCache,
+    serving: &ServingSessions,
 ) {
     let viewing = app.scoped_room_runtime.viewing();
     let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
@@ -3662,6 +3697,9 @@ async fn stop_off_screen_excess_sessions(
         for (_, slot) in outbound {
             if excess == 0 {
                 break;
+            }
+            if serving.needed(slot_key(&slot), Instant::now()) {
+                continue;
             }
             let Some(peer) = slot.1.member() else {
                 continue;
@@ -4674,6 +4712,7 @@ async fn rotate_sessions(
     now: Instant,
     covers: &mut CoverCache,
     rotation_room: Option<RoomId>,
+    serving: &ServingSessions,
 ) -> Vec<SessionKey> {
     let mut dials = Vec::new();
     for room_id in rotation_room.into_iter() {
@@ -4761,6 +4800,9 @@ async fn rotate_sessions(
             continue;
         };
         let key = (room_id, SessionPeer::Member(victim));
+        if serving.needed(key, now) {
+            continue;
+        }
         let closed: Vec<SessionSlot> = sessions
             .iter()
             .filter(|(slot, entry)| slot_key(slot) == key && entry.outbound)

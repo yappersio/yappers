@@ -232,6 +232,166 @@ impl RetryBook {
     }
 }
 
+// Explicit fetch/permit service demand has its own bounded update-key lease queue.
+const SERVING_KEYS_CAP: usize = 256;
+const SERVICE_IDLE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+#[derive(Clone, Default)]
+pub(super) struct ServingSessions {
+    state: std::sync::Arc<std::sync::Mutex<ServingState>>,
+    wake: std::sync::Arc<tokio::sync::Notify>,
+}
+#[derive(Default)]
+struct ServingState {
+    pairs: BTreeMap<SessionKey, ServiceDemand>,
+    deadlines: BTreeSet<(Instant, SessionKey)>,
+}
+struct ServiceDemand {
+    grace_until: Instant,
+    pin_until: Instant,
+    pins: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+impl ServiceDemand {
+    fn due(&self) -> Instant {
+        if self.pins.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            self.pin_until.max(self.grace_until)
+        } else {
+            self.grace_until
+        }
+    }
+}
+pub(super) struct ServingPin {
+    book: ServingSessions,
+    key: SessionKey,
+    pins: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+impl ServingSessions {
+    pub(super) fn hold(&self, key: SessionKey, now: Instant) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.pairs.contains_key(&key) && state.pairs.len() >= SERVING_KEYS_CAP {
+            return false;
+        }
+        if let Some(old) = state.pairs.get(&key).map(ServiceDemand::due) {
+            state.deadlines.remove(&(old, key));
+        }
+        let demand = state.pairs.entry(key).or_insert_with(|| ServiceDemand {
+            grace_until: now,
+            pin_until: now,
+            pins: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        demand.grace_until = now + SERVICE_IDLE_GRACE;
+        let due = demand.due();
+        state.deadlines.insert((due, key));
+        drop(state);
+        self.wake.notify_one();
+        true
+    }
+    pub(super) fn pin(&self, key: SessionKey, now: Instant) -> Option<ServingPin> {
+        self.pin_for(
+            key,
+            now,
+            super::super::sync::SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT + SERVICE_IDLE_GRACE,
+        )
+    }
+    pub(super) fn pin_for(
+        &self,
+        key: SessionKey,
+        now: Instant,
+        lifetime: std::time::Duration,
+    ) -> Option<ServingPin> {
+        if !self.hold(key, now) {
+            return None;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let old = state.pairs.get(&key)?.due();
+        state.deadlines.remove(&(old, key));
+        let demand = state.pairs.get_mut(&key)?;
+        demand.pin_until = demand.pin_until.max(now + lifetime);
+        demand
+            .pins
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pins = std::sync::Arc::clone(&demand.pins);
+        let due = demand.due();
+        state.deadlines.insert((due, key));
+        drop(state);
+        self.wake.notify_one();
+        Some(ServingPin {
+            book: self.clone(),
+            key,
+            pins,
+        })
+    }
+    pub(super) fn needed(&self, key: SessionKey, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pairs
+            .get(&key)
+            .is_some_and(|demand| demand.due() > now)
+    }
+    pub(super) fn next_due(&self) -> Option<Instant> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .deadlines
+            .first()
+            .map(|(until, _)| *until)
+    }
+    pub(super) async fn changed(&self) {
+        self.wake.notified().await
+    }
+    pub(super) fn take_due(&self, now: Instant) -> BTreeSet<RoomId> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut rooms = BTreeSet::new();
+        for _ in 0..SERVING_KEYS_CAP {
+            let Some((until, key)) = state.deadlines.first().copied() else {
+                break;
+            };
+            if until > now {
+                break;
+            }
+            state.deadlines.pop_first();
+            state.pairs.remove(&key);
+            rooms.insert(key.0);
+        }
+        rooms
+    }
+}
+impl Drop for ServingPin {
+    fn drop(&mut self) {
+        let mut state = self
+            .book
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let matched = state
+            .pairs
+            .get(&self.key)
+            .is_some_and(|demand| std::sync::Arc::ptr_eq(&demand.pins, &self.pins));
+        if !matched {
+            self.pins.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        let old = state.pairs[&self.key].due();
+        state.deadlines.remove(&(old, self.key));
+        self.pins.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        let demand = state.pairs.get_mut(&self.key).unwrap();
+        demand.grace_until = Instant::now() + SERVICE_IDLE_GRACE;
+        let due = demand.due();
+        state.deadlines.insert((due, self.key));
+        drop(state);
+        self.book.wake.notify_one();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::SessionPeer;
@@ -360,5 +520,39 @@ mod tests {
         assert_eq!(book.route_changed_rooms(), vec![room(1)]);
         book.remove(&key);
         assert!(book.route_changed_rooms().is_empty());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn service_pin_outlives_idle_grace_and_drop_releases_with_bounded_cleanup() {
+        let book = ServingSessions::default();
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        assert!(book.hold(key, Instant::now()));
+        let pin = book.pin(key, Instant::now()).unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        assert!(book.needed(key, Instant::now()));
+        assert!(book.take_due(Instant::now()).is_empty());
+        drop(pin);
+        assert!(book.needed(key, Instant::now()));
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        assert_eq!(book.take_due(Instant::now()), BTreeSet::from([room(1)]));
+        assert!(!book.needed(key, Instant::now()));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn expired_service_guard_cannot_release_a_new_pair_epoch_and_book_is_bounded() {
+        let book = ServingSessions::default();
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        let old = book.pin(key, Instant::now()).unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(36)).await;
+        book.take_due(Instant::now());
+        let new = book.pin(key, Instant::now()).unwrap();
+        drop(old);
+        assert!(book.needed(key, Instant::now()));
+        drop(new);
+        for index in 2..257 {
+            assert!(book.hold((room(index), key.1), Instant::now()));
+        }
+        assert!(!book.hold((room(257), key.1), Instant::now()));
+        let state = book.state.lock().unwrap();
+        assert_eq!(state.pairs.len(), SERVING_KEYS_CAP);
+        assert_eq!(state.deadlines.len(), SERVING_KEYS_CAP);
     }
 }
