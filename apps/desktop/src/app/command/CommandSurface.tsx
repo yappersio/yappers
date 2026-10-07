@@ -51,13 +51,14 @@ import { EXPERIENCE_IDS, type ExperienceId } from "../../shared/theme/experience
 import { PALETTE_EXIT_MS, applyPickerInput, latchFor } from "../../shared/theme/experiencePickerModel";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
 import { portalStore } from "../../shared/ui/portal/portalStore";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { utilityStore, useUtilityStore } from "../../state/utility/utilityStore";
 import { useSwitcherItems } from "../shell/SwitcherHost";
 import { switcherSpaceOrder } from "../shell/switcherModel";
@@ -121,6 +122,7 @@ function CommandSpaceAvatar({ spaceId, name, avatar }: Pick<ScopedSpaceSummary, 
 
 export function CommandSurface() {
   const { messages, localeTag } = useI18n();
+  const confirm = useConfirm();
   const navigate = useNavigate();
   const travel = useSpaceTravel();
   const peerTravel = usePeerTravel();
@@ -375,9 +377,27 @@ export function CommandSurface() {
           variant="ghost"
           onClick={() => {
             if (account === null) return;
-            clearCommandRecents(window.localStorage, account.accountId);
-            setRecentsRevision((revision) => revision + 1);
-            inputRef.current?.focus({ preventScroll: true });
+            const accountId = account.accountId;
+            void confirm({
+              title: text.clearRecentsConfirmTitle,
+              description: text.clearRecentsConfirmDescription,
+              confirmLabel: text.clearRecents,
+              tone: "danger",
+              action: async () => {
+                clearCommandRecents(window.localStorage, accountId);
+                setRecentsRevision((revision) => revision + 1);
+                inputRef.current?.focus({ preventScroll: true });
+                return { ok: true };
+              },
+              target: {
+                key: `clear-command-recents:${accountId}`,
+                isCurrent: () => {
+                  const state = canonicalStore.getState().loadState;
+                  return state.kind === "ready" && state.snapshot.account.state === "ready" &&
+                    state.snapshot.account.accountId === accountId;
+                },
+              },
+            });
           }}
         >
           {text.clearRecents}

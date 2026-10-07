@@ -10,6 +10,8 @@ export const commandMessages: MessageCatalog["command"] = {
   placeholder: "Space'leri, kişileri, yerleri ve ayarları ara",
   closeHint: "Esc ile kapat",
   clearRecents: "Geçmişi temizle",
+  clearRecentsConfirmTitle: "Komut geçmişi temizlensin mi?",
+  clearRecentsConfirmDescription: "Bu cihazdaki komut geçmişin kaldırılacak.",
   empty: (query: string) => `"${query}" için eşleşme yok`,
   emptyQuery: "Son kullanılanlar ve öneriler",
   groups: {
