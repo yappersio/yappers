@@ -104,6 +104,25 @@
   background: transparent;
 }
 
+/* Horizon's world panes own the nav, stage and dock tint. Foreground frame paint would add a
+ * second alpha over those same rectangles. Its channel header stays inside the stage box. */
+@media (forced-colors: none) {
+  :root.hub-look-horizon-dark .hub-scope-shell.hub-part-root {
+    .hub-scope-shell.hub-part-nav:not([data-drawer]) > .hub-scope-shell.hub-part-nav-surface,
+    .hub-scope-shell.hub-part-stage :is(.hub-scope-space-channel.hub-part-root,
+      .hub-scope-shell.hub-part-stage-header:not([data-spanning])),
+    .hub-scope-shell.hub-part-context[data-state="docked"]
+      > .hub-scope-sheet.hub-part-content[role="complementary"] {
+      background: transparent;
+    }
+
+    /* A compact drawer floats over the stage, beyond its resting world pane. */
+    .hub-scope-shell.hub-part-nav[data-drawer] > .hub-scope-shell.hub-part-nav-surface {
+      background: var(--hub-surface-overlay-solid);
+    }
+  }
+}
+
 /* Floating decisions and menus remain opaque. A docked complementary sheet
  * is a panel; its modal counterpart is an opaque dialog. */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
