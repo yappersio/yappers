@@ -56,6 +56,7 @@ function render({
         onSelectDevices={() => {}}
         onPushToTalkChange={() => {}}
         onShortcutChange={() => {}}
+        onRetryDevices={() => {}}
       />
     </I18nProvider>,
   );

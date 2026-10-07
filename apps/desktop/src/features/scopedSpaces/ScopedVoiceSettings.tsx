@@ -8,6 +8,7 @@ import type {
 } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
@@ -80,6 +81,10 @@ export function ScopedVoiceSettings() {
       }
       onPushToTalkChange={(enabled) => void setScopedVoicePushToTalk(scopedVoiceStore, enabled)}
       onShortcutChange={(next) => setScopedVoiceShortcut(scopedVoiceStore, next)}
+      onRetryDevices={() => {
+        if (scopedVoiceStore.getState().devicesStatus === "loading") return;
+        void loadScopedVoiceDevices(scopedVoiceStore);
+      }}
     />
   );
 }
@@ -97,6 +102,7 @@ export function ScopedVoiceSettingsControls({
   onSelectDevices,
   onPushToTalkChange,
   onShortcutChange,
+  onRetryDevices,
 }: {
   devices: ScopedVoiceDevicesResponse | null;
   devicesStatus: ScopedVoiceDevicesStatus;
@@ -110,6 +116,7 @@ export function ScopedVoiceSettingsControls({
   onSelectDevices(inputDeviceId: string | null, outputDeviceId: string | null): void;
   onPushToTalkChange(enabled: boolean): void;
   onShortcutChange(shortcut: ScopedVoiceShortcutPreference): void;
+  onRetryDevices(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -120,7 +127,7 @@ export function ScopedVoiceSettingsControls({
 
   function deviceOptions(list: readonly ScopedVoiceDevice[]): SelectOption[] {
     return [
-      { value: SYSTEM_DEFAULT, label: text.systemDefault },
+      { value: SYSTEM_DEFAULT, label: loading ? text.devicesLoading : text.systemDefault },
       ...list.map((device) => {
         const name = device.name.trim().length > 0 ? device.name : text.unnamedDevice;
         return {
@@ -170,10 +177,16 @@ export function ScopedVoiceSettingsControls({
         : text.globalShortcutHint;
 
   return (
-    <div data-scope="voice-settings" data-part="root" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-root">
+    <div data-scope="voice-settings" data-part="root" aria-busy={loading || busy || undefined}
+      className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-root"
+    >
       {devicesStatus === "error" && devicesErrorCode !== null && (
         <p data-scope="voice-settings" data-part="error" role="alert" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error">
           {messages.scopedSpaces.errorMessage(devicesErrorCode)}
+          {" "}
+          <HubButton variant="ghost" size="sm" onClick={onRetryDevices}>
+            {messages.common.retry}
+          </HubButton>
         </p>
       )}
       {deviceSelect(text.inputDevice, devices?.inputs ?? [], input, (deviceId) =>
