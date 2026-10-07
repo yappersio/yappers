@@ -112,7 +112,12 @@ export async function loadPreview(source: ViewerSource,
   let safety: AttachmentSafety | undefined;
   if (source.inspectSafety !== undefined) {
     try { safety = await source.inspectSafety(); }
-    catch { return { ok: true, content: { kind: "other", reason: "unsupported" } }; }
+    catch (error) {
+      if (!live()) return { ok: false, failure: "not_downloaded" };
+      const failure = previewFailure(error);
+      // An unavailable inspection is no verdict about the file's type; bytes stay unread.
+      return { ok: false, failure: failure === "unsupported" ? "failed" : failure };
+    }
     if (!live()) return { ok: false, failure: "not_downloaded" };
   }
   const inspected = safety === undefined ? {} : { safety };
