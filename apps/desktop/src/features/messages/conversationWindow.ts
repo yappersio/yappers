@@ -3,7 +3,7 @@ import type {
   ConversationMessageSnapshot,
   ConversationPageResponse,
 } from "../../bridge/backend";
-import { mergeNewestFirstMessages } from "./messagesModel";
+import { compareDecimalStrings, mergeNewestFirstMessages } from "./messagesModel";
 
 export const CONVERSATION_MAX_LOADED_PAGES = 8;
 export const CONVERSATION_MAX_RETAINED_MESSAGES = 800;
@@ -21,6 +21,19 @@ export function emptyConversationWindow(): ConversationWindow {
     pages: [],
     messages: [],
     nextBeforeSeq: null,
+  };
+}
+
+/** A backend-acknowledged deletion also removes a loaded archive row, without moving the reader. */
+export function dropDeletedConversationMessage(
+  current: ConversationWindow,
+  deliveryId: string,
+): ConversationWindow {
+  if (!current.messages.some((message) => message.deliveryId === deliveryId)) return current;
+  return {
+    ...current,
+    pages: current.pages.map((page) => page.filter((message) => message.deliveryId !== deliveryId)),
+    messages: current.messages.filter((message) => message.deliveryId !== deliveryId),
   };
 }
 
@@ -57,7 +70,17 @@ export function refreshConversationTail(
 ): ConversationWindow {
   if (current.mode === "archive") return current;
   if (current.pages.length === 0) return replaceConversationWindow(page);
-  const [newest, ...older] = current.pages;
+  // A complete read is authoritative, including an empty conversation after deletion.
+  if (page.nextBeforeSeq === null) return replaceConversationWindow(page);
+  const oldest = page.messages.at(-1);
+  if (oldest === undefined) return current;
+  // The refreshed range replaces old rows. Keep only history before that range; a union would
+  // resurrect deleted messages. Creation time, then arrival sequence, is the page's order.
+  const outsideRange = current.pages.map((messages) => messages.filter((message) =>
+    message.createdAtMs < oldest.createdAtMs ||
+    (message.createdAtMs === oldest.createdAtMs &&
+      compareDecimalStrings(message.archiveSeq, oldest.archiveSeq) < 0)));
+  const [newest, ...older] = outsideRange;
   const mergedNewest = mergeNewestFirstMessages(
     newest ?? [],
     page.messages,

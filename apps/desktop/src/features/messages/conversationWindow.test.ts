@@ -6,6 +6,7 @@ import type {
 } from "../../bridge/backend";
 import {
   appendConversationOlder,
+  dropDeletedConversationMessage,
   aroundConversationWindow,
   CONVERSATION_MAX_LOADED_PAGES,
   CONVERSATION_MAX_RETAINED_MESSAGES,
@@ -14,6 +15,18 @@ import {
 } from "./conversationWindow";
 
 describe("conversation window", () => {
+  it("drops a confirmed deleted archive row without changing mode or the history cursor", () => {
+    const current = aroundConversationWindow({
+      ...page([message(20), message(19), message(18)], "18"), hasNewer: true,
+    });
+    const changed = dropDeletedConversationMessage(current, "delivery-19");
+    expect(changed.messages.map((row) => row.archiveSeq)).toEqual(["20", "18"]);
+    expect(changed.pages.flat().map((row) => row.archiveSeq)).toEqual(["20", "18"]);
+    expect(changed.mode).toBe("archive");
+    expect(changed.nextBeforeSeq).toBe("18");
+    expect(current.messages).toHaveLength(3);
+    expect(dropDeletedConversationMessage(current, "unknown")).toBe(current);
+  });
   it("deduplicates and hard-bounds an oversized newest page", () => {
     const messages = Array.from(
       { length: CONVERSATION_MAX_RETAINED_MESSAGES + 2 },
@@ -154,6 +167,28 @@ describe("conversation window", () => {
     expect(refreshed.messages.some((item) => item.archiveSeq === "100")).toBe(
       false,
     );
+  });
+
+  it("removes deleted rows when the refreshed page covers the whole conversation", () => {
+    const current = replaceConversationWindow(page([message(5), message(4), message(3)], null));
+    const refreshed = refreshConversationTail(current, page([message(5), message(3)], null));
+    expect(refreshed.messages.map((item) => item.archiveSeq)).toEqual(["5", "3"]);
+    expect(refreshConversationTail(refreshed, page([], null)).messages).toEqual([]);
+  });
+
+  it("reconciles deletions across page boundaries while retaining unread older history", () => {
+    const first = replaceConversationWindow(page([message(6), message(5)], "5"));
+    const current = appendConversationOlder(first, page([message(4), message(3)], "3"));
+    const refreshed = refreshConversationTail(current, page([message(7), message(5), message(4)], "4"));
+    expect(refreshed.messages.map((item) => item.archiveSeq)).toEqual(["7", "5", "4", "3"]);
+    expect(refreshed.nextBeforeSeq).toBe("3");
+  });
+
+  it("uses creation time before arrival sequence to preserve older late-arriving messages", () => {
+    const late = { ...message(99), createdAtMs: 2 };
+    const current = replaceConversationWindow(page([message(6), message(5), late], "older"));
+    const refreshed = refreshConversationTail(current, page([message(7), message(5)], "5"));
+    expect(refreshed.messages.map((item) => item.archiveSeq)).toEqual(["7", "5", "99"]);
   });
 
   it("stands a page around one message apart while newer ones remain (Show in chat)", () => {

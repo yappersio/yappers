@@ -15,6 +15,7 @@ import {
 } from "react";
 
 import { windowAttention } from "../../app/notifications/windowAttention";
+import { conversationKey, conversationStore } from "./conversationStore";
 import {
   commandErrorCode,
   deleteDirectMessage,
@@ -625,9 +626,24 @@ const DirectMessageRow = memo(function DirectMessageRow({
           description: text.deleteMessageDetail,
           confirmLabel: text.deleteMessage,
           tone: "danger",
+          target: {
+            key: `dm-delete:${accountId}:${message.deliveryId}`,
+            isCurrent: () => {
+              const state = conversationStore.getState();
+              return state.accountId === accountId &&
+                state.entries[conversationKey(accountId, message.peerAccountId)]?.messages
+                  .some((row) => row.deliveryId === message.deliveryId) === true;
+            },
+          },
           action: async () => {
             try {
-              await deleteDirectMessage(message.peerAccountId, message.deliveryId);
+              const response = await deleteDirectMessage(message.peerAccountId, message.deliveryId);
+              if (response.accountId !== accountId || response.peerAccountId !== message.peerAccountId) {
+                return { ok: false, message: messages.common.confirm.invalidated };
+              }
+              conversationStore.getState().applyDeletedMessage(
+                accountId, message.peerAccountId, message.deliveryId,
+              );
               refreshConversation();
               return { ok: true };
             } catch (error) {
@@ -638,7 +654,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
         from,
       );
     },
-    [confirm, message.deliveryId, message.peerAccountId, refreshConversation, text],
+    [accountId, confirm, message.deliveryId, message.peerAccountId, messages.common.confirm.invalidated,
+      refreshConversation, text],
   );
   const changeItems: HubToolbarItem[] = changeable
     ? [
