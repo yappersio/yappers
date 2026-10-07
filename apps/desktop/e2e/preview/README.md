@@ -424,14 +424,39 @@ the ones that already exist in today's UI run for real (see the
 `TRANSITIONS` registry) -- the rest report "not wired yet" rather than
 fabricate a pass.
 
-## Fidelity: implemented screen against its concept mockup
+## Current UI quality
+
+The owner's 2026-10-07 follow-up allows the current feature set to evolve beyond the original
+concept coordinates. `fidelity.mjs` now defaults to a current-product quality gate. It measures
+visible required surfaces, a single stage column, working control hit targets, viewport bounds,
+role-specific type floors, text contrast, reading backings, physical paint ownership, rounded
+clipping and settings save stability. It does not generate a baseline from the app itself.
 
 ```powershell
-node e2e/preview/fidelity.mjs --experience sky --state chat --port 1430
+node e2e/preview/fidelity.mjs --experience all --look all --state all --port 5174 --out quality
+node --test e2e/preview/quality-rules.test.mjs
+node e2e/preview/quality-mutation.mjs 5174
+```
+
+The full gate covers nine looks, EN/TR and 1440x900/1060x720 across chat, voice, messages, Home,
+Contribution settings and empty Spaces: 216 cases. Use `--locale en,tr` and `--viewport
+1440x900,1060x720` to select contexts. Each case saves a screenshot and measured JSON; `report.md`
+and `report.json` summarize coverage and failures. Exit 0 means all selected checks pass; exit 1
+means a quality failure, and exit 2 means a runner error. Inspect screenshots as well: automated
+geometry and sampled solid-surface contrast cannot judge every image, font or UX decision.
+
+`quality-mutation.mjs` temporarily replays five repaired defects in isolated browser pages and
+requires rejection, then a clean pass after restoration. It does not edit application files.
+
+## Historical concept diagnostics
+
+```powershell
+node e2e/preview/fidelity.mjs --mode concept --experience sky --state chat --port 1430
 ```
 
 Measures how far a screen is from its approved concept
-(`docs/design/mockups/<exp>/index.html`, 1:1 by owner decision). One run
+(`docs/design/mockups/<exp>/index.html`). The original mappings and strict thresholds remain
+available for diagnostics; they are not the current-product quality acceptance gate. One run
 freezes and captures the mockup state (`#chat`, `#voice` or `#portal`) and
 the matching catalogue scenario (`mockup-<exp>-chat` or `-voice`, in the
 experience's look, English) at 1440x900, then writes
