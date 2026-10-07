@@ -398,6 +398,23 @@ impl MessageArchiveRepository<'_> {
         max_entries: usize,
         max_bytes: usize,
     ) -> Result<MessageArchiveHistoryPage, MessageArchiveStoreError> {
+        self.history_page_at(
+            account_id,
+            after_seq,
+            max_entries,
+            max_bytes,
+            super::sibling_changes::local_now_ms()?,
+        )
+    }
+
+    pub fn history_page_at(
+        &self,
+        account_id: AccountId,
+        after_seq: u64,
+        max_entries: usize,
+        max_bytes: usize,
+        now_ms: u64,
+    ) -> Result<MessageArchiveHistoryPage, MessageArchiveStoreError> {
         if !(1..=DM_HISTORY_PAGE_ENTRIES).contains(&max_entries) || max_bytes == 0 {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
@@ -589,6 +606,13 @@ impl MessageArchiveRepository<'_> {
                         .ok_or(MessageArchiveStoreError::Corrupt(
                             "history log names no conversation watermark",
                         ))?;
+                    if through_created_at_ms
+                        > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+                    {
+                        // Invalid old derived markers must not export poisoned floors to siblings.
+                        consumed = history_seq;
+                        continue;
+                    }
                     (
                         if is_read {
                             MessageArchiveHistoryEntry::Read {

@@ -187,6 +187,12 @@ pub(super) fn remove_record_in_write(
     write: &redb::WriteTransaction,
     record: &RecordMetadata,
 ) -> Result<(), MessageArchiveStoreError> {
+    if record.direction == LocalMessageDirection::Incoming {
+        super::sibling_changes::invalidate_incoming_tip_in_write(
+            write,
+            conversation_key(record.account_id, record.peer_account_id),
+        )?;
+    }
     let key = record_key(record.account_id, record.archive_seq);
     let mut records = write
         .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
@@ -371,7 +377,9 @@ pub(super) fn metadata_from_record(
         account_id: message.account_id,
         peer_account_id: message.peer_account_id,
         delivery_id: message.delivery_id,
+        direction: message.direction,
         created_at_ms: message.created_at_ms,
+        admitted_at_ms: message.admitted_at_ms,
         archive_seq: message.archive_seq,
         encoded_bytes,
     }

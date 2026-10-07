@@ -6,6 +6,7 @@ mod attachments;
 mod audit;
 mod changes;
 mod codec;
+mod copied_tombstones;
 mod history;
 mod keys;
 mod model;
@@ -29,10 +30,11 @@ pub(crate) use admission::{apply_prepared_direct_message_in_write, prepare_direc
 pub(crate) use attachments::dm_source_revision;
 pub(crate) use audit::audit;
 pub(crate) use changes::ChangeOutcome;
+pub(crate) use copied_tombstones::migrate_to_99_in_write;
 pub(crate) use history::migrate_to_76_in_write;
 pub(crate) use rebuild::migrate_to_77_in_write;
 pub(crate) use repair::repair;
-pub(crate) use sibling_changes::migrate_to_97_in_write;
+pub(crate) use sibling_changes::{mark_legacy_incoming_tips_in_write, migrate_to_97_in_write};
 pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]

@@ -45,6 +45,23 @@ const HISTORY_CURSOR_CHECKSUM_CONTEXT: &str = "hub.message-archive-history-curso
 const LOG_META_BYTES: usize = 2 + DM_HISTORY_LOG_ID_BYTES + 8 + CHECKSUM_BYTES;
 const HISTORY_CURSOR_BYTES: usize = 2 + 4 + DM_HISTORY_LOG_ID_BYTES + 8 + CHECKSUM_BYTES;
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many archive records [`decode_record`] decoded on this thread since the
+    /// last [`take_records_decoded`]. The budget tests of a hot path read it, in the
+    /// `KNOWN_ROOMS_ROWS_READ` style.
+    static MESSAGE_ARCHIVE_RECORDS_DECODED: std::cell::Cell<u64> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+/// Test-only: what [`MESSAGE_ARCHIVE_RECORDS_DECODED`] counted on this thread, starting the
+/// count afresh.
+#[cfg(test)]
+pub(super) fn take_records_decoded() -> u64 {
+    MESSAGE_ARCHIVE_RECORDS_DECODED.take()
+}
+
 /// This device's cursor into one sibling's history log: the sibling's device generation and log,
 /// and the newest sequence of that log this device admitted through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +113,8 @@ pub(super) fn decode_record(
     archive_seq: u64,
     encoded: &[u8],
 ) -> Result<ArchivedMessage, MessageArchiveStoreError> {
+    #[cfg(test)]
+    MESSAGE_ARCHIVE_RECORDS_DECODED.with(|count| count.set(count.get() + 1));
     if encoded.len() < RECORD_HEADER_BYTES + CHECKSUM_BYTES || encoded.len() > MAX_RECORD_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }

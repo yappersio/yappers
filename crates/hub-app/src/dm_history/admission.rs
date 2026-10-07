@@ -145,16 +145,18 @@ pub(super) async fn apply(
             }
             changed || cancelled
         }
-        DecodedDmHistoryEntry::Read(read) => archive.apply_copied_read(
+        DecodedDmHistoryEntry::Read(read) => archive.apply_copied_read_at(
             identity.account_id(),
             entry.peer,
             read.through_created_at_ms,
+            now,
         )?,
         DecodedDmHistoryEntry::Clear(clear) => {
-            let changed = archive.apply_copied_clear(
+            let changed = archive.apply_copied_clear_at(
                 identity.account_id(),
                 entry.peer,
                 clear.through_created_at_ms,
+                now,
             )?;
             if changed {
                 app.dm_pin_cleanup_requested

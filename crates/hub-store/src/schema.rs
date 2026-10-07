@@ -424,6 +424,17 @@ pub(crate) const MESSAGE_ARCHIVE_CLEAR_THROUGH_MS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_clear_through_ms");
 pub(crate) const MESSAGE_ARCHIVE_COPIED_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_copied_tombstones");
+// Schema 98 (MD5, ADR 0056 rule 1): each conversation's incoming tip, a derived cache the read
+// watermark reads instead of prefix-scanning the records. Clears rebuild/remove it; incoming
+// deletion invalidates grounding. Legacy caches rebuild lazily from a current snapshot.
+pub(crate) const MESSAGE_ARCHIVE_INCOMING_TIPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_incoming_tips");
+// Schema 99: bounded copied-deletion cache indexes; zero counts remove their conversation row.
+// The order table also holds the resumable backfill cursor for pre-99 tombstones.
+pub(crate) const MESSAGE_ARCHIVE_COPIED_ORDER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_copied_order");
+pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_copied_counts");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
@@ -459,7 +470,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 183] = [
+pub(crate) const TABLE_NAMES: [&str; 186] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -598,6 +609,9 @@ pub(crate) const TABLE_NAMES: [&str; 183] = [
     "message_archive_read_through_ms",
     "message_archive_clear_through_ms",
     "message_archive_copied_tombstones",
+    "message_archive_incoming_tips",
+    "message_archive_copied_order",
+    "message_archive_copied_counts",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",

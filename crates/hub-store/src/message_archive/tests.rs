@@ -902,7 +902,9 @@ impl EntropySource for TestEntropy {
 
 mod changes_tests;
 mod history_tests;
+mod incoming_tip_tests;
 mod own_floor_tests;
 mod repair_tests;
 mod sibling_changes_tests;
+mod timestamp_floor_tests;
 mod unbounded_tests;

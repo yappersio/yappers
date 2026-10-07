@@ -3,7 +3,10 @@ use hub_core::{
     wire::ActivityDirection,
 };
 
-use super::super::{CopiedArchiveMessage, MessageArchiveHistoryEntry, keys::conversation_key};
+use super::super::{
+    CopiedArchiveMessage, MessageArchiveHistoryEntry, keys::conversation_key,
+    sibling_changes::COPIED_TOMBSTONE_WINDOW,
+};
 use super::*;
 
 fn copied(
@@ -48,6 +51,292 @@ fn edit(target: u8, direction: Option<ActivityDirection>) -> DmHistoryEdit {
             direction,
             ..DmHistoryEditExt::default()
         },
+    }
+}
+
+/// Admits a sibling delete of `target`, and returns whether it changed the store.
+fn copied_delete(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    deleted_at_ms: u64,
+) -> bool {
+    store
+        .message_archive()
+        .admit_copied_delete(
+            account,
+            peer,
+            &DmHistoryDelete {
+                target,
+                deleted_at_ms,
+                ext: Default::default(),
+            },
+            deleted_at_ms + 1_000,
+        )
+        .unwrap()
+}
+
+/// This account's copied tombstones: peer, target, deletion time.
+fn copied_tombstones(store: &Store, account: AccountId) -> Vec<(AccountId, DeliveryId, u64)> {
+    let read = store.database().begin_read().unwrap();
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+        .unwrap();
+    let mut rows = Vec::new();
+    for row in table.iter().unwrap() {
+        let (key, value) = row.unwrap();
+        let (stored_account, target) =
+            super::super::changes::decode_change_key(key.value()).unwrap();
+        if stored_account != account {
+            continue;
+        }
+        let tombstone =
+            super::super::sibling_changes::decode_copied_tombstone(value.value()).unwrap();
+        rows.push((tombstone.peer_account_id, target, tombstone.deleted_at_ms));
+    }
+    rows
+}
+
+#[test]
+fn clear_floor_prunes_covered_copied_tombstones() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let (account, peer, other_peer) = (test_account(85), test_account(86), test_account(87));
+    let covered = DeliveryId::from_bytes([1; 16]);
+    let newer = DeliveryId::from_bytes([2; 16]);
+    let elsewhere = DeliveryId::from_bytes([3; 16]);
+    copied_delete(&store, account, peer, covered, 2_000);
+    copied_delete(&store, account, peer, newer, 5_000);
+    copied_delete(&store, account, other_peer, elsewhere, 2_500);
+    assert!(
+        store
+            .message_archive()
+            .apply_copied_clear(account, peer, 3_000)
+            .unwrap()
+    );
+    let remaining = copied_tombstones(&store, account);
+    assert_eq!(remaining.len(), 2, "the floor-covered tombstone was pruned");
+    assert!(
+        remaining
+            .iter()
+            .any(|(stored_peer, target, _)| *stored_peer == peer && *target == newer)
+    );
+    assert!(
+        remaining
+            .iter()
+            .any(|(stored_peer, target, _)| *stored_peer == other_peer && *target == elsewhere)
+    );
+}
+
+#[test]
+fn copied_tombstones_stay_bounded_per_conversation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let (account, peer) = (test_account(88), test_account(89));
+    let total = COPIED_TOMBSTONE_WINDOW + 50;
+    let mut newest = DeliveryId::from_bytes([0; 16]);
+    for index in 1..=total as u64 {
+        let mut delivery = [0; 16];
+        delivery[..8].copy_from_slice(&index.to_be_bytes());
+        newest = DeliveryId::from_bytes(delivery);
+        copied_delete(&store, account, peer, newest, 1_000 + index);
+    }
+    super::super::audit::audit(store.database()).unwrap();
+    let remaining = copied_tombstones(&store, account);
+    assert_eq!(remaining.len(), COPIED_TOMBSTONE_WINDOW);
+    assert!(
+        remaining
+            .iter()
+            .all(|(_, _, deleted_at_ms)| *deleted_at_ms > 1_050),
+        "the oldest by deletion time, then target, were dropped"
+    );
+    assert!(remaining.iter().any(|(_, target, _)| *target == newest));
+}
+
+#[test]
+fn schema_98_copied_index_backfills_in_durable_bounded_retry_batches() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let (account, peer) = (test_account(92), test_account(93));
+    for index in 1..=1_800_u64 {
+        let mut target = [0; 16];
+        target[..8].copy_from_slice(&index.to_be_bytes());
+        copied_delete(
+            &store,
+            account,
+            test_account(93 + ((index - 1) / 600) as u8),
+            DeliveryId::from_bytes(target),
+            1_000 + index,
+        );
+    }
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 98);
+    write.commit().unwrap();
+    drop(database);
+    super::super::codec::take_records_decoded();
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(super::super::codec::take_records_decoded(), 0);
+    assert!(super::super::copied_tombstones::pending(store.database()).unwrap());
+    let target = DeliveryId::from_bytes([99; 16]);
+    let body = DmHistoryDelete {
+        target,
+        deleted_at_ms: 20_000,
+        ext: Default::default(),
+    };
+    let mut retries = 0;
+    loop {
+        match store
+            .message_archive()
+            .admit_copied_delete(account, peer, &body, 21_000)
+        {
+            Err(MessageArchiveStoreError::CopiedTombstoneIndexPending) => {
+                retries += 1;
+                assert!(retries <= 3);
+                let read = store.database().begin_read().unwrap();
+                let indexed = read
+                    .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
+                    .unwrap();
+                use redb::ReadableTableMetadata;
+                assert_eq!(
+                    indexed.len().unwrap(),
+                    retries * 512 + 1,
+                    "progress survives the retry error"
+                );
+                assert!(
+                    store
+                        .message_archive()
+                        .history_page(account, 0, 64, usize::MAX)
+                        .is_ok()
+                );
+            }
+            Ok(true) => break,
+            other => panic!("unexpected backfill result: {other:?}"),
+        }
+    }
+    assert_eq!(retries, 3);
+    assert!(!super::super::copied_tombstones::pending(store.database()).unwrap());
+    super::super::audit::audit(store.database()).unwrap();
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(copied_tombstones(&store, account).len(), 1_801);
+    assert!(
+        !store
+            .message_archive()
+            .admit_copied_delete(account, peer, &body, 22_000)
+            .unwrap()
+    );
+}
+
+#[test]
+fn healthy_legacy_index_is_completed_by_the_existing_deferred_repair_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let (account, peer) = (test_account(96), test_account(97));
+    for index in 1..=600_u64 {
+        let mut target = [0; 16];
+        target[..8].copy_from_slice(&index.to_be_bytes());
+        copied_delete(
+            &store,
+            account,
+            peer,
+            DeliveryId::from_bytes(target),
+            1_000 + index,
+        );
+    }
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 98);
+    write.commit().unwrap();
+    drop(database);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(super::super::copied_tombstones::pending(store.database()).unwrap());
+    // The primary records and log are healthy. Only the legitimate upgrade marker owns work.
+    super::super::repair::repair(&store).unwrap();
+    assert!(!super::super::copied_tombstones::pending(store.database()).unwrap());
+    assert_eq!(copied_tombstones(&store, account).len(), 600);
+    super::super::audit::audit(store.database()).unwrap();
+}
+
+#[test]
+fn pruned_store_behaves_like_unpruned_on_reimport() {
+    for prune in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let device = test_device(90);
+        let (account, peer) = (test_account(90), test_account(91));
+        let target = DeliveryId::from_bytes([7; 16]);
+        if !prune {
+            store
+                .message_archive()
+                .apply_copied_clear_at(account, peer, 2_500, 4_000)
+                .unwrap();
+        }
+        copied_delete(&store, account, peer, target, 2_000);
+        if prune {
+            assert!(
+                store
+                    .message_archive()
+                    .apply_copied_clear_at(account, peer, 2_500, 4_000)
+                    .unwrap()
+            );
+            assert_eq!(
+                copied_tombstones(&store, account).len(),
+                0,
+                "the floor-covered tombstone was pruned"
+            );
+        }
+        super::super::audit::audit(store.database()).unwrap();
+        // The sibling's page carries the delete and its target message. The message is newer
+        // than the clear floor, so only the tombstone suppresses it.
+        assert_eq!(
+            copied_delete(&store, account, peer, target, 2_000),
+            prune,
+            "the pruned store re-imports the delete; the unpruned one replays it"
+        );
+        assert!(matches!(
+            store
+                .message_archive()
+                .admit_copied(
+                    &device,
+                    account,
+                    CopiedArchiveMessage {
+                        sibling_device_id: DeviceId::from_bytes([0x5d; 32]),
+                        sibling_device_generation: 1,
+                        peer_account_id: peer,
+                        direction: LocalMessageDirection::Incoming,
+                        delivery_id: target,
+                        packet_id: PacketId::from_bytes([7; 32]),
+                        created_at_ms: 3_000,
+                        content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                        body: b"re-imported",
+                    },
+                    4_000,
+                    &mut TestEntropy(7)
+                )
+                .unwrap(),
+            MessageArchiveInsertOutcome::Deleted
+        ));
+        assert_eq!(
+            store
+                .message_archive()
+                .usage(account, peer)
+                .unwrap()
+                .conversation_messages,
+            0
+        );
+        assert!(
+            store
+                .message_archive()
+                .message(account, target)
+                .unwrap()
+                .is_none()
+        );
     }
 }
 
@@ -411,7 +700,7 @@ fn copied_delete_before_original_is_bound_to_its_peer_and_survives_replay_and_re
 }
 
 #[test]
-fn schema_96_upgrade_preserves_archive_bytes_and_adds_legacy_read_watermark() {
+fn schema_96_upgrade_preserves_archive_bytes_and_derives_the_read_watermark_lazily() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(80);
@@ -463,8 +752,25 @@ fn schema_96_upgrade_preserves_archive_bytes_and_adds_legacy_read_watermark() {
         .unwrap();
     assert_eq!(page.messages, before);
     assert_eq!(page.read_through_seq, Some(2));
-    assert_eq!(page.read_through_created_at_ms, Some(900));
-    assert_eq!(reopened.message_archive().history_log().unwrap().0, log.0);
+    // The upgrade decodes no record: the watermark the legacy cursor implies is derived at the
+    // first mark, which grounds the conversation's incoming tip for every later one.
+    assert_eq!(page.read_through_created_at_ms, None);
+    assert_eq!(reopened.message_archive().history_log().unwrap(), log);
+    assert_eq!(
+        reopened
+            .message_archive()
+            .mark_read_through_with_outcome(account, peer, 2)
+            .unwrap(),
+        (2, true)
+    );
+    assert_eq!(
+        reopened
+            .message_archive()
+            .page(account, peer, None, 10)
+            .unwrap()
+            .read_through_created_at_ms,
+        Some(900)
+    );
     let entries = reopened
         .message_archive()
         .history_page(account, 0, 64, usize::MAX)

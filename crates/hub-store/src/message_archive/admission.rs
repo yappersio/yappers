@@ -117,6 +117,7 @@ impl MessageArchiveRepository<'_> {
             identity,
             &body,
             admitted_at_ms,
+            true,
             entropy,
         )?;
         if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }) {
@@ -312,6 +313,14 @@ pub(crate) fn apply_prepared_in_write_default(
     write: &redb::WriteTransaction,
     prepared: &PreparedMessageArchiveInsert,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    apply_prepared_in_write(write, prepared, false)
+}
+
+fn apply_prepared_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedMessageArchiveInsert,
+    copied: bool,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     if !prepared.is_valid() {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     }
@@ -339,6 +348,8 @@ pub(crate) fn apply_prepared_in_write_default(
         message.peer_account_id,
         message.delivery_id,
         message.created_at_ms,
+        message.admitted_at_ms,
+        copied || message.direction != LocalMessageDirection::Outgoing,
     )? {
         return Ok(MessageArchiveInsertOutcome::Deleted);
     }
@@ -417,6 +428,19 @@ pub(crate) fn apply_prepared_in_write_default(
             .map_err(StoreError::from)?
             .insert(conversation.as_slice(), message.archive_seq)
             .map_err(StoreError::from)?;
+    } else {
+        // The conversation's incoming tip (schema 98), which the read watermark reads instead
+        // of a prefix scan: one point read and write beside the record's own rows.
+        super::sibling_changes::touch_incoming_tip_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.archive_seq,
+            super::sibling_changes::bounded_record_time(
+                message.created_at_ms,
+                message.admitted_at_ms,
+            ),
+        )?;
     }
     global.next_seq = next_seq;
     global.last_admitted_at_ms = message.admitted_at_ms;
@@ -573,6 +597,7 @@ fn insert_validated_in_write(
     identity: ArchiveIdentity,
     body: &ArchiveBody<'_>,
     admitted_at_ms: u64,
+    copied: bool,
     entropy: &mut impl EntropySource,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let existing = existing_record(
@@ -603,7 +628,7 @@ fn insert_validated_in_write(
     )?;
     let prepared =
         PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone());
-    apply_prepared_in_write_default(write, &prepared)
+    apply_prepared_in_write(write, &prepared, copied)
 }
 
 #[cfg(test)]
@@ -633,6 +658,7 @@ pub(crate) fn insert_in_write(
         ArchiveIdentity::of_envelope(peer_account_id, direction, envelope),
         &body,
         admitted_at_ms,
+        false,
         entropy,
     )
 }

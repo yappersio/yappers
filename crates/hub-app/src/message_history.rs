@@ -668,7 +668,12 @@ impl<'app> MessageHistoryUseCases<'app> {
             .app
             .store()
             .message_archive()
-            .mark_read_through_with_outcome(local_account, peer, archive_seq)?;
+            .mark_read_through_with_outcome_at(
+                local_account,
+                peer,
+                archive_seq,
+                message_history_now_ms()?,
+            )?;
         if changed {
             self.app.notify_dm_history_changed(local_account);
         }
@@ -690,7 +695,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             .app
             .store()
             .message_archive()
-            .clear_conversation_with_outcome(local_account, peer)?;
+            .clear_conversation_with_outcome_at(local_account, peer, message_history_now_ms()?)?;
         self.app
             .dm_pin_cleanup_requested
             .store(true, std::sync::atomic::Ordering::Release);
@@ -946,6 +951,14 @@ pub(crate) fn conversation_attachment(
         plaintext_bytes: attachment.plaintext_bytes,
         available: direct_message_attachment_is_local(app, attachment),
     }
+}
+
+fn message_history_now_ms() -> Result<u64, MessageHistoryError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| MessageHistoryError::Clock)?
+        .as_millis();
+    u64::try_from(now).map_err(|_| MessageHistoryError::Clock)
 }
 
 #[derive(Debug, thiserror::Error)]

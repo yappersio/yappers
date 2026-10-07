@@ -92,6 +92,23 @@ impl MessageArchiveRepository<'_> {
         before: Option<MessageArchiveCursor>,
         limit: usize,
     ) -> Result<MessageArchivePage, MessageArchiveStoreError> {
+        self.page_at(
+            account_id,
+            peer_account_id,
+            before,
+            limit,
+            super::sibling_changes::local_now_ms()?,
+        )
+    }
+
+    pub fn page_at(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        before: Option<MessageArchiveCursor>,
+        limit: usize,
+        now_ms: u64,
+    ) -> Result<MessageArchivePage, MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if !(1..=MAX_MESSAGE_ARCHIVE_PAGE).contains(&limit)
             || before.is_some_and(|cursor| cursor.created_at_ms == 0 || cursor.archive_seq == 0)
@@ -188,7 +205,10 @@ impl MessageArchiveRepository<'_> {
             .map_err(StoreError::from)?
             .get(cursor_key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| value.value());
+            .map(|value| value.value())
+            .filter(|through| {
+                *through <= now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+            });
         let next_before = has_more
             .then(|| messages.last().map(ArchivedMessage::cursor))
             .flatten();
@@ -346,6 +366,21 @@ impl MessageArchiveRepository<'_> {
         peer_account_id: AccountId,
         archive_seq: u64,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
+        self.mark_read_through_with_outcome_at(
+            account_id,
+            peer_account_id,
+            archive_seq,
+            super::sibling_changes::local_now_ms()?,
+        )
+    }
+
+    pub fn mark_read_through_with_outcome_at(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        archive_seq: u64,
+        now_ms: u64,
+    ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if archive_seq == 0 {
             return Err(MessageArchiveStoreError::InvalidCursor);
@@ -388,26 +423,51 @@ impl MessageArchiveRepository<'_> {
             .get(key.as_slice())
             .map_err(StoreError::from)?
             .map(|value| value.value());
-        if next == current && previous_time.is_some() {
+        let max_allowed = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        let previous_time = previous_time.filter(|through| *through <= max_allowed);
+        let tip = super::sibling_changes::incoming_tip_in_write(&write, key)?;
+        if next == current
+            && tip.is_some_and(|tip| {
+                tip.grounded
+                    && next >= tip.seq
+                    && previous_time.is_some_and(|through| through >= tip.prefix_max_created_ms)
+            })
+        {
             return Ok((current, false));
         }
         cursors
             .insert(key.as_slice(), next)
             .map_err(StoreError::from)?;
         drop(cursors);
-        let through = super::sibling_changes::incoming_prefix_time_in_write(
-            &write,
-            account_id,
-            peer_account_id,
-            if previous_time.is_some() { current } else { 0 },
-            next,
-        )?
-        .max(previous_time.unwrap_or(0));
+        // The conversation's incoming tip (schema 98) answers a mark that covers every admitted
+        // incoming message without decoding one: no admitted incoming can exist past the tip's
+        // sequence, since admissions and this mark serialize on the write lock. A missing or
+        // ungrounded tip (a conversation older than the tip table), or a mark of an older
+        // message below the tip, takes the exact scan; a scan that reaches the tip's sequence
+        // grounds the tip, so the fallback runs once per conversation.
+        let through = match tip {
+            Some(tip) if tip.grounded && next >= tip.seq => tip.prefix_max_created_ms,
+            Some(tip) if tip.grounded => super::sibling_changes::incoming_prefix_time_in_write(
+                &write,
+                account_id,
+                peer_account_id,
+                0,
+                next,
+            )?,
+            _ => super::sibling_changes::rebuild_incoming_tip_and_prefix_in_write(
+                &write,
+                account_id,
+                peer_account_id,
+                next,
+            )?,
+        };
+        let through = through.max(previous_time.unwrap_or(0)).min(max_allowed);
         let shared_changed = super::sibling_changes::read_through_in_write(
             &write,
             account_id,
             peer_account_id,
             through,
+            max_allowed,
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok((next, next != current || shared_changed))
@@ -427,6 +487,20 @@ impl MessageArchiveRepository<'_> {
         account_id: AccountId,
         peer_account_id: AccountId,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
+        self.clear_conversation_with_outcome_at(
+            account_id,
+            peer_account_id,
+            super::sibling_changes::local_now_ms()?,
+        )
+    }
+
+    pub fn clear_conversation_with_outcome_at(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<(u64, bool), MessageArchiveStoreError> {
+        super::copied_tombstones::ensure_ready(self.store)?;
         validate_conversation(account_id, peer_account_id)?;
         let mut write = self
             .store
@@ -437,11 +511,17 @@ impl MessageArchiveRepository<'_> {
         let records = conversation_records_in_write(&write, account_id, peer_account_id)?;
         let (removed, changed) =
             if let Some(through) = records.iter().map(|record| record.created_at_ms).max() {
-                super::sibling_changes::clear_through_in_write(
+                super::sibling_changes::clear_snapshot_in_write(
                     &write,
                     account_id,
                     peer_account_id,
-                    through,
+                    through.min(now_ms),
+                    records
+                        .iter()
+                        .map(|record| record.archive_seq)
+                        .max()
+                        .unwrap_or(0),
+                    now_ms,
                 )?
             } else {
                 (0, false)

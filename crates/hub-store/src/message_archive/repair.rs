@@ -92,10 +92,11 @@ enum Phase {
     SiblingCopiedDeletes,
     SiblingReads,
     SiblingClears,
+    PruneCopiedTombstones,
 }
 
 impl Phase {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -119,6 +120,7 @@ impl Phase {
         Self::SiblingCopiedDeletes,
         Self::SiblingReads,
         Self::SiblingClears,
+        Self::PruneCopiedTombstones,
     ];
 
     fn code(self) -> u8 {
@@ -135,7 +137,8 @@ impl Phase {
     fn next(self) -> Self {
         match self {
             Self::PrunePending => Self::SiblingCopiedDeletes,
-            Self::SiblingClears => Self::Done,
+            Self::SiblingClears => Self::PruneCopiedTombstones,
+            Self::PruneCopiedTombstones => Self::Done,
             Self::Done => Self::Done,
             _ => Self::from_code(self.code() + 1).unwrap_or(Self::Done),
         }
@@ -201,6 +204,11 @@ fn map_error(error: MessageArchiveStoreError) -> StoreError {
 
 /// Repairs what the deferred archive audit finds wrong; see the module documentation.
 pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
+    // Metadata backfill is a repair owner even for a structurally healthy archive. Each batch
+    // commits independently and releases the writer; opening schema 99 itself never scans.
+    while super::copied_tombstones::pending(store.database()).map_err(map_error)? {
+        super::copied_tombstones::progress_backfill(store).map_err(map_error)?;
+    }
     let failure = match super::audit::audit(store.database()) {
         Ok(()) => return Ok(()),
         Err(failure) => failure.to_string(),
@@ -292,6 +300,7 @@ fn run_batch(
         Phase::SiblingCopiedDeletes => sibling_subjects(&write, cursor, 0)?,
         Phase::SiblingReads => sibling_subjects(&write, cursor, 1)?,
         Phase::SiblingClears => sibling_subjects(&write, cursor, 2)?,
+        Phase::PruneCopiedTombstones => prune_copied_tombstones(&write, cursor)?,
     };
     match next {
         Some(cursor) => state.cursor = Some(cursor),
@@ -1260,6 +1269,13 @@ fn ensure_log_subject(
     Ok(())
 }
 
+/// Bounded copied-tombstone maintenance uses the per-conversation order/count index.
+fn prune_copied_tombstones(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    super::copied_tombstones::repair_batch(write, cursor)
+}
 /// Drops edit overlays that do not decode or name no archived DM written as them, and gives
 /// every kept overlay its log row.
 fn prune_edits(

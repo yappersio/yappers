@@ -401,7 +401,9 @@ pub(super) struct RecordMetadata {
     pub account_id: AccountId,
     pub peer_account_id: AccountId,
     pub delivery_id: DeliveryId,
+    pub direction: LocalMessageDirection,
     pub created_at_ms: u64,
+    pub admitted_at_ms: u64,
     pub archive_seq: u64,
     pub encoded_bytes: u64,
 }
@@ -652,6 +654,12 @@ impl GlobalUsage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageArchiveStoreError {
+    #[error("message archive local clock precedes the Unix epoch")]
+    Clock(#[from] std::time::SystemTimeError),
+    #[error("message archive local clock does not fit milliseconds")]
+    ClockOutOfRange,
+    #[error("copied tombstone indexes are being rebuilt; retry this mutation")]
+    CopiedTombstoneIndexPending,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

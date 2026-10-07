@@ -3,10 +3,11 @@
 use hub_core::{
     dm_history::{DmHistoryDelete, DmHistoryEdit},
     ids::{AccountId, DeliveryId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
     wire::ActivityDirection,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
-use redb::ReadableTable;
+use redb::{ReadableTable, ReadableTableMetadata};
 
 use crate::{StoreError, StoreResult, schema};
 
@@ -18,8 +19,8 @@ use super::{
     codec::{CHECKSUM_BYTES, SliceReader, checksum, decode_record},
     history::{LogSubject, append_log_in_write},
     keys::{
-        conversation_index_key, conversation_key, decode_conversation_index_key,
-        decode_conversation_key, delivery_index_key, record_key, validate_conversation,
+        CONVERSATION_KEY_BYTES, conversation_index_key, conversation_key,
+        decode_conversation_index_key, delivery_index_key, record_key, validate_conversation,
     },
     model::{MessageArchiveRepository, MessageArchiveStoreError},
     usage::{
@@ -31,6 +32,231 @@ use super::{
 
 const COPIED_TOMBSTONE_CONTEXT: &str = "hub.message-archive-copied-tombstone.v1";
 const COPIED_TOMBSTONE_BYTES: usize = 2 + AccountId::BYTE_LEN + 8 + CHECKSUM_BYTES;
+/// The incoming tip table's marker row: this store held records before schema 98, so a missing
+/// tip proves nothing about a conversation's older incoming messages. Its key cannot collide
+/// with a conversation key, which is `CONVERSATION_KEY_BYTES` wide.
+const LEGACY_INCOMING_TIPS_KEY: &[u8] = b"legacy";
+const INCOMING_TIP_BYTES: usize = 17;
+/// The copied-tombstone retention window (ADR 0056 rule 3): each conversation keeps at most
+/// this many rows, the oldest dropped. A sibling page that carries a target message carries
+/// its delete too, so a re-import restores a dropped row identically.
+pub(super) const COPIED_TOMBSTONE_WINDOW: usize = 1_024;
+
+/// A conversation's incoming tip (schema 98): the highest admitted incoming sequence, and the
+/// bounded creation time over the incoming the tip covers. `grounded` proves that the cache
+/// summarizes all currently held incoming records; merges preserve that proof, never create it.
+/// Legacy rows and invalidated caches are grounded by one exact conversation scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IncomingTip {
+    pub seq: u64,
+    pub prefix_max_created_ms: u64,
+    pub grounded: bool,
+}
+
+fn encode_incoming_tip(tip: IncomingTip) -> [u8; INCOMING_TIP_BYTES] {
+    let mut encoded = [0; INCOMING_TIP_BYTES];
+    encoded[..8].copy_from_slice(&tip.seq.to_le_bytes());
+    encoded[8..16].copy_from_slice(&tip.prefix_max_created_ms.to_le_bytes());
+    encoded[16] = u8::from(tip.grounded);
+    encoded
+}
+
+fn decode_incoming_tip(encoded: &[u8]) -> Result<IncomingTip, MessageArchiveStoreError> {
+    if encoded.len() != INCOMING_TIP_BYTES && encoded.len() != 16 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let tip = IncomingTip {
+        seq: u64::from_le_bytes(encoded[..8].try_into().expect("split at 8")),
+        prefix_max_created_ms: u64::from_le_bytes(encoded[8..16].try_into().expect("split at 8")),
+        // A legacy cache cannot prove that all pre-98 records contributed. Reground it once.
+        grounded: match encoded.get(16) {
+            Some(0) | None => false,
+            Some(1) => true,
+            _ => return Err(MessageArchiveStoreError::InvalidRecord),
+        },
+    };
+    if tip.seq == 0 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(tip)
+}
+
+/// The conversation's incoming tip. A row that does not decode reads as absent: the tip is a
+/// derived cache, the exact scan recomputes it, and the next incoming admission overwrites it.
+pub(super) fn incoming_tip_in_write(
+    write: &redb::WriteTransaction,
+    conversation: [u8; CONVERSATION_KEY_BYTES],
+) -> Result<Option<IncomingTip>, MessageArchiveStoreError> {
+    Ok(write
+        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
+        .map_err(StoreError::from)?
+        .get(conversation.as_slice())
+        .map_err(StoreError::from)?
+        .and_then(|value| decode_incoming_tip(value.value()).ok()))
+}
+
+fn write_incoming_tip_in_write(
+    write: &redb::WriteTransaction,
+    conversation: [u8; CONVERSATION_KEY_BYTES],
+    tip: Option<IncomingTip>,
+) -> Result<(), MessageArchiveStoreError> {
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
+        .map_err(StoreError::from)?;
+    match tip {
+        Some(tip) => {
+            table
+                .insert(conversation.as_slice(), encode_incoming_tip(tip).as_slice())
+                .map_err(StoreError::from)?;
+        }
+        None => {
+            table
+                .remove(conversation.as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn invalidate_incoming_tip_in_write(
+    write: &redb::WriteTransaction,
+    conversation: [u8; CONVERSATION_KEY_BYTES],
+) -> Result<(), MessageArchiveStoreError> {
+    if let Some(mut tip) = incoming_tip_in_write(write, conversation)? {
+        tip.grounded = false;
+        write_incoming_tip_in_write(write, conversation, Some(tip))?;
+    }
+    Ok(())
+}
+
+/// Merges one admitted incoming record into the conversation's tip: O(1), in the admission's own
+pub(super) fn local_now_ms() -> Result<u64, MessageArchiveStoreError> {
+    let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    u64::try_from(elapsed.as_millis()).map_err(|_| MessageArchiveStoreError::ClockOutOfRange)
+}
+
+pub(super) fn bounded_record_time(created_at_ms: u64, admitted_at_ms: u64) -> u64 {
+    created_at_ms.min(admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS))
+}
+
+/// Merges one admitted incoming record into the conversation's tip: O(1), in the admission's own
+/// write. A conversation that may hold older incoming (a legacy tip row is marked, or no tip
+/// exists while older records are unproven) starts ungrounded; the first read marker grounds it.
+pub(super) fn touch_incoming_tip_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    archive_seq: u64,
+    created_at_ms: u64,
+) -> Result<(), MessageArchiveStoreError> {
+    let conversation = conversation_key(account, peer);
+    let tip = match incoming_tip_in_write(write, conversation)? {
+        Some(tip) => IncomingTip {
+            seq: tip.seq.max(archive_seq),
+            prefix_max_created_ms: tip.prefix_max_created_ms.max(created_at_ms),
+            grounded: tip.grounded,
+        },
+        None if legacy_incoming_tips_in_write(write)? => IncomingTip {
+            seq: archive_seq,
+            prefix_max_created_ms: 0,
+            grounded: false,
+        },
+        None => IncomingTip {
+            seq: archive_seq,
+            prefix_max_created_ms: created_at_ms,
+            grounded: true,
+        },
+    };
+    write_incoming_tip_in_write(write, conversation, Some(tip))
+}
+
+fn legacy_incoming_tips_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<bool, MessageArchiveStoreError> {
+    Ok(write
+        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
+        .map_err(StoreError::from)?
+        .get(LEGACY_INCOMING_TIPS_KEY)
+        .map_err(StoreError::from)?
+        .is_some())
+}
+
+/// Grounds the tip with the actual highest incoming sequence and the exact bounded maximum
+/// of a complete current snapshot. Imported read watermarks are not part of this cache.
+pub(super) fn ground_incoming_tip_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    through_seq: u64,
+    prefix_max_created_ms: u64,
+) -> Result<(), MessageArchiveStoreError> {
+    let conversation = conversation_key(account, peer);
+    let tip = IncomingTip {
+        seq: through_seq,
+        prefix_max_created_ms,
+        grounded: true,
+    };
+    write_incoming_tip_in_write(write, conversation, Some(tip))
+}
+
+pub(super) fn rebuild_incoming_tip_and_prefix_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    through_seq: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    let index = write
+        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+        .map_err(StoreError::from)?;
+    let records = write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let start = conversation_index_key(account, peer, 0);
+    let end = conversation_index_key(account, peer, u64::MAX);
+    let mut prefix = 0;
+    let mut full: Option<IncomingTip> = None;
+    for row in index
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, _) = row.map_err(StoreError::from)?;
+        let (_, _, seq) = decode_conversation_index_key(key.value())?;
+        let value = records
+            .get(record_key(account, seq).as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "incoming tip record is missing",
+            ))?;
+        let record = decode_record(account, seq, value.value())?;
+        if record.direction() != LocalMessageDirection::Incoming {
+            continue;
+        }
+        let time = bounded_record_time(record.created_at_ms(), record.admitted_at_ms());
+        if seq <= through_seq {
+            prefix = prefix.max(time);
+        }
+        full = Some(match full {
+            Some(tip) => IncomingTip {
+                seq: tip.seq.max(seq),
+                prefix_max_created_ms: tip.prefix_max_created_ms.max(time),
+                grounded: true,
+            },
+            None => IncomingTip {
+                seq,
+                prefix_max_created_ms: time,
+                grounded: true,
+            },
+        });
+    }
+    drop(records);
+    drop(index);
+    if let Some(tip) = full {
+        ground_incoming_tip_in_write(write, account, peer, tip.seq, tip.prefix_max_created_ms)?;
+    } else {
+        write_incoming_tip_in_write(write, conversation_key(account, peer), None)?;
+    }
+    Ok(prefix)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct CopiedTombstone {
@@ -92,6 +318,8 @@ pub(super) fn suppressed_in_write(
     peer: AccountId,
     target: DeliveryId,
     created_at_ms: u64,
+    observed_now_ms: u64,
+    apply_clear_floor: bool,
 ) -> Result<bool, MessageArchiveStoreError> {
     if let Some(tombstone) = copied_tombstone_in_write(write, account, target)? {
         if tombstone.peer_account_id != peer {
@@ -99,12 +327,37 @@ pub(super) fn suppressed_in_write(
         }
         return Ok(true);
     }
-    Ok(write
+    let key = conversation_key(account, peer);
+    let floor = write
         .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
         .map_err(StoreError::from)?
-        .get(conversation_key(account, peer).as_slice())
+        .get(key.as_slice())
         .map_err(StoreError::from)?
-        .is_some_and(|value| created_at_ms <= value.value()))
+        .map(|value| value.value());
+    if floor.is_some_and(|floor| floor > observed_now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)) {
+        // A previously poisoned cutoff has no trustworthy historic value to recover. Omit it
+        // instead of inventing one or blocking fresh own sends for an entire skew window.
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+            .map_err(StoreError::from)?
+            .remove(key.as_slice())
+            .map_err(StoreError::from)?;
+        let subject = LogSubject::Clear {
+            account_id: account,
+            peer_account_id: peer,
+        };
+        let present = write
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)
+            .map_err(StoreError::from)?
+            .get(super::keys::log_subject_key(&subject.encode()).as_slice())
+            .map_err(StoreError::from)?
+            .is_some();
+        if present {
+            super::history::remove_log_subject_in_write(write, subject)?;
+        }
+        return Ok(false);
+    }
+    Ok(apply_clear_floor && floor.is_some_and(|floor| created_at_ms <= floor))
 }
 
 pub(super) fn read_through_in_write(
@@ -112,6 +365,7 @@ pub(super) fn read_through_in_write(
     account: AccountId,
     peer: AccountId,
     through: u64,
+    max_allowed: u64,
 ) -> Result<bool, MessageArchiveStoreError> {
     validate_conversation(account, peer)?;
     if through == 0 {
@@ -125,11 +379,13 @@ pub(super) fn read_through_in_write(
         .get(key.as_slice())
         .map_err(StoreError::from)?
         .map_or(0, |value| value.value());
-    if through <= previous {
+    let previous = if previous > max_allowed { 0 } else { previous };
+    let next = previous.max(through).min(max_allowed);
+    if next == previous {
         return Ok(false);
     }
     table
-        .insert(key.as_slice(), through)
+        .insert(key.as_slice(), next)
         .map_err(StoreError::from)?;
     drop(table);
     append_log_in_write(
@@ -175,7 +431,10 @@ pub(super) fn incoming_prefix_time_in_write(
             ))?;
         let message = decode_record(account, seq, record.value())?;
         if message.direction() == LocalMessageDirection::Incoming {
-            through = through.max(message.created_at_ms());
+            through = through.max(bounded_record_time(
+                message.created_at_ms(),
+                message.admitted_at_ms(),
+            ));
         }
     }
     Ok(through)
@@ -186,6 +445,29 @@ pub(super) fn clear_through_in_write(
     account: AccountId,
     peer: AccountId,
     through: u64,
+    max_allowed: u64,
+) -> Result<(u64, bool), MessageArchiveStoreError> {
+    clear_inner_in_write(write, account, peer, through, None, max_allowed)
+}
+
+pub(super) fn clear_snapshot_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    through: u64,
+    through_seq: u64,
+    now_ms: u64,
+) -> Result<(u64, bool), MessageArchiveStoreError> {
+    clear_inner_in_write(write, account, peer, through, Some(through_seq), now_ms)
+}
+
+fn clear_inner_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    through: u64,
+    through_seq: Option<u64>,
+    max_allowed: u64,
 ) -> Result<(u64, bool), MessageArchiveStoreError> {
     validate_conversation(account, peer)?;
     if through == 0 {
@@ -199,35 +481,66 @@ pub(super) fn clear_through_in_write(
         .get(key.as_slice())
         .map_err(StoreError::from)?
         .map_or(0, |value| value.value());
-    if through <= previous {
+    let safe_previous = if previous > max_allowed { 0 } else { previous };
+    let floor = safe_previous.max(through).min(max_allowed);
+    let changed = floor != previous;
+    if !changed && through_seq.is_none() {
         return Ok((0, false));
     }
     table
-        .insert(key.as_slice(), through)
+        .insert(key.as_slice(), floor)
         .map_err(StoreError::from)?;
     drop(table);
     let mut global = load_global_usage_in_write(write)?;
     let mut usage = load_conversation_usage_in_write(write, key)?;
     let mut removed = 0;
-    for record in conversation_records_in_write(write, account, peer)?
-        .into_iter()
-        .filter(|record| record.created_at_ms <= through)
-    {
-        remove_record_in_write(write, &record)?;
-        global.remove(record.encoded_bytes)?;
-        usage.remove(record.encoded_bytes)?;
-        removed += 1;
+    // The clear already walks the whole conversation, so the incoming tip is rebuilt from the
+    // survivors in the same pass: the removed prefix the old tip summarized is gone, and a
+    // stale tip could over-advance the watermark against a skewed new incoming message.
+    let mut surviving_tip: Option<IncomingTip> = None;
+    for record in conversation_records_in_write(write, account, peer)? {
+        if through_seq.map_or(record.created_at_ms <= floor, |seq| {
+            record.archive_seq <= seq
+        }) {
+            remove_record_in_write(write, &record)?;
+            global.remove(record.encoded_bytes)?;
+            usage.remove(record.encoded_bytes)?;
+            removed += 1;
+        } else if record.direction == LocalMessageDirection::Incoming {
+            surviving_tip = Some(match surviving_tip {
+                Some(tip) => IncomingTip {
+                    seq: tip.seq.max(record.archive_seq),
+                    prefix_max_created_ms: tip.prefix_max_created_ms.max(bounded_record_time(
+                        record.created_at_ms,
+                        record.admitted_at_ms,
+                    )),
+                    grounded: true,
+                },
+                None => IncomingTip {
+                    seq: record.archive_seq,
+                    prefix_max_created_ms: bounded_record_time(
+                        record.created_at_ms,
+                        record.admitted_at_ms,
+                    ),
+                    grounded: true,
+                },
+            });
+        }
     }
+    write_incoming_tip_in_write(write, key, surviving_tip)?;
     persist_conversation_usage(write, key, usage)?;
     persist_global_usage(write, global)?;
-    append_log_in_write(
-        write,
-        LogSubject::Clear {
-            account_id: account,
-            peer_account_id: peer,
-        },
-    )?;
-    Ok((removed, true))
+    super::copied_tombstones::prune_floor_in_write(write, account, peer, floor)?;
+    if changed || removed > 0 {
+        append_log_in_write(
+            write,
+            LogSubject::Clear {
+                account_id: account,
+                peer_account_id: peer,
+            },
+        )?;
+    }
+    Ok((removed, changed || removed > 0))
 }
 
 impl MessageArchiveRepository<'_> {
@@ -331,6 +644,7 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
+        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -357,6 +671,7 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
+        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -465,6 +780,16 @@ impl MessageArchiveRepository<'_> {
                 target: body.target,
             },
         )?;
+        super::copied_tombstones::index_in_write(
+            write,
+            account,
+            body.target,
+            previous,
+            CopiedTombstone {
+                peer_account_id: peer,
+                deleted_at_ms: body.deleted_at_ms,
+            },
+        )?;
         Ok(true)
     }
 
@@ -474,13 +799,25 @@ impl MessageArchiveRepository<'_> {
         peer: AccountId,
         through: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
+        self.apply_copied_read_at(account, peer, through, local_now_ms()?)
+    }
+
+    pub fn apply_copied_read_at(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        through: u64,
+        now_ms: u64,
+    ) -> Result<bool, MessageArchiveStoreError> {
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        let changed = read_through_in_write(&write, account, peer, through)?;
+        let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        let changed =
+            read_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
         write.commit().map_err(StoreError::from)?;
         Ok(changed)
     }
@@ -491,56 +828,84 @@ impl MessageArchiveRepository<'_> {
         peer: AccountId,
         through: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
+        self.apply_copied_clear_at(account, peer, through, local_now_ms()?)
+    }
+
+    pub fn apply_copied_clear_at(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        through: u64,
+        now_ms: u64,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        let (_, changed) = clear_through_in_write(&write, account, peer, through)?;
+        let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        let (_, changed) =
+            clear_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
         write.commit().map_err(StoreError::from)?;
         Ok(changed)
     }
 }
 
-/// Adds new tables and copies recoverable legacy read semantics without rewriting old rows.
+/// Opens schema 97's watermark and copied-tombstone tables, empty. The legacy read watermark a
+/// read cursor implies is derived lazily at the first mark instead: no store work at open
+/// (ADR 0056 rule 6).
 pub(crate) fn migrate_to_97_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?;
-    let cursors = write.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
+    Ok(())
+}
+
+/// Opens schema 98's incoming tip table, empty. A store that already holds records takes the
+/// table's legacy marker: its conversations' tips are built lazily -- an admission notes the
+/// highest incoming sequence, the first mark grounds the prefix maximum with one exact scan --
+/// never by scanning records at open.
+pub(crate) fn mark_legacy_incoming_tips_in_write(
+    write: &redb::WriteTransaction,
+) -> StoreResult<()> {
+    let mut tips = write.open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?;
     let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
-    let mut recoverable = Vec::new();
-    for row in cursors.iter()? {
-        let (key, sequence) = row?;
-        let Ok((account, peer)) = decode_conversation_key(key.value()) else {
-            continue;
-        };
-        let Some(value) = records.get(record_key(account, sequence.value()).as_slice())? else {
-            continue;
-        };
-        let Ok(message) = decode_record(account, sequence.value(), value.value()) else {
-            continue;
-        };
-        if message.peer_account_id() == peer
-            && message.direction() == LocalMessageDirection::Incoming
-        {
-            recoverable.push((account, peer, sequence.value()));
-        }
-    }
+    let held = records.len()?;
     drop(records);
-    drop(cursors);
-    for (account, peer, seq) in recoverable {
-        let through = incoming_prefix_time_in_write(write, account, peer, 0, seq).map_err(
-            |error| match error {
-                MessageArchiveStoreError::Store(error) => error,
-                _ => StoreError::Corrupt("legacy DM read prefix migration failed"),
-            },
-        )?;
-        read_through_in_write(write, account, peer, through).map_err(|error| match error {
-            MessageArchiveStoreError::Store(error) => error,
-            _ => StoreError::Corrupt("legacy DM read watermark migration failed"),
-        })?;
+    if held > 0 {
+        tips.insert(LEGACY_INCOMING_TIPS_KEY, &[1_u8][..])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod incoming_tip_encoding {
+    use super::*;
+
+    #[test]
+    fn incoming_tip_encoding_roundtrips_and_rejects_wrong_rows() {
+        let tip = IncomingTip {
+            seq: 0x0102_0304_0506_0708,
+            prefix_max_created_ms: 0x090a_0b0c_0d0e_0f10,
+            grounded: true,
+        };
+        let encoded = encode_incoming_tip(tip);
+        assert_eq!(encoded.len(), INCOMING_TIP_BYTES);
+        assert_eq!(&encoded[..8], &tip.seq.to_le_bytes());
+        assert_eq!(decode_incoming_tip(&encoded).unwrap(), tip);
+        assert!(decode_incoming_tip(&encoded[..15]).is_err());
+        assert!(decode_incoming_tip(&[0; INCOMING_TIP_BYTES]).is_err());
+        // A tip that knows its sequence but not the prefix maximum is a valid row.
+        let ungrounded = IncomingTip {
+            seq: 7,
+            prefix_max_created_ms: 0,
+            grounded: false,
+        };
+        assert_eq!(
+            decode_incoming_tip(&encode_incoming_tip(ungrounded)).unwrap(),
+            ungrounded
+        );
+    }
 }
