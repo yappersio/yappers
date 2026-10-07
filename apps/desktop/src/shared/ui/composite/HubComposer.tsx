@@ -1,3 +1,5 @@
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileAttachmentButton } from "../../../mobile/MobileAttachmentButton";
 // Composer (design-system 6.50, 8.2 B and C): a form with a multi-line input
 // that grows from one to eight rows, a fixed square send box that morphs
 // through its phases, a context strip for editing a message, a feedback
@@ -372,7 +374,12 @@ export function HubComposer({
       <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
-            <HubIconButton
+            {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy} busy={attachBusy} label={labels.attach ?? ""} icon={attachIcon}
+              onFiles={onPaste === undefined ? undefined : (files) => {
+                const clipboardData = new DataTransfer();
+                for (const file of files) clipboardData.items.add(file);
+                input.current?.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+              }} /> : <HubIconButton
               label={labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || undefined}
@@ -380,7 +387,7 @@ export function HubComposer({
               onClick={() => {
                 if (!readOnly && !sending && !attachBusy) onAttach();
               }}
-            />
+            />}
           </span>
         )}
         <div data-scope="composer" data-part="control" className="hub-has-scope hub-scope-composer hub-has-part hub-part-control">

@@ -1,4 +1,5 @@
 import { Copy, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -317,6 +318,10 @@ export function ScopedMessageRow({
       label: text.addReaction,
       icon: <SmilePlus aria-hidden="true" />,
       onSelect: openPickerFromMenu,
+      quickActions: ["👍", "❤️", "😂", "🔥"].map((emoji) => ({
+        id: emoji, label: `${text.addReaction} ${emoji}`, icon: <EmojiGlyph char={emoji} />,
+        onSelect: () => toggleReaction(emoji, !message.reactions.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe)),
+      })),
     });
   }
   if (replyable) {

@@ -1,11 +1,13 @@
 @layer hub.a11y {
   :root[data-mobile-runtime] {
+    overscroll-behavior-x: none;
     --hub-hit-min: 48px;
     --hub-control-sm: 48px;
     --hub-control-md: 48px;
     --hub-control-compact: 48px;
     --hub-control-default: 48px;
   }
+  :root[data-mobile-runtime] body { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]) {
     min-block-size: 48px;
     min-inline-size: 48px;
@@ -19,8 +21,12 @@
     line-height: 1.15;
     white-space: nowrap;
   }
+  :root[data-mobile-runtime][data-mobile-keyboard="open"] :is(.hub-scope-lock.hub-part-time, .hub-scope-lock.hub-part-date,
+    .hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-lead) { display: none; }
+  :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root .content { min-block-size: 0; overflow-y: auto; }
+  :root[data-mobile-runtime] .onboarding-shell-frame { min-block-size: 0; block-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-toolbar { display: none; }
-  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; min-block-size: 48px; }
   :root[data-mobile-runtime] :is(.hub-scope-composer.hub-part-footer, .hub-scope-composer.hub-part-counter) {
     min-block-size: 0;
   }

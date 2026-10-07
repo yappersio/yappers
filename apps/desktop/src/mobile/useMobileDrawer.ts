@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { layerStack, useLayer } from "../shared/ui/overlay/layerStack";
 
 export type MobileDrawerSide = "left" | "right";
@@ -15,6 +15,7 @@ export function useMobileDrawer(enabled = true) {
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<Drag | null>(null);
   const frame = useRef(0);
+  const suppressClickUntil = useRef(0);
   const element = (which: MobileDrawerSide) => which === "left" ? leftRef.current : rightRef.current;
 
   function paint(which: MobileDrawerSide, offset: number, width: number, moving: boolean) {
@@ -46,10 +47,12 @@ export function useMobileDrawer(enabled = true) {
   useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (event.isPrimary) suppressClickUntil.current = 0;
     if (!enabled || event.pointerType === "mouse" || !event.isPrimary) return;
-    if (layerStack.top() !== null && layerStack.top()?.id !== layer.current?.id) return;
+    const top = layerStack.top();
+    if (top !== null && top.id !== layer.current?.id && top.kind !== "tooltip" && top.kind !== "hover-card") return;
     const target = event.target as Element;
-    if (target.closest('input,textarea,button,a,select,[role="slider"],[data-mobile-sheet]')) return;
+    if (target.closest('input,textarea,select,[role="slider"],[data-mobile-sheet]')) return;
     if (window.getSelection()?.toString()) return;
     const width = (side ? element(side) : leftRef.current)?.getBoundingClientRect().width ?? 0;
     drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX,
@@ -70,6 +73,7 @@ export function useMobileDrawer(enabled = true) {
       current.width = target.getBoundingClientRect().width;
       if (current.width === 0) return;
       current.captured = true;
+      window.dispatchEvent(new Event("hub:mobile-swipe-start"));
       event.currentTarget.setPointerCapture(event.pointerId);
     }
     const elapsed = Math.max(1, event.timeStamp - current.time);
@@ -95,17 +99,21 @@ export function useMobileDrawer(enabled = true) {
     drag.current = null;
     if (frame.current) { cancelAnimationFrame(frame.current); frame.current = 0; }
     if (!current.side || !current.captured) return;
+    suppressClickUntil.current = performance.now() + 300;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const direction = current.side === "left" ? 1 : -1;
     const velocity = event.timeStamp - current.time < 100 ? current.velocity * direction : 0;
     const open = cancelled ? side === current.side : Math.abs(velocity) > 0.45
-      ? velocity > 0 : current.offset > current.width * 0.4;
+      ? velocity > 0 : current.offset > current.width * (current.start > 0 ? 0.6 : 0.4);
     settle(current.side, open);
     setSide(open ? current.side : null);
   }
 
   return { side, setSide, leftRef, rightRef, scrimRef, gestureProps: {
     onPointerDown, onPointerMove,
+    onClickCapture: (event: MouseEvent<HTMLDivElement>) => {
+      if (performance.now() < suppressClickUntil.current) { suppressClickUntil.current = 0; event.preventDefault(); event.stopPropagation(); }
+    },
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => finish(event, false),
     onPointerCancel: (event: PointerEvent<HTMLDivElement>) => finish(event, true),
   } };

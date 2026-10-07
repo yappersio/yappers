@@ -55,6 +55,8 @@ function push(close: () => boolean | void): Entry {
   install();
   const entry = { id: ++nextId, close, active: true, committed: false };
   entries.push(entry);
+  // Keep session callbacks bounded even when the user switches routes for a long time.
+  while (entries.length > 32) entries.shift()!.active = false;
   if (!pendingBack) commit(entry);
   publish();
   return entry;
@@ -98,8 +100,17 @@ export function useMobileRouteHistory(pathname: string, restore: (path: string) 
       callback.current(before);
     });
   }, [pathname]);
-  useLayoutEffect(() => () => {
-    for (const entry of entries) entry.active = false;
-    publish();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (mounted.current) return; // React StrictMode's rehearsal keeps the live owner.
+        for (const entry of entries) entry.active = false;
+        entries.splice(0);
+        publish();
+      });
+    };
   }, []);
 }

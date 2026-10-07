@@ -2,7 +2,7 @@
   .mobile-shell[data-platform="mobile"] {
     position: fixed; inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh);
     color: var(--hub-text-body); background: var(--hub-surface-reading-solid);
-    overflow: hidden; isolation: isolate; touch-action: pan-y; user-select: none;
+    overflow: hidden; isolation: isolate; touch-action: pan-y; overscroll-behavior-x: none; user-select: none;
     --hub-inset-page: 16px; --hub-inset-page-top: 16px; --hub-inset-page-bottom: 16px;
     --hub-gap-section: 20px; --hub-hit-min: 48px;
   }
@@ -17,6 +17,9 @@
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
   .mobile-stage-content { display: flex; flex: 1; min-inline-size: 0; min-block-size: 0; overflow-y: auto; overscroll-behavior-y: contain; }
   .mobile-stage-content > * { min-inline-size: 0; inline-size: 100%; }
+  .mobile-shell :is(.hub-scope-timeline.hub-part-viewport, .mobile-stage-content, .mobile-main-list, .mobile-nav-body, .mobile-context-body) {
+    touch-action: pan-y; overscroll-behavior-x: none;
+  }
   .mobile-stage-content :is(.settings-route, .activity-route, .home-surface, .friends-main) { padding: var(--hub-space-4); }
   .mobile-shell .hub-scope-home.hub-part-root { display: flex; flex-direction: column; gap: var(--hub-space-4); min-block-size: 0; padding: var(--hub-space-4); }
   .mobile-shell .hub-scope-home.hub-part-panels { display: flex; flex-direction: column; gap: var(--hub-space-4); }

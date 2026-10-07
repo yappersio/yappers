@@ -1,3 +1,4 @@
+import { useMobileMessagePress } from "../../../mobile/useMobileMessagePress";
 import { anatomyProps } from "../anatomy";
 // Message row (design-system 6.47): one message inside a group. The body is
 // selectable text with preserved line breaks, each paragraph in its own
@@ -93,7 +94,9 @@ export function HubMessageRow({
   time,
   ...articleProps
 }: HubMessageRowProps) {
+  const mobilePress = useMobileMessagePress(articleProps.onContextMenu !== undefined);
   const group = useContext(MessageGroupContext);
+
   const timeId = useId();
   const mainId = useId();
   const metaId = useId();
@@ -108,6 +111,8 @@ export function HubMessageRow({
     ) : null;
   return (
     <article
+      {...mobilePress}
+
       tabIndex={0}
       aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
       aria-describedby={tick === undefined || tick === null ? mainId : `${mainId} ${metaId}`}
