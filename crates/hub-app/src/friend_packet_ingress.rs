@@ -910,7 +910,6 @@ const fn friend_ingress_diagnostic_failure(
         }
         crate::FriendIngressError::Inbox(_)
         | crate::FriendIngressError::Relationship(_)
-        | crate::FriendIngressError::PendingWindow(_)
         | crate::FriendIngressError::Publication(_)
         | crate::FriendIngressError::RelationshipHubCardReceive(_) => {
             LocalDiagnosticFriendPacketFailure::DurableIngress

@@ -96,6 +96,18 @@ impl EntropySource for PatternEntropy {
     }
 }
 
+struct StrangerEntropy(u64);
+impl EntropySource for StrangerEntropy {
+    fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+        let seed = self.0.to_le_bytes();
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = seed[index % seed.len()];
+        }
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
 struct TestAuthoredFriendPacket {
     packet: FriendPacketBody,
     authority_plan: ArtifactAuthorityPagePlan,
@@ -164,7 +176,7 @@ impl AccountFixture {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
+                MailboxInboxId::from_bytes([marker.wrapping_add(1).max(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -280,17 +292,37 @@ fn request_body_with_delivery(
     receiver: &AccountFixture,
     delivery_marker: u8,
 ) -> FriendRequestBody {
-    let payload = request_payload_with_preview(sender, receiver, "Sender", "Sender");
+    request_body_with_delivery_at(sender, receiver, delivery_marker, 1_000)
+}
+
+fn request_body_with_delivery_at(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    delivery_marker: u8,
+    created_at_ms: u64,
+) -> FriendRequestBody {
+    request_body_with_delivery_id_at(sender, receiver,
+        DeliveryId::from_bytes([delivery_marker; 16]), created_at_ms)
+}
+
+fn request_body_with_delivery_id_at(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    delivery_id: DeliveryId,
+    created_at_ms: u64,
+) -> FriendRequestBody {
+    let payload =
+        request_payload_with_preview_at(sender, receiver, "Sender", "Sender", created_at_ms);
     let plaintext = encode_canonical_body(&payload).unwrap();
     let packet = encrypt_packet(
         &sender.device,
         &sender.proof.manifest,
         &receiver.proof.manifest,
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([delivery_marker; 16]),
+            delivery_id,
             delivery_revision: 0,
             packet_seq: 1,
-            created_at_ms: 1_000,
+            created_at_ms,
             expires_at_ms: None,
             kind: PacketKind::FRIEND_REQUEST,
             content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
@@ -314,6 +346,22 @@ fn request_payload_with_preview(
     signed_display_name: &str,
     packet_display_name: &str,
 ) -> FriendRequestPayload {
+    request_payload_with_preview_at(
+        sender,
+        receiver,
+        signed_display_name,
+        packet_display_name,
+        1_000,
+    )
+}
+
+fn request_payload_with_preview_at(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    signed_display_name: &str,
+    packet_display_name: &str,
+    created_at_ms: u64,
+) -> FriendRequestPayload {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
@@ -332,7 +380,7 @@ fn request_payload_with_preview(
         lane_seq: 1,
         previous_event_id: None,
         causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
-        created_at_ms: 1_000,
+        created_at_ms,
         event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&event_body).unwrap()).unwrap(),
     };
@@ -2388,7 +2436,7 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
 }
 
 #[test]
-fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
+fn full_pending_inbound_window_retains_first_admissions_regardless_of_sender_time() {
     use hub_core::wire::ContactState;
 
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
@@ -2413,7 +2461,12 @@ fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
         }
         let sender = AccountFixture::new(&mnemonic.expose_words(), marker);
         assert_ne!(sender.root.account_id(), receiver.root.account_id());
-        let body = request_body_with_delivery(&sender, &receiver, marker);
+        let body = request_body_with_delivery_at(
+            &sender,
+            &receiver,
+            marker,
+            if marker % 2 == 0 { 1 } else { 1_000_000 },
+        );
         ingress
             .receive_from_mailbox_test(FriendControlBody::Request(body.clone()))
             .unwrap();
@@ -2422,16 +2475,7 @@ fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
     let account = receiver.root.account_id();
     let before = app.rebuild_account_view(account).unwrap();
     assert_eq!(before.snapshot.id_body.contacts.len(), 128);
-    let oldest = before
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .min_by_key(|contact| contact.requested.as_ref().unwrap().event_id)
-        .unwrap()
-        .peer_account;
-    // Equal signed timestamps choose the event id as a stable tie-break.
+    // Local admission order retains this set even when signed clocks disagree.
     ingress
         .receive_from_mailbox_test(FriendControlBody::Request(peers[0].1.clone()))
         .unwrap();
@@ -2450,9 +2494,15 @@ fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
         .unwrap();
     assert_eq!(app.rebuild_account_view(account).unwrap(), before);
 
+    let reservations_before_refused = app
+        .store()
+        .relationships()
+        .usage(account)
+        .unwrap()
+        .peer_reservation_count;
     let mnemonic = AccountMnemonic::generate(&mut PatternEntropy(129)).unwrap();
     let sender = AccountFixture::new(&mnemonic.expose_words(), 129);
-    let body = request_body_with_delivery(&sender, &receiver, 129);
+    let body = request_body_with_delivery_at(&sender, &receiver, 129, u64::MAX / 2);
     let mut malformed = body.clone();
     malformed.packet.ciphertext = BoundedBytes::new(vec![0; 32]).unwrap();
     assert!(
@@ -2473,19 +2523,26 @@ fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
             .count(),
         128
     );
-    let ignored = contacts
-        .iter()
-        .find(|contact| contact.peer_account == oldest)
-        .unwrap();
-    assert_eq!(ignored.state, ContactState::IGNORED);
-    assert!(ignored.private_policy_operation_id.is_some());
-    assert_eq!(
+    assert!(
         contacts
             .iter()
-            .find(|contact| contact.peer_account == sender.root.account_id())
+            .filter(|contact| contact.state == ContactState::PENDING)
+            .all(|contact| peers
+                .iter()
+                .any(|(peer, _)| peer.root.account_id() == contact.peer_account))
+    );
+    assert!(
+        !contacts
+            .iter()
+            .any(|contact| contact.peer_account == sender.root.account_id())
+    );
+    assert_eq!(
+        app.store()
+            .relationships()
+            .usage(account)
             .unwrap()
-            .state,
-        ContactState::PENDING
+            .peer_reservation_count,
+        reservations_before_refused
     );
     assert!(
         app.deliveries()
@@ -2501,6 +2558,96 @@ fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     assert_eq!(reopened.rebuild_account_view(account).unwrap(), after);
+}
+
+#[test]
+fn eleven_hundred_strangers_do_not_exhaust_peer_reservations() {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&device),
+        receiver.proof_bytes(),
+        fixed_time,
+    )
+    .unwrap();
+    let account = receiver.root.account_id();
+    let mut first_peer = None;
+    let mut unique = std::collections::BTreeSet::new();
+    for marker in 1..=1_100_u64 {
+        let mnemonic = AccountMnemonic::generate(&mut StrangerEntropy(marker)).unwrap();
+        // Device and mailbox fixture markers stay nonzero; delivery ids use the full index.
+        let fixture_marker = ((marker - 1) % 200 + 1) as u8;
+        let sender = AccountFixture::new(&mnemonic.expose_words(), fixture_marker);
+        assert!(unique.insert(sender.root.account_id()));
+        assert_ne!(sender.root.account_id(), account);
+        first_peer.get_or_insert(sender.root.account_id());
+        let body = request_body_with_delivery_id_at(
+            &sender,
+            &receiver,
+            DeliveryId::from_bytes(u128::from(marker).to_le_bytes()),
+            if marker % 2 == 0 { 1 } else { 1_000_000 },
+        );
+        ingress
+            .receive_from_mailbox_test(FriendControlBody::Request(body))
+            .unwrap();
+    }
+    let view = app.rebuild_account_view(account).unwrap();
+    assert_eq!(
+        view.snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == hub_core::wire::ContactState::PENDING)
+            .count(),
+        128
+    );
+    assert_eq!(
+        app.store()
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .peer_reservation_count,
+        128
+    );
+    app.friend_private_decisions()
+        .ignore(
+            &device,
+            first_peer.unwrap(),
+            FriendRequestId::from_bytes([41; 16]),
+            2_000,
+        )
+        .unwrap();
+    let mnemonic = AccountMnemonic::generate(&mut StrangerEntropy(1_101)).unwrap();
+    let sender = AccountFixture::new(&mnemonic.expose_words(), 77);
+    assert!(unique.insert(sender.root.account_id()));
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_delivery_id_at(
+            &sender, &receiver, DeliveryId::from_bytes(1_101_u128.to_le_bytes()), 1_000,
+        )))
+        .unwrap();
+    let view = app.rebuild_account_view(account).unwrap();
+    assert!(
+        view.snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == sender.root.account_id()
+                && contact.state == hub_core::wire::ContactState::PENDING)
+    );
+    assert_eq!(
+        app.store()
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .peer_reservation_count,
+        129
+    );
 }
 
 #[tokio::test]
