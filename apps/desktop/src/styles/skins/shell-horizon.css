@@ -1613,7 +1613,8 @@
     margin: 0;
     color: var(--hub-text-secondary);
     font: 400 12px/20px var(--hub-font-ui);
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
 
     svg {
       flex: none;
