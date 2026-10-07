@@ -13,6 +13,9 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Opt-in inspector for emulator measurements; the normal release keeps it disabled.
+val releaseBenchmark = providers.gradleProperty("hubReleaseBenchmark").orNull == "true"
+
 android {
     compileSdk = 35
     namespace = "computer.iroh.hub"
@@ -23,6 +26,7 @@ android {
         targetSdk = 35
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        buildConfigField("boolean", "HUB_RELEASE_BENCHMARK", releaseBenchmark.toString())
     }
     buildTypes {
         getByName("debug") {
@@ -38,6 +42,9 @@ android {
             }
         }
         getByName("release") {
+            isDebuggable = false
+            isJniDebuggable = false
+            isProfileable = releaseBenchmark
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
