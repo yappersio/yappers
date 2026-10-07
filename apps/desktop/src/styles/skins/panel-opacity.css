@@ -83,6 +83,20 @@
   background: color-mix(in srgb, var(--hub-surface-raised) var(--hub-panel-opacity), transparent);
 }
 
+/* Aperture's stage and dock share one physical sheet. Its own paint already supplies the
+ * reading/aside tint, so channel and header fills must not compound it to 99% opacity. */
+:root:is(.hub-look-lens-light, .hub-look-lens-dark) {
+  .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root
+    :is(.hub-scope-space-channel.hub-part-root,
+    .hub-scope-shell.hub-part-stage-header),
+  .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root .hub-scope-shell.hub-part-context
+    > .hub-scope-sheet.hub-part-content[role="complementary"],
+  .hub-scope-shell.hub-part-root
+    .hub-scope-shell.hub-part-stage-header[data-spanning][data-layout="lens"] {
+    background: transparent;
+  }
+}
+
 /* Floating decisions and menus remain opaque. A docked complementary sheet
  * is a panel; its modal counterpart is an opaque dialog. */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
