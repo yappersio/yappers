@@ -747,6 +747,119 @@ async fn sibling_without_a_space_fetches_after_sync_and_revocation_before_send_d
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unresolved_own_reference_recovers_on_the_same_selected_operation_without_a_new_profile_edit()
+ {
+    let (owner, sibling) = NetworkAccount::siblings().await;
+    let (mailbox_endpoint, route) = mailbox(0x9e).await;
+    let server = bounded(PhotoServer::start_with_mailbox_route(
+        Arc::clone(&owner.app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    ))
+    .await
+    .unwrap();
+    let node = bounded(
+        sibling
+            .app
+            .unlock_local_device_password(&hub_crypto::VaultPassword::new(TEST_PASSWORD), now_ms())
+            .unwrap()
+            .bind(hub_net::EndpointMode::LocalOnly),
+    )
+    .await
+    .unwrap();
+    let photo = avatar();
+    let written = owner
+        .app
+        .profile_authoring()
+        .set(
+            &server.signing_device(),
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Pending photo".to_owned())
+                    .unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Set(photo.clone()),
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            now_ms(),
+        )
+        .unwrap();
+    bounded(sibling.app.account_sync().sync_peer(
+        &node,
+        server.endpoint_addr(),
+        server.identity().device_id(),
+        server.identity().device_generation(),
+        &mut OsEntropy,
+    ))
+    .await
+    .unwrap();
+    let account = node.identity().account_id();
+    assert_eq!(
+        sibling
+            .app
+            .current_account_view(account)
+            .unwrap()
+            .snapshot
+            .id_body
+            .profile
+            .unwrap()
+            .operation_id,
+        written.operation_id
+    );
+    let reference = owner
+        .app
+        .profile_avatar_reference(account)
+        .unwrap()
+        .unwrap();
+    assert!(
+        read_photo(&sibling.app, account, &reference)
+            .unwrap()
+            .is_none()
+    );
+    let mut state = PhotoRecoveryState::default();
+    fail_next_reference_lookup(&sibling.app, account);
+    let first_due = bounded(recover_photos(
+        &sibling.app,
+        node.endpoint(),
+        account,
+        &node.shared_signing_device(),
+        None,
+        &mut state,
+    ))
+    .await;
+    assert!(first_due.is_some());
+    assert!(matches!(
+        sibling.app.profile_avatar(account),
+        Err(crate::ProfileAvatarError::PhotoPending)
+    ));
+    bounded(recover_photos(
+        &sibling.app,
+        node.endpoint(),
+        account,
+        &node.shared_signing_device(),
+        None,
+        &mut state,
+    ))
+    .await;
+    assert_eq!(sibling.app.profile_avatar(account).unwrap(), Some(photo));
+    assert_eq!(
+        sibling
+            .app
+            .current_account_view(account)
+            .unwrap()
+            .snapshot
+            .id_body
+            .profile
+            .unwrap()
+            .operation_id,
+        written.operation_id
+    );
+    bounded(node.shutdown()).await;
+    bounded(server.shutdown()).await.unwrap();
+    mailbox_endpoint.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_denied() {
     let owner = NetworkAccount::new(true);
     let friend = NetworkAccount::new(true);

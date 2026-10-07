@@ -9,6 +9,36 @@ const MAX_FETCHES: usize = 4;
 const RECOVERY_TICK: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
 
+#[cfg(test)]
+pub(super) fn fail_next_reference_lookup(app: &HubApp, owner: AccountId) {
+    reference_lookup_faults()
+        .lock()
+        .unwrap()
+        .insert((app.data_dir().to_path_buf(), owner));
+}
+#[cfg(test)]
+fn reference_lookup_faults()
+-> &'static std::sync::Mutex<std::collections::BTreeSet<(PathBuf, AccountId)>> {
+    static FAULTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeSet<(PathBuf, AccountId)>>,
+    > = std::sync::OnceLock::new();
+    FAULTS.get_or_init(Default::default)
+}
+fn lookup_reference(
+    app: &HubApp,
+    owner: AccountId,
+) -> Result<Option<ProfileAvatarBlobRef>, crate::ProfileAvatarError> {
+    #[cfg(test)]
+    if reference_lookup_faults()
+        .lock()
+        .unwrap()
+        .remove(&(app.data_dir().to_path_buf(), owner))
+    {
+        return Err(crate::ProfileAvatarError::PhotoPending);
+    }
+    app.profile_avatar_reference(owner)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct OwnerStamp {
     pub(super) reference: Option<ProfileAvatarBlobRef>,
@@ -220,6 +250,7 @@ pub(super) async fn recover_photos(
             Some(Instant::now() + if clean { MAX_BACKOFF } else { RECOVERY_TICK });
     }
     let mut ready = Vec::new();
+    let mut unresolved = false;
     for owner in std::iter::once(local).chain(accepted.iter().copied()) {
         let cached = state.owners.get(&owner);
         let owner_revision = if owner == local {
@@ -236,7 +267,15 @@ pub(super) async fn recover_photos(
             if owner == local && cached.is_some_and(|cached| cached.stamp.operation == operation) {
                 cached.and_then(|cached| cached.stamp.reference)
             } else {
-                app.profile_avatar_reference(owner).ok().flatten()
+                match lookup_reference(app, owner) {
+                    Ok(reference) => reference,
+                    Err(_) => {
+                        // An unresolved selected operation is not an explicit no-photo. Do not
+                        // cache it, evict its files, or latch absence for this operation id.
+                        unresolved = true;
+                        continue;
+                    }
+                }
             };
         let stamp = OwnerStamp {
             reference,
@@ -335,5 +374,6 @@ pub(super) async fn recover_photos(
         })
         .map(|(_, tracker)| tracker.due)
         .chain(state.own_due)
+        .chain(unresolved.then(|| Instant::now() + RECOVERY_TICK))
         .min()
 }
