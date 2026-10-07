@@ -3109,11 +3109,13 @@ name = "hub-room"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "blake3",
  "hub-core",
  "hub-crypto",
  "hub-room",
  "hub-viewbase",
  "thiserror 2.0.18",
+ "tracing",
 ]
 
 [[package]]

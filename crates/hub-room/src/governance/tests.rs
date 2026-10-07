@@ -5213,6 +5213,197 @@ fn checkpoint_member_count_tracks_effective_join_and_leave() {
     assert_eq!(count_at(&story, leave), Some(1));
 }
 
+fn member_cap_cast() -> Vec<Author> {
+    let mut cast = cast();
+    cast.push(Author {
+        key: DeviceKeyBundle::generate(1, &mut Entropy(31)).unwrap(),
+        account: AccountId::from_bytes([31; 32]),
+        manifest: ManifestId::from_bytes([32; 32]),
+    });
+    cast
+}
+
+#[test]
+fn checkpoint_member_delta_does_not_walk_the_covered_prefix() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 82, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    let invite = story.invite(0, MEMBER, vec![checkpoint]);
+    let accepted = story.accept(2, invite, vec![invite]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective
+    );
+    evaluator.forget_member_count_cache(accepted);
+    evaluator.forget_member_count_cache(checkpoint);
+    let before = evaluator.member_count_visits();
+    assert_eq!(evaluator.causal_member_count(accepted).unwrap(), Some(1));
+    let visited = evaluator.member_count_visits() - before;
+    assert!(
+        visited <= 3,
+        "a delta walk read {visited} nodes past a 256-record checkpoint"
+    );
+}
+
+#[test]
+fn a_legacy_checkpoint_frontier_is_derived_on_first_need_not_on_load() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 84, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let mut digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    digest.members = None;
+    let mut loaded = GovernanceEvaluator::new(story.room(), NOW_MS);
+    loaded.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, digest)]));
+    loaded.insert(story.inputs());
+    assert_eq!(verdict(&loaded, checkpoint), GovernanceVerdict::Effective);
+    assert!(
+        !loaded.member_count_frontier_is_cached(checkpoint),
+        "a stored digest load must not walk its covered past"
+    );
+    assert_eq!(loaded.checkpoint_digest(checkpoint).unwrap().members, None);
+    assert!(loaded.ensure_member_count_frontier(checkpoint));
+    assert!(loaded.member_count_frontier_is_cached(checkpoint));
+}
+
+#[test]
+fn unsigned_checkpoint_member_metadata_cannot_poison_a_join() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 85, member_bits());
+    let invite = story.invite(0, MEMBER, vec![]);
+    let member = story.accept(2, invite, vec![invite]);
+    let mut last = member;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+    }
+    let mut digest = evaluate_with_member_cap(&story.inputs(), 3)
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    assert_eq!(digest.validated_space_members(), Some(2));
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+    let next_invite = story.invite(0, THIRD, vec![checkpoint]);
+    let next = story.accept(4, next_invite, vec![next_invite]);
+    digest.members = Some(u32::MAX);
+    assert_eq!(digest.validated_space_members(), None);
+    let mut loaded = GovernanceEvaluator::new(story.room(), NOW_MS).with_member_cap(3);
+    loaded.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, digest)]));
+    loaded.insert(story.inputs());
+    assert_eq!(verdict(&loaded, next), GovernanceVerdict::Effective);
+    assert_eq!(loaded.state().member_count(), 3);
+}
+
+#[test]
+fn checkpoint_member_queries_use_points_after_a_leave() {
+    fn edges(
+        evaluator: &GovernanceEvaluator,
+        operation: RoomOperationId,
+    ) -> BTreeSet<RoomOperationId> {
+        let input = evaluator.stored(operation).unwrap();
+        let body = &input.operation.unsigned.id_body;
+        let mut ids: BTreeSet<_> = body.causal_parents.as_slice().iter().copied().collect();
+        ids.extend(body.previous_operation_id);
+        for write in input.header.writes.as_slice() {
+            ids.extend(write.supersedes.as_slice().iter().copied());
+        }
+        for read in input.header.reads.as_slice() {
+            ids.extend(read.seen.as_slice().iter().copied());
+        }
+        ids.extend(input.header.authority.as_slice().iter().copied());
+        ids.remove(&operation);
+        ids.retain(|id| {
+            evaluator
+                .stored(*id)
+                .is_some_and(|parent| parent.operation.unsigned.id_body.scope == body.scope)
+        });
+        ids
+    }
+    let mut measured = Vec::new();
+    for padding in [255_u32, 511] {
+        let cast = cast();
+        let mut story = Story::new(&cast, 86, member_bits());
+        let first_invite = story.invite(0, MEMBER, vec![]);
+        let member = story.accept(2, first_invite, vec![first_invite]);
+        let mut last = member;
+        for index in 1..=padding {
+            let mut target = [0xa1; 32];
+            target[..4].copy_from_slice(&index.to_be_bytes());
+            last = story.invite(0, AccountId::from_bytes(target), vec![last]);
+        }
+        let digest = evaluate_with_member_cap(&story.inputs(), 3)
+            .checkpoint_digest_at(story.space(), &[last])
+            .unwrap();
+        story.tick();
+        let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
+        let leave = story.deny(
+            2,
+            RoomScopedDenialKind::MEMBER_LEFT,
+            MEMBER,
+            Some(member),
+            vec![checkpoint],
+        );
+        let invite = story.invite(0, THIRD, vec![leave]);
+        let accepted = story.accept(4, invite, vec![invite]);
+        let evaluator = evaluate_with_member_cap(&story.inputs(), 3);
+        assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
+        let delta = BTreeSet::from([invite, leave]);
+        let mut boundary = edges(&evaluator, accepted);
+        for operation in &delta {
+            boundary.extend(edges(&evaluator, *operation));
+        }
+        for operation in &delta {
+            boundary.remove(operation);
+        }
+        assert!(
+            boundary
+                .iter()
+                .all(|id| *id == checkpoint || evaluator.anchor_holds(&[checkpoint], *id)),
+            "every boundary stops at or below the checkpoint: {boundary:?}"
+        );
+        let expected_visits = delta.len() + boundary.len();
+        evaluator.forget_member_count_cache(checkpoint);
+        evaluator.forget_member_count_cache(accepted);
+        let visits = evaluator.member_count_visits();
+        let points = evaluator.member_count_point_queries();
+        assert_eq!(evaluator.causal_member_count(accepted).unwrap(), Some(1));
+        let visits = evaluator.member_count_visits() - visits;
+        let points = evaluator.member_count_point_queries() - points;
+        assert_eq!(
+            visits, expected_visits as u64,
+            "padding={padding}, delta={delta:?}, boundary={boundary:?}"
+        );
+        assert!(
+            points <= 3,
+            "one touched account uses frontier point queries: padding={padding}, visits={visits}, points={points}"
+        );
+        measured.push((visits, points));
+    }
+    assert_eq!(
+        measured[0], measured[1],
+        "doubling the covered prefix must not change hot query work"
+    );
+}
 /// An epoch of `story`'s Space key line (P-KEY-BUNDLE section 1) announced
 /// by `author` in the Space scope, resting on `parents`: its record and its
 /// epoch id.
@@ -5366,3 +5557,208 @@ fn channel_line_is_judged_at_the_anchor() {
         channel
     );
 }
+
+// Pending MC2 behavior contracts, preserved until the causal invite-race and legacy-pruned-past decisions are authoritative.
+// Reinsert these blocks into governance/tests.rs; their Story/cast helpers remain there.
+
+fn evaluate_with_member_cap(inputs: &[GovernanceInput], cap: usize) -> GovernanceEvaluator {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS).with_member_cap(cap);
+    let report = evaluator.insert(inputs.to_vec());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    assert_eq!(
+        report.capped, 0,
+        "causal membership judgments must converge"
+    );
+    evaluator
+}
+
+#[test]
+fn the_join_past_the_member_cap_has_no_effect() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 76, member_bits());
+    let (_, third) = join_both(&mut story);
+    let invite = story.invite(0, cast[5].account, vec![third]);
+    let refused = story.accept(5, invite, vec![invite]);
+    let evaluator = evaluate_with_member_cap(&story.inputs(), 3);
+    assert_eq!(verdict(&evaluator, third), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, refused),
+        no_effect(ScopedRejectReason::SpaceFull)
+    );
+    assert_eq!(evaluator.state().member_count(), 3);
+}
+
+#[test]
+fn a_refused_join_stays_refused_and_a_fresh_join_takes_a_freed_slot() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 77, member_bits());
+    let (member, third) = join_both(&mut story);
+    let invite = story.invite(0, cast[5].account, vec![third]);
+    let refused = story.accept(5, invite, vec![invite]);
+    let leave = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![refused],
+    );
+    let fresh_invite = story.invite(0, cast[5].account, vec![leave]);
+    let fresh = story.accept(5, fresh_invite, vec![fresh_invite]);
+    for reversed in [false, true] {
+        let mut inputs = story.inputs();
+        if reversed {
+            inputs.reverse();
+        }
+        let evaluator = evaluate_with_member_cap(&inputs, 3);
+        assert_eq!(
+            verdict(&evaluator, refused),
+            no_effect(ScopedRejectReason::SpaceFull)
+        );
+        assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, fresh), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.state().member_count(), 3);
+    }
+}
+
+#[test]
+fn concurrent_joins_at_the_cap_both_stand_in_every_arrival_order() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 78, member_bits());
+    let member_invite = story.invite(0, MEMBER, vec![]);
+    let member = story.accept(2, member_invite, vec![member_invite]);
+    let third_invite = story.invite(0, THIRD, vec![member]);
+    let fourth_invite = story.invite(0, cast[5].account, vec![member]);
+    let third = story.accept(4, third_invite, vec![third_invite]);
+    let fourth = story.accept(5, fourth_invite, vec![fourth_invite]);
+    for reversed in [false, true] {
+        let mut inputs = story.inputs();
+        if reversed {
+            inputs.reverse();
+        }
+        let evaluator = evaluate_with_member_cap(&inputs, 3);
+        assert_eq!(verdict(&evaluator, third), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, fourth), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.state().member_count(), 4);
+    }
+}
+
+#[test]
+fn leave_and_rejoin_cycles_count_each_account_once() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 79, member_bits());
+    let (mut member, mut last) = join_both(&mut story);
+    for _ in 0..3 {
+        let leave = story.deny(
+            2,
+            RoomScopedDenialKind::MEMBER_LEFT,
+            MEMBER,
+            Some(member),
+            vec![last],
+        );
+        let invite = story.invite(0, MEMBER, vec![leave]);
+        member = story.accept(2, invite, vec![invite]);
+        last = member;
+        let evaluator = evaluate_with_member_cap(&story.inputs(), 3);
+        assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, member), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.state().member_count(), 3);
+    }
+    let invite = story.invite(0, cast[5].account, vec![last]);
+    let refused = story.accept(5, invite, vec![invite]);
+    let evaluator = evaluate_with_member_cap(&story.inputs(), 3);
+    assert_eq!(
+        verdict(&evaluator, refused),
+        no_effect(ScopedRejectReason::SpaceFull)
+    );
+}
+
+#[test]
+fn an_ineffective_denial_does_not_free_a_member_slot() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 80, member_bits().union(RoomPermissions::BAN));
+    let (_, third) = join_both(&mut story);
+    let ineffective = story.deny(
+        4,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        OWNER,
+        None,
+        vec![third],
+    );
+    let invite = story.invite(0, cast[5].account, vec![ineffective]);
+    let refused = story.accept(5, invite, vec![invite]);
+    let evaluator = evaluate_with_member_cap(&story.inputs(), 3);
+    assert_eq!(
+        verdict(&evaluator, ineffective),
+        no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+    );
+    assert_eq!(
+        verdict(&evaluator, refused),
+        no_effect(ScopedRejectReason::SpaceFull)
+    );
+    assert_eq!(evaluator.state().member_count(), 3);
+}
+
+#[test]
+fn a_join_concurrent_with_a_leave_still_counts_the_leaver() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 81, member_bits());
+    let (member, third) = join_both(&mut story);
+    let invite = story.invite(0, cast[5].account, vec![third]);
+    let leave = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let refused = story.accept(5, invite, vec![invite]);
+    let evaluator = evaluate_with_member_cap(&story.inputs(), 3);
+    assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, refused),
+        no_effect(ScopedRejectReason::SpaceFull)
+    );
+    assert_eq!(evaluator.state().member_count(), 2);
+}
+
+#[test]
+#[ignore = "opt-in real member-cap boundary: builds and signs 3,000 independent joins"]
+fn the_3001st_join_has_no_effect_at_the_real_cap() {
+    let cap = hub_core::limits::MAX_SPACE_MEMBERS;
+    let mut cast = cast();
+    for index in 0..cap - 2 {
+        let mut account = [0xc1; 32];
+        account[..4].copy_from_slice(&(index as u32).to_be_bytes());
+        let mut manifest = [0xc2; 32];
+        manifest[..4].copy_from_slice(&(index as u32).to_be_bytes());
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy((index % 255 + 1) as u8)).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: ManifestId::from_bytes(manifest),
+        });
+    }
+    let authors: Vec<_> = [2, 4].into_iter().chain(5..cast.len()).collect();
+    assert_eq!(authors.len(), cap);
+    let mut story = Story::new(&cast, 83, member_bits());
+    let mut last = story.genesis;
+    let mut acceptances = Vec::with_capacity(cap);
+    for author in authors {
+        let invite = story.invite(0, cast[author].account, vec![last]);
+        last = story.accept(author, invite, vec![invite]);
+        acceptances.push(last);
+    }
+    let evaluator = evaluate(&story.inputs());
+    for accepted in &acceptances[..cap - 1] {
+        assert_eq!(verdict(&evaluator, *accepted), GovernanceVerdict::Effective);
+    }
+    assert_eq!(
+        verdict(&evaluator, last),
+        no_effect(ScopedRejectReason::SpaceFull)
+    );
+    assert_eq!(evaluator.state().member_count(), cap);
+}
+#[path = "member_cap_followup_tests.rs"]
+mod member_cap_followup_tests;
+#[path = "member_cap_legacy_tests.rs"]
+mod member_cap_legacy_tests;

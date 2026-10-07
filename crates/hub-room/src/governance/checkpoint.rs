@@ -70,6 +70,18 @@ const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32);
 const COUNTED_DIGEST_BYTES: usize = DIGEST_BYTES + 4;
 
 impl CheckpointDigest {
+    /// A Space's live members require a founding record on their own chain and a state row.
+    /// These signed commitments bound unsigned local metadata without replaying history.
+    /// Channel digests must not use this Space-only check.
+    #[must_use]
+    pub fn validated_space_members(&self) -> Option<u32> {
+        self.members.filter(|members| {
+            *members > 0
+                && *members <= self.covered_chains
+                && *members <= self.state_rows
+                && u64::from(*members) <= self.covered_records
+        })
+    }
     /// The digest as the governance checkpoints table stores it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -151,6 +163,7 @@ pub(super) fn covered(graph: &Graph, roots: &[NodeId], with_roots: bool) -> BTre
 /// The checkpoint record `node`'s digest: its causal past in its scope.
 pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
     graph.nodes[node].digest.get_or_init(|| {
+        graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
         let covered = covered(graph, &[node], false);
         digest(graph, record.body().scope, &covered)
@@ -208,7 +221,8 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
         })
         .collect();
 
-    let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
+    let mut evaluator =
+        GovernanceEvaluator::new(scope.room_id, u64::MAX).with_member_cap(graph.member_cap);
     evaluator.graph.nested = true;
     evaluator.insert(
         judged_from(graph, covered)
@@ -247,6 +261,25 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
 fn commit(list: CheckpointList, entries: Vec<Vec<u8>>) -> (u32, [u8; 32]) {
     let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
     (count, checkpoint_root(list, &checkpoint_pages(entries)))
+}
+
+pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
+    let Some(digest) = graph.nodes[node].digest.get() else {
+        return false;
+    };
+    let frontier = graph.checkpoint_frontier(node);
+    let entries = graph
+        .frontier_tops(frontier)
+        .into_iter()
+        .map(|(chain, (seq, _))| {
+            CheckpointEntry::new(COVERED_CHAIN)
+                .id(graph.chains[chain].chain_ref.as_bytes())
+                .u64(seq)
+                .into_bytes()
+        })
+        .collect();
+    let (chains, root) = commit(CheckpointList::Covered, entries);
+    chains == digest.covered_chains && root == digest.covered_root
 }
 
 /// Whether a covered record is one a device may prune once superseded: a

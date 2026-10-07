@@ -166,6 +166,8 @@ pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHAINS;
 pub(crate) const ROOM_SCOPED_GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHECKPOINTS;
+pub(crate) const ROOM_SCOPED_GOV_MEMBER_COUNTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_MEMBER_COUNTS;
 pub(crate) const ROOM_SCOPED_GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_ATTESTATIONS;
 pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
@@ -470,7 +472,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 186] = [
+pub(crate) const TABLE_NAMES: [&str; 187] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -651,6 +653,7 @@ pub(crate) const TABLE_NAMES: [&str; 186] = [
     "room_scoped_mentions",
     "room_scoped_unread_counters",
     "room_scoped_gov_checkpoints",
+    "room_scoped_gov_member_counts",
     "room_scoped_gov_attestations",
     "parked_unknown",
     "account_verified_signatures",

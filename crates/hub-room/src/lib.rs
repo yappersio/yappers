@@ -19,8 +19,9 @@ pub use governance::{
     GovernanceInput, GovernanceLossRecord, GovernanceReference, GovernanceRefusal,
     GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub, GovernanceVerdict,
     GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
-    HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND,
-    RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref, has_frontier,
+    HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES, MEMBER_COUNT_CACHE_BYTES,
+    MemberCountCache, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
+    governance_chain_ref, has_frontier,
 };
 pub use scoped_log_staging::{
     MAX_SCOPED_LOG_ACTIONS, RoomScopedLogStagingDocument, RoomScopedLogStagingError,

@@ -4,6 +4,8 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 100 (MC2): optional bounded member-count cache rows; starts empty and never
+/// scans history or changes governance standings while opening a store.
 /// Schema 99 (ADR 0056 rule 3): copied-tombstone conversation/time order and counts; legacy
 /// rows are indexed later in durable batches of at most 512 rows, never during schema open.
 /// Schema 98 (MD5, ADR 0056 rule 1): the per-conversation incoming tip table, empty; step 97's
@@ -55,7 +57,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 99;
+pub const CURRENT_SCHEMA_VERSION: u64 = 100;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -74,7 +76,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 24] = [
+static MIGRATIONS: [Migration; 25] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -357,6 +359,15 @@ static MIGRATIONS: [Migration; 24] = [
         removed_tables: &[],
         apply: crate::message_archive::migrate_to_99_in_write,
     },
+    Migration {
+        from: 99,
+        added_tables: &["room_scoped_gov_member_counts"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_GOV_MEMBER_COUNTS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -600,6 +611,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
     write.open_table(schema::ROOM_SCOPED_UNREAD_COUNTERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
+    write.open_table(schema::ROOM_SCOPED_GOV_MEMBER_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
     write.open_table(schema::PARKED_UNKNOWN)?;
     write.open_table(schema::ACCOUNT_VERIFIED_SIGNATURES)?;

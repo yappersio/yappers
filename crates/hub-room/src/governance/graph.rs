@@ -5,7 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use hub_core::{
@@ -25,6 +25,8 @@ use hub_core::{
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
     checkpoint::CheckpointDigest,
+    member_count::{MemberChains, MemberFrontierViews, MemberSummary},
+    member_count_cache::MemberCountCache,
     stub::Stub,
     subject::{self, SubjectId},
 };
@@ -92,6 +94,9 @@ pub(super) struct Node {
     /// those first.
     pub(super) depth: u32,
     pub(super) frontier: Option<Derived>,
+    /// A checkpoint's covered causal frontier. Kept separate from loss frontiers so
+    /// existing standing/ownership rules never treat a checkpoint as a loss.
+    pub(super) checkpoint_frontier: OnceLock<Derived>,
     /// The newest losses seen (P-SPACE-CHECKPOINTS section 1): the losses of
     /// its scope in its causal past, itself included if it is one, that no
     /// other of them has in its own past. Fixed once present, from its
@@ -104,6 +109,7 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
+    pub(super) member_summary: Option<MemberSummary>,
 }
 
 impl Node {
@@ -243,6 +249,17 @@ pub(super) struct Derived {
 /// Every stored record, indexed.
 #[derive(Default)]
 pub(super) struct Graph {
+    /// Local admission verdict cap, inherited by checkpoint recomputations.
+    pub(super) member_cap: usize,
+    pub(super) member_chains: MemberChains,
+    pub(super) member_counts: Mutex<BTreeMap<RoomOperationId, MemberCountCache>>,
+    pub(super) dirty_member_counts: Mutex<BTreeSet<RoomOperationId>>,
+    pub(super) stored_acceptances: BTreeMap<RoomOperationId, bool>,
+    pub(super) member_count_walks: std::sync::atomic::AtomicU64,
+    pub(super) member_count_cache_hits: std::sync::atomic::AtomicU64,
+    pub(super) member_count_visits: std::sync::atomic::AtomicU64,
+    pub(super) member_frontier_views: Mutex<MemberFrontierViews>,
+    pub(super) member_point_queries: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
@@ -310,6 +327,7 @@ impl Graph {
             .as_ref()
             .is_some_and(|control| control.is_statement_free());
         let anchor = control.and_then(|control| control.ext.anchor);
+        let seeded_digest = self.seeded_digests.remove(&operation_id);
         self.nodes.push(Node {
             operation,
             header,
@@ -322,13 +340,12 @@ impl Graph {
             held_from: 0,
             depth: 0,
             frontier: None,
+            checkpoint_frontier: OnceLock::new(),
             newest_losses: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
-            digest: self
-                .seeded_digests
-                .remove(&operation_id)
-                .map_or_else(OnceLock::new, OnceLock::from),
+            digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
+            member_summary: None,
         });
         self.by_id.insert(operation_id, node);
         for id in self.references(node) {
@@ -444,8 +461,19 @@ impl Graph {
         record.presence = Presence::Waiting(Vec::new());
         record.up = Vec::new();
         record.frontier = None;
+        record.checkpoint_frontier = OnceLock::new();
         record.newest_losses = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
+        record.member_summary = None;
+        self.member_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&operation_id);
+        self.dirty_member_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&operation_id);
+        self.stored_acceptances.remove(&operation_id);
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).
@@ -486,9 +514,20 @@ impl Graph {
                     renumber(maxima);
                 }
             }
+            if let Some(frontier) = record.checkpoint_frontier.get_mut() {
+                for maxima in frontier.maxima.values_mut() {
+                    renumber(maxima);
+                }
+            }
             kept.push(record);
         }
         self.nodes = kept;
+        self.member_chains = MemberChains::default();
+        for node in 0..self.nodes.len() {
+            if self.nodes[node].is_present() {
+                self.index_member(node);
+            }
+        }
         self.by_id
             .retain(|_, node| match map.get(*node).copied().flatten() {
                 Some(renumbered) => {
@@ -688,19 +727,65 @@ impl Graph {
         self.nodes[node].depth = depth;
         self.nodes[node].presence = Presence::Present;
         self.chains[chain].nodes.push(node);
+        self.index_member(node);
         self.count(node, true);
         for watch in self.touched(node) {
             self.buckets.entry(watch).or_default().push(node);
         }
-        if subject::is_loss(&self.nodes[node].action) {
+        if subject::is_loss(&self.nodes[node].action)
+            || matches!(
+                self.nodes[node].action,
+                DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
+            )
+        {
             let seeded = self
                 .seeded_frontiers
                 .remove(&self.nodes[node].id())
                 .and_then(|frontier| self.resolve_frontier(frontier));
-            let frontier = seeded.unwrap_or_else(|| self.derive_frontier(node));
-            self.nodes[node].frontier = Some(frontier);
+            if subject::is_loss(&self.nodes[node].action) {
+                let frontier = seeded.unwrap_or_else(|| self.derive_frontier(node));
+                self.nodes[node].frontier = Some(frontier);
+            } else if let Some(frontier) = seeded {
+                let _ = self.nodes[node].checkpoint_frontier.set(frontier);
+            }
         }
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
+    }
+
+    /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not
+    /// invoke this; the fresh digest computation or the member-count consumer asks on first need.
+    pub(super) fn checkpoint_frontier(&self, node: NodeId) -> &Derived {
+        self.nodes[node]
+            .checkpoint_frontier
+            .get_or_init(|| self.derive_frontier(node))
+    }
+
+    fn index_member(&mut self, node: NodeId) {
+        let record = &self.nodes[node];
+        if record.channel().is_some() {
+            return;
+        }
+        let (founder, denied) = match &record.action {
+            DecodedRoomScopedControlAction::SpaceCreated(action) => {
+                (Some(action.genesis.creator_account_id), None)
+            }
+            DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
+                (Some(action.target_account_id), None)
+            }
+            DecodedRoomScopedControlAction::Denial(action) => {
+                (None, Some(action.subject_account_id))
+            }
+            _ => return,
+        };
+        let chain = record.chain;
+        let seq = record.seq();
+        if let Some(account) = founder {
+            self.member_chains.record_founder(account, chain);
+        }
+        if let Some(account) = denied {
+            self.member_chains.record_denier(account, chain);
+        }
+        self.member_chains.record_marker(chain, seq, node);
     }
 
     /// `node`'s newest losses seen, by id, ascending.
