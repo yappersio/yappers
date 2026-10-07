@@ -5762,3 +5762,108 @@ fn the_3001st_join_has_no_effect_at_the_real_cap() {
 mod member_cap_followup_tests;
 #[path = "member_cap_legacy_tests.rs"]
 mod member_cap_legacy_tests;
+
+#[test]
+fn no_checkpoint_member_queries_only_union_changed_account_paths() {
+    for size in [50_u32, 500] {
+        let mut authors = cast();
+        for index in 0..=size {
+            let mut account = [0xd1; 32];
+            account[..4].copy_from_slice(&index.to_be_bytes());
+            let mut manifest = [0xd2; 32];
+            manifest[..4].copy_from_slice(&index.to_be_bytes());
+            authors.push(Author {
+                key: DeviceKeyBundle::generate(1, &mut Entropy((index % 255 + 1) as u8)).unwrap(),
+                account: AccountId::from_bytes(account),
+                manifest: ManifestId::from_bytes(manifest),
+            });
+        }
+        let mut story = Story::new(&authors, 87, member_bits());
+        let mut last = story.genesis;
+        let first = cast().len();
+        for author in first..authors.len() {
+            let invite = story.invite(0, authors[author].account, vec![last]);
+            last = story.accept(author, invite, vec![invite]);
+        }
+        let evaluator = evaluate(&story.inputs());
+        assert_eq!(verdict(&evaluator, last), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.state().member_count(), size as usize + 2);
+        let oracle = fold(&story);
+        assert_eq!(
+            oracle.members().count(),
+            size as usize + 2,
+            "the full fold must admit every unique join"
+        );
+        evaluator.forget_member_count_cache(last);
+        let visits = evaluator.member_count_visits();
+        let points = evaluator.member_count_point_queries();
+        assert_eq!(evaluator.causal_member_count(last).unwrap(), Some(size + 1));
+        assert_eq!(
+            evaluator.member_count_visits() - visits,
+            0,
+            "a fresh count query must not walk {size} earlier joins"
+        );
+        assert!(
+            evaluator.member_count_point_queries() - points <= 256,
+            "only overlapping changed account paths may be examined"
+        );
+    }
+}
+
+#[test]
+fn no_checkpoint_overlapping_causal_parents_count_each_account_once() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 88, member_bits());
+    let invite = story.invite(0, MEMBER, vec![story.genesis]);
+    let member = story.accept(2, invite, vec![invite]);
+    let invite = story.invite(0, THIRD, vec![story.genesis]);
+    let third = story.accept(4, invite, vec![invite]);
+    let invite = story.invite(0, cast[5].account, vec![member, third]);
+    let candidate = story.accept(5, invite, vec![invite]);
+    let evaluator = evaluate_with_member_cap(&story.inputs(), 4);
+    assert_eq!(evaluator.causal_member_count(candidate).unwrap(), Some(3));
+    assert_eq!(verdict(&evaluator, candidate), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.state().member_count(), 4);
+    assert_eq!(fold(&story).members().count(), 4);
+}
+
+#[test]
+fn no_checkpoint_outside_rival_updates_a_count_through_unchanged_verdicts() {
+    let cast = member_cap_cast();
+    let mut story = Story::new(&cast, 89, member_bits());
+    let first_invite = story.invite(0, MEMBER, vec![story.genesis]);
+    let first = story.accept(2, first_invite, vec![first_invite]);
+    let invite = story.invite(0, THIRD, vec![first]);
+    let third = story.accept(4, invite, vec![invite]);
+    let invite = story.invite(0, cast[5].account, vec![third]);
+    let candidate = story.accept(5, invite, vec![invite]);
+    let before = story.inputs();
+    let mut evaluator = evaluate_with_member_cap(&before, 4);
+    assert_eq!(evaluator.causal_member_count(candidate).unwrap(), Some(3));
+    assert_eq!(verdict(&evaluator, candidate), GovernanceVerdict::Effective);
+    let rival = story.accept(3, first_invite, vec![first_invite]);
+    let inputs = story.inputs();
+    let input = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == rival)
+        .unwrap()
+        .clone();
+    let report = evaluator.insert(vec![input]);
+    assert!(report.refused.is_empty());
+    assert_eq!(report.capped, 0);
+    assert_eq!(verdict(&evaluator, rival), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, first),
+        no_effect(ScopedRejectReason::TargetInviteAlreadyAccepted)
+    );
+    assert_eq!(verdict(&evaluator, third), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, candidate), GovernanceVerdict::Effective);
+    assert_eq!(
+        evaluator.causal_member_count(candidate).unwrap(),
+        Some(2),
+        "an unchanged descendant verdict must still invalidate its old causal count"
+    );
+    let full = evaluate_with_member_cap(&inputs, 4);
+    assert_eq!(full.causal_member_count(candidate).unwrap(), Some(2));
+    assert_eq!(full.state(), evaluator.state());
+}

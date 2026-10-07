@@ -254,6 +254,7 @@ mod cuts;
 mod graph;
 mod input;
 mod member_count;
+mod member_count_accounts;
 mod member_count_cache;
 mod rules;
 mod sharded;
@@ -576,6 +577,7 @@ impl GovernanceEvaluator {
     }
 
     #[doc(hidden)]
+    // Includes examined account-radix nodes when unioning ordinary causal maps.
     pub fn member_count_point_queries(&self) -> u64 {
         self.graph
             .member_point_queries

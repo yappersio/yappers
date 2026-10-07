@@ -37,6 +37,7 @@ use super::{
         EndedIncarnations, Incarnation, MemberBranch, MemberFrontierView, MemberSummary,
         live_incarnation,
     },
+    member_count_accounts::MemberAccounts,
     member_count_cache::MemberCountCache,
     subject::{GranteeId, OWNER, SubjectId, clock_for, conflict_class, holds},
 };
@@ -515,6 +516,29 @@ impl<'a> Ctx<'a> {
         (*hasher.finalize().as_bytes(), complete)
     }
 
+    /// A parent's account map includes its own current effective action. Unioning
+    /// only same-scope direct dependencies therefore gives exactly this record's
+    /// causal past, including overlapping branches just once.
+    fn past_member_accounts(&self, node: NodeId) -> Option<MemberAccounts> {
+        if matches!(self.record(node).action, Action::GovernanceCheckpoint(_))
+            || self.graph.stub_edges_by_id(node).next().is_some()
+        {
+            return None;
+        }
+        let mut accounts = MemberAccounts::default();
+        for parent in self.graph.walk_edges(node) {
+            self.read(Watch::Id(self.record(parent).id()));
+            let summary = self.record(parent).member_summary.as_ref()?;
+            let parent_accounts = summary.accounts.as_ref()?;
+            let (merged, work) = accounts.merged(parent_accounts);
+            self.graph
+                .member_point_queries
+                .fetch_add(work, std::sync::atomic::Ordering::Relaxed);
+            accounts = merged;
+        }
+        Some(accounts)
+    }
+
     pub(super) fn member_summary(
         &self,
         node: NodeId,
@@ -610,8 +634,26 @@ impl<'a> Ctx<'a> {
                 complete = true;
             }
         }
+        let accounts = self.past_member_accounts(node).map(|accounts| {
+            let account = match &record.action {
+                Action::SpaceCreated(action) => Some(action.genesis.creator_account_id),
+                Action::TargetInviteAccepted(action) => Some(action.target_account_id),
+                Action::Denial(action) => Some(action.subject_account_id),
+                _ => None,
+            };
+            match account {
+                Some(account) if founder.is_some() || ending.is_some() => {
+                    accounts.advanced(account, founder, ending)
+                }
+                _ => accounts,
+            }
+        });
+        // Availability is independent of `complete`: a validated checkpoint can
+        // restore that flag without restoring an exact ordinary-parent account map.
+        hasher.update(&[u8::from(accounts.is_some())]);
         Ok(MemberSummary {
             branch: branch.advanced(founder, ending),
+            accounts,
             fingerprint: *hasher.finalize().as_bytes(),
             complete,
         })
@@ -670,6 +712,27 @@ impl<'a> Ctx<'a> {
                 .member_count_cache_hits
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(Some(cached.members));
+        }
+        if complete && let Some(accounts) = self.past_member_accounts(node) {
+            let members = accounts.members();
+            self.graph
+                .member_counts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    record.id(),
+                    MemberCountCache {
+                        cap,
+                        members,
+                        dependency_fingerprint: fingerprint,
+                    },
+                );
+            self.graph
+                .dirty_member_counts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(record.id());
+            return Ok(Some(members));
         }
         let subject = SubjectId::of(&super::subject::checkpoint_subject(None));
         let checkpoint = self
