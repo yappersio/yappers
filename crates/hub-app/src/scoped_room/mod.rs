@@ -1166,6 +1166,33 @@ impl ScopedRoomUseCases {
         Self { app }
     }
 
+    /// A client-side current-state gate only; causal acceptance verdicts are separate.
+    pub(super) fn require_member_capacity(
+        &self,
+        state: &hub_room::GovernanceState,
+    ) -> Result<(), ScopedRoomError> {
+        if state.member_count() >= self.app.scoped_room_runtime.local_member_cap() {
+            return Err(ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull));
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_new_member_capacity(
+        &self,
+        state: &hub_room::GovernanceState,
+        account: AccountId,
+    ) -> Result<(), ScopedRoomError> {
+        if state.is_member(account) {
+            return Ok(());
+        }
+        self.require_member_capacity(state)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_member_cap_for_test(&self, cap: usize) {
+        self.app.scoped_room_runtime.set_local_member_cap(cap);
+    }
+
     /// Creates a brand-new Space: `SPACE_CREATED` as this device's first
     /// operation in the Space's own governance scope, with a fresh
     /// entropy-drawn nonce so no other account can claim the derived room
@@ -2241,6 +2268,7 @@ impl ScopedRoomUseCases {
                 account_id: target_account_id,
             });
         }
+        self.require_new_member_capacity(&state, target_account_id)?;
         let mut entropy = OsEntropy;
         let mut invite_nonce = [0_u8; 32];
         entropy.fill(&mut invite_nonce)?;
@@ -2413,8 +2441,10 @@ impl ScopedRoomUseCases {
         ticket: &ScopedInviteTicket,
         now_ms: u64,
     ) -> Result<SignedRoomTargetJoinRequest, ScopedRoomError> {
+        let state = governance::state(&self.app, ticket.room_id)?;
         let local_authority = self.local_account_authority(ticket.room_id)?;
         let account_id = local_authority.account_id();
+        self.require_new_member_capacity(&state, account_id)?;
         let manifest_id = local_authority.current_manifest().manifest_id;
 
         let mut entropy = OsEntropy;
@@ -2468,6 +2498,7 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
+        self.require_new_member_capacity(&state, account_id)?;
         let action = RoomTargetInviteAcceptanceAction {
             version: WireVersion::new(),
             invite_operation_id: ticket.invite_operation.unsigned.operation_id,
@@ -2547,8 +2578,10 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
         let room_id = ticket.room_id;
+        let state = governance::state(&self.app, room_id)?;
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
+        self.require_new_member_capacity(&state, account_id)?;
         let manifest_id = local_authority.current_manifest().manifest_id;
         let space = authoring::space_scope(room_id);
         let (author_seq, previous) = authoring::next_author_step(

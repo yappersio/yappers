@@ -434,6 +434,8 @@ struct CompleteChannelKeys {
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    #[cfg(test)]
+    local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
     /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
     /// once their account is admitted; see [`Self::hold_unadmitted`].
@@ -599,6 +601,26 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
+    pub(super) fn local_member_cap(&self) -> usize {
+        #[cfg(test)]
+        {
+            let cap = self
+                .local_member_cap
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if cap != 0 {
+                return cap;
+            }
+        }
+        hub_core::limits::MAX_SPACE_MEMBERS
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_local_member_cap(&self, cap: usize) {
+        assert!(cap > 0);
+        self.local_member_cap
+            .store(cap, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(super) fn own_read_ready(&self, account: AccountId, room: RoomId) -> bool {
         self.own_read_ready
             .lock()

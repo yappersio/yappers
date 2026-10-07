@@ -513,3 +513,53 @@ async fn requester_store_admits_no_space_operation_before_approval() {
     let _ = owner_runtime.shutdown().await;
     let _ = requester_runtime.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn join_refused_full_ends_without_wait() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("mc3-link-full-owner").await;
+    let requester = TestAccount::create("mc3-link-full-requester").await;
+    let (room_id, _, link) =
+        owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
+    // The link predates the capacity change, so redemption must re-check actual issuer state.
+    owner.app.scoped_rooms().set_member_cap_for_test(1);
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .member_count(),
+        1
+    );
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        requester_runtime.redeem_join_link(link, None, None),
+    )
+    .await;
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+    let error = result
+        .expect("full Space returns a terminal error within five seconds")
+        .expect_err("full Space refuses the request");
+    assert!(
+        matches!(error, ScopedJoinLinkRedemptionError::JoinRefused(
+        super::join::ScopedJoinError::LinkRefused(code))
+        if code == hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::NOT_PERMITTED),
+        "expected terminal full refusal, got {error:?}"
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_join_requests(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .member_count(),
+        1
+    );
+}

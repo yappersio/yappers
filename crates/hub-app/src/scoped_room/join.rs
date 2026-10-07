@@ -888,6 +888,11 @@ async fn finish_ticket_join(
     let use_cases = app.scoped_rooms();
     // R-SYNC-6: the joiner's authority, held in memory since its handshake,
     // is stored now that its own acceptance is about to be admitted.
+    // Re-check after the peer's acceptance read, before importing or persisting its authority.
+    let state = governance::state(app, room_id)?;
+    if let Err(error) = use_cases.require_new_member_capacity(&state, peer_account_id) {
+        return Err(abort(send, error.into()).await);
+    }
     use_cases.persist_admitted_peer_authority(room_id, peer_account_id)?;
     // ADR 0055 plan slice S26: this session's own authenticated peer is
     // exactly who this acceptance arrived from, so it is attributed to it --
@@ -961,6 +966,8 @@ fn validate_join_request(
     if state.is_banned(peer_account_id) {
         return Err(ScopedJoinError::Unauthorized);
     }
+    app.scoped_rooms()
+        .require_new_member_capacity(&state, peer_account_id)?;
     let open = state
         .open_invites_to(peer_account_id, now_ms)
         .any(|(operation_id, _)| operation_id == invite_operation_id);
@@ -1259,8 +1266,30 @@ async fn run_link_issuer_join(
                     end_join_link_session(send).await?;
                     Ok(LinkIssuerOutcome::Ended)
                 }
+                Err(ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+                    ScopedRejectReason::SpaceFull,
+                ))) => {
+                    reply_join_link(
+                        send,
+                        RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::NOT_PERMITTED),
+                    )
+                    .await?;
+                    end_join_link_session(send).await?;
+                    Ok(LinkIssuerOutcome::Ended)
+                }
                 Err(error) => Err(error.into()),
             }
+        }
+        Err(ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+            ScopedRejectReason::SpaceFull,
+        ))) => {
+            reply_join_link(
+                send,
+                RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::NOT_PERMITTED),
+            )
+            .await?;
+            end_join_link_session(send).await?;
+            Ok(LinkIssuerOutcome::Ended)
         }
         Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { .. }) => {
             reply_join_link(
@@ -1538,6 +1567,9 @@ async fn write_close(
 
 fn close_code_for(error: &ScopedJoinError) -> Option<RoomScopedCloseCode> {
     match error {
+        ScopedJoinError::App(ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull)) => {
+            Some(RoomScopedCloseCode::UNAUTHORIZED)
+        }
         ScopedJoinError::Unauthorized => Some(RoomScopedCloseCode::UNAUTHORIZED),
         ScopedJoinError::Protocol(_) => Some(RoomScopedCloseCode::PROTOCOL),
         _ => None,

@@ -91,6 +91,11 @@ impl<K: PartialEq, V: PartialEq> PartialEq for Sharded<K, V> {
 impl<K: Eq, V: Eq> Eq for Sharded<K, V> {}
 
 impl<K, V> Sharded<K, V> {
+    /// Cardinality from the fixed 64 part headers, without visiting entries.
+    pub(super) fn len(&self) -> usize {
+        self.shards.iter().flatten().map(|shard| shard.len()).sum()
+    }
+
     /// Every entry, ascending by key.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&K, &V)> + '_ {
         self.shards.iter().flatten().flat_map(|shard| shard.iter())

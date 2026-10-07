@@ -850,6 +850,12 @@ impl GovernanceState {
             .map(|(account_id, member)| (*account_id, member.membership))
     }
 
+    /// Current live accounts, from fixed-size shard metadata rather than a member walk.
+    #[must_use]
+    pub fn member_count(&self) -> usize {
+        self.members.len()
+    }
+
     /// Whether an effective ban no effective unban lifted holds the account.
     #[must_use]
     pub fn is_banned(&self, account_id: AccountId) -> bool {

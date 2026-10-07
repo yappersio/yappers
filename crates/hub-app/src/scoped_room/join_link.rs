@@ -87,6 +87,7 @@ impl ScopedRoomUseCases {
                 });
             }
         }
+        self.require_member_capacity(&state)?;
         Ok(ScopedJoinLink::new(room_id, issuer_endpoint_hint))
     }
 }
