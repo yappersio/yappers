@@ -22,6 +22,7 @@ fn snapshot(holder: &TestAccount) -> Snapshot {
         RoomScopedIndexTable::GovDependents,
         RoomScopedIndexTable::GovFrontiers,
         RoomScopedIndexTable::GovChains,
+        RoomScopedIndexTable::GovCheckpoints,
     ] {
         for (key, value) in store
             .room_scoped_index_range(table, &[], &[u8::MAX; 256], usize::MAX)

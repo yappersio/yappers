@@ -75,7 +75,7 @@
   border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
   border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
   color: var(--hub-text-body);
-  background: var(--hub-floating-bg, var(--hub-surface-overlay));
+  background: var(--hub-surface-overlay);
   box-shadow: var(--hub-floating-shadow, var(--hub-shadow-float));
   font: var(--hub-type-nav-item);
   font-stretch: var(--hub-type-nav-item-stretch);
@@ -131,7 +131,7 @@
 
 :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox)[data-highlighted] {
   background: var(--hub-menu-item-hover);
-  box-shadow: inset var(--hub-row-bar, 2px) 0 0 var(--hub-row-bar-color, var(--hub-accent));
+  box-shadow: inset var(--hub-row-bar, 2px) 0 0 var(--hub-accent);
 }
 
 /* When any row of a level has an icon, every row reserves the 16 px icon slot. */
@@ -775,6 +775,13 @@
   font: var(--hub-type-caption);
 }
 
+/* Nothing to report: no reserved band between the question and its buttons (a notice that
+   arrives later grows the dialog by its own line). */
+.hub-scope-dialog.hub-part-feedback:empty {
+  min-height: 0;
+  padding-block-start: 0;
+}
+
 .hub-scope-dialog.hub-part-feedback-notice {
   display: flex;
   align-items: flex-start;
@@ -858,7 +865,7 @@
   position: relative;
   width: var(--hub-sheet-width, 100%);
   height: 100%;
-  background: var(--hub-sheet-docked-bg, var(--hub-surface-aside));
+  background: var(--hub-surface-aside);
 }
 
 .hub-scope-sheet.hub-part-content[data-presentation="overlay"] {
@@ -870,7 +877,7 @@
   width: min(var(--hub-layout-aside-w), calc(100vw - var(--hub-space-4)));
   border: var(--hub-line-width, 1px) solid var(--hub-sheet-edge, transparent);
   border-radius: var(--hub-sheet-radius, var(--hub-radius-panel));
-  background: var(--hub-sheet-bg, var(--hub-surface-overlay-solid));
+  background: var(--hub-surface-overlay-solid);
   box-shadow: var(--hub-shadow-panel);
   outline: none;
   transform: translateX(0);

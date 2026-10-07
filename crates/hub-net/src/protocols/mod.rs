@@ -1,4 +1,5 @@
 mod artifact_authority;
+mod connection_pool;
 mod device_catalog;
 mod friend_packet;
 mod friend_request;
@@ -9,6 +10,7 @@ mod pairing_dispatch;
 mod pairing_recovery;
 mod peer_governance;
 
+pub use connection_pool::ConnectionPool;
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
     DeviceCatalogServiceError, MAX_DEVICE_CATALOG_RESPONSE_BYTES,
@@ -25,10 +27,10 @@ pub use mailbox::{
     MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError, MailboxFetchFrame,
     MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames, MailboxItemFrame,
     MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
-    MailboxProtocolService, MailboxProtocolServiceError, MailboxSpaceFetchItems,
-    UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchFrame,
+    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components, reserve_space_fetch_response_bytes,
+    reserve_fetch_response_components,
 };
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,

@@ -8,6 +8,9 @@ import { anatomyProps } from "../../shared/ui/anatomy";
 // so a row costs nothing until it is asked. A participant that leaves takes its
 // row away, and the menu with it.
 //
+// A DM call's friend (`DmCallStage.tsx`) has the same menu, opened by a plain click, Enter or
+// Space as well (`pressable`): the person shown alone, whose one action it is.
+//
 // This device's own row has no menu: there is nothing to turn down in oneself.
 // The volume belongs to the person, not to the device: a person on two devices
 // has one volume, and one mute (`VoiceLocalMuteFlag` says so on every row).
@@ -56,12 +59,14 @@ export interface VoiceParticipantMenuTarget {
    * person's member card there. `null` offers the volume and the mute only.
    */
   spaceId: string | null;
+  /** A click, Enter or Space opens the menu too: the element acts as its button. */
+  pressable?: boolean;
 }
 
 /** What the participant's element takes to open the menu and be reached by keyboard. */
 export type VoiceParticipantMenuTargetProps = Pick<
   HTMLAttributes<HTMLElement>,
-  "onContextMenu" | "onKeyDown" | "tabIndex"
+  "onContextMenu" | "onKeyDown" | "onClick" | "tabIndex" | "role" | "aria-haspopup"
 >;
 
 export interface VoiceParticipantMenu {
@@ -80,9 +85,10 @@ const NO_ITEMS: readonly HubMenuEntry[] = [];
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
 export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): VoiceParticipantMenu {
+  const pressable = target.pressable === true;
   const [session, setSession] = useState<MenuSession | null>(null);
   const onClose = useCallback(() => setSession(null), []);
-  const onContextMenu = useCallback((event: MouseEvent<HTMLElement>) => {
+  const openAtPointer = useCallback((event: MouseEvent<HTMLElement>) => {
     // The open menu floats in a layer of its own, but its events still bubble here through React.
     if (!event.currentTarget.contains(event.target as Node)) return;
     event.preventDefault();
@@ -90,16 +96,29 @@ export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): Voi
     event.currentTarget.focus({ preventScroll: true });
     setSession({ position: { x: event.clientX, y: event.clientY }, anchor: null });
   }, []);
-  const onKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget) return;
-    if (!opensContextMenu(event.key, event.shiftKey)) return;
-    event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    setSession({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
-  }, []);
+  const onKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      if (event.target !== event.currentTarget) return;
+      const presses = pressable && (event.key === "Enter" || event.key === " ");
+      if (!presses && !opensContextMenu(event.key, event.shiftKey)) return;
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      setSession({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
+    },
+    [pressable],
+  );
   if (target.isLocal) return NO_MENU;
   return {
-    targetProps: { onContextMenu, onKeyDown, tabIndex: 0 },
+    targetProps: pressable
+      ? {
+          onContextMenu: openAtPointer,
+          onClick: openAtPointer,
+          onKeyDown,
+          tabIndex: 0,
+          role: "button",
+          "aria-haspopup": "menu",
+        }
+      : { onContextMenu: openAtPointer, onKeyDown, tabIndex: 0 },
     layer:
       session === null ? null : (
         <VoiceParticipantMenuLayer target={target} session={session} onClose={onClose} />

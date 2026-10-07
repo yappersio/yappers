@@ -2,8 +2,8 @@
 // combobox. The input keeps focus; the highlighted result is its active
 // descendant. Results are grouped (actions, Spaces, channels, people,
 // messages, places, appearance, devices, activity, settings), each group
-// placed by its best match. An empty query shows recents
-// and suggestions; no match shows "No matches" with the query. A
+// placed by its best match. An empty query shows Spaces in Latest activity order first,
+// followed by recents and suggestions; no match shows "No matches" with the query. A
 // highlighted Space row prepares its portal; Spaces and conversations
 // travel with their portals; "Switch to <experience>" warms that pack while
 // highlighted, then applies the picker model's card input and commits after
@@ -30,7 +30,10 @@ import { useNavigate } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
 import { deviceDisplayName } from "../../features/devices/deviceModel";
-import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { leaseScopedSpacesDashboard } from "../../features/scopedSpaces/scopedSpacesDashboardQuery";
+import { useSpaceImage } from "../../features/scopedSpaces/spaceImages";
+import { SCOPED_SPACE_LIST_KEY, SCOPED_SPACES_DASHBOARD_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import {
   scopedSpaceQueryStore,
   useScopedSpaceQueries,
@@ -50,15 +53,19 @@ import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
 import { portalStore } from "../../shared/ui/portal/portalStore";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { utilityStore, useUtilityStore } from "../../state/utility/utilityStore";
+import { useSwitcherItems } from "../shell/SwitcherHost";
+import { switcherSpaceOrder } from "../shell/switcherModel";
 import { openShortcutsDialog } from "../shell/ShortcutsDialog";
 import { usePrepareSpace } from "../shell/usePortalPrepare";
 import { usePeerTravel, useSpaceTravel } from "../shell/spaceTravel";
 import { CommandResultIcon } from "./CommandResultIcon";
+import { commandSpaceSuggestionOrder, emptyCommandGroups, type CommandDisplayGroup } from "./emptyCommandGroups";
 import { executeCommandIntent, type CommandActions } from "./executeCommandIntent";
 import { prepareCommandResults, rankCommandResults } from "./rank";
 import { clearCommandRecents, readCommandRecents, recordCommandRecent } from "./recents";
@@ -71,9 +78,6 @@ import type {
   CommandResult,
   CommandSpaceChannels,
 } from "./types";
-
-/** The groups an empty query suggests from, besides recents. */
-const SUGGESTED_GROUPS: ReadonlySet<CommandGroup> = new Set(["actions", "places", "appearance"]);
 
 /** Rows that act in place: the palette returns focus to its opener after them. */
 const IN_PLACE: ReadonlySet<CommandIntent["kind"]> = new Set(["leave-voice", "toggle-mute", "switch-experience"]);
@@ -109,13 +113,20 @@ function switchExperience(experience: ExperienceId): void {
   appearanceStore.getState().pick(next);
 }
 
+/** Reuses the Space photo owner and shared avatar at the existing command icon slot's size. */
+function CommandSpaceAvatar({ spaceId, name, avatar }: Pick<ScopedSpaceSummary, "spaceId" | "name" | "avatar">) {
+  const { url } = useSpaceImage(spaceId, avatar);
+  return <HubAvatar name={name} image={url} size="md" standalone={false} />;
+}
+
 export function CommandSurface() {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const navigate = useNavigate();
   const travel = useSpaceTravel();
   const peerTravel = usePeerTravel();
   const prepareSpace = usePrepareSpace();
   const command = useUtilityStore((state) => state.command);
+  const open = command.status === "open";
   const updateQuery = useUtilityStore((state) => state.updateCommandQuery);
   const selectResult = useUtilityStore((state) => state.selectCommandResult);
   const closeCommand = useUtilityStore((state) => state.closeCommand);
@@ -138,6 +149,19 @@ export function CommandSurface() {
     () => (listEntry?.kind === "spaceList" ? listEntry.spaces.filter((space) => space.isMember) : []),
     [listEntry],
   );
+  const scopedAccountReady = listEntry?.kind === "spaceList";
+  const dashboardEntry = useScopedSpaceQuery(open ? accountId : "", SCOPED_SPACES_DASHBOARD_KEY);
+  const suggestionSpaces = useMemo(() => open ? spaces.filter((space) => !space.archived) : [], [open, spaces]);
+  const switcher = useSwitcherItems({ accountId, spaces: suggestionSpaces, listStatus: "ready" });
+  const suggestionOrder = useMemo(() => commandSpaceSuggestionOrder(
+    suggestionSpaces, dashboardEntry?.kind === "spacesDashboard" ? dashboardEntry.spaces : [],
+    switcherSpaceOrder(switcher.items).map((space) => space.spaceId), localeTag,
+  ), [dashboardEntry, localeTag, suggestionSpaces, switcher.items]);
+  const spacesById = useMemo(() => new Map(spaces.map((space) => [space.spaceId, space])), [spaces]);
+  useEffect(() => {
+    if (!open || !scopedAccountReady || accountId === "" || scopedSpaceQueryStore.getState().accountId !== accountId) return;
+    return leaseScopedSpacesDashboard(scopedSpaceQueryStore);
+  }, [accountId, open, scopedAccountReady]);
   const channelKeys = useMemo(() => spaces.map((space) => scopedChannelsKey(space.spaceId)), [spaces]);
   const channelEntries = useScopedSpaceQueries(accountId, channelKeys);
   const channels = useMemo(
@@ -179,7 +203,6 @@ export function CommandSurface() {
     }),
     [account, channels, effective.experience, experienceNames, loadState, messages.devices, providerActivity, recentActivity, spaces, voiceChannel],
   );
-  const open = command.status === "open";
   const liveRegistry = useMemo(
     () => (open ? prepareCommandResults(buildCommandRegistry(providerContext, copy)) : null),
     [copy, open, providerContext],
@@ -200,28 +223,21 @@ export function CommandSurface() {
     () => (open ? buildCommandQueryProposals(providerContext, copy, query) : []),
     [copy, open, providerContext, query],
   );
-  // Groups follow their best match, so the first row on screen is the best one
-  // and the arrows walk the rows in the order they are shown.
-  // An empty query suggests recents, actions, places and experiences only;
-  // Spaces, channels and voice channels wait for a query.
-  const lastGroups = useRef<[CommandGroup, CommandResult[]][]>([]);
+  // Empty Spaces follow Latest activity; typed groups still follow their best match.
+  // The arrows walk the displayed order, and the last groups stay frozen for the exit.
+  const lastGroups = useRef<[CommandDisplayGroup, CommandResult[]][]>([]);
   const groups = useMemo(() => {
     if (!open) return lastGroups.current;
-    const recentIds = new Set(recents.map((recent) => recent.destinationId));
-    const pool =
-      query.trim().length > 0
-        ? [...proposals, ...registry]
-        : registry.filter(
-            (result) =>
-              recentIds.has(result.id) ||
-              (SUGGESTED_GROUPS.has(result.group) && result.intent.kind !== "join-voice"),
-          );
-    const ranked = rankCommandResults(pool, query, recents);
+    if (query.trim().length === 0) {
+      lastGroups.current = emptyCommandGroups(registry, suggestionOrder, recents);
+      return lastGroups.current;
+    }
+    const ranked = rankCommandResults([...proposals, ...registry], query, recents);
     const byGroup = new Map<CommandGroup, CommandResult[]>();
     for (const result of ranked) byGroup.set(result.group, [...(byGroup.get(result.group) ?? []), result]);
     lastGroups.current = [...byGroup.entries()];
     return lastGroups.current;
-  }, [open, proposals, query, recents, registry]);
+  }, [open, proposals, query, recents, registry, suggestionOrder]);
   const results = useMemo(() => groups.flatMap(([, members]) => members), [groups]);
   const selectedId =
     open && results.some((result) => result.id === command.selectedResultId)
@@ -458,7 +474,10 @@ export function CommandSurface() {
                     <span data-scope="command" data-part="item-icon" aria-hidden="true"
                       className="hub-has-scope hub-scope-command hub-has-part hub-part-item-icon"
                     >
-                      <CommandResultIcon icon={result.icon} gameIcon={result.gameIcon} />
+                      {result.intent.kind === "open-space" ? (
+                        <CommandSpaceAvatar spaceId={result.intent.spaceId} name={result.title}
+                          avatar={spacesById.get(result.intent.spaceId)?.avatar ?? null} />
+                      ) : <CommandResultIcon icon={result.icon} gameIcon={result.gameIcon} />}
                     </span>
                     <span data-scope="command" data-part="item-text"
                       className="hub-has-scope hub-scope-command hub-has-part hub-part-item-text"

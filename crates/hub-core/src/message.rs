@@ -1,4 +1,5 @@
-//! Closed message-type registry for Hub wire frames.
+//! Message-type registry for Hub wire frames. The header code is open: a code this build does
+//! not know reads as unknown (`FrameError::UnknownMessageType`), never as a malformed frame.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -42,6 +43,11 @@ pub enum MessageType {
     ArtifactAuthority = 0x0020,
     RoomJoin = 0x001f,
     RoomScoped = 0x0021,
+    DmHistoryHello = 0x0022,
+    DmHistoryWant = 0x0023,
+    DmHistoryPage = 0x0024,
+    ProfilePhotoRequest = 0x0025,
+    ProfilePhotoResponse = 0x0026,
 }
 
 impl MessageType {
@@ -82,6 +88,11 @@ impl MessageType {
             0x0020 => Some(Self::ArtifactAuthority),
             0x001f => Some(Self::RoomJoin),
             0x0021 => Some(Self::RoomScoped),
+            0x0022 => Some(Self::DmHistoryHello),
+            0x0023 => Some(Self::DmHistoryWant),
+            0x0024 => Some(Self::DmHistoryPage),
+            0x0025 => Some(Self::ProfilePhotoRequest),
+            0x0026 => Some(Self::ProfilePhotoResponse),
             _ => None,
         }
     }

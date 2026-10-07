@@ -131,6 +131,8 @@ impl PairingService for BootstrapService {
     ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
         Err(PairingServiceError::Rejected)
     }
+
+    fn device_limit_reached(&self, _peer: AuthenticatedTransportPeer) {}
 }
 
 impl PairingBootstrapService for BootstrapService {

@@ -25,7 +25,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use crate::{
     blob_gc::{BlobGcController, BlobGcControllerError},
     blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_CONNECTIONS, MAX_CONCURRENT_BLOB_STREAMS},
-    space_blob_request::{PreparedSpaceBlobGet, prepare_space_blob_get},
+    space_blob_request::{PreparedSpaceBlobGet, prepare_space_blob_get, split_space_blob_get},
 };
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
@@ -37,13 +37,9 @@ const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 /// accountable in both this store's tag namespace and hub-store's own
 /// `PhysicalBlobTag`/`PhysicalBlobOwnerKind::ScopedAttachment` ledger.
 const SCOPED_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/scoped-attachment/";
-pub const MAX_CONTENT_PINS: usize = 10_000;
-pub const MAX_SCOPED_ATTACHMENT_PINS: usize = 10_000;
 pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const CONTENT_PIN_SCAN_RESERVE: usize = 256;
-const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
-const MAX_PHYSICAL_PIN_SCAN: usize = MAX_CONTENT_PIN_SCAN + MAX_SCOPED_ATTACHMENT_PINS;
-pub const MAX_GC_PROTECTED_BLOBS: usize = MAX_PHYSICAL_PIN_SCAN;
+/// One BLAKE3 chunk, the unit a GET's ranges count in.
+const BLAKE3_CHUNK_BYTES: u64 = 1_024;
 
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
@@ -331,6 +327,70 @@ impl FilesystemBlobStore {
             .await
     }
 
+    /// Plans one Space blob fetch as parts of `window_bytes` each
+    /// (P-ATTACHMENT-SWARM), so several holders can serve it at once, each
+    /// part under its own preflight intent and permit. A complete local
+    /// ciphertext is reported as [`SpaceBlobRangesPreparation::Local`], as
+    /// [`Self::prepare_space_blob_fetch`] does.
+    pub async fn prepare_space_blob_ranges(
+        &self,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+        window_bytes: u64,
+    ) -> Result<SpaceBlobRangesPreparation, BlobStoreError> {
+        validate_space_blob_fetch(expected_hash, expected_bytes)?;
+        let _operation = self.operations.read().await;
+        let hash = Hash::from_bytes(expected_hash.into_bytes());
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("plan Space attachment ranges", error))?;
+        if local.is_complete() {
+            return self
+                .verified_space_blob_download_owned(expected_hash, expected_bytes)
+                .await
+                .map(SpaceBlobRangesPreparation::Local);
+        }
+        let chunk = BLAKE3_CHUNK_BYTES;
+        let parts = split_space_blob_get(
+            local.missing(),
+            expected_bytes.div_ceil(chunk),
+            window_bytes.div_ceil(chunk),
+        )
+        .map_err(|error| BlobStoreError::upstream("split Space attachment download", error))?;
+        Ok(SpaceBlobRangesPreparation::Remote(
+            parts
+                .into_iter()
+                .map(|get| PreparedSpaceBlobRange { get })
+                .collect(),
+        ))
+    }
+
+    /// Executes exactly one part planned by [`Self::prepare_space_blob_ranges`].
+    /// Iroh verifies every chunk group against the blob's root hash as it
+    /// arrives; whether the whole blob is complete is checked once every part
+    /// is in, by planning again.
+    pub async fn execute_space_blob_range(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+    ) -> Result<(), BlobStoreError> {
+        let _operation = self.operations.read().await;
+        let stalled_connection = connection.clone();
+        let progress = self
+            .inner
+            .remote()
+            .execute_get(connection, range.get.into_request())
+            .stream();
+        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
+        if result.is_err() {
+            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
+        }
+        result
+    }
+
     /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
     /// (ADR 0055 plan slice S23b2, owner decision 21) in an
     /// import-then-verify-then-pin shape: import through `add_path`/`temp_tag`
@@ -455,9 +515,6 @@ impl FilesystemBlobStore {
             }
             return Ok(SpaceAttachmentPinInstall::Existing);
         }
-        if self.list_scoped_attachment_pins_owned().await?.len() >= MAX_SCOPED_ATTACHMENT_PINS {
-            return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
-        }
         self.inner
             .tags()
             .set(name, hash)
@@ -516,9 +573,6 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::ContentPinConflict(content_id));
             }
             return Ok(false);
-        }
-        if self.list_content_pins_owned().await?.len() >= MAX_CONTENT_PINS {
-            return Err(BlobStoreError::ContentPinQuotaExceeded);
         }
         self.inner
             .tags()
@@ -616,9 +670,6 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut hashes = Vec::new();
         while let Some(item) = stream.next().await {
-            if hashes.len() >= MAX_GC_PROTECTED_BLOBS {
-                return Err(BlobStoreError::GcProtectedSetQuotaExceeded);
-            }
             let hash =
                 item.map_err(|error| BlobStoreError::upstream("read ciphertext blob", error))?;
             hashes.push(CiphertextBlobHash::from_bytes(*hash.as_bytes()));
@@ -689,9 +740,6 @@ impl FilesystemBlobStore {
                 pins.push(PhysicalBlobPin::ScopedAttachment(pin.content_id));
             }
         }
-        if pins.len() > MAX_PHYSICAL_PIN_SCAN {
-            return Err(BlobStoreError::PhysicalPinQuotaExceeded);
-        }
         pins.sort_unstable();
         if pins.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(BlobStoreError::DuplicatePhysicalPin);
@@ -716,9 +764,6 @@ impl FilesystemBlobStore {
         target: PhysicalBlobHash,
         expected_pins: Vec<PhysicalBlobPin>,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
-        if expected_pins.len() > MAX_PHYSICAL_PIN_SCAN {
-            return Err(BlobStoreError::PhysicalPinQuotaExceeded);
-        }
         let mut unique = HashSet::with_capacity(expected_pins.len());
         if expected_pins.iter().any(|pin| !unique.insert(*pin)) {
             return Err(BlobStoreError::DuplicatePhysicalPin);
@@ -811,9 +856,6 @@ impl FilesystemBlobStore {
                 item.map_err(|error| BlobStoreError::upstream("read blob for collection", error))?;
             if hash == target {
                 continue;
-            }
-            if protected.len() >= MAX_GC_PROTECTED_BLOBS {
-                return Err(BlobStoreError::GcProtectedSetQuotaExceeded);
             }
             protected.insert(hash);
         }
@@ -926,9 +968,6 @@ impl FilesystemBlobStore {
             }
             return Ok(());
         }
-        if self.list_scoped_attachment_pins_owned().await?.len() >= MAX_SCOPED_ATTACHMENT_PINS {
-            return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
-        }
         self.inner
             .tags()
             .set(pin_name, hash)
@@ -983,9 +1022,6 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut pins = Vec::new();
         while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_SCOPED_ATTACHMENT_PINS {
-                return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
-            }
             let item = item
                 .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?;
             if item.format != BlobFormat::Raw {
@@ -1019,9 +1055,6 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut pins = Vec::new();
         while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_CONTENT_PIN_SCAN {
-                return Err(BlobStoreError::ContentPinQuotaExceeded);
-            }
             let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
             if item.format != BlobFormat::Raw {
                 return Err(BlobStoreError::UnexpectedBlobFormat);
@@ -1086,6 +1119,46 @@ impl PreparedSpaceBlobFetch {
 impl std::fmt::Debug for PreparedSpaceBlobFetch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("PreparedSpaceBlobFetch([REDACTED])")
+    }
+}
+
+/// One part of a Space blob fetch (P-ATTACHMENT-SWARM). Its Iroh GET stays
+/// opaque, as [`PreparedSpaceBlobFetch`]'s does.
+pub struct PreparedSpaceBlobRange {
+    get: PreparedSpaceBlobGet,
+}
+
+impl PreparedSpaceBlobRange {
+    #[must_use]
+    pub const fn intent(&self) -> &hub_core::space_blob_get::SpaceBlobGetIntentV1 {
+        self.get.intent()
+    }
+}
+
+impl std::fmt::Debug for PreparedSpaceBlobRange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PreparedSpaceBlobRange([REDACTED])")
+    }
+}
+
+/// A complete local ciphertext, or the parts still to fetch.
+pub enum SpaceBlobRangesPreparation {
+    Local(VerifiedSpaceBlobDownload),
+    Remote(Vec<PreparedSpaceBlobRange>),
+}
+
+impl std::fmt::Debug for SpaceBlobRangesPreparation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(_) => formatter.write_str("SpaceBlobRangesPreparation::Local"),
+            Self::Remote(parts) => {
+                write!(
+                    formatter,
+                    "SpaceBlobRangesPreparation::Remote({})",
+                    parts.len()
+                )
+            }
+        }
     }
 }
 
@@ -1241,10 +1314,6 @@ pub enum BlobStoreError {
     ContentPinChanged(ContentId),
     #[error("content pin name is malformed")]
     InvalidContentPin,
-    #[error("content pin count exceeds local quota")]
-    ContentPinQuotaExceeded,
-    #[error("physical blob expected pin set exceeds local quota")]
-    PhysicalPinQuotaExceeded,
     #[error("physical blob expected pin set contains duplicates")]
     DuplicatePhysicalPin,
     #[error("physical blob still has a known persistent pin outside the expected set")]
@@ -1255,8 +1324,6 @@ pub enum BlobStoreError {
     ScopedAttachmentPinConflict(ContentId),
     #[error("scoped attachment pin changed during reconciliation: {0:?}")]
     ScopedAttachmentPinChanged(ContentId),
-    #[error("scoped attachment pin count exceeds local quota")]
-    ScopedAttachmentPinQuotaExceeded,
     #[error("scoped attachment ciphertext hash does not match its commitment: {0:?}")]
     ScopedAttachmentHashMismatch(ContentId),
     #[error("scoped attachment ciphertext size does not match its commitment: {0:?}")]
@@ -1286,8 +1353,6 @@ pub enum BlobStoreError {
     GcPoisoned,
     #[error("content GC completion became indeterminate; content operations remain blocked")]
     GcIndeterminate,
-    #[error("content GC protected-set quota exceeded")]
-    GcProtectedSetQuotaExceeded,
     #[error("content GC target remains protected or present")]
     GcTargetStillPresent,
     #[error("content GC task failed: {0}")]

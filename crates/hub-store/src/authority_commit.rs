@@ -142,7 +142,7 @@ impl Store {
             persist_usage(&write, &account_usage, &directory_usage)?;
             quarantine::advance_frontier(&write, quarantine_frontier)?;
         }
-        crate::account_view::invalidate_in_write(&write, account_id)?;
+        crate::account_evidence::touch_in_write(&write, account_id)?;
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier,

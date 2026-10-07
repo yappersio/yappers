@@ -2,12 +2,6 @@ mod account_scan_tests;
 
 use std::fs;
 
-#[path = "cr11_tests.rs"]
-mod cr11_tests;
-
-#[path = "cr11_correctness_tests.rs"]
-mod cr11_correctness_tests;
-
 use hub_core::{
     bounded::BoundedVec,
     codec::encode_canonical_body,
@@ -38,13 +32,11 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, schema};
 
 use super::{
-    admission::insert_in_write_with_limits,
     insert_in_write,
     keys::record_key,
     model::{
-        ArchiveLimits, ArchivedMessageBody, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_RECORDS,
-        MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_CONTENT_TYPE, MESSAGE_ARCHIVE_RETENTION_MS,
-        MessageArchiveInsertOutcome, MessageArchiveStoreError,
+        ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
+        MessageArchiveStoreError,
     },
 };
 
@@ -109,10 +101,11 @@ fn message_archive_roundtrip_and_restart_audit() {
         .page(account, peer, None, 1)
         .unwrap();
     assert_eq!(page.messages.len(), 1);
-    assert_eq!(page.next_before_seq, Some(2));
+    assert_eq!(page.messages[0].archive_seq(), 2);
+    assert_eq!(page.next_before, Some(page.messages[0].cursor()));
     let older = reopened
         .message_archive()
-        .page(account, peer, page.next_before_seq, 1)
+        .page(account, peer, page.next_before, 1)
         .unwrap();
     assert_eq!(open(&device, &older.messages[0]), "hello out");
 }
@@ -277,185 +270,6 @@ fn message_archive_deduplicates_exactly_and_conflicts_fail_closed() {
 }
 
 #[test]
-fn message_archive_retention_count_conversation_and_byte_eviction() {
-    assert_eq!(MAX_MESSAGE_ARCHIVE_RECORDS, 50_000);
-    assert_eq!(MAX_MESSAGE_ARCHIVE_BYTES, 128 * 1024 * 1024);
-    assert_eq!(MAX_MESSAGES_PER_CONVERSATION, 10_000);
-    assert_eq!(MESSAGE_ARCHIVE_RETENTION_MS, 90 * 24 * 60 * 60 * 1_000);
-
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let device = test_device(11);
-    let account = test_account(11);
-    let peer = test_account(12);
-    let limits = ArchiveLimits {
-        total_records: 10,
-        total_bytes: MAX_MESSAGE_ARCHIVE_BYTES,
-        conversation_records: 2,
-        retention_ms: 100,
-    };
-    for (marker, admitted) in [(11, 1_000), (12, 900), (13, 1_010)] {
-        let packet = envelope(
-            &device,
-            account,
-            peer,
-            LocalMessageDirection::Outgoing,
-            marker,
-        );
-        insert_with_limits(
-            &store,
-            &device,
-            account,
-            LocalMessageDirection::Outgoing,
-            &packet,
-            b"bounded",
-            admitted,
-            limits,
-        )
-        .unwrap();
-    }
-    let page = store
-        .message_archive()
-        .page(account, peer, None, 10)
-        .unwrap();
-    assert_eq!(
-        page.messages
-            .iter()
-            .map(|message| message.archive_seq())
-            .collect::<Vec<_>>(),
-        vec![3, 2]
-    );
-    assert_eq!(page.messages[1].admitted_at_ms(), 1_000);
-
-    let aged = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 14);
-    insert_with_limits(
-        &store,
-        &device,
-        account,
-        LocalMessageDirection::Outgoing,
-        &aged,
-        b"bounded",
-        1_101,
-        limits,
-    )
-    .unwrap();
-    let retained = store
-        .message_archive()
-        .page(account, peer, None, 10)
-        .unwrap();
-    assert_eq!(
-        retained
-            .messages
-            .iter()
-            .map(|message| message.archive_seq())
-            .collect::<Vec<_>>(),
-        vec![4, 3]
-    );
-
-    let peer_two = test_account(13);
-    let first = envelope(
-        &device,
-        account,
-        peer_two,
-        LocalMessageDirection::Outgoing,
-        15,
-    );
-    insert_with_limits(
-        &store,
-        &device,
-        account,
-        LocalMessageDirection::Outgoing,
-        &first,
-        b"byte cap",
-        1_102,
-        limits,
-    )
-    .unwrap();
-    let one_record_bytes = store
-        .message_archive()
-        .usage(account, peer_two)
-        .unwrap()
-        .conversation_encoded_bytes;
-    let byte_limits = ArchiveLimits {
-        total_records: 10,
-        total_bytes: one_record_bytes * 2 - 1,
-        conversation_records: 10,
-        retention_ms: 10_000,
-    };
-    let second = envelope(
-        &device,
-        account,
-        test_account(14),
-        LocalMessageDirection::Outgoing,
-        16,
-    );
-    insert_with_limits(
-        &store,
-        &device,
-        account,
-        LocalMessageDirection::Outgoing,
-        &second,
-        b"byte cap",
-        1_103,
-        byte_limits,
-    )
-    .unwrap();
-    assert_eq!(
-        store
-            .message_archive()
-            .usage(account, peer_two)
-            .unwrap()
-            .conversation_messages,
-        0
-    );
-
-    let count_directory = tempfile::tempdir().unwrap();
-    let count_store = Store::open(Some(count_directory.path())).unwrap();
-    let count_limits = ArchiveLimits {
-        total_records: 2,
-        total_bytes: MAX_MESSAGE_ARCHIVE_BYTES,
-        conversation_records: 10,
-        retention_ms: 10_000,
-    };
-    for marker in 20..=22 {
-        let packet = envelope(
-            &device,
-            account,
-            test_account(marker),
-            LocalMessageDirection::Outgoing,
-            marker,
-        );
-        insert_with_limits(
-            &count_store,
-            &device,
-            account,
-            LocalMessageDirection::Outgoing,
-            &packet,
-            b"count",
-            2_000 + u64::from(marker),
-            count_limits,
-        )
-        .unwrap();
-    }
-    assert_eq!(
-        count_store
-            .message_archive()
-            .usage(account, test_account(22))
-            .unwrap()
-            .total_messages,
-        2
-    );
-    assert!(
-        count_store
-            .message_archive()
-            .page(account, test_account(20), None, 10)
-            .unwrap()
-            .messages
-            .is_empty()
-    );
-}
-
-#[test]
 fn message_archive_clear_preserves_unrelated_conversations() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -579,108 +393,6 @@ fn message_archive_read_cursor_is_incoming_and_monotonic() {
     assert!(matches!(
         store.message_archive().mark_read_through(account, peer, 3),
         Err(MessageArchiveStoreError::InvalidCursor)
-    ));
-}
-
-#[test]
-fn message_archive_eviction_below_read_cursor_preserves_it() {
-    assert_cursor_after_eviction(2, Some(2), 1);
-}
-
-#[test]
-fn message_archive_eviction_at_read_cursor_removes_it() {
-    assert_cursor_after_eviction(1, None, 2);
-}
-
-fn assert_cursor_after_eviction(cursor: u64, expected: Option<u64>, unread: usize) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let device = test_device(45);
-    let account = test_account(45);
-    let peer = test_account(46);
-    let limits = ArchiveLimits {
-        total_records: 2,
-        total_bytes: MAX_MESSAGE_ARCHIVE_BYTES,
-        conversation_records: 2,
-        retention_ms: MESSAGE_ARCHIVE_RETENTION_MS,
-    };
-    for marker in 1..=3 {
-        if marker == 3 {
-            store
-                .message_archive()
-                .mark_read_through(account, peer, cursor)
-                .unwrap();
-        }
-        let packet = envelope(
-            &device,
-            account,
-            peer,
-            LocalMessageDirection::Incoming,
-            marker,
-        );
-        insert_with_limits(
-            &store,
-            &device,
-            account,
-            LocalMessageDirection::Incoming,
-            &packet,
-            b"incoming",
-            4_000 + u64::from(marker),
-            limits,
-        )
-        .unwrap();
-    }
-    drop(store);
-    let reopened = Store::open(Some(directory.path())).expect("cursor passes startup audit");
-    let page = reopened
-        .message_archive()
-        .page(account, peer, None, 10)
-        .unwrap();
-    assert_eq!(page.read_through_seq, expected);
-    assert_eq!(page.messages.len(), 2);
-    assert_eq!(
-        page.messages
-            .iter()
-            .filter(|message| message.archive_seq() > expected.unwrap_or(0))
-            .count(),
-        unread
-    );
-}
-
-#[test]
-fn message_archive_startup_corruption_fails_closed() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let device = test_device(50);
-    let account = test_account(50);
-    let peer = test_account(51);
-    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 50);
-    insert(
-        &store,
-        &device,
-        account,
-        LocalMessageDirection::Outgoing,
-        &packet,
-        b"corrupt me",
-        5_000,
-    )
-    .unwrap();
-
-    let write = store.database().begin_write().unwrap();
-    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS).unwrap();
-    let (key, mut value) = {
-        let (key, value) = table.iter().unwrap().next().unwrap().unwrap();
-        (key.value().to_vec(), value.value().to_vec())
-    };
-    value[0] ^= 0xFF;
-    table.insert(key.as_slice(), value.as_slice()).unwrap();
-    drop(table);
-    write.commit().unwrap();
-    drop(store);
-
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(_))
     ));
 }
 
@@ -863,7 +575,7 @@ fn message_archive_pages_around_a_delivery() {
         .unwrap()
         .unwrap();
     assert_eq!(sequences(&page), [5, 4, 3, 2]);
-    assert_eq!(page.next_before_seq, Some(2));
+    assert_eq!(page.next_before, Some(page.messages[3].cursor()));
     assert!(has_newer);
 
     let (page, has_newer) = archive
@@ -1044,6 +756,7 @@ fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec
             provider_device_generation: 1,
         }])
         .unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -1066,6 +779,7 @@ fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
         version: WireVersion::new(),
         reply_to,
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -1089,33 +803,6 @@ fn insert(
         plaintext,
         admitted_at_ms,
         &mut TestEntropy(90),
-    )?;
-    write.commit().unwrap();
-    Ok(result)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert_with_limits(
-    store: &Store,
-    device: &DeviceKeyBundle,
-    account_id: AccountId,
-    direction: LocalMessageDirection,
-    envelope: &PacketEnvelope,
-    plaintext: &[u8],
-    admitted_at_ms: u64,
-    limits: ArchiveLimits,
-) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
-    let write = store.database().begin_write().unwrap();
-    let result = insert_in_write_with_limits(
-        &write,
-        device,
-        account_id,
-        direction,
-        envelope,
-        plaintext,
-        admitted_at_ms,
-        &mut TestEntropy(100),
-        limits,
     )?;
     write.commit().unwrap();
     Ok(result)
@@ -1213,4 +900,11 @@ impl EntropySource for TestEntropy {
     }
 }
 
+mod changes_tests;
+mod history_tests;
+mod incoming_tip_tests;
 mod own_floor_tests;
+mod repair_tests;
+mod sibling_changes_tests;
+mod timestamp_floor_tests;
+mod unbounded_tests;

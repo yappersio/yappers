@@ -109,8 +109,9 @@ fn draft_writes(
             }],
             _ => return Err(GovernanceDraftError::UnknownReference),
         },
+        // P-KEY-BUNDLE: the epoch's line, a channel's or the Space's.
         Action::ChannelKeyEpoch(announcement) => vec![SubjectKey::Epoch {
-            channel_id: in_channel()?,
+            channel_id: announcement.epoch.channel_id,
             epoch_id: derive_channel_key_epoch_id(&announcement.epoch)
                 .map_err(|_| GovernanceDraftError::Underivable)?,
         }],
@@ -225,6 +226,9 @@ fn draft_writes(
             channel_id: in_channel()?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
+        // A build never authors what it does not know.
+        Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
     };
     Ok(writes)
 }

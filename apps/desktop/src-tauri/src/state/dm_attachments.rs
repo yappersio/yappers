@@ -51,7 +51,6 @@ use super::attachment_selections::{
     AttachmentSelectionError, AttachmentSelectionLease, DiscardSpaceAttachmentSelectionResponse,
     PickSpaceAttachmentsResponse, SelectionTarget, map_attachment_selection_error,
 };
-use super::message::parse_archive_sequence;
 use super::packet::PacketDeliveryResponse;
 use super::scoped_attachments::{
     SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES, sanitize_export_file_name, scoped_attachment_media_type,
@@ -473,7 +472,9 @@ fn map_dm_history_error(error: MessageHistoryError) -> DesktopStateError {
             DesktopStateError::DirectMessageReplyOutsideConversation
         }
         MessageHistoryError::Limit(_) => dm_error(DmAttachmentErrorKind::TextTooLong),
-        MessageHistoryError::InvalidPage => dm_error(DmAttachmentErrorKind::InvalidInput),
+        MessageHistoryError::InvalidPage | MessageHistoryError::InvalidCursor => {
+            dm_error(DmAttachmentErrorKind::InvalidInput)
+        }
         _ => DesktopStateError::MessageHistory,
     }
 }
@@ -717,8 +718,10 @@ impl DesktopState {
     /// Fetches `content_id` of the DM delivered as `delivery_id` in the
     /// conversation with `peer_account_id` from the sender's device, the DM
     /// twin of `scoped_fetch_attachment` and locked the same way: never
-    /// `operations` across the transfer, which runs under the `network` lock
-    /// and ends when shutdown begins (`dm_attachment_network_unavailable`).
+    /// `operations` across the transfer, which takes one of the attachment
+    /// download slots, holds the `network` lock only to start the network and
+    /// take its fetcher (R-DESK-2), and ends when shutdown begins
+    /// (`dm_attachment_network_unavailable`).
     /// A file this device already holds is `fetched: true` at once. While it
     /// runs, the conversation shows the file `downloading`; a failure leaves
     /// it `failed` with its code (see the module doc). A second fetch of the
@@ -734,7 +737,7 @@ impl DesktopState {
     }
 
     /// Cancels only the exact current session/device/delivery lease named by a downloading snapshot.
-    /// Does not acquire the network lock held by the fetch, erase ciphertext, or retire a replacement.
+    /// Does not acquire the network lock, erase ciphertext, or retire a replacement.
     pub async fn dm_cancel_attachment_fetch(
         &self,
         peer_account_id: String,
@@ -863,6 +866,7 @@ impl DesktopState {
         content_id: ContentId,
         intent: &hub_app::AttachmentFetchIntent,
     ) -> Result<(), DesktopStateError> {
+        let _slot = self.attachment_fetch_slot().await?;
         let mut network = self.network.lock().await;
         if network
             .running_identity()
@@ -900,29 +904,27 @@ impl DesktopState {
         )? {
             return Ok(());
         }
+        let fetcher = network
+            .attachment_fetcher(DesktopDmAttachmentFetchNetworkError::Unconfigured)
+            .map_err(|error| dm_error(dm_fetch_error_kind(&error)))?;
+        drop(network);
         let fetched = self
-            .until_shutdown(network.fetch_dm_attachment(
+            .until_shutdown(fetcher.fetch_direct_message_attachment(
                 peer_account,
                 delivery_id,
                 content_id,
                 intent,
             ))
             .await;
-        drop(network);
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::StateUnavailable);
         }
         match fetched.ok_or(dm_error(DmAttachmentErrorKind::NetworkUnavailable))? {
-            Ok(_)
-            | Err(DesktopDmAttachmentFetchNetworkError::Fetch(
-                DirectMessageAttachmentFetchError::AlreadyAvailable,
-            )) => Ok(()),
-            Err(DesktopDmAttachmentFetchNetworkError::Fetch(
-                DirectMessageAttachmentFetchError::Intent(error),
-            )) => Err(super::attachment_safety::map_attachment_fetch_intent_error(
-                &error,
-            )),
-            Err(error) => Err(dm_error(dm_fetch_error_kind(&error))),
+            Ok(_) | Err(DirectMessageAttachmentFetchError::AlreadyAvailable) => Ok(()),
+            Err(DirectMessageAttachmentFetchError::Intent(error)) => Err(
+                super::attachment_safety::map_attachment_fetch_intent_error(&error),
+            ),
+            Err(error) => Err(dm_error(dm_fetch_error_kind(&error.into()))),
         }
     }
 
@@ -1360,10 +1362,6 @@ impl DesktopState {
     ) -> Result<DmSharedContentResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let kind = parse_shared_content_kind(&kind)?;
-        let before_seq = before_seq
-            .as_deref()
-            .map(parse_archive_sequence)
-            .transpose()?;
         let limit =
             usize::try_from(limit).map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
         let (device, binding) = self
@@ -1379,7 +1377,7 @@ impl DesktopState {
             device.identity().account_id(),
             peer_account,
             kind,
-            before_seq,
+            before_seq.as_deref(),
             limit,
         );
         device.lock();
@@ -1461,7 +1459,7 @@ fn dm_shared_content_response(
                 },
             })
             .collect(),
-        next_before_seq: page.next_before_seq.map(|seq| seq.to_string()),
+        next_before_seq: page.next_before,
     }
 }
 

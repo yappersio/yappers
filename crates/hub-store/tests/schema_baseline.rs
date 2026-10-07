@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 158] = [
+const EXPECTED_TABLES: [&str; 186] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -91,22 +91,17 @@ const EXPECTED_TABLES: [&str; 158] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
-    "room_scoped_mailbox_intake",
-    "room_scoped_mailbox_fanout_queue",
-    "room_scoped_mailbox_fanout_lanes",
-    "room_scoped_mailbox_fanout_handle_key",
-    "room_scoped_mailbox_cancel_lanes",
-    "room_scoped_mailbox_cancel_recipients",
-    "room_scoped_mailbox_cancel_pending",
     "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
+    "room_scoped_member_names",
     "profile_card_publications",
     "meta",
     "local_source_log",
     "local_source_heads",
     "local_source_usage",
+    "local_source_prune_cursors",
     "governance",
     "governance_frontier",
     "governance_referenced",
@@ -121,6 +116,8 @@ const EXPECTED_TABLES: [&str; 158] = [
     "outbox_revisions",
     "outbox_usage",
     "outbox_attempts",
+    "outbox_terminal_index",
+    "outbox_pending_routes",
     "packet_allocators",
     "packet_nonces",
     "packet_sequences",
@@ -144,8 +141,7 @@ const EXPECTED_TABLES: [&str; 158] = [
     "local_diagnostic_allocators",
     "profile_cache",
     "profile_search_index",
-    "activity_publications",
-    "activity_retention_ready",
+    "local_packet_activity",
     "device_routes",
     "hub_cards",
     "local_mailbox_routes",
@@ -169,17 +165,20 @@ const EXPECTED_TABLES: [&str; 158] = [
     "relationship_event_publication",
     "relationship_staging",
     "account_view_checkpoints",
-    "account_view_validated_evidence",
+    "account_evidence_revision",
     "peer_governance_evidence",
     "peer_governance_frontier",
     "peer_governance_refresh",
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
+    "peer_governance_room_recency",
     "hub_card_current",
-    "content_transfers",
     "content_pins",
     "content_leases",
+    "content_pin_usage",
+    "content_lease_contents",
+    "content_lease_expiries",
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
@@ -197,6 +196,22 @@ const EXPECTED_TABLES: [&str; 158] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
+    "message_archive_timeline",
+    "message_archive_log",
+    "message_archive_log_meta",
+    "message_archive_cursors",
+    "message_archive_edits",
+    "message_archive_tombstones",
+    "message_archive_pending",
+    "message_archive_attachments",
+    "message_archive_own_floors",
+    "message_archive_quarantine",
+    "message_archive_read_through_ms",
+    "message_archive_clear_through_ms",
+    "message_archive_copied_tombstones",
+    "message_archive_incoming_tips",
+    "message_archive_copied_order",
+    "message_archive_copied_counts",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",
@@ -210,6 +225,9 @@ const EXPECTED_TABLES: [&str; 158] = [
     "room_scoped_epoch_content",
     "room_scoped_key_grants",
     "room_scoped_seal_recipients",
+    "room_scoped_key_history_grants",
+    "room_scoped_key_parts",
+    "room_scoped_key_bundles",
     "room_scoped_fingerprints",
     "room_scoped_scope_revision",
     "room_scoped_fallout",
@@ -229,11 +247,21 @@ const EXPECTED_TABLES: [&str; 158] = [
     "room_scoped_gov_dependents",
     "room_scoped_gov_frontiers",
     "room_scoped_gov_chains",
+    "room_scoped_lane_anchors",
+    "room_scoped_mentions",
+    "room_scoped_unread_counters",
+    "room_scoped_gov_checkpoints",
+    "room_scoped_gov_attestations",
+    "parked_unknown",
+    "account_verified_signatures",
+    "room_scoped_gov_stubs",
+    "account_blocks",
+    "room_scoped_lane_floors",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 75);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 99);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -915,128 +943,6 @@ fn baseline_fifty_nine_with_legacy_room_tables_preserves_database_and_vault() {
 }
 
 #[test]
-fn baseline_sixty_two_without_mailbox_intake_preserves_database_and_vault() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
-    let vault = temp.path().join("vault/device.vault");
-    std::fs::write(&vault, b"schema62-test-vault").unwrap();
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 62)
-        .unwrap();
-    // Schema 62 predates the Space mailbox intake table (ADR 0055 plan
-    // slice M07f); a genuine schema-62 database has none of it.
-    assert!(
-        write
-            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
-                "room_scoped_mailbox_intake"
-            ))
-            .unwrap()
-    );
-    write.commit().unwrap();
-    drop(database);
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-    assert_eq!(std::fs::read(vault).unwrap(), b"schema62-test-vault");
-}
-
-#[test]
-fn baseline_sixty_three_without_mailbox_fanout_preserves_database_and_vault() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
-    let vault = temp.path().join("vault/device.vault");
-    std::fs::write(&vault, b"schema63-test-vault").unwrap();
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 63)
-        .unwrap();
-    // Schema 63 predates the Space mailbox fan-out tables (ADR 0055 plan
-    // slice M07g1); a genuine schema-63 database has none of them.
-    for name in [
-        "room_scoped_mailbox_fanout_queue",
-        "room_scoped_mailbox_fanout_lanes",
-    ] {
-        assert!(
-            write
-                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
-                .unwrap()
-        );
-    }
-    assert!(
-        write
-            .delete_table(TableDefinition::<&str, &[u8]>::new(
-                "room_scoped_mailbox_fanout_handle_key"
-            ))
-            .unwrap()
-    );
-    write.commit().unwrap();
-    drop(database);
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-    assert_eq!(std::fs::read(vault).unwrap(), b"schema63-test-vault");
-}
-
-#[test]
-fn baseline_sixty_four_without_mailbox_cancel_preserves_database_and_vault() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
-    let vault = temp.path().join("vault/device.vault");
-    std::fs::write(&vault, b"schema64-test-vault").unwrap();
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 64)
-        .unwrap();
-    // Schema 64 predates the Space mailbox cancel records (ADR 0055 plan
-    // slice M07h); a genuine schema-64 database has none of them.
-    for name in [
-        "room_scoped_mailbox_cancel_lanes",
-        "room_scoped_mailbox_cancel_recipients",
-        "room_scoped_mailbox_cancel_pending",
-    ] {
-        assert!(
-            write
-                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
-                .unwrap()
-        );
-    }
-    write.commit().unwrap();
-    drop(database);
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-    assert_eq!(std::fs::read(vault).unwrap(), b"schema64-test-vault");
-}
-
-#[test]
 fn baseline_seventy_four_with_admission_log_preserves_database_and_vault() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -1356,14 +1262,19 @@ fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
 }
 
 #[test]
-fn replay_quota_admission_uses_usage_point_load_without_table_scans() {
+fn replay_admission_uses_point_loads_and_a_sender_range_without_table_scans() {
     let source = include_str!("../src/inbox/persistence.rs");
-    let body = brace_bounded_function(source, "pub(super) fn enforce_replay_quota(");
-    assert!(body.contains("load_replay_usage_in_write(write)?"));
-    assert!(body.contains("open_table(schema::REPLAY)"));
-    assert!(body.contains(".get(state_key)"));
-    assert!(!body.contains(".iter()"));
-    assert!(!body.contains("schema::REPLAY_BINDINGS"));
+    let record = brace_bounded_function(source, "pub(super) fn record_replay_in_write(");
+    assert!(record.contains("load_replay_usage_in_write(write)?"));
+    assert!(record.contains("load_replay_state(write, &state_key)?"));
+    assert!(!record.contains(".iter()"));
+    let load = brace_bounded_function(source, "fn load_replay_state(");
+    assert!(load.contains(".get(state_key)"));
+    assert!(!load.contains(".iter()"));
+    // R-FRIEND-5: pruning reads only the sender's own out-of-window bindings.
+    let prune = brace_bounded_function(source, "fn prune_compacted_bindings(");
+    assert!(prune.contains(".range(start.as_slice()..=end.as_slice())"));
+    assert!(!prune.contains(".iter()"));
 }
 
 #[test]

@@ -1,6 +1,9 @@
 // Turkish catalog mirror of ../en/voice.ts (see that file's own doc).
 
-import type { ScopedVoiceMediaError } from "../../../bridge/scopedVoiceBridge";
+import type {
+  ScopedVoiceCallNotice,
+  ScopedVoiceMediaError,
+} from "../../../bridge/scopedVoiceBridge";
 import type { MessageCatalog } from "../../types";
 
 export const voiceMessages: MessageCatalog["voice"] = {
@@ -146,6 +149,23 @@ export const voiceMessages: MessageCatalog["voice"] = {
   pushToTalkHint: (key: string) => `Bas-konuş: ${key} tuşunu basılı tut`,
   transmitting: "Yayında",
   retryMedia: "Yeniden dene",
+  // Large calls (P-VOICE-FORWARDERS).
+  relayingFor: (count: number) => `${count} kişiye ses aktarılıyor`,
+  tryAnotherRoute: "Başka bir yol dene",
+  callNotice: (notice: ScopedVoiceCallNotice): string => {
+    switch (notice) {
+      case "full":
+        return "Bu görüşme dolu (75 kişi).";
+      case "full_capacity":
+        return "Bu görüşme dolu: üyelerin bağlantıları daha fazla kişiyi taşıyamıyor.";
+      case "needs_update":
+        return "Daha fazla kişinin katılabilmesi için bu görüşmedeki birinin Yappers'ı güncellemesi gerekiyor.";
+      case "struggling":
+        return "Bağlantın zorlanıyor: aynı anda daha az kişiyi duyuyorsun.";
+      case "reconnecting":
+        return "Ses yeniden bağlanıyor…";
+    }
+  },
   mediaError: (code: ScopedVoiceMediaError): string => {
     switch (code) {
       case "unsupported":
@@ -194,6 +214,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   modifierMeta: "Win",
   keyName: (code: string, fallback: string): string => {
     switch (code) {
+      case "Backquote":
+        return "Esc altındaki tuş";
       case "Space":
         return "Boşluk";
       case "Enter":

@@ -2942,8 +2942,14 @@ name = "hub-audio-platform"
 version = "0.1.0"
 dependencies = [
  "audioadapter-buffers",
+ "block2",
  "cpal",
  "hub-audio",
+ "objc2",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation",
  "rubato",
  "thiserror 2.0.18",
  "windows 0.62.2",
@@ -2997,7 +3003,9 @@ name = "hub-desktop"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "block2",
  "data-encoding",
+ "dispatch2",
  "hub-app",
  "hub-audio-platform",
  "hub-core",
@@ -3007,6 +3015,16 @@ dependencies = [
  "hub-store",
  "hub-viewbase",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation",
+ "objc2-screen-capture-kit",
+ "objc2-video-toolbox",
+ "objc2-web-kit",
  "redb",
  "reqwest",
  "serde",
@@ -3080,6 +3098,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "url",
  "zeroize",
  "zune-core",
@@ -3096,6 +3115,24 @@ dependencies = [
  "hub-room",
  "hub-viewbase",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "hub-scale-lab"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "hub-app",
+ "hub-core",
+ "hub-crypto",
+ "hub-net",
+ "hub-room",
+ "hub-store",
+ "hub-viewbase",
+ "iroh",
+ "redb",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4824,6 +4861,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
 dependencies = [
+ "block2",
  "dispatch2",
  "objc2",
  "objc2-core-audio-types",
@@ -4896,6 +4934,21 @@ checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
 dependencies = [
  "objc2",
  "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-core-media"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05ec576860167a15dd9fce7fbee7512beb4e31f532159d3482d1f9c6caedf31d"
+dependencies = [
+ "bitflags 2.13.0",
+ "dispatch2",
+ "objc2",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-video",
 ]
 
 [[package]]
@@ -4999,6 +5052,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-screen-capture-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
+dependencies = [
+ "bitflags 2.13.0",
+ "block2",
+ "dispatch2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-security"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5062,6 +5130,21 @@ checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
  "objc2",
  "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-video-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05bf9a3c14831a7d9641b0d81d87dd913ee238a012b2fde27db5a84b56f5df3e"
+dependencies = [
+ "bitflags 2.13.0",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
 ]
 
 [[package]]

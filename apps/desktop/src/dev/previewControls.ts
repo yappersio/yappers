@@ -30,7 +30,9 @@ import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
  * modifiers default to off, so `{ kind: "key", key: "2", ctrl: true }` is the
  * shell's own Ctrl+2 "jump to Space 2" shortcut (ShellFrame.tsx), the only
  * deterministic way to reach the portal engine's "quick" variant
- * (portalStore.ts's `choosePortalVariant`, kind "space-quick").
+ * (portalStore.ts's `choosePortalVariant`, kind "space-quick"). A
+ * "pairing-script" step picks the script the next pairing plays
+ * (`PAIRING_SCRIPT_NAMES`), to reach a pairing state that needs no second device.
  */
 export type PreviewStep =
   | { readonly kind: "click"; readonly role: string; readonly nameKey: string }
@@ -43,6 +45,7 @@ export type PreviewStep =
       readonly meta?: boolean;
     }
   | { readonly kind: "wait"; readonly ms: number }
+  | { readonly kind: "pairing-script"; readonly name: string }
   | { readonly kind: "portal-freeze"; readonly portalKind: PortalKind; readonly p: number };
 
 export interface PreviewControls {
@@ -199,6 +202,9 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         break;
       case "wait":
         await new Promise((resolve) => window.setTimeout(resolve, step.ms));
+        break;
+      case "pairing-script":
+        window.__HUB_PREVIEW__?.pairing?.setNextPairingScript(step.name);
         break;
       case "portal-freeze":
         window.__HUB_PORTAL__?.freeze(step.portalKind, step.p);

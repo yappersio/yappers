@@ -6,7 +6,7 @@
 //! then played through the voice mix (`audio.rs`) rather than decoded here.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -49,6 +49,10 @@ const FORGED_LIMIT: u8 = 3;
 const BITRATE_WINDOW: usize = 5;
 /// A relayed child's queue never holds less than this.
 const MIN_QUEUE_BYTES: usize = 256 * 1024;
+/// How long a placement under a relaying viewer, or a child handed to this
+/// one, waits for the link between the two: in a large voice call they
+/// link on demand (P-VOICE-FORWARDERS section 3.12).
+const LINK_WAIT: Duration = Duration::from_secs(5);
 
 /// The stream this device watches.
 pub(super) struct Viewer {
@@ -68,6 +72,12 @@ pub(super) struct Viewer {
     pub(super) reorder: ReorderBuffer,
     /// The children this device relays the stream to.
     children: BTreeSet<StreamPeer>,
+    /// A placement under a relaying viewer this device holds no link to
+    /// yet, and until when it waits for one.
+    awaiting_parent: Option<(StreamParent, Instant)>,
+    /// Children handed to this device before a link to them stood, by the
+    /// share's generation then, and until when each waits for one.
+    awaiting_children: BTreeMap<StreamPeer, (u64, Instant)>,
     last_frame: Option<Instant>,
     highest_received: Option<u64>,
     /// The sharer's newest frame, as its progress says.
@@ -104,6 +114,8 @@ impl Viewer {
             last_placement: None,
             reorder: ReorderBuffer::new(),
             children: BTreeSet::new(),
+            awaiting_parent: None,
+            awaiting_children: BTreeMap::new(),
             last_frame: None,
             highest_received: None,
             progress: None,
@@ -528,6 +540,7 @@ impl ShareHub {
             return;
         };
         viewer.children.remove(&child);
+        viewer.awaiting_children.remove(&child);
         let (sharer, generation) = (viewer.sharer, viewer.generation());
         if let Some(link) = self.link_of_mut(child) {
             link.relay_sender = None;
@@ -612,8 +625,9 @@ impl ShareHub {
     }
 
     /// The sharer placed this device: under itself, or under a relaying
-    /// viewer this device refuses when a block stands between them or it
-    /// holds no link to it.
+    /// viewer this device refuses when a block stands between them. One it
+    /// holds no link to yet waits [`LINK_WAIT`] for the link, then is
+    /// refused.
     pub(super) fn viewer_parent(&mut self, from: StreamPeer, parent: StreamParent) {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
@@ -621,15 +635,22 @@ impl ShareHub {
         if viewer.sharer != from || viewer.generation() != Some(parent.generation) {
             return;
         }
-        if let Some(relay) = parent.parent
-            && (self.is_blocked(relay) || self.link_of(relay).is_none())
-        {
-            self.ask_reparent(relay, ReparentReason::REFUSED);
-            return;
+        if let Some(relay) = parent.parent {
+            if self.is_blocked(relay) {
+                self.ask_reparent(relay, ReparentReason::REFUSED);
+                return;
+            }
+            if self.link_of(relay).is_none() {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.awaiting_parent = Some((parent, Instant::now() + LINK_WAIT));
+                }
+                return;
+            }
         }
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
+        viewer.awaiting_parent = None;
         if viewer
             .last_placement
             .is_some_and(|placed| placed != parent.parent)
@@ -655,6 +676,15 @@ impl ShareHub {
         let peer = child.child;
         match child.action {
             ChildAction::ADD => {
+                if !self.is_blocked(peer) && self.link_of(peer).is_none() {
+                    if let Some(viewer) = self.viewer.as_mut() {
+                        let until = Instant::now() + LINK_WAIT;
+                        viewer
+                            .awaiting_children
+                            .insert(peer, (child.generation, until));
+                    }
+                    return;
+                }
                 if self.is_blocked(peer) || !self.start_sender(peer, true, false) {
                     self.refuse_child(peer);
                     return;
@@ -669,6 +699,7 @@ impl ShareHub {
             ChildAction::REMOVE => {
                 if let Some(viewer) = self.viewer.as_mut() {
                     viewer.children.remove(&peer);
+                    viewer.awaiting_children.remove(&peer);
                 }
                 if let Some(link) = self.link_of_mut(peer) {
                     link.relay_sender = None;
@@ -712,14 +743,92 @@ impl ShareHub {
         }
     }
 
+    /// A link to `peer` stood: a placement under it or a child waiting for
+    /// it goes ahead.
+    pub(super) fn viewer_link_up(&mut self, peer: StreamPeer) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let sharer = viewer.sharer;
+        let parent = viewer
+            .awaiting_parent
+            .filter(|(placement, _)| placement.parent == Some(peer))
+            .map(|(placement, _)| placement);
+        let child = viewer.awaiting_children.remove(&peer);
+        if let Some(parent) = parent {
+            self.viewer_parent(sharer, parent);
+        }
+        if let Some((generation, _)) = child {
+            let add = StreamChild {
+                generation,
+                child: peer,
+                action: ChildAction::ADD,
+            };
+            self.viewer_child(sharer, add);
+        }
+    }
+
+    /// The peers the watch needs a link to beyond the sharer, which every
+    /// participant of a large call links to while it shares: its relay
+    /// parent and its children, placed or waiting for their link.
+    pub(super) fn viewer_link_wants(&self) -> BTreeSet<StreamPeer> {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return BTreeSet::new();
+        };
+        viewer
+            .parent
+            .flatten()
+            .into_iter()
+            .chain(
+                viewer
+                    .awaiting_parent
+                    .and_then(|(placement, _)| placement.parent),
+            )
+            .chain(viewer.children.iter().copied())
+            .chain(viewer.awaiting_children.keys().copied())
+            .collect()
+    }
+
+    /// A placement or a child whose link did not stand within [`LINK_WAIT`]
+    /// is refused, as one with a block between them is.
+    fn expire_link_waits(&mut self) {
+        let now = Instant::now();
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let parent = match viewer.awaiting_parent {
+            Some((placement, until)) if now >= until => {
+                viewer.awaiting_parent = None;
+                placement.parent
+            }
+            _ => None,
+        };
+        let children: Vec<StreamPeer> = viewer
+            .awaiting_children
+            .iter()
+            .filter(|(_, (_, until))| now >= *until)
+            .map(|(child, _)| *child)
+            .collect();
+        if let Some(parent) = parent {
+            self.ask_reparent(parent, ReparentReason::REFUSED);
+        }
+        for child in children {
+            self.refuse_child(child);
+        }
+    }
+
     /// The viewer's one-second check: an unanswered watch is sent again, a
     /// report and a changed capacity go to the sharer, and a stalled parent
     /// is replaced.
     pub(super) fn viewer_tick(&mut self) {
+        self.expire_link_waits();
         let now = Instant::now();
         let relay = self.relay;
         let budget = self.upload.budget();
-        let own_reserved = self.own_video_reserved_bps();
+        let own_reserved = self
+            .own_video_reserved_bps()
+            .saturating_add(self.voice_upload_bps());
+        let voice_relay = self.voice_relay_bps();
         let relay_tree = self.scope.relay_tree;
         let decoder_queue = self.decoder_queue;
         let Some(viewer) = self.viewer.as_mut() else {
@@ -768,7 +877,7 @@ impl ShareHub {
                 let children = budget.children(bitrate.max(1), own_reserved, true);
                 Capacity {
                     children,
-                    relayed: relayed_children_for(bitrate.max(1)).min(children),
+                    relayed: relayed_children_for(bitrate.max(1), voice_relay).min(children),
                 }
             }
             _ => Capacity::default(),

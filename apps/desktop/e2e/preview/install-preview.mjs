@@ -132,6 +132,15 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       : mockInvoke(command, args);
   };
   window.setInterval(() => scoped.tick(), SPEAKING_TICK_MS);
+  // `network-cold-start` (C27): the stopped first snapshot's network runs after a while.
+  if (world.networkReadyAfterMs !== null) {
+    window.setTimeout(() => {
+      world.networkStarting = false;
+      const revision = host.revision() + 1;
+      window.__HUB_TEST__.setNetworkState("ready", revision);
+      window.__HUB_TEST__.emitStateChanged(revision);
+    }, world.networkReadyAfterMs);
+  }
   // For poking at the preview from the devtools console, and for a
   // scenario's steps to pick a pairing script before starting one.
   window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand };

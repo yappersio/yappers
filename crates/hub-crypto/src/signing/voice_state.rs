@@ -48,7 +48,7 @@ mod tests {
     use hub_core::{
         domains::SignatureDomain,
         ids::{AccountId, DeviceId, RoomChannelId, RoomId},
-        voice_state::{VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
+        voice_state::{VoiceJoinId, VoiceStateExt, VoiceStateFlags, VoiceStateUnsigned},
         wire::WireVersion,
     };
     use zeroize::Zeroizing;
@@ -83,6 +83,7 @@ mod tests {
             sequence: 7,
             flags: VoiceStateFlags::SELF_MUTED,
             created_at_ms: 1_790_000_000_000,
+            ext: VoiceStateExt::default(),
         }
     }
 
@@ -94,46 +95,46 @@ mod tests {
         verify_voice_state_signature(public_key, &signed).unwrap();
 
         let mut mutations = Vec::new();
-        let base = signed.unsigned;
+        let base = signed.unsigned.clone();
         for unsigned in [
             VoiceStateUnsigned {
                 room_id: RoomId::from_bytes([0x31; 32]),
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 channel_id: RoomChannelId::from_bytes([0x32; 32]),
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 account_id: AccountId::from_bytes([0x33; 32]),
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 device_id: DeviceId::from_bytes([0x34; 32]),
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 device_generation: 2,
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 join_id: VoiceJoinId::from_bytes([0x35; 16]),
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 sequence: 8,
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 flags: VoiceStateFlags::NONE,
-                ..base
+                ..base.clone()
             },
             VoiceStateUnsigned {
                 created_at_ms: base.created_at_ms + 1,
-                ..base
+                ..base.clone()
             },
         ] {
-            let mut changed = signed;
+            let mut changed = signed.clone();
             changed.unsigned = unsigned;
             mutations.push(changed);
         }

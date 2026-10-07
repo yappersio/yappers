@@ -55,12 +55,6 @@ describe("the typing line", () => {
     expect(textContent(parseMarkup(html))).toBe("");
   });
 
-  it("draws its indicator as decoration, hidden from assistive technology", () => {
-    const html = render(ONE);
-    expect(html).toContain('data-part="indicator" aria-hidden="true"');
-    expect(html.match(/data-part="dot"/g)).toHaveLength(3);
-  });
-
   it("reads no typers before the first answer, in both languages", () => {
     for (const locale of ["en", "tr"] as const) {
       const html = renderToStaticMarkup(

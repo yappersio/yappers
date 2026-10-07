@@ -32,6 +32,7 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   friendCodeDetail: "Bu koda sahip herkes sana arkadaşlık isteği gönderebilir.",
   friendCodePreparing: "Arkadaş kodun hazırlanıyor…",
   friendCodeRetry: "Yeniden dene",
+  connecting: "Bağlanıyor…",
   friendCodeQrTitle: "Arkadaş kodu QR",
   friendCodeQrDetail: "Bu QR'ı yalnızca haber almak istediğin kişilerle paylaş.",
   copyCode: "Kodu kopyala",

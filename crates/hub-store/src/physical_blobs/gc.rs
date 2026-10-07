@@ -10,11 +10,11 @@ use super::{
         record_key, validate_expected_tags,
     },
     model::{
-        MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASES,
-        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
-        MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PhysicalBlobApply,
-        PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
-        PhysicalBlobStoreError, PhysicalBlobTag,
+        MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASES,
+        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
+        MAX_PHYSICAL_BLOB_TAGS_TOTAL, PhysicalBlobApply, PhysicalBlobGcClaim,
+        PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobStoreError,
+        PhysicalBlobTag,
     },
     transaction::{
         active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count,
@@ -28,7 +28,7 @@ pub(crate) fn claims_in_read(
     read: &redb::ReadTransaction,
     limit: usize,
 ) -> Result<Vec<PhysicalBlobGcClaim>, PhysicalBlobStoreError> {
-    if limit == 0 || limit > MAX_PHYSICAL_BLOB_RECORDS {
+    if limit == 0 || limit > MAX_PHYSICAL_BLOB_CLAIMS_PAGE {
         return Err(PhysicalBlobStoreError::InvalidLimit);
     };
     let table = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;
@@ -424,21 +424,39 @@ pub(crate) fn complete_claim_in_write(
         .map_err(StoreError::from)?;
     Ok(claim)
 }
+/// Drops every lease the previous process left and arms the records only
+/// those leases held. A lease row that does not decode is dropped too, and
+/// then every record nothing else holds is armed, since its blob is unknown.
+/// Returns how many such rows were dropped.
 pub(crate) fn recover_process_leases_in_write(
     write: &redb::WriteTransaction,
     now: u64,
-) -> Result<(), PhysicalBlobStoreError> {
+) -> Result<usize, PhysicalBlobStoreError> {
     let table = write.open_table(LEASES).map_err(StoreError::from)?;
     let mut keys = BTreeSet::new();
-    let mut tokens = Vec::new();
+    let mut rows = Vec::new();
+    let mut undecodable = 0_usize;
     for row in table.iter().map_err(StoreError::from)? {
         let (k, v) = row.map_err(StoreError::from)?;
-        let token = decode_lease_key(k.value())?;
-        let key = decode_lease(token, v.value())?.key;
-        keys.insert(key);
-        tokens.push((token, key))
+        match decode_lease_key(k.value()).and_then(|token| decode_lease(token, v.value())) {
+            Ok(lease) => {
+                keys.insert(lease.key);
+            }
+            Err(_) => undecodable += 1,
+        }
+        rows.push(k.value().to_vec());
     }
     drop(table);
+    if undecodable != 0 {
+        let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+        for row in records.iter().map_err(StoreError::from)? {
+            let (k, v) = row.map_err(StoreError::from)?;
+            let record = decode_record(decode_record_key(k.value())?, v.value())?;
+            if record.eligible_after_ms.is_none() {
+                keys.insert(record.key);
+            }
+        }
+    }
     let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
     let mut owned = BTreeSet::new();
     for row in owners.iter().map_err(StoreError::from)? {
@@ -477,13 +495,11 @@ pub(crate) fn recover_process_leases_in_write(
         updates.push(record);
     }
     drop(records);
-    for (token, _) in tokens {
-        write
-            .open_table(LEASES)
-            .map_err(StoreError::from)?
-            .remove(lease_key(token).as_slice())
-            .map_err(StoreError::from)?;
+    let mut leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    for row in rows {
+        leases.remove(row.as_slice()).map_err(StoreError::from)?;
     }
+    drop(leases);
     for record in updates {
         let value = encode_record(&record)?;
         write
@@ -492,47 +508,33 @@ pub(crate) fn recover_process_leases_in_write(
             .insert(record_key(record.key).as_slice(), value.as_slice())
             .map_err(StoreError::from)?;
     }
-    Ok(())
+    Ok(undecodable)
 }
 
 pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now: u64,
-) -> Result<(), PhysicalBlobStoreError> {
+) -> Result<usize, PhysicalBlobStoreError> {
     let write = database.begin_write().map_err(StoreError::from)?;
-    recover_process_leases_in_write(&write, now)?;
+    let undecodable = recover_process_leases_in_write(&write, now)?;
     write.commit().map_err(StoreError::from)?;
-    Ok(())
+    Ok(undecodable)
 }
 
+/// Checks that the rows agree with each other. Neither the record count nor
+/// the bytes they hold are capped: the content storage budget bounds them
+/// without failing a check (R-STORE-2).
 pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;
     let records = read.open_table(RECORDS).map_err(StoreError::from)?;
-    if records.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_PHYSICAL_BLOB_RECORDS).unwrap_or(u64::MAX)
-    {
-        return Err(PhysicalBlobStoreError::RecordQuota);
-    };
     let mut known = BTreeMap::new();
-    let mut bytes = 0_u64;
     for row in records.iter().map_err(StoreError::from)? {
         let (k, v) = row.map_err(StoreError::from)?;
         let r = decode_record(decode_record_key(k.value())?, v.value())?;
         validate_record(&r)?;
-        bytes = bytes
-            .checked_add(r.exact_bytes)
-            .ok_or(PhysicalBlobStoreError::ByteQuota)?;
         known.insert(r.key, r);
     }
-    if bytes > MAX_PHYSICAL_BLOB_BYTES_TOTAL {
-        return Err(PhysicalBlobStoreError::ByteQuota);
-    };
     let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
-    if owners.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_PHYSICAL_BLOB_OWNERS).unwrap_or(u64::MAX)
-    {
-        return Err(PhysicalBlobStoreError::OwnerQuota);
-    }
     let mut ids = BTreeSet::new();
     let mut owner_counts = BTreeMap::<PhysicalBlobKey, usize>::new();
     let mut serve_classes = BTreeMap::new();
@@ -547,10 +549,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         {
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
-        let count = owner_counts.entry(blob).or_default();
-        *count = count
-            .checked_add(1)
-            .ok_or(PhysicalBlobStoreError::OwnerQuota)?;
+        *owner_counts.entry(blob).or_default() += 1;
         if let Some(class) = owner_serve_class(&owner)
             && serve_classes
                 .insert(blob, class)
@@ -599,11 +598,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
     let claims = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;
-    if claims.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_PHYSICAL_BLOB_RECORDS).unwrap_or(u64::MAX)
-    {
-        return Err(PhysicalBlobStoreError::RecordQuota);
-    }
     let mut claimed = BTreeSet::new();
     let mut claimed_tags = BTreeSet::new();
     let mut total_tags = 0_usize;

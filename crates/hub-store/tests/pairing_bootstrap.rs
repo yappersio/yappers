@@ -563,10 +563,12 @@ fn missing_trusted_manifest_fails_bootstrap_cross_audit() {
     write.commit().unwrap();
     drop(database);
 
+    // The staged identity cannot work without its manifest: still fatal, now through the
+    // bootstrap's own cross-check rather than the manifest table audit.
     assert!(matches!(
         Store::open(Some(directory.path())),
         Err(StoreError::Corrupt(
-            "trusted manifest account state is dangling"
+            "pairing bootstrap startup audit failed"
         ))
     ));
 }

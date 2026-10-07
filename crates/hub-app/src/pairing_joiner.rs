@@ -34,7 +34,9 @@ use hub_store::{DeviceRouteStoreError, LocalIdentity, PairingBootstrapStoreError
 use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::pairing_service::{PairingAuthorizationStaged, PairingValidationStarted};
+use crate::pairing_service::{
+    PairingAuthorizationStaged, PairingDeviceLimitReached, PairingValidationStarted,
+};
 use crate::{
     DeviceCatalogError, HubApp, PairingBootstrapInstalled, PairingCatchUpError,
     PairingCatchUpReport, PairingConfirmationService, PairingConfirmationServiceError,
@@ -94,6 +96,7 @@ pub struct PendingDevicePairing {
     validation_started: broadcast::Receiver<PairingValidationStarted>,
     authorization_staged: broadcast::Receiver<PairingAuthorizationStaged>,
     bootstrap_installs: broadcast::Receiver<PairingBootstrapInstalled>,
+    device_limit_refusals: broadcast::Receiver<PairingDeviceLimitReached>,
     session_id: PairingSessionId,
     expires_at_ms: u64,
     pairing_code: Zeroizing<String>,
@@ -135,6 +138,7 @@ impl PendingDevicePairing {
         let validation_started = service.subscribe_validation_started();
         let authorization_staged = service.subscribe_authorization_staged();
         let bootstrap_installs = service.subscribe_bootstrap_installs();
+        let device_limit_refusals = service.subscribe_device_limit_refusals();
         service.create_local(payload)?;
         let router = HubRouterBuilder::new(endpoint)
             .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))?
@@ -147,6 +151,7 @@ impl PendingDevicePairing {
             validation_started,
             authorization_staged,
             bootstrap_installs,
+            device_limit_refusals,
             session_id,
             expires_at_ms,
             pairing_code,
@@ -187,18 +192,29 @@ impl PendingDevicePairing {
         let session_id = self.session_id;
         let result = tokio::select! {
             biased;
-            result = self.complete_inner(&mut on_progress) => result,
+            result = self.complete_inner(&mut on_progress) => match result {
+                // The approver refused: this attempt ends as a cancelled one does.
+                Err(DevicePairingError::DeviceLimitReached) => {
+                    match store.request_pairing_discard(session_id) {
+                        Ok(()) => Err(DevicePairingError::DeviceLimitReached),
+                        Err(error) => Err(error.into()),
+                    }
+                }
+                result => result,
+            },
             () = &mut cancel => match store.request_pairing_discard(session_id) {
                 Ok(()) => Err(DevicePairingError::Cancelled),
                 Err(error) => Err(error.into()),
             },
         };
-        if self.router.shutdown().await.is_err()
-            && (result.is_ok() || matches!(&result, Err(DevicePairingError::Cancelled)))
-        {
+        let discarded = matches!(
+            &result,
+            Err(DevicePairingError::Cancelled | DevicePairingError::DeviceLimitReached)
+        );
+        if self.router.shutdown().await.is_err() && (result.is_ok() || discarded) {
             Err(DevicePairingError::RouterShutdown)
         } else {
-            if matches!(&result, Err(DevicePairingError::Cancelled)) {
+            if discarded {
                 store.finish_pairing_discard(session_id).await?;
             }
             result
@@ -229,11 +245,15 @@ impl PendingDevicePairing {
             {
                 PairingWait::Bootstrap(installed) => *installed,
                 PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+                PairingWait::DeviceLimitReached => {
+                    return Err(DevicePairingError::DeviceLimitReached);
+                }
                 PairingWait::ValidationStarted => {
                     unreachable!("validation wait excludes validation events")
                 }
             },
             PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+            PairingWait::DeviceLimitReached => return Err(DevicePairingError::DeviceLimitReached),
         };
         let mut entropy = OsEntropy;
         on_progress(DevicePairingProgress::CatchingUp);
@@ -284,13 +304,20 @@ impl PendingDevicePairing {
     async fn wait_for_authorized_bootstrap(
         &mut self,
     ) -> Result<PairingBootstrapInstalled, DevicePairingError> {
-        tokio::time::timeout(
+        match tokio::time::timeout(
             Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
             self.wait_for_bootstrap_install(),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)?
-        .map_err(DevicePairingError::BootstrapEvent)
+        .map_err(DevicePairingError::BootstrapEvent)?
+        {
+            PairingWait::Bootstrap(installed) => Ok(*installed),
+            PairingWait::DeviceLimitReached => Err(DevicePairingError::DeviceLimitReached),
+            PairingWait::ValidationStarted | PairingWait::AuthorizationStaged => {
+                unreachable!("the bootstrap wait reports installs and refusals only")
+            }
+        }
     }
 
     async fn wait_for_initial_stage(&mut self) -> Result<PairingWait, broadcast::error::RecvError> {
@@ -314,6 +341,11 @@ impl PendingDevicePairing {
                         return Ok(PairingWait::ValidationStarted);
                     }
                 }
+                event = self.device_limit_refusals.recv() => {
+                    if event?.session_id == self.session_id {
+                        return Ok(PairingWait::DeviceLimitReached);
+                    }
+                }
             }
         }
     }
@@ -335,17 +367,31 @@ impl PendingDevicePairing {
                         return Ok(PairingWait::AuthorizationStaged);
                     }
                 }
+                event = self.device_limit_refusals.recv() => {
+                    if event?.session_id == self.session_id {
+                        return Ok(PairingWait::DeviceLimitReached);
+                    }
+                }
             }
         }
     }
 
     async fn wait_for_bootstrap_install(
         &mut self,
-    ) -> Result<PairingBootstrapInstalled, broadcast::error::RecvError> {
+    ) -> Result<PairingWait, broadcast::error::RecvError> {
         loop {
-            let event = self.bootstrap_installs.recv().await?;
-            if event.transcript.offer.session_id == self.session_id {
-                return Ok(event);
+            tokio::select! {
+                event = self.bootstrap_installs.recv() => {
+                    let event = event?;
+                    if event.transcript.offer.session_id == self.session_id {
+                        return Ok(PairingWait::Bootstrap(Box::new(event)));
+                    }
+                }
+                event = self.device_limit_refusals.recv() => {
+                    if event?.session_id == self.session_id {
+                        return Ok(PairingWait::DeviceLimitReached);
+                    }
+                }
             }
         }
     }
@@ -420,6 +466,8 @@ enum PairingWait {
     Bootstrap(Box<PairingBootstrapInstalled>),
     ValidationStarted,
     AuthorizationStaged,
+    /// P-DEVICE-CAP: the approver's account already has its most devices.
+    DeviceLimitReached,
 }
 
 impl fmt::Debug for PendingDevicePairing {
@@ -526,6 +574,8 @@ pub enum DevicePairingError {
     Timeout,
     #[error("pairing session was cancelled")]
     Cancelled,
+    #[error("the account already has its most devices; remove one there first")]
+    DeviceLimitReached,
     #[error("pairing router failed to shut down")]
     RouterShutdown,
     #[error(transparent)]

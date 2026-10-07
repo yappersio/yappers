@@ -198,9 +198,9 @@
   inline-size: var(--_tile);
   block-size: var(--_tile);
   place-items: center;
-  border-radius: var(--hub-shared-tile-radius, var(--hub-tray-tile-radius, var(--hub-radius-sm)));
-  background: var(--hub-shared-tile-bg, var(--hub-tray-tile-bg, var(--hub-accent-soft)));
-  color: var(--hub-shared-tile-ink, var(--hub-tray-tile-ink, var(--hub-accent-ink)));
+  border-radius: var(--hub-tray-tile-radius, var(--hub-radius-sm));
+  background: var(--hub-tray-tile-bg, var(--hub-accent-soft));
+  color: var(--hub-tray-tile-ink, var(--hub-accent-ink));
 }
 
 .hub-scope-shared-item.hub-part-icon > svg {

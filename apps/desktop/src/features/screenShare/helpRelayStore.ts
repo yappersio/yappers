@@ -1,4 +1,4 @@
-// "Help relay streams" (T13, SS6; `docs/design/screen-share.md`, "Fan-out and the relay tree"): the
+// "Help relay calls and streams" (T13, SS6; `docs/design/screen-share.md`, "Fan-out and the relay tree"): the
 // setting in Settings > Voice that lets this device pass the streams it watches on to other
 // viewers. On by default, kept by the backend on this device (`setScreenShareHelpRelay`).
 //

@@ -8,18 +8,18 @@ import type {
 import type { MessageCatalog } from "../../types";
 
 export const networkMessages: MessageCatalog["network"] = {
-  title: "Ağ",
+  title: "Aktarma sunucuları",
   description:
     "Cihazların başkalarına doğrudan bağlanamadığında bağlantıların aktarma sunucuları üzerinden geçer.",
   explanation:
     "Başkaları hangi aktarma sunucusunu kullanırsa kullansın sana ulaşmaya devam eder. Sunucun yanıt vermezse Hub kendiliğinden varsayılan sunuculara geçer, sunucun yeniden yanıt verince de ona döner.",
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
-  defaultRelaysHint:
-    "Önce Hub'ın kendi aktarma sunucusu, ardından Hub'ın üzerine kurulduğu ağ kitaplığı iroh'un geliştiricilerinin işlettiği sunucular. Kurman gereken bir şey yok.",
+  defaultRelaysHint: (host: string) =>
+    `Önce Hub'ın sunucusu (${host}), yedek olarak n0'ın herkese açık sunucuları. ` +
+    "Kurman gereken bir şey yok.",
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
-  statusLabel: "Şu an",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
   statusLocalOnly: "Yerel ağda aktarma sunucusu kullanılmıyor.",
   statusDefault: "Varsayılan aktarma sunucuları kullanılıyor.",
@@ -28,6 +28,7 @@ export const networkMessages: MessageCatalog["network"] = {
   statusCustom: (host: string) => `Kendi sunucun kullanılıyor (${host}).`,
   statusFallenBack:
     "Sunucun yanıt vermiyor, bu yüzden Hub şimdilik varsayılan sunucuları kullanıyor.",
+  statusApplying: "Uygulanıyor...",
   urlLabel: (position: number) => `${position}. sunucu`,
   urlPlaceholder: "https://relay.example.org",
   addRelay: "Sunucu ekle",
@@ -75,6 +76,9 @@ export const networkMessages: MessageCatalog["network"] = {
   },
   save: "Kaydet",
   saved: "Ağ ayarları kaydedildi.",
+  dropCustomTitle: "Varsayılan sunucular kullanılsın mı?",
+  dropCustomDescription: "Kendi aktarma sunucuların bu cihazdan kaldırılır.",
+  dropCustomConfirm: "Varsayılanları kullan",
   loadError: "Ağ ayarları yüklenemedi.",
   restartTitle: "Ağ bağlantısı yeniden başlatılsın mı?",
   restartDescription:

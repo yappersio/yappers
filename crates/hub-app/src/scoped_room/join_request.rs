@@ -110,6 +110,8 @@ pub enum ScopedJoinRequestRecorded {
 pub struct ScopedJoinRequestSummary {
     pub requester_account_id: AccountId,
     pub display_name: Option<String>,
+    /// The requester's optional, self-asserted note to whoever decides.
+    pub note: Option<String>,
     pub requested_at_ms: u64,
 }
 
@@ -145,6 +147,7 @@ impl ScopedRoomUseCases {
         let action = RoomSpaceJoinPolicySetAction {
             version: WireVersion::new(),
             policy,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_join_policy_set(&action)?;
         let signed = governance::sign(
@@ -227,6 +230,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         requester_account_id: AccountId,
         display_name: Option<&str>,
+        note: Option<&str>,
         now_ms: u64,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         let store = self.app.store();
@@ -249,6 +253,7 @@ impl ScopedRoomUseCases {
         if state.is_archived() {
             return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
         }
+        self.require_member_capacity(&state)?;
         match state.join_policy() {
             RoomScopedJoinPolicy::INVITE_ONLY => {
                 Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id })
@@ -258,6 +263,7 @@ impl ScopedRoomUseCases {
                     room_id,
                     requester_account_id,
                     display_name,
+                    note,
                     now_ms,
                 )?;
                 // A stored request, new or refreshed, is what an approval list
@@ -294,6 +300,7 @@ impl ScopedRoomUseCases {
             .map(|request| ScopedJoinRequestSummary {
                 requester_account_id: request.requester_account_id,
                 display_name: request.display_name,
+                note: request.note,
                 requested_at_ms: request.requested_at_ms,
             })
             .collect())
@@ -319,6 +326,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedInviteTicket, ScopedJoinRequestError> {
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
+        self.require_new_member_capacity(&state, requester_account_id)?;
         if state.join_policy() != RoomScopedJoinPolicy::OPEN {
             let existing = store.room_scoped_join_request(room_id, requester_account_id)?;
             if existing.is_none() {

@@ -20,7 +20,8 @@
 // composer edits the last own message where the owner supports it; Escape
 // cancels an edit.
 
-import { Check, CircleAlert, Paperclip, Pencil, Reply, SendHorizontal, X } from "lucide-react";
+import { Check, Paperclip, Pencil, Reply, SendHorizontal } from "lucide-react";
+import { AlertIcon, CloseIcon } from "../icons/HubIcons";
 import {
   useCallback,
   useEffect,
@@ -341,7 +342,7 @@ export function HubComposer({
               <HubIconButton
                 label={shownContext.cancelLabel}
                 size="sm"
-                icon={<X focusable={false} />}
+                icon={<CloseIcon focusable={false} />}
                 tabIndex={open ? undefined : -1}
                 onClick={() => context?.onCancel()}
               />
@@ -448,7 +449,7 @@ export function HubComposer({
               <Check focusable={false} />
             </span>
             <span data-scope="composer" data-part="send-failed" aria-hidden="true" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-failed">
-              <CircleAlert focusable={false} />
+              <AlertIcon focusable={false} />
             </span>
           </button>
         </span>

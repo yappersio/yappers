@@ -38,6 +38,12 @@
 //!
 //! A sealed key names the epoch it seals as its subject until plan slice
 //! S46a moves sealed keys into writer lanes.
+//!
+//! A record this build cannot apply (P-FORWARD-COMPAT slice 4) writes and
+//! reads whatever its header says, unchecked against its action: its clocks
+//! are checked as any record's, so a later record superseding it is judged
+//! as usual, and a subject this build does not know forms a bucket nothing
+//! reads.
 
 use std::collections::BTreeMap;
 
@@ -49,7 +55,9 @@ use hub_core::{
     },
     room_category::derive_room_category_id,
     room_scoped_control::{DecodedRoomScopedControlAction, RoomChannelAccessGrantee},
-    room_scoped_governance::{ChannelField, SpaceField, SubjectClock, SubjectKey},
+    room_scoped_governance::{
+        ChannelField, SpaceField, SubjectClock, SubjectKey, UnknownSubjectBody,
+    },
     room_scoped_operation::SignedRoomScopedOperation,
 };
 
@@ -63,7 +71,7 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum SubjectId {
     Space,
-    SpaceField(u8),
+    SpaceField(u16),
     SpaceArchived,
     Member(AccountId),
     Invite(RoomOperationId),
@@ -74,7 +82,7 @@ pub(super) enum SubjectId {
     Device(AccountId, DeviceId, u32),
     Category(RoomCategoryId),
     Channel(RoomChannelId),
-    ChannelField(RoomChannelId, u8),
+    ChannelField(RoomChannelId, u16),
     ChannelArchived(RoomChannelId),
     Access(RoomChannelId, GranteeId),
     Epoch(RoomChannelId, ChannelKeyEpochId),
@@ -82,6 +90,7 @@ pub(super) enum SubjectId {
     Pin(RoomChannelId, RoomOperationId),
     WordFilterPage(u8),
     Approval(RoomChannelId, RoomOperationId),
+    Unknown(u16, UnknownSubjectBody),
 }
 
 /// A [`RoomChannelAccessGrantee`] the evaluator can order.
@@ -105,34 +114,14 @@ impl GranteeId {
     }
 }
 
-const fn space_field(field: SpaceField) -> u8 {
-    match field {
-        SpaceField::Name => 0,
-        SpaceField::Avatar => 1,
-        SpaceField::JoinPolicy => 2,
-        SpaceField::HistoryPolicy => 3,
-        SpaceField::Owner => 4,
-        SpaceField::WordFilter => 5,
-    }
-}
-
 /// The subject every ownership transfer writes (plan slice S38).
-pub(super) const OWNER: SubjectId = SubjectId::SpaceField(space_field(SpaceField::Owner));
-
-const fn channel_field(field: ChannelField) -> u8 {
-    match field {
-        ChannelField::Name => 0,
-        ChannelField::Topic => 1,
-        ChannelField::Placement => 2,
-        ChannelField::Icon => 3,
-    }
-}
+pub(super) const OWNER: SubjectId = SubjectId::SpaceField(SpaceField::Owner.code());
 
 impl SubjectId {
     pub(super) fn of(key: &SubjectKey) -> Self {
         match *key {
             SubjectKey::Space => Self::Space,
-            SubjectKey::SpaceField(field) => Self::SpaceField(space_field(field)),
+            SubjectKey::SpaceField(field) => Self::SpaceField(field.code()),
             SubjectKey::SpaceArchived => Self::SpaceArchived,
             SubjectKey::Member(account_id) => Self::Member(account_id),
             SubjectKey::Invite(invite_id) => Self::Invite(invite_id),
@@ -154,7 +143,7 @@ impl SubjectId {
             SubjectKey::Category(category_id) => Self::Category(category_id),
             SubjectKey::Channel(channel_id) => Self::Channel(channel_id),
             SubjectKey::ChannelField { channel_id, field } => {
-                Self::ChannelField(channel_id, channel_field(field))
+                Self::ChannelField(channel_id, field.code())
             }
             SubjectKey::ChannelArchived(channel_id) => Self::ChannelArchived(channel_id),
             SubjectKey::Access {
@@ -179,6 +168,7 @@ impl SubjectId {
                 channel_id,
                 revision_operation_id,
             } => Self::Approval(channel_id, revision_operation_id),
+            SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
     }
 
@@ -202,7 +192,8 @@ impl SubjectId {
 /// Whether a kind is a loss or a channel's record of one, which gets a
 /// frontier when it becomes present. An ownership transfer is its author's
 /// loss of ownership (plan slice S38).
-pub(super) fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
+#[must_use]
+pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
         DecodedRoomScopedControlAction::Denial(_)
@@ -248,6 +239,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::OwnershipTransferred(transfer) => {
             vec![transfer.new_owner_membership_operation_id]
         }
+        Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
         | Action::TargetInviteCreated(_)
@@ -269,7 +261,8 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::DeviceRevoked(_)
         | Action::WordFilterSet(_)
         | Action::WordFilterEntriesSet(_)
-        | Action::MessageApproved(_) => Vec::new(),
+        | Action::MessageApproved(_)
+        | Action::Unknown(_) => Vec::new(),
     }
 }
 
@@ -290,7 +283,8 @@ pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec
 /// The subjects `operation`, whose action is `action`, writes by this
 /// module's convention; `named` reads a record the action or the header
 /// names, and `authority` is the header's first named record. `None` when a
-/// record they are read off is missing or of the wrong kind.
+/// record they are read off is missing or of the wrong kind, and for an
+/// action this build does not know.
 pub(crate) fn implied_subject_keys<'a>(
     operation: &SignedRoomScopedOperation,
     action: &DecodedRoomScopedControlAction,
@@ -328,8 +322,9 @@ pub(crate) fn implied_subject_keys<'a>(
             Action::ChannelAccessGranted(grant) => vec![access(grant.grantee)?],
             _ => return None,
         },
+        // P-KEY-BUNDLE: the epoch's line, a channel's or the Space's.
         Action::ChannelKeyEpoch(announcement) => vec![SubjectKey::Epoch {
-            channel_id: channel?,
+            channel_id: announcement.epoch.channel_id,
             epoch_id: derive_channel_key_epoch_id(&announcement.epoch).ok()?,
         }],
         Action::CategoryCreated(creation) => vec![SubjectKey::Category(
@@ -431,6 +426,8 @@ pub(crate) fn implied_subject_keys<'a>(
             channel_id: channel?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
+        Action::Unknown(_) => return None,
     };
     Some(writes)
 }
@@ -457,7 +454,7 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
             invite.target_account_id == account_id
         }
         (Action::TargetInviteCreated(_), SubjectId::SpaceField(field)) => {
-            field == space_field(SpaceField::HistoryPolicy)
+            field == SpaceField::HistoryPolicy.code()
         }
         (Action::Denial(_), SubjectId::Admin(_)) => true,
         (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
@@ -474,9 +471,14 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
 }
 
 /// A present-to-be record's header writes exactly the subjects its action
-/// implies and reads only subjects its kind may consult.
+/// implies and reads only subjects its kind may consult. A record this build
+/// cannot apply states what it writes and reads itself (see the module
+/// documentation).
 pub(super) fn check_subjects(graph: &Graph, node: NodeId) -> Result<(), GovernanceRejectReason> {
     let record = &graph.nodes[node];
+    if matches!(record.action, DecodedRoomScopedControlAction::Unknown(_)) {
+        return Ok(());
+    }
     let mut implied = implied_writes(graph, node).ok_or(GovernanceRejectReason::SubjectMismatch)?;
     let mut written: Vec<SubjectId> = record
         .header
@@ -505,7 +507,10 @@ pub(super) fn check_subjects(graph: &Graph, node: NodeId) -> Result<(), Governan
 /// Every clock of a present-to-be record is the exact join of the heads it
 /// names, plus its own dot for a write (ADR 0055 design section 3.1.3, erratum
 /// E10): superseded and seen records must write the subject, and a
-/// truncated clock must state every entry it keeps exactly.
+/// truncated clock must state every entry it keeps exactly. A clock naming a
+/// head pruned to a stub cannot be joined: it is settled below a final
+/// checkpoint, and a write's need only hold its own dot (P-SPACE-CHECKPOINTS
+/// SC4b).
 pub(super) fn check_clocks(
     graph: &Graph,
     node: NodeId,
@@ -515,7 +520,12 @@ pub(super) fn check_clocks(
     let seq = record.seq();
     for write in record.header.writes.as_slice() {
         let subject = SubjectId::of(&write.subject);
-        let mut expected = join(graph, write.supersedes.as_slice(), subject)?;
+        let Some(mut expected) = join(graph, write.supersedes.as_slice(), subject)? else {
+            if write_clock_lacks_own(&write.clock, own, seq) {
+                return Err(GovernanceRejectReason::InvalidClock);
+            }
+            continue;
+        };
         if expected.get(&own).is_some_and(|stated| *stated >= seq) {
             return Err(GovernanceRejectReason::InvalidClock);
         }
@@ -527,19 +537,23 @@ pub(super) fn check_clocks(
     for read in record.header.reads.as_slice() {
         let subject = SubjectId::of(&read.subject);
         let expected = join(graph, read.seen.as_slice(), subject)?;
-        if !states(&read.clock, &expected) {
+        if expected.is_some_and(|expected| !states(&read.clock, &expected)) {
             return Err(GovernanceRejectReason::InvalidClock);
         }
     }
     Ok(())
 }
 
-/// The pointwise maximum of `heads`' clocks for `subject`.
+/// The pointwise maximum of `heads`' clocks for `subject`; `None` when one of
+/// them is pruned to a stub.
 fn join(
     graph: &Graph,
     heads: &[RoomOperationId],
     subject: SubjectId,
-) -> Result<BTreeMap<ChainRef, u64>, GovernanceRejectReason> {
+) -> Result<Option<BTreeMap<ChainRef, u64>>, GovernanceRejectReason> {
+    if heads.iter().any(|head| graph.stubs.contains_key(head)) {
+        return Ok(None);
+    }
     let mut joined = BTreeMap::new();
     for head in heads {
         let clock = graph
@@ -551,7 +565,7 @@ fn join(
             *entry = (*entry).max(*seq);
         }
     }
-    Ok(joined)
+    Ok(Some(joined))
 }
 
 /// Whether `clock` states `expected`: every entry exactly when untruncated,
@@ -637,5 +651,17 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::RoleUpdated(_)
         | Action::OwnershipTransferred(_) => 1,
         _ => 0,
+    }
+}
+
+/// The subject a checkpoint writes in its scope (P-SPACE-CHECKPOINTS): the
+/// Space's checkpoint field, or its channel's.
+pub(super) fn checkpoint_subject(channel: Option<RoomChannelId>) -> SubjectKey {
+    match channel {
+        Some(channel_id) => SubjectKey::ChannelField {
+            channel_id,
+            field: ChannelField::Checkpoint,
+        },
+        None => SubjectKey::SpaceField(SpaceField::Checkpoint),
     }
 }

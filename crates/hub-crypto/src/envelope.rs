@@ -103,6 +103,50 @@ pub fn encrypt_packet_with_nonce(
     )
 }
 
+/// Encrypts for `recipients` only: the devices of `recipient_manifest` the sender serves
+/// (P-DEVICE-CAP, `hub_viewbase::served_devices`). Each must be an exact active entry of
+/// `recipient_manifest`; the mailbox then owes the packet to these devices by their slots.
+// Keep validated identities, recipients, nonce and entropy explicit at this encryption boundary.
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_packet_for_devices(
+    sender: &DeviceKeyBundle,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    recipients: &[hub_core::manifest::ActiveDeviceEntry],
+    metadata: PacketMetadata,
+    nonce: PacketNonce,
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelope, CryptoError> {
+    validate_encrypt_inputs(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        &metadata,
+        plaintext,
+    )?;
+    if recipients.is_empty() {
+        return Err(CryptoError::EmptyRecipients);
+    }
+    let active = recipient_manifest.id_body.active_devices.as_slice();
+    if !recipients
+        .iter()
+        .all(|recipient| active.contains(recipient))
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    encrypt_packet_prevalidated(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        recipients,
+        metadata,
+        nonce,
+        plaintext,
+        entropy,
+    )
+}
+
 /// Test-only packet construction with real recipient selectors and one wrong wrap key.
 #[cfg(feature = "internal-test-hooks")]
 pub fn encrypt_packet_with_recipient_wrap_key_override_for_test(
@@ -361,6 +405,27 @@ fn decrypt_packet_inner(
     let sender_entry = require_envelope_context(sender_manifest, recipient_manifest, envelope)?;
     require_bundle_entry(recipient, recipient_manifest)?;
     verify_packet_signature(sender_entry.signing_public_key, envelope)?;
+    open_recipient_slot(recipient, envelope)
+}
+
+/// P-FORWARD-COMPAT D9: opens a packet this device verified when it took
+/// it and kept as received -- a parked one whose content type an older
+/// build did not know -- with its own key slot alone. The payload's AEAD
+/// binds every envelope field the sender authenticated; the sender's
+/// signature and manifests were checked at receipt and are not checked
+/// again.
+pub fn open_kept_packet(
+    recipient: &DeviceKeyBundle,
+    envelope: &PacketEnvelope,
+) -> Result<Vec<u8>, CryptoError> {
+    open_recipient_slot(recipient, envelope)
+}
+
+/// The plaintext of `envelope` under `recipient`'s key slot in it.
+fn open_recipient_slot(
+    recipient: &DeviceKeyBundle,
+    envelope: &PacketEnvelope,
+) -> Result<Vec<u8>, CryptoError> {
     ensure_supported_suite(envelope.key_wrap_suite)?;
 
     let encryption_key_id = recipient.encryption_key().key_id();

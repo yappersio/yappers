@@ -42,12 +42,14 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   dashboardOnlineUnknown: "Çevrimiçi sayısı bilinmiyor",
   dashboardNoActivity: "Son etkinlik bilgisi yok",
   dashboardActivity: (when: string) => `Son etkinlik ${when}`,
-  dashboardMembers: (count: string) => `${count} üye`,
+  dashboardMembers: (_count:number,formatted:string) => `${formatted} üye`,
   dashboardOnline: (count: string) => `${count} çevrimiçi`,
-  dashboardMentions: (count: string) => `${count} bahsetme`,
-  dashboardMentionsAtLeast: (count: string) => `En az ${count} bahsetme`,
+  dashboardMentions: (_count:number,formatted:string) => `${formatted} bahsetme`,
+  dashboardMentionsAtLeast: (_count:number,formatted:string) => `En az ${formatted} bahsetme`,
   dashboardMentionsPartial: "Bazı bahsetmeler görünmeyebilir.",
   dashboardChannelInSpace: (channel: string, space: string) => `${space} içindeki ${channel}`,
+  dashboardVoicePeople:(_count:number,formatted:string)=>`${formatted} kişi`,
+  dashboardVoiceEmpty:"Kimse yok",
   dashboardPeopleMore: (count: string) => `ve ${count} kişi daha`,
   dashboardCreateDescription: "Bir araya gelmek için bir Space oluştur.",
   dashboardJoinDescription: "Davet kodunu veya bağlantısını kullan.",
@@ -197,6 +199,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removeAdminDetail:
     "Yalnızca rollerinin ve bu Space'in varsayılan izinlerinin verdiği izinler kalır.",
   removingAdmin: "Çıkarılıyor…",
+  cutUse: "Son rol değişikliğinin kullanımını kes",
+  cutUseTitle: (name: string) => `${name} için son rol değişikliğinin kullanımı kesilsin mi?`,
+  cutUseDetail: "O değişikliğin aldıkları artık her kanalda onun için çalışmaz.",
+  cutUseConfirm: "Kullanımı kes",
   memberMessage: "Mesaj",
   memberAddFriend: "Arkadaş ekle",
   memberAddFriendSending: "İstek gönderiliyor…",
@@ -334,10 +340,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinWithLink: "Kodla katıl",
   joinWithLinkTitle: "Bir Space'e katıl",
   joinPreviewInviteOnly: "Bu Space için kişisel davet gerekir.",
+  spaceFull: "Bu Space dolu",
   joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
-  joinDisplayNameLabel: "Görünen ad",
-  joinDisplayNameHint:
-    "Bu bağlantı onay gerektiriyorsa sahibine gösterilir. İsteğe bağlı.",
+  joinDisplayNameLabel: "Sahibine görünecek ad",
+  joinDisplayNameHint: "Yalnızca katılım sahibin onayını gerektirirse gösterilir.",
+  joinNoteLabel: "Sahibine not",
+  joinNoteTooLong: "Bu not çok uzun.",
   join: "Katıl",
   joining: "Katılınıyor…",
   joinRequestPending: "İsteğin gönderildi. Onaylandığında katılmak için Onayı kontrol et'e bas.",
@@ -348,6 +356,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
   spaceSettings: "Space ayarları",
   settingsPanelTitle: "Space ayarları",
+  updateToManage: "Bu Space'i yönetmek için güncelle",
   joinPolicyHeading: "Kimler katılabilir",
   joinPolicyLoading: "Katılım ilkesi yükleniyor…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
@@ -421,13 +430,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   backdropDescription: "Yalnızca bu cihazda. Diğer üyeler kendi görünümlerini korur.",
   backdropLegend: "Arka plan",
   backdropSave: "Arka planı kaydet",
-  backdropScene: (index: number) => `Sahne ${index}`,
-  backdropTokyo: "Tokyo",
-  backdropIstanbul: "İstanbul",
   optional: "İsteğe bağlı",
   channelActions: (channelName: string) => `#${channelName} işlemleri`,
   moveFailed: (channelName: string) => `#${channelName} taşınamadı`,
-  channelKicker: (ordinal: string) => `KN ${ordinal}`,
   privateLabel: "Özel",
   readOnlyLabel: "Salt okunur",
   timelineDegradedTitle: "Bu kanal yenilenemedi",
@@ -514,7 +519,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelE2eeTooltip: "Bu kanaldaki mesajlar uçtan uca şifreli",
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "eşten eşe iletilir",
-  composerE2eeFooterDetail: "Cihazlarında tutulur, eşten eşe eşitlenir",
 
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
@@ -532,6 +536,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "O Space veya kanal bulunamadı.";
       case "scoped_rejected":
         return "Space bu işlemi reddetti.";
+      case "scoped_space_full":
+        return "Bu Space dolu";
       case "scoped_network_unavailable":
         return "Ağ şu anda kullanılamıyor.";
       case "attachment_fetch_intent_changed":
@@ -552,6 +558,18 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
       case "scoped_word_filter_blocked":
         return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
+      case "scoped_change_too_large":
+        return "Bu değişiklik şimdilik çok fazla üyeyi etkiliyor. Bir güncellemeden sonra yapılabilecek.";
+      case "nothing_to_cut":
+        return "Kesilecek bir şey yok.";
+      case "scoped_update_required":
+        return "Bu Space'i yönetmek için Yappers'ı güncelle.";
+      case "scoped_voice_call_full":
+        return "Bu görüşme dolu (75 kişi).";
+      case "scoped_voice_call_full_capacity":
+        return "Bu görüşme dolu: üyelerin bağlantıları daha fazla kişiyi taşıyamıyor.";
+      case "scoped_voice_call_needs_update":
+        return "Daha fazla kişinin katılabilmesi için bu görüşmedeki birinin Yappers'ı güncellemesi gerekiyor.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "call_not_ended":

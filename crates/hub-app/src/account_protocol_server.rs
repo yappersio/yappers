@@ -24,15 +24,19 @@ use tokio::sync::mpsc;
 
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
-    DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, DmCallNetwork,
-    FriendIngressError, FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress,
-    HubApp, IncomingAudioSessions, LocalDeviceBindError, LocalDeviceRouteEnvelopeError,
-    LocalDeviceUnlockError, LocalHubCardError, ManifestRefreshIngress, ManifestRefreshRoute,
-    PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    CurrentManifestAuthority, DefaultMailboxRoute, DeviceCatalogError, DmCallNetwork,
+    FriendIngressError, FriendPacketIngressError, HubApp, IncomingAudioSessions,
+    LocalDeviceBindError, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
+    ManifestRefreshIngress, ManifestRefreshRoute, PairingRecoveryIngress, PairingRuntimeError,
+    PeerGovernanceError,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
+
+mod authority_ingress;
+
+use authority_ingress::{AuthorityIngress, AuthorityIngressServices};
 
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
 ///
@@ -40,8 +44,12 @@ use crate::{
 /// (plan slice N1); every other start uses the default relays, as the
 /// endpoints a device being paired or recovering its account binds do.
 pub struct AccountProtocolServer {
+    app: Arc<HubApp>,
     identity: LocalIdentity,
     authority_manifest_id: ManifestId,
+    /// R-PAIR-4: the inbound services holding the account's manifest, which
+    /// [`Self::apply_authority`] replaces while the router runs on.
+    ingress: AuthorityIngress,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     incoming_audio: Mutex<Option<IncomingAudioSessions>>,
     // ADR 0055 plan slice S11c: the production router's own accept side for
@@ -104,6 +112,29 @@ impl AccountProtocolServer {
         Ok((server, runtime.expect("content runtime requested")))
     }
 
+    async fn load_recovery_context(
+        app: &Arc<HubApp>,
+        account_id: AccountId,
+    ) -> Result<AccountRecoveryContext, AccountProtocolServerError> {
+        let root = if let Some(root) = app
+            .app_password_open_root(account_id)
+            .map_err(AccountProtocolServerError::AppPassword)?
+        {
+            root
+        } else {
+            app.store()
+                .vault()
+                .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
+                .await?
+        };
+        if root.root().account_id() != account_id {
+            return Err(AccountProtocolServerError::RecoveryRootMismatch);
+        }
+        let material = root.recovery_material()?;
+        root.lock();
+        Ok(AccountRecoveryContext::load(app, material)?)
+    }
+
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
@@ -115,24 +146,18 @@ impl AccountProtocolServer {
         let recovery = if mode != EndpointMode::LocalOnly
             && app.has_local_root(unlocked.identity().account_id())?
         {
-            let account_id = unlocked.identity().account_id();
-            let root = if let Some(root) = app
-                .app_password_open_root(account_id)
-                .map_err(AccountProtocolServerError::AppPassword)?
-            {
-                root
-            } else {
-                app.store()
-                    .vault()
-                    .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
-                    .await?
-            };
-            if root.root().account_id() != account_id {
-                return Err(AccountProtocolServerError::RecoveryRootMismatch);
+            // The recovery service is optional: a device that cannot offer it still runs
+            // every other protocol.
+            match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
+                Ok(context) => Some(context),
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "account network: the account recovery service is off on this device"
+                    );
+                    None
+                }
             }
-            let material = root.recovery_material()?;
-            root.lock();
-            Some(AccountRecoveryContext::load(&app, material)?)
         } else {
             None
         };
@@ -161,28 +186,10 @@ impl AccountProtocolServer {
         let authority =
             try_with_node_shutdown!(app.current_manifest_authority(identity.account_id()));
         let authority_manifest_id = authority.manifest().manifest_id;
-        let authority_manifest = authority.manifest().clone();
         let device = node.shared_signing_device();
-        let friend_request = try_with_node_shutdown!(FriendRequestIngress::new_with_authority(
-            Arc::clone(&app),
-            Arc::clone(&device),
-            authority.clone(),
-        ));
-        let friend_packet = try_with_node_shutdown!(FriendPacketIngress::new_with_authority(
-            Arc::clone(&app),
-            Arc::clone(&device),
-            authority,
-        ));
-        let catalog = try_with_node_shutdown!(DeviceCatalogIngress::new_with_manifest(
-            Arc::clone(&app),
-            Arc::clone(&device),
-            authority_manifest.clone(),
-        ));
-        let peer_governance = try_with_node_shutdown!(PeerGovernanceIngress::new_with_manifest(
-            Arc::clone(&app),
-            Arc::clone(&device),
-            authority_manifest,
-        ));
+        let ingress =
+            try_with_node_shutdown!(AuthorityIngressServices::build(&app, &device, &authority))
+                .into_ingress();
         let endpoint_id = node.endpoint().id();
         let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint_id.as_bytes());
         if local_endpoint_id != identity.iroh_endpoint_id() {
@@ -222,22 +229,25 @@ impl AccountProtocolServer {
         let shutdown_endpoint = endpoint.clone();
         let voice_link_dialer = IrohVoiceLinkDialer::new(endpoint.clone());
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
-            HubRouterBuilder::new(endpoint)
+            HubRouterBuilder::new(endpoint.clone())
+                // R-NET-1: the account's devices, contacts and Space members
+                // keep a handshake budget strangers cannot use up.
+                .with_known_peers(app.known_peer_endpoints())
                 .accept_handler(
                     HubProtocol::Pairing,
                     PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
                 )?
                 .accept_handler(
                     HubProtocol::FriendRequest,
-                    FriendRequestHandler::new(friend_request),
+                    FriendRequestHandler::new(ingress.friend_request.clone()),
                 )?
                 .accept_handler(
                     HubProtocol::FriendPacket,
-                    FriendPacketHandler::new(friend_packet),
+                    FriendPacketHandler::new(ingress.friend_packet.clone()),
                 )?
                 .accept_handler(
                     HubProtocol::DeviceCatalog,
-                    DeviceCatalogHandler::new(catalog),
+                    DeviceCatalogHandler::new(ingress.catalog.clone()),
                 )?
                 .accept_handler(
                     HubProtocol::DeviceSync,
@@ -249,8 +259,18 @@ impl AccountProtocolServer {
                     .with_local_diagnostics(identity.account_id()),
                 )?
                 .accept_handler(
+                    HubProtocol::DmHistory,
+                    crate::dm_history::DmHistoryHandler::new(
+                        Arc::clone(&app),
+                        identity,
+                        Arc::clone(&device),
+                        crate::dm_history::DmHistorySessionConfig::production(),
+                    )
+                    .with_endpoint(endpoint.clone()),
+                )?
+                .accept_handler(
                     HubProtocol::PeerGovernance,
-                    PeerGovernanceHandler::new(peer_governance),
+                    PeerGovernanceHandler::new(ingress.peer_governance.clone()),
                 )?
                 .accept_handler(
                     HubProtocol::LiveAudio,
@@ -264,6 +284,14 @@ impl AccountProtocolServer {
                 // never a resource-bounded `HubConnection`.
                 .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)?
                 .accept_raw(ALPN_ROOM_SCOPED_PREVIEW, join_preview_handler)?
+                .accept_handler(
+                    HubProtocol::ProfilePhoto,
+                    crate::profile_photo::ProfilePhotoHandler::new(
+                        Arc::clone(&app),
+                        identity.account_id(),
+                        identity.iroh_endpoint_id(),
+                    ),
+                )?
                 .accept_voice_link(voice_link_handler)
         })();
         let mut builder = match builder {
@@ -358,8 +386,10 @@ impl AccountProtocolServer {
         );
         Ok((
             Self {
+                app,
                 identity,
                 authority_manifest_id,
+                ingress,
                 device,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
                 scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
@@ -406,6 +436,37 @@ impl AccountProtocolServer {
 
     pub(crate) const fn authority_manifest_id(&self) -> ManifestId {
         self.authority_manifest_id
+    }
+
+    /// R-PAIR-4: carries the account's current `authority` -- a sibling
+    /// paired, revoked or recovered -- into every inbound service that holds
+    /// the manifest, all of them or none, while the router, its endpoint and
+    /// every session run on. Refused with nothing replaced when this device
+    /// is not one of the authority's active devices with the keys it runs
+    /// with. The local HubCard is prepared for the authority first, as a
+    /// start prepares it, so whatever reads the card next -- a pairing
+    /// bootstrap, a friend invite -- finds it naming the current manifest.
+    pub(crate) fn apply_authority(
+        &mut self,
+        authority: &CurrentManifestAuthority,
+    ) -> Result<(), AccountProtocolServerError> {
+        let services = AuthorityIngressServices::build(&self.app, &self.device, authority)?;
+        let now_ms = system_now_ms()?;
+        let minimum_selection_expires_at_ms = now_ms
+            .checked_add(1)
+            .ok_or(AccountProtocolServerError::ClockOverflow)?;
+        self.app
+            .refresh_local_hub_card_route_through_for_active_device(
+                self.identity,
+                self.router.endpoint(),
+                &self.device,
+                now_ms,
+                minimum_selection_expires_at_ms,
+                &mut hub_crypto::OsEntropy,
+            )?;
+        self.ingress.replace(services);
+        self.authority_manifest_id = authority.manifest().manifest_id;
+        Ok(())
     }
 
     pub fn take_incoming_audio_sessions(

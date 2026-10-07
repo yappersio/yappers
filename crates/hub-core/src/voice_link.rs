@@ -20,8 +20,14 @@
 //! grant (decision 48: a random key per link and direction, rotated every
 //! [`VOICE_LINK_KEY_ROTATION_MS`] and sealed to the peer device), receiver
 //! reports, a heartbeat every [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`], a close
-//! with its reason, and (T13) the screen share's own controls
-//! ([`crate::video_media::StreamControl`]). Media travels as unreliable
+//! with its reason, (T13) the screen share's own controls
+//! ([`crate::video_media::StreamControl`]) and (P-VOICE-FORWARDERS) a large
+//! call's forward attachments ([`ForwardControl`]). The frame tag is open
+//! (P-FORWARD-COMPAT D3, D6): a frame naming a tag this build does not know
+//! decodes as `CanonicalWireError::Unknown`, and the reader answers it with
+//! [`VoiceLinkFrameKind::Unsupported`]; the sender of a notice ignores that
+//! answer, the sender of a request marks the feature missing on that link.
+//! Media travels as unreliable
 //! datagrams carrying the existing encrypted media frames
 //! ([`crate::audio_media::EncryptedMediaDatagram`]), named by the link's
 //! [`derive_voice_link_media_session_id`]; a screen share's video travels on
@@ -45,17 +51,17 @@ use serde::{
 use crate::{
     audio_media::SignedMediaKeyGrant,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
-        private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        WireBody, encode_canonical_body, private,
     },
     ids::{AccountId, AudioSessionId, DeviceId, ManifestId, RoomChannelId, RoomId},
     limits::{
         ALLOWED_CLOCK_SKEW_MS, AUDIO_JITTER_BUFFER_FRAMES, AUDIO_MAX_BITRATE_BPS,
         AUDIO_MIN_BITRATE_BPS, AUDIO_RECEIVER_REPORT_FRAMES, AUDIO_RECEIVER_REPORT_INTERVAL_MAX_MS,
         AUDIO_RECEIVER_REPORT_INTERVAL_MIN_MS, AUDIO_RECEIVER_REPORT_JITTER_US,
-        VOICE_LINK_FRAME_BYTES, VOICE_LINK_HELLO_BYTES, VOICE_LINK_HELLO_TTL_MS,
-        VOICE_LINK_PROOF_BYTES, VOICE_LINK_PROOF_UNSIGNED_BYTES, VOICE_LINK_READY_BYTES,
-        VOICE_LINK_TRANSCRIPT_BYTES,
+        VOICE_LINK_FRAME_BYTES, VOICE_LINK_FRAME_EXTENSION_BYTES, VOICE_LINK_HELLO_BYTES,
+        VOICE_LINK_HELLO_TTL_MS, VOICE_LINK_PROOF_BYTES, VOICE_LINK_PROOF_UNSIGNED_BYTES,
+        VOICE_LINK_READY_BYTES, VOICE_LINK_TRANSCRIPT_BYTES,
     },
     message::MessageType,
     video_media::StreamControl,
@@ -464,10 +470,131 @@ impl VoiceLinkReceiverReport {
     }
 }
 
-/// Closed voice link frame tags. Unknown tags are rejected; Serde enum
-/// ordinals are never relied on. Every kind encodes as a uniform
-/// (tag, slot0, slot1) triple, an unused slot carrying a zero-byte unit, the
-/// same manual tagged encoding `RoomScopedFrameKind` uses.
+/// P-VOICE-FORWARDERS: an open code, a reason a forwarder refuses an
+/// attachment. A code this build does not know is kept and counts as a
+/// refusal without a reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ForwardRefusal(u16);
+
+impl ForwardRefusal {
+    /// The forwarder feeds as many listeners as it can.
+    pub const FULL: Self = Self(1);
+    /// The forwarder does not forward in this call (any more).
+    pub const NOT_FORWARDING: Self = Self(2);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, VoiceLinkShapeError> {
+        if code == 0 {
+            return Err(VoiceLinkShapeError::ZeroForwardReason);
+        }
+        Ok(Self(code))
+    }
+}
+
+/// P-VOICE-FORWARDERS: an open code, why one side ends an attachment. A code
+/// this build does not know is kept and ends the attachment all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ForwardDetachReason(u16);
+
+impl ForwardDetachReason {
+    /// The forwarder or the listener leaves the call.
+    pub const LEAVING: Self = Self(1);
+    /// The forwarder stops forwarding; it goes on for a moment while its
+    /// listeners move.
+    pub const RETIRING: Self = Self(2);
+    /// The listener moves to another forwarder.
+    pub const REBALANCE: Self = Self(3);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, VoiceLinkShapeError> {
+        if code == 0 {
+            return Err(VoiceLinkShapeError::ZeroForwardReason);
+        }
+        Ok(Self(code))
+    }
+}
+
+macro_rules! open_code_serde {
+    ($ty:ty) => {
+        impl Serialize for $ty {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_u16(self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+            }
+        }
+    };
+}
+open_code_serde!(ForwardRefusal);
+open_code_serde!(ForwardDetachReason);
+
+/// P-VOICE-FORWARDERS: one forward attachment control. `generation` is a
+/// random nonzero number per attachment, drawn by the listener, so a late
+/// answer never acts on another attachment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForwardControl {
+    /// Tag 6, listener to forwarder, a request: feed me the call's loudest
+    /// speakers. Answered `Attached` or `Refused`.
+    Attach {
+        generation: u64,
+        ext: OpaqueExtensions,
+    },
+    /// Tag 7, forwarder to listener: the attachment stands.
+    Attached {
+        generation: u64,
+        ext: OpaqueExtensions,
+    },
+    /// Tag 8, forwarder to listener: the attachment is refused.
+    Refused {
+        generation: u64,
+        reason: ForwardRefusal,
+    },
+    /// Tag 9, either side, a notice: the attachment ends.
+    Detach {
+        generation: u64,
+        reason: ForwardDetachReason,
+    },
+}
+
+impl ForwardControl {
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        match self {
+            Self::Attach { generation, .. }
+            | Self::Attached { generation, .. }
+            | Self::Refused { generation, .. }
+            | Self::Detach { generation, .. } => *generation,
+        }
+    }
+
+    const fn tag(&self) -> u16 {
+        match self {
+            Self::Attach { .. } => 6,
+            Self::Attached { .. } => 7,
+            Self::Refused { .. } => 8,
+            Self::Detach { .. } => 9,
+        }
+    }
+}
+
+/// The voice link frame tags. Serde enum ordinals are never relied on: every
+/// kind encodes as a uniform (tag, slot0, slot1) triple, an unused slot
+/// carrying a zero-byte unit, the same manual tagged encoding
+/// `RoomScopedFrameKind` uses. A forward attachment's last slot is its
+/// extension region, the frame's last element. The tag is open (see the
+/// module doc).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceLinkFrameKind {
     /// Tag 1: the sender's current media key for its direction of the link,
@@ -487,7 +614,20 @@ pub enum VoiceLinkFrameKind {
     },
     /// Tag 5 (T13): one screen-share control frame.
     Stream(StreamControl),
+    /// Tags 6 to 9 (P-VOICE-FORWARDERS): one forward attachment control.
+    Forward(ForwardControl),
+    /// Tag 10 (P-FORWARD-COMPAT D6): the answer to a frame whose tag `tag`
+    /// the sender does not know, as HTTP answers 501. The link goes on.
+    Unsupported { tag: u16 },
+    /// A tag this build does not know. Only decoding produces it, and the
+    /// codec reports such a frame as `CanonicalWireError::Unknown` without
+    /// reading past the tag, so no decoded frame carries it and no build
+    /// sends it.
+    Unknown { tag: u16 },
 }
+
+/// The tag of [`VoiceLinkFrameKind::Unsupported`].
+const UNSUPPORTED_TAG: u16 = 10;
 
 impl VoiceLinkFrameKind {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
@@ -513,6 +653,29 @@ impl VoiceLinkFrameKind {
             Self::Stream(control) => control
                 .validate_shape()
                 .map_err(|_| VoiceLinkShapeError::InvalidStreamControl),
+            Self::Forward(control) => {
+                if control.generation() == 0 {
+                    return Err(VoiceLinkShapeError::ZeroForwardGeneration);
+                }
+                Ok(())
+            }
+            // Only a tag this build does not know gets the answer.
+            Self::Unsupported { tag } => {
+                if (1..=UNSUPPORTED_TAG).contains(tag) {
+                    return Err(VoiceLinkShapeError::InvalidUnsupportedTag);
+                }
+                Ok(())
+            }
+            Self::Unknown { tag } => Err(VoiceLinkShapeError::UnknownFrameKind(*tag)),
+        }
+    }
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        match self {
+            Self::Forward(
+                ForwardControl::Attach { ext, .. } | ForwardControl::Attached { ext, .. },
+            ) => Some(ext),
+            _ => None,
         }
     }
 }
@@ -547,6 +710,27 @@ impl Serialize for VoiceLinkFrameKind {
             Self::Stream(control) => {
                 tuple.serialize_element(&5_u16)?;
                 tuple.serialize_element(control)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Forward(control) => {
+                tuple.serialize_element(&control.tag())?;
+                tuple.serialize_element(&control.generation())?;
+                match control {
+                    ForwardControl::Attach { ext, .. } | ForwardControl::Attached { ext, .. } => {
+                        tuple.serialize_element(ext)?;
+                    }
+                    ForwardControl::Refused { reason, .. } => tuple.serialize_element(reason)?,
+                    ForwardControl::Detach { reason, .. } => tuple.serialize_element(reason)?,
+                }
+            }
+            Self::Unsupported { tag } => {
+                tuple.serialize_element(&UNSUPPORTED_TAG)?;
+                tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Unknown { tag } => {
+                tuple.serialize_element(tag)?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -622,13 +806,58 @@ impl<'de> Deserialize<'de> for VoiceLinkFrameKind {
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
                         VoiceLinkFrameKind::Stream(control)
                     }
-                    _ => return Err(de::Error::custom("unknown voice link frame tag")),
+                    6..=9 => {
+                        let generation = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let control = match tag {
+                            6 => ForwardControl::Attach {
+                                generation,
+                                ext: last_slot(&mut sequence, &self)?,
+                            },
+                            7 => ForwardControl::Attached {
+                                generation,
+                                ext: last_slot(&mut sequence, &self)?,
+                            },
+                            8 => ForwardControl::Refused {
+                                generation,
+                                reason: last_slot(&mut sequence, &self)?,
+                            },
+                            _ => ForwardControl::Detach {
+                                generation,
+                                reason: last_slot(&mut sequence, &self)?,
+                            },
+                        };
+                        VoiceLinkFrameKind::Forward(control)
+                    }
+                    UNSUPPORTED_TAG => {
+                        let tag = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        VoiceLinkFrameKind::Unsupported { tag }
+                    }
+                    // Not this build's to read past: the frame stops here,
+                    // and the codec reports it unknown.
+                    tag => VoiceLinkFrameKind::Unknown { tag },
                 };
                 Ok(value)
             }
         }
         deserializer.deserialize_tuple(3, KindVisitor)
     }
+}
+
+/// Reads a kind's last slot.
+fn last_slot<'de, A: SeqAccess<'de>, T: Deserialize<'de>>(
+    sequence: &mut A,
+    expected: &dyn de::Expected,
+) -> Result<T, A::Error> {
+    sequence
+        .next_element()?
+        .ok_or_else(|| de::Error::invalid_length(2, expected))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -689,11 +918,24 @@ canonical!(
     "voice-link-ready-v1",
     VOICE_LINK_READY_BYTES
 );
-canonical!(
-    VoiceLinkFrame,
-    "voice-link-frame-v1",
-    VOICE_LINK_FRAME_BYTES
-);
+
+impl private::Sealed for VoiceLinkFrame {}
+impl CanonicalBody for VoiceLinkFrame {
+    const BODY_NAME: &'static str = "voice-link-frame-v1";
+    const MAX_BODY_BYTES: usize = VOICE_LINK_FRAME_BYTES;
+    const MAX_EXTENSION_BYTES: usize = VOICE_LINK_FRAME_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        self.kind.extensions()
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        VoiceLinkFrame::validate_shape(self).map_err(|error| match error {
+            VoiceLinkShapeError::UnknownFrameKind(tag) => CanonicalShapeError::unknown(tag),
+            _ => CanonicalShapeError::new("invalid voice-link-frame-v1"),
+        })
+    }
+}
 
 impl WireBody for VoiceLinkHello {
     const MESSAGE_TYPE: MessageType = MessageType::LiveAudio;
@@ -765,4 +1007,12 @@ pub enum VoiceLinkShapeError {
     InvalidCloseRetryAfter,
     #[error("voice link stream control is malformed")]
     InvalidStreamControl,
+    #[error("voice link forward attachment generation must be nonzero")]
+    ZeroForwardGeneration,
+    #[error("voice link forward reason code must be nonzero")]
+    ZeroForwardReason,
+    #[error("voice link unsupported answer names a tag every build knows")]
+    InvalidUnsupportedTag,
+    #[error("voice link frame tag {0} is unknown to this build")]
+    UnknownFrameKind(u16),
 }

@@ -187,6 +187,11 @@ async fn run(
 ) {
     let cold = Arc::clone(&dm_context);
     let _ = tokio::task::spawn_blocking(move || cold.hydrate()).await;
+    // Indexes the files of DMs archived before the audience index existed. Detached: a fetch
+    // never waits on the walk, only on the step it needs, and the walk ends when it is done or
+    // this context is replaced.
+    let backfill = Arc::clone(&dm_context);
+    drop(tokio::task::spawn_blocking(move || backfill.backfill()));
     let active_policy_serves = Arc::new(AtomicU16::new(0));
     let active_requests = ActiveRequests::default();
     let mut connections = BTreeMap::new();
@@ -688,14 +693,22 @@ async fn admit_generic_get(
     hash: CiphertextBlobHash,
     now_ms: u64,
 ) -> Result<ServeAdmission, AbortReason> {
-    let record = find_exact_live_pin(app, hash, now_ms)
-        .map_err(|_| AbortReason::Permission)?
-        .ok_or(AbortReason::Permission)?;
-    let class = serve_class(&record, now_ms).ok_or(AbortReason::Permission)?;
     let endpoint = endpoint_id.ok_or(AbortReason::Permission)?;
-    let authority = dm_context
-        .authorize(endpoint, &record)
-        .map_err(|_| AbortReason::Permission)?;
+    // R-DESK-1: the pin scan and the audience check block -- the check may run
+    // DM archive backfill steps, and waits on the background backfill's step
+    // lock -- so they run on the blocking pool, never on a serving worker.
+    let checked_app = Arc::clone(app);
+    let checked_context = Arc::clone(dm_context);
+    let (record, class, authority) = tokio::task::spawn_blocking(move || {
+        let record = find_exact_live_pin(&checked_app, hash, now_ms).ok()??;
+        let class = serve_class(&record, now_ms)?;
+        let authority = checked_context.authorize(endpoint, &record).ok()?;
+        Some((record, class, authority))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(AbortReason::Permission)?;
     let mut admission = admit_content_get(
         app,
         blobs,

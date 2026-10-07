@@ -56,7 +56,8 @@ pub struct ContentResourceSettingsResponse {
     /// and content limits govern (test round 1, T38).
     ciphertext_bytes: u64,
     content_count: u32,
-    /// The user's own uploads, always kept and served.
+    /// The user's own: uploads and every DM file, received ones included;
+    /// always kept, never counted against the limits.
     own_ciphertext_bytes: u64,
     own_content_count: u32,
     decision: ContentDecisionSnapshot,

@@ -34,6 +34,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   cancelCallLabel: (name: string) => `${name} kişisine yaptığın aramayı iptal et`,
   hangUp: "Kapat",
   hangUpLabel: (name: string) => `${name} ile görüşmeyi kapat`,
+  peerVolumeLabel: (name: string) => `${name} için ses düzeyi`,
 
   panelLabel: "Sesli görüşme",
   panelPlace: "Doğrudan mesaj",

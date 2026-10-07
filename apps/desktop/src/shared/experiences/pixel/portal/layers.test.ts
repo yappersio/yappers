@@ -3,11 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const deps = vi.hoisted(() => ({
   source: vi.fn(), quiet: vi.fn(), put: vi.fn(), pictures: new Map<string, ImageBitmap>(),
 }));
-vi.mock("../../../ui/art/artworks", async () => {
-  const { createArtworkDecoder } = await import("../../../ui/art/artworkDecoder");
-  const decoder = createArtworkDecoder((id: string) => deps.source(id));
-  return { ARTWORK_SIZE: { w: 2944, h: 1648 },
-    withArtwork: <T>(id: string, use: (master: ImageBitmap) => T | Promise<T>) => decoder.withArtwork(id, use) };
+vi.mock("../../../ui/art/artworkDecoder",async(importOriginal)=>{
+  const actual=await importOriginal<typeof import("../../../ui/art/artworkDecoder")>();
+  return {...actual,artworkSources:actual.createArtworkDecoder((url:string)=>deps.source(url))};
 });
 vi.mock("../../../ui/portal/appQuiet", () => ({ requestQuietIdle: deps.quiet }));
 vi.mock("../../../ui/portal/textureCache", async (importOriginal) => {
@@ -18,7 +16,7 @@ vi.mock("../../../ui/portal/textureCache", async (importOriginal) => {
 import { bakePicture, pictureKey, warmPictures } from "./layers";
 
 function bitmap(width = 2944, height = 1648) {
-  return { width, height, close: vi.fn() } as ImageBitmap & { close: ReturnType<typeof vi.fn> };
+  return { width, height,naturalWidth:width,naturalHeight:height, close: vi.fn() } as ImageBitmap & { close: ReturnType<typeof vi.fn> };
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -26,7 +24,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 const area = { x: 0, y: 84, w: 240, h: 136 };
-const place = { kind: "artwork", id: "tokyo" } as const;
+const place = { kind: "catalog", id: "city-copenhagen" } as const;
 
 beforeEach(() => {
   deps.pictures.clear();
@@ -39,13 +37,10 @@ describe("Pixel portal shared source ownership", () => {
   it("keeps original-resolution crop arguments and transfers only the owned snapshot to textures", async () => {
     const master = bitmap(); deps.source.mockResolvedValue(master);
     const entered = deferred<void>(); const snapshot = deferred<ImageBitmap>();
-    const create = vi.fn((source: ImageBitmap, ...args: number[]) => {
+    const create = vi.fn((source: ImageBitmap, ...args: unknown[]) => {
       expect(source).toBe(master);
-      // Four crop coordinates, no resize options: the mosaic worker keeps the
-      // original source resolution and performs its existing scaling itself.
-      expect(args).toHaveLength(4);
-      expect(args.every(Number.isFinite)).toBe(true);
-      expect(args[2]).toBeGreaterThan(240);
+      expect(args).toHaveLength(5);expect(args.slice(0,4).every((value)=>typeof value==="number"&&Number.isFinite(value))).toBe(true);
+      expect(args[4]).toEqual({resizeWidth:240,resizeHeight:136,resizeQuality:"high"});
       entered.resolve(); return snapshot.promise;
     });
     vi.stubGlobal("createImageBitmap", create);
@@ -58,7 +53,7 @@ describe("Pixel portal shared source ownership", () => {
     const owned = bitmap(1200, 680); snapshot.resolve(owned);
     const result = await work;
     expect(result).toMatchObject({ mode: "picture", spanW: 240, spanH: 136 });
-    expect(deps.source).toHaveBeenCalledExactlyOnceWith("tokyo");
+    expect(deps.source).toHaveBeenCalledTimes(1);expect(deps.source.mock.calls[0][0]).toContain("thumbs/pixel/copenhagen.avif");
     expect(master.close).toHaveBeenCalledTimes(1);
     expect(deps.put).toHaveBeenCalledExactlyOnceWith(pictureKey(place, area, "pixel-dark", 2), owned);
     expect(owned.close).not.toHaveBeenCalled();
@@ -103,7 +98,7 @@ describe("Pixel portal shared source ownership", () => {
     const master = bitmap(); deps.source.mockResolvedValue(master);
     const entered = deferred<void>(); const snapshot = deferred<ImageBitmap>();
     vi.stubGlobal("createImageBitmap", () => { entered.resolve(); return snapshot.promise; });
-    const cancel = warmPictures([place, { kind: "artwork", id: "istanbul" }], 84,
+    const cancel = warmPictures([place, { kind: "catalog", id: "city-istanbul" }], 84,
       { width: 240, height: 220 }, "pixel-dark", 2);
     idle[0]?.();
     const running = bakePicture(place, area, "pixel-dark", 2);

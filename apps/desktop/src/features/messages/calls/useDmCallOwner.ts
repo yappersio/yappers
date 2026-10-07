@@ -13,7 +13,7 @@ import { matchesSessionIdentity } from "../../../bridge/sessionBinding";
 import { notificationPreferencesStore } from "../../../app/notifications/notificationPreferences";
 import { soundPlayer } from "../../../app/notifications/notificationSounds";
 import { createOsNotifier } from "../../../app/notifications/osNotifier";
-import { documentAttended } from "../../../app/notifications/windowAttention";
+import { windowAttention } from "../../../app/notifications/windowAttention";
 import {
   listenForDmCallChanges,
   listenForDmCallEnded,
@@ -72,7 +72,7 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
     }),
     notifier: createOsNotifier(),
     preferences: () => notificationPreferencesStore.getState().preferences,
-    attended: () => documentAttended(),
+    attended: () => windowAttention.attended(),
     messages,
     peerName: peerNameOf,
     notify: (notice) => void toast.show(notice),

@@ -392,7 +392,7 @@ fn identifiers_cursor_and_order_fail_closed() {
 fn hub_card_refs_and_pages_are_bounded_canonical_and_exclusive() {
     assert_eq!(MAX_CATALOG_HUB_CARDS, 512);
     assert_eq!(MAX_CATALOG_PAGE_HUB_CARDS, 256);
-    assert_eq!(MAX_CATALOG_HUB_CARD_BYTES, 16 * 1024 * 1024);
+    assert_eq!(MAX_CATALOG_HUB_CARD_BYTES, 8 * 1024 * 1024);
 
     let first = hub_card(30);
     let second = hub_card(31);
@@ -500,7 +500,8 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
             head
         })
         .collect::<Vec<_>>();
-    let mut entries = (0_u32..1024)
+    let entry_count = u32::try_from(hub_core::device_catalog::MAX_CATALOG_ENTRIES).unwrap();
+    let mut entries = (0_u32..entry_count)
         .map(|partition| {
             let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
                 version: WireVersion::new(),

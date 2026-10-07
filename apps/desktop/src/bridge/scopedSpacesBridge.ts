@@ -3,7 +3,8 @@
 // from `src-tauri/src/scoped_commands.rs` whose own state methods live in
 // `src-tauri/src/state/scoped_spaces.rs` (S7b1a): `scoped_list_spaces`,
 // `scoped_create_space`, `scoped_space_channels`, `scoped_create_channel`,
-// `scoped_space_members`. Message and invite commands from that same Rust
+// `scoped_space_members_page` (P-PRESENCE-SCALE: also the member cards, the member
+// photo and what is on screen). Message and invite commands from that same Rust
 // file are their own sibling bridge modules
 // (`scopedMessagesBridge.ts`/`scopedInvitesBridge.ts`), matching this file's
 // own narrower scope.
@@ -51,6 +52,8 @@
 // state file).
 
 import { invoke } from "@tauri-apps/api/core";
+
+import { profileAvatarMediaType, type ProfileAvatarImage } from "./backend";
 
 import {
   array,
@@ -100,6 +103,8 @@ export interface ScopedSpaceSummary {
   avatar: ScopedSpaceAvatarSummary | null;
   /** Whether its owner deleted the Space: the members see it as deleted and remove it by leaving. */
   archived: boolean;
+  /** The Space holds governance this build cannot apply: it offers no management until an update. */
+  updateRequired: boolean;
 }
 
 /** How this device is getting on with a Space it is still fetching. */
@@ -199,10 +204,6 @@ export interface ScopedSpaceMember {
   profileRevision: number | null;
 }
 
-export interface ScopedSpaceMembersResponse {
-  members: ScopedSpaceMember[];
-}
-
 function parseScopedSpaceAvatarSummary(value: unknown): ScopedSpaceAvatarSummary {
   const avatar = record(value, "Scoped space avatar summary");
   exactKeys(
@@ -241,6 +242,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
       "channelCount",
       "avatar",
       "archived",
+      "updateRequired",
     ],
     "Scoped space summary",
   );
@@ -257,6 +259,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   assertSafeCount(summary.channelCount, "Scoped space summary channelCount", U32_MAX);
   const avatar = summary.avatar === null ? null : parseScopedSpaceAvatarSummary(summary.avatar);
   assertBoolean(summary.archived, "Scoped space summary archived");
+  assertBoolean(summary.updateRequired, "Scoped space summary updateRequired");
   return {
     spaceId: summary.spaceId,
     name: summary.name,
@@ -268,6 +271,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
     channelCount: summary.channelCount,
     avatar,
     archived: summary.archived,
+    updateRequired: summary.updateRequired,
   };
 }
 
@@ -434,13 +438,89 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
   };
 }
 
-function parseScopedSpaceMembersResponse(value: unknown): ScopedSpaceMembersResponse {
-  const response = record(value, "Scoped space members response");
-  exactKeys(response, ["members"], "Scoped space members response");
-  const members = array(response.members, "Scoped space members members").map(
-    parseScopedSpaceMember,
-  );
-  return { members };
+/** P-PRESENCE-SCALE section 3: one page of a Space's members, in ascending account order. */
+export interface ScopedSpaceMembersPage {
+  members: ScopedSpaceMember[];
+  /** The cursor of the page after this one; `null` on the last. */
+  next: string | null;
+  /** How many members the Space has. */
+  total: number;
+}
+
+/** The most members one `scopedSpaceMembersPage` returns (`MAX_MEMBER_PAGE` in `scoped_presence_scale.rs`). */
+export const SCOPED_MEMBER_PAGE_MAX = 500;
+
+/** The most accounts one `scopedRequestMemberCards` asks for (`ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED`). */
+export const SCOPED_MEMBER_CARDS_PER_REQUEST = 64;
+
+function parseScopedSpaceMembersPage(value: unknown): ScopedSpaceMembersPage {
+  const page = record(value, "Scoped space members page");
+  exactKeys(page, ["members", "next", "total"], "Scoped space members page");
+  const members = array(page.members, "Scoped space members page members").map(parseScopedSpaceMember);
+  assertOptionalScopedId(page.next, "next");
+  assertSafeCount(page.total, "Scoped space members page total");
+  return { members, next: page.next, total: page.total };
+}
+
+/** At most `limit` members of `spaceId` after the cursor `after` (`null` for the first page). */
+export async function scopedSpaceMembersPage(
+  spaceId: string,
+  after: string | null,
+  limit: number,
+): Promise<ScopedSpaceMembersPage> {
+  assertScopedId(spaceId, "spaceId");
+  if (after !== null) assertScopedId(after, "after");
+  assertSafeCount(limit, "limit", SCOPED_MEMBER_PAGE_MAX);
+  return invoke<unknown>("scoped_space_members_page", {
+    spaceId,
+    ...(after === null ? {} : { after }),
+    limit,
+  }).then(parseScopedSpaceMembersPage);
+}
+
+/** Asks the Space's sessions for the newer cards of the member rows on screen, at most 64 at once. */
+export async function scopedRequestMemberCards(
+  spaceId: string,
+  accountIds: readonly string[],
+): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  if (accountIds.length === 0 || accountIds.length > SCOPED_MEMBER_CARDS_PER_REQUEST) {
+    throw new Error("accountIds is invalid");
+  }
+  for (const accountId of accountIds) assertScopedId(accountId, "accountId");
+  await invoke<unknown>("scoped_request_member_cards", { spaceId, accountIds: [...accountIds] });
+}
+
+/**
+ * The photo `accountId` shows in `spaceId`, fetched first when this device lacks it; `null` when it
+ * shows none. The bytes come raw (an `ArrayBuffer`), as `readProfileAvatar`'s do.
+ */
+export async function scopedMemberPhoto(
+  spaceId: string,
+  accountId: string,
+): Promise<ProfileAvatarImage | null> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(accountId, "accountId");
+  const value = await invoke<unknown>("scoped_member_photo", { spaceId, accountId });
+  if (!(value instanceof ArrayBuffer)) throw new Error("Scoped member photo response is invalid");
+  if (value.byteLength === 0) return null;
+  const mediaType = profileAvatarMediaType(new Uint8Array(value));
+  if (mediaType === null) throw new Error("Scoped member photo response is invalid");
+  return { bytes: value, mediaType };
+}
+
+/** What the window shows: the Space `spaceId` with `channelId` open, or nothing (`spaceId` null). */
+export async function scopedSetOnScreen(
+  spaceId: string | null,
+  channelId: string | null,
+): Promise<void> {
+  if (spaceId === null && channelId !== null) throw new Error("channelId is invalid");
+  if (spaceId !== null) assertScopedId(spaceId, "spaceId");
+  if (channelId !== null) assertScopedId(channelId, "channelId");
+  await invoke<unknown>("scoped_set_on_screen", {
+    ...(spaceId === null ? {} : { spaceId }),
+    ...(channelId === null ? {} : { channelId }),
+  });
 }
 
 export async function scopedListSpaces(): Promise<ScopedSpaceListResponse> {
@@ -580,9 +660,3 @@ export async function scopedDeleteSpace(spaceId: string): Promise<ScopedOperatio
   return invoke<unknown>("scoped_delete_space", { spaceId }).then(parseScopedOperationResponse);
 }
 
-export async function scopedSpaceMembers(spaceId: string): Promise<ScopedSpaceMembersResponse> {
-  assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("scoped_space_members", { spaceId }).then(
-    parseScopedSpaceMembersResponse,
-  );
-}

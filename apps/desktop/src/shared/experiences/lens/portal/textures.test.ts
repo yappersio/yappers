@@ -4,7 +4,7 @@ import type { TextureCache } from "../../../theme/themePack";
 import { engravedBarrel, ensureLensTexture, ensurePortalPicture } from "./textures";
 
 const source = vi.hoisted(() => ({ bitmap: vi.fn() }));
-vi.mock("../../../ui/art/artworks", () => ({ artworkBitmap: source.bitmap }));
+vi.mock("../../../ui/art/catalogImages", () => ({ catalogBitmap: source.bitmap }));
 vi.mock("../../../ui/art/artRaster", () => ({ rasterizeSvg: source.bitmap }));
 afterEach(() => { vi.unstubAllGlobals(); source.bitmap.mockReset(); });
 
@@ -49,7 +49,7 @@ describe("Lens scratch backings", () => {
   it.each([false, true])("releases portal blur scratch and only unadopted source images (failure=%s)", async (fail) => {
     const h = harness(fail), input = bitmap();
     source.bitmap.mockResolvedValue(input);
-    const key = await ensurePortalPicture({ kind: "artwork", id: "tokyo" }, "lens-light", 80, 2, 1, h.textures);
+    const key = await ensurePortalPicture({ kind: "catalog", id: "city-copenhagen" }, "lens-light", 80, 2, 1, h.textures);
     expect(h.made).toHaveLength(1);
     expect(h.made[0]).toMatchObject({ width: 0, height: 0 });
     if (fail) {

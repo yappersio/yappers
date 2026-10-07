@@ -21,9 +21,10 @@ export function SettingsLanguageSection() {
       scope={text.scopeDevice}
       title={text.languageSectionTitle}
     >
-      <SettingsGroup description={text.languageAppliesImmediately}>
+      <SettingsGroup>
         <HubRadioGroup
           legend={text.languagePickerLabel}
+          message={text.languageAppliesImmediately}
           value={preference}
           onValueChange={(value) => setPreference(value as LocalePreference)}
           options={[

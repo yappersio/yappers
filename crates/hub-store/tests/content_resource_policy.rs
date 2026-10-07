@@ -1,7 +1,7 @@
 use hub_store::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyStoreError,
-    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_RECORDS,
-    Store, StoreError,
+    MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_RESOURCE_COPY_COUNT,
+    MAX_CONTENT_RESOURCE_DISK_BYTES, Store, StoreTableState,
 };
 use redb::{ReadableTable, TableDefinition};
 
@@ -9,8 +9,8 @@ fn enabled_policy() -> ContentResourcePolicy {
     ContentResourcePolicy {
         enabled: true,
         paused: false,
-        max_disk_bytes: MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL / 2,
-        max_content_count: (MAX_CONTENT_PIN_RECORDS / 2) as u32,
+        max_disk_bytes: MAX_CONTENT_RESOURCE_DISK_BYTES / 2,
+        max_content_count: MAX_CONTENT_RESOURCE_COPY_COUNT / 2,
         max_serve_concurrency: 4,
         max_upload_bytes_per_second: 8 * 1024 * 1024,
         network_condition: ContentResourceConditionPolicy::AllowUnknown,
@@ -69,7 +69,7 @@ fn replacement_survives_restart_and_increments_revision() {
 }
 
 #[test]
-fn startup_audit_rejects_singleton_under_wrong_key() {
+fn singleton_under_wrong_key_is_reset_to_defaults_after_open() {
     const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
         TableDefinition::new("content_resource_policy");
 
@@ -92,10 +92,18 @@ fn startup_audit_rejects_singleton_under_wrong_key() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("content resource policy audit failed"))
-    ));
+    // A setting, not user data: the store opens and the checks after open
+    // put the defaults back.
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    reopened.run_deferred_audits();
+    let health = reopened.health().unwrap();
+    assert!(health.tables.iter().any(|entry| {
+        entry.table == "content_resource_policy" && entry.state == StoreTableState::Repaired
+    }));
+    assert_eq!(
+        reopened.content_resource_policy().get().unwrap(),
+        hub_store::ContentResourcePolicyRecord::default()
+    );
 }
 
 #[test]
@@ -126,11 +134,11 @@ fn policy_rejects_values_above_content_quotas() {
     let mut invalid = Vec::new();
 
     let mut disk = enabled_policy();
-    disk.max_disk_bytes = MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL + 1;
+    disk.max_disk_bytes = MAX_CONTENT_RESOURCE_DISK_BYTES + 1;
     invalid.push(disk);
 
     let mut count = enabled_policy();
-    count.max_content_count = MAX_CONTENT_PIN_RECORDS as u32 + 1;
+    count.max_content_count = MAX_CONTENT_RESOURCE_COPY_COUNT + 1;
     invalid.push(count);
 
     let mut concurrency = enabled_policy();
@@ -138,7 +146,7 @@ fn policy_rejects_values_above_content_quotas() {
     invalid.push(concurrency);
 
     let mut upload = enabled_policy();
-    upload.max_upload_bytes_per_second = MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL + 1;
+    upload.max_upload_bytes_per_second = MAX_CONTENT_RESOURCE_DISK_BYTES + 1;
     invalid.push(upload);
 
     for policy in invalid {

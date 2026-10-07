@@ -5,8 +5,7 @@
 //! session. Every authoring method here signs and admits exactly one new
 //! operation locally (through `governance::sign` -- or for writer-lane
 //! content `index::require_content` -- and one
-//! `hub_store::Store::commit_room_scoped_authored_admission` call, which
-//! also queues it for Space mailbox upload); already-signed,
+//! `hub_store::Store::commit_room_scoped_admission` call); already-signed,
 //! externally sourced operations go through
 //! [`ScopedRoomUseCases::import_operations`], which delegates to
 //! [`ScopedRoomUseCases::admit_batch`] for the full inbound admission
@@ -35,6 +34,8 @@ mod admission;
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod attachment_authoring;
 mod attachment_export;
+// P-ATTACHMENT-SWARM: the `ObjectHave` notices of who holds which attachment.
+mod attachment_holders;
 // ADR 0055 plan slice S23c1: the provider-side scoped attachment permit
 // decision (grant conditions, reservation, serve-time revalidation) -- kept
 // as its own sibling for the same reason `attachment_authoring`/
@@ -72,6 +73,9 @@ mod channel_members;
 mod channel_settings;
 #[cfg(test)]
 mod channel_settings_tests;
+// P-SPACE-CHECKPOINTS slice SC4: the Space checkpoints this device writes
+// when due, and the attestations it signs, keeps and sends.
+mod checkpoint;
 // ADR 0055 plan slice S42c's fix: every writer-lane operation judged by its
 // channel's whole content, and one channel's fold ceiling contained to it.
 #[cfg(test)]
@@ -144,26 +148,18 @@ mod join_request;
 mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
-// Plan slice M07g1, owner decisions 40-42: this device's authored
-// operations queued for Space mailbox upload, and the batches built from
-// them.
-mod mailbox_fanout;
-pub(crate) mod mailbox_fanout_runtime;
-pub(crate) mod mailbox_ingress;
-// Plan slice M07d, owner decision 41: the local account's Space mailbox
-// routes, kept beside its session runtime while it receives at a hosted
-// mailbox.
-mod mailbox_route;
-#[cfg(test)]
-mod mailbox_route_tests;
 // Plan slice S47b (ADR 0039): the display name each member shows the others
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
 mod member_profiles;
 #[cfg(test)]
 mod member_profiles_tests;
-// ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
-#[cfg(test)]
+// P-PRESENCE-SCALE D4: the notices that tell a mentioned member's devices
+// of a message naming them, and the fetch they start.
+mod mention_notice;
+// ADR 0055 plan slice B1a: test-only phase timers the measurement reads; its
+// session event counters serve the scale lab too.
+#[cfg(any(test, feature = "scale-lab"))]
 mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
@@ -254,6 +250,8 @@ mod space_avatar_tests;
 // account's Space directory this device keeps, the Spaces a LEFT from a
 // sibling hides, and how this device came to hold each Space.
 mod space_directory;
+#[cfg(test)]
+mod space_message_budget_tests;
 // Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of a Space's
 // members is online and when each was last seen -- device-signed presence
 // states held in memory and forwarded over the Space's sessions -- and the
@@ -288,12 +286,18 @@ mod tests;
 mod typing;
 #[cfg(test)]
 mod typing_tests;
+// P-PRESENCE-SCALE D2 and section 5: what this device has on screen, the
+// channel each session peer views, and the viewers of a channel.
+mod viewing;
 // Plan milestone M12, slice V5b (ADR 0055 owner decisions 43, 48 and 50):
 // this device's voice links to the other participants of its voice channel,
 // and the voice session its attached media runs over them.
 mod voice_links;
 #[cfg(test)]
 mod voice_links_tests;
+// P-VOICE-FORWARDERS: large calls end to end, many devices in one process.
+#[cfg(test)]
+mod voice_forward_tests;
 // Plan milestone M12, slice V4 (ADR 0055 owner decisions 43 and 45): who is
 // in which voice channel -- device-signed voice states held in memory and
 // forwarded over the room's sessions to the channel's readers -- and this
@@ -331,10 +335,8 @@ pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
-// `pub(crate)`: `crate::account_network_runtime` builds the keeper for the
-// account's hosted mailbox and hands it to its session runtime (plan slice
-// M07d).
-pub(crate) use mailbox_route::SpaceMailboxRouteKeeper;
+pub use member_profiles::ScopedMemberPhoto;
+pub(crate) use member_profiles::{ScopedMemberPhotoReference, custody_own_member_photo};
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use moderation_log::{
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
@@ -347,8 +349,8 @@ pub use projection::{
     ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
     ScopedMessageView, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
     ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember,
-    ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
+    ScopedSpaceMemberPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
@@ -376,7 +378,9 @@ pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // starts/stops it the same way it already does for every other background
 // runtime; it is not part of this crate's own public API, the same
 // visibility every other such runtime already has.
-pub(crate) use session_runtime::ScopedRoomSessionRuntime;
+pub(crate) use session_runtime::{
+    ScopedAttachmentProvider, ScopedRoomSessionClient, ScopedRoomSessionRuntime,
+};
 // `pub(crate)`: account sync (`crate::sync::network`, outside this module)
 // holds only a `&HubApp` and compares the Space directory around a sync.
 pub(crate) use space_directory::local_space_directory;
@@ -395,7 +399,9 @@ pub use sync::{
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,
     ScopedAttachmentPermitRequestError, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
 };
-pub use voice_links::ScopedVoiceMediaError;
+pub use voice_links::{
+    ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus, ScopedVoiceMediaError,
+};
 pub use word_filter::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
     ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
@@ -688,6 +694,14 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         account_id: AccountId,
     },
+    /// P-VOICE-FORWARDERS: [`ScopedRoomUseCases::join_voice`]'s refusal,
+    /// before anything is signed, when the call cannot take this device.
+    #[error("voice channel {channel_id:?} of room {room_id:?} is full: {reason:?}")]
+    VoiceCallFull {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        reason: ScopedVoiceCallFull,
+    },
     /// Plan slice V4: [`ScopedRoomUseCases::set_voice_flags`]'s refusal when
     /// this device is in no voice channel.
     #[error("this device is in no voice channel")]
@@ -897,6 +911,22 @@ pub enum ScopedRoomError {
     /// beside leaving it (`channel_settings::require_live_space`).
     #[error("room {room_id:?} is deleted")]
     SpaceArchived { room_id: RoomId },
+    /// P-FORWARD-COMPAT slice 4: the Space holds a critical governance
+    /// record this build cannot apply
+    /// (`hub_room::GovernanceState::update_required`), so it writes no
+    /// governance there beyond the local account's own membership: writing
+    /// on top of a rule it cannot read could undo it. Reading and posting go
+    /// on.
+    #[error("room {room_id:?} needs an update of this app to be managed")]
+    UpdateRequired { room_id: RoomId },
+    /// P-SPACE-AUTHZ decision D5: a role, Admin or denial change whose loss
+    /// batch -- the revocation with its record in every channel waiting on
+    /// it -- would pass `limit` operations
+    /// (`denial::MAX_LOSS_BATCH_OPERATIONS`). Refused before anything is
+    /// committed; such a change becomes one record with the anchored
+    /// authorization of P-SPACE-AUTHZ.
+    #[error("room {room_id:?}: the change needs a loss batch of more than {limit} operations")]
+    LossBatchTooLarge { room_id: RoomId, limit: usize },
     /// ADR 0055 plan slice S37c: the local account's view, which the Space
     /// directory is read from, could not be read or folded
     /// (`space_directory::ScopedRoomUseCases::space_directory`).
@@ -978,6 +1008,12 @@ pub enum ScopedRoomError {
     /// [`hub_store::Store::raise_room_scoped_delivery_watermarks`]).
     #[error(transparent)]
     Delivery(#[from] hub_store::RoomScopedDeliveryError),
+    /// P-PRESENCE-SCALE section 3: the member profile tables
+    /// ([`hub_store::Store::room_scoped_member_cards`]).
+    #[error(transparent)]
+    MemberProfile(#[from] hub_store::RoomScopedMemberProfileError),
+    #[error(transparent)]
+    KeyBundle(#[from] hub_store::RoomScopedKeyBundleError),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
@@ -1087,7 +1123,7 @@ pub enum ScopedRoomError {
     /// refusal when `room_id`'s Space has a current avatar but this device
     /// has not fetched its ciphertext yet -- the avatar counterpart of
     /// [`ScopedAttachmentState::NotDownloaded`]. Fetch it first with
-    /// `crate::AccountNetworkRuntime::fetch_scoped_space_avatar`.
+    /// `crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`.
     #[error("room {room_id:?} space avatar ciphertext has not been downloaded to this device")]
     SpaceAvatarNotDownloaded { room_id: RoomId },
     /// Test round 1, T34: the Space's word filter blocks the text about to
@@ -1128,6 +1164,33 @@ pub struct ScopedRoomUseCases {
 impl ScopedRoomUseCases {
     pub(crate) fn new(app: Arc<HubApp>) -> Self {
         Self { app }
+    }
+
+    /// A client-side current-state gate only; causal acceptance verdicts are separate.
+    pub(super) fn require_member_capacity(
+        &self,
+        state: &hub_room::GovernanceState,
+    ) -> Result<(), ScopedRoomError> {
+        if state.member_count() >= self.app.scoped_room_runtime.local_member_cap() {
+            return Err(ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull));
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_new_member_capacity(
+        &self,
+        state: &hub_room::GovernanceState,
+        account: AccountId,
+    ) -> Result<(), ScopedRoomError> {
+        if state.is_member(account) {
+            return Ok(());
+        }
+        self.require_member_capacity(state)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_member_cap_for_test(&self, cap: usize) {
+        self.app.scoped_room_runtime.set_local_member_cap(cap);
     }
 
     /// Creates a brand-new Space: `SPACE_CREATED` as this device's first
@@ -1172,6 +1235,7 @@ impl ScopedRoomUseCases {
             genesis,
             name: RoomName::new(name.to_string())?,
             default_member_permissions: authoring::DEFAULT_MEMBER_PERMISSIONS,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_created(&action)?;
         // The Space's first record: an empty store gives it `author_seq` 1
@@ -1398,6 +1462,7 @@ impl ScopedRoomUseCases {
             channel: channel_body,
             name: RoomChannelName::new(name.to_string())?,
             icon,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_created(&action)?;
         // The channel's founding operation, the first record of its scope,
@@ -1436,6 +1501,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             category_id: None,
             order_key: authoring::next_channel_order_key(&space_state, room_id)?,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_placement_set(&placement)?;
         let placed = governance::sign(
@@ -1709,8 +1775,11 @@ impl ScopedRoomUseCases {
         let action = RoomChannelAccessRevokedAction {
             version: WireVersion::new(),
             grant_operation_id,
+            ext: Default::default(),
         };
-        let control = RoomScopedControlAction::channel_access_revoked(&action)?;
+        // P-SPACE-AUTHZ: the revocation states nothing in the channel; what
+        // its subjects write there later anchors past it.
+        let control = RoomScopedControlAction::channel_access_revoked(&action)?.statement_free();
         let revocation = governance::sign(
             &self.app,
             device,
@@ -1777,7 +1846,7 @@ impl ScopedRoomUseCases {
         // What one channel's seals change touches no other channel.
         let state = governance::state(&self.app, room_id)?;
         let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             let readable = state.channel_access(account_id, channel_id).is_some();
             let deleted = state.is_archived() || state.is_channel_archived(channel_id);
             if state.is_private(channel_id) || !readable || deleted {
@@ -1871,6 +1940,7 @@ impl ScopedRoomUseCases {
             category: category_body,
             name: RoomChannelName::new(name.to_string())?,
             order_key,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_created(&action)?;
         let signed = governance::sign(
@@ -1945,6 +2015,7 @@ impl ScopedRoomUseCases {
             category_id,
             name: Some(RoomChannelName::new(name.to_string())?),
             order_key: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_updated(&action)?;
         let signed = governance::sign(
@@ -2011,6 +2082,7 @@ impl ScopedRoomUseCases {
         let action = RoomCategoryArchivedAction {
             version: WireVersion::new(),
             category_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::category_archived(&action)?;
         let signed = governance::sign(
@@ -2122,6 +2194,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 category_id,
                 order_key,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::channel_placement_set(&action)?;
             let signed = governance::sign(
@@ -2195,6 +2268,7 @@ impl ScopedRoomUseCases {
                 account_id: target_account_id,
             });
         }
+        self.require_new_member_capacity(&state, target_account_id)?;
         let mut entropy = OsEntropy;
         let mut invite_nonce = [0_u8; 32];
         entropy.fill(&mut invite_nonce)?;
@@ -2205,6 +2279,7 @@ impl ScopedRoomUseCases {
             target_account_id,
             invite_nonce,
             expires_at_ms,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_created(&action)?;
         let signed = governance::sign(
@@ -2323,6 +2398,7 @@ impl ScopedRoomUseCases {
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action)?;
         let signed = governance::sign(
@@ -2365,8 +2441,10 @@ impl ScopedRoomUseCases {
         ticket: &ScopedInviteTicket,
         now_ms: u64,
     ) -> Result<SignedRoomTargetJoinRequest, ScopedRoomError> {
+        let state = governance::state(&self.app, ticket.room_id)?;
         let local_authority = self.local_account_authority(ticket.room_id)?;
         let account_id = local_authority.account_id();
+        self.require_new_member_capacity(&state, account_id)?;
         let manifest_id = local_authority.current_manifest().manifest_id;
 
         let mut entropy = OsEntropy;
@@ -2420,11 +2498,13 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
+        self.require_new_member_capacity(&state, account_id)?;
         let action = RoomTargetInviteAcceptanceAction {
             version: WireVersion::new(),
             invite_operation_id: ticket.invite_operation.unsigned.operation_id,
             target_account_id: account_id,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
         let signed = governance::sign(
@@ -2498,8 +2578,10 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
         let room_id = ticket.room_id;
+        let state = governance::state(&self.app, room_id)?;
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
+        self.require_new_member_capacity(&state, account_id)?;
         let manifest_id = local_authority.current_manifest().manifest_id;
         let space = authoring::space_scope(room_id);
         let (author_seq, previous) = authoring::next_author_step(
@@ -2516,6 +2598,7 @@ impl ScopedRoomUseCases {
             invite_operation_id,
             target_account_id: account_id,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
         // ADR 0055 plan slice S46m: the acceptance's header comes from its
@@ -2619,12 +2702,15 @@ impl ScopedRoomUseCases {
             device_generation: device.generation(),
         };
         if index::lane_open(store, room_id, lane)? {
-            return Ok(());
+            return self.anchor_lane(device, &local_authority, &context_state, lane, now_ms);
         }
 
+        // P-SPACE-AUTHZ: the lane's operations are written under this
+        // device's governance from its first one on.
+        let anchor = authoring::current_anchor(store, &context_state, room_id, Some(channel_id))?;
         let step = authoring::next_step_after(store, writer, account_id, device, &[])?;
-        let signed = authoring::sign_writer_opened(device, &local_authority, writer, step, now_ms)?;
-
+        let signed =
+            authoring::sign_writer_opened(device, &local_authority, writer, step, anchor, now_ms)?;
         index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
@@ -2638,6 +2724,55 @@ impl ScopedRoomUseCases {
         // effect (a message) exists.
         self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
         Ok(())
+    }
+
+    /// Anchors `lane`, this device's open writer lane, at the governance it
+    /// holds now in `state` (P-SPACE-AUTHZ section 1): one `ANCHORED`
+    /// operation, committed alone, when the lane's last anchor misses a loss
+    /// reaching the lane or the anchor of its channel's current key epoch,
+    /// so what it writes next is judged by every loss it has admitted and
+    /// rests on the epoch it encrypts under. Any other governance change
+    /// costs the lane nothing. The caller holds the room lock.
+    pub(super) fn anchor_lane(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &Arc<AcceptedRoomAccountAuthority>,
+        state: &GovernanceState,
+        lane: LaneChainId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let room_id = author.room_id();
+        let store = self.app.store();
+        if let Some(current) = index::lane_anchor(store, room_id, lane)? {
+            let heads = index::anchor_heads(&current);
+            let mut stale = false;
+            for loss in hub_room::lane_losses(state, &lane) {
+                if !governance::anchor_holds(&self.app, room_id, &heads, loss)? {
+                    stale = true;
+                    break;
+                }
+            }
+            if !stale
+                && let Some(epoch) = state.channel_key_epoch(lane.channel_id)
+                && let Some(required) =
+                    governance::record_anchor_heads(&self.app, room_id, epoch.operation_id)?
+            {
+                stale = !governance::anchor_covers(&self.app, room_id, &heads, &required)?;
+            }
+            if !stale {
+                return Ok(());
+            }
+        }
+        let anchor = authoring::current_anchor(store, state, room_id, Some(lane.channel_id))?;
+        let writer =
+            authoring::writer_scope(room_id, lane.channel_id, lane.account_id, lane.membership);
+        let step = authoring::next_step_after(store, writer, lane.account_id, device, &[])?;
+        let anchored =
+            authoring::sign_writer_anchored(device, author, writer, step, anchor, now_ms)?;
+        index::require_content(&self.app, room_id, &anchored)?;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, lane.account_id), Arc::clone(author));
+        self.commit_one(room_id, anchored, Vec::new(), &authorities, Vec::new())
     }
 
     /// Frames `text` as a [`ChannelMessagePayload`] (ADR 0055 plan slice
@@ -2740,6 +2875,19 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        self.anchor_lane(
+            device,
+            &local_authority,
+            &context_state,
+            LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            now_ms,
+        )?;
         // Test round 1, T34: an honest sender refuses what the word filter
         // blocks, before anything is signed.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
@@ -2937,6 +3085,19 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        self.anchor_lane(
+            device,
+            &local_authority,
+            &context_state,
+            LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            now_ms,
+        )?;
         // Test round 1, T34: an edit is refused as a new message would be.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -3268,8 +3429,15 @@ impl ScopedRoomUseCases {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
             };
-            let standing =
-                hub_room::lane_standing_at(&*state, &lane.at(author_seq), StatementReading::Kept);
+            // The lane was anchored at this device's governance just now
+            // (`Self::ensure_writer_lane`), so only statements decide here;
+            // the content index has the last word (`index::require_content`).
+            let standing = hub_room::lane_standing_at(
+                &*state,
+                &hub_room::ChainAnchors::default(),
+                &lane.at(author_seq),
+                StatementReading::Kept,
+            );
             match standing.verdict(ContentNeed::ModDelete) {
                 ScopedAuthorization::Admit => {}
                 ScopedAuthorization::Pending { missing } => {
@@ -3749,6 +3917,34 @@ impl ScopedRoomUseCases {
         }
     }
 
+    /// R-SYNC-6: keeps a `Requester`'s or `Invitee`'s authority in memory only, so a handshake
+    /// from an account the Space has not admitted writes nothing to the store; admitting it
+    /// persists it ([`Self::persist_admitted_peer_authority`]).
+    pub(super) fn hold_unadmitted_peer_authority(&self, authority: AcceptedRoomAccountAuthority) {
+        self.app
+            .scoped_room_runtime
+            .hold_unadmitted(Arc::new(authority));
+    }
+
+    /// R-SYNC-6: persists the authority a `Requester` or `Invitee` handshake held for
+    /// `peer_account_id` in `room_id`, as its join is admitted. Nothing when none is held: a
+    /// peer whose authority is already stored, or one evicted from the book, which then fails
+    /// admission and handshakes again.
+    pub(super) fn persist_admitted_peer_authority(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Result<(), ScopedRoomError> {
+        match self
+            .app
+            .scoped_room_runtime
+            .take_unadmitted(room_id, peer_account_id)
+        {
+            Some(authority) => self.persist_peer_account_authority(&authority),
+            None => Ok(()),
+        }
+    }
+
     /// [`Self::persist_peer_account_authority`]'s writes.
     fn write_peer_account_authority(
         &self,
@@ -3756,11 +3952,23 @@ impl ScopedRoomUseCases {
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), ScopedRoomError> {
         let store = self.app.store();
-        store.peer_governance().merge_verified_closure(
+        match store.peer_governance().merge_verified_closure(
             local_account_id,
             authority.account_id(),
             authority.governance_envelopes(),
-        )?;
+        ) {
+            Ok(_) => {}
+            // R-SYNC-6: a closure past the per-peer room cap is not kept. The session goes on;
+            // room features for this member degrade until its governance fits.
+            Err(hub_store::PeerGovernanceStoreError::QuotaExceeded) => {
+                tracing::warn!(
+                    peer = ?authority.account_id(),
+                    "scoped room: a member's account authority exceeds the room quota, not kept"
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        }
         let catalog = authority.manifests();
         let manifest_ids = std::iter::once(authority.current_manifest().manifest_id).chain(
             authority
@@ -3940,11 +4148,12 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index: index_rows,
         };
-        // Plan slice M07g1: queued for Space mailbox upload in the same
-        // transaction. One that does not land leaves its governance
-        // uncommitted, which the room's lock drops (`governance::RoomLock`).
+        // A commit that does not land leaves its governance uncommitted,
+        // which the room's lock drops (`governance::RoomLock`).
         let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
-        self.commit_authored_admission(&batch)?;
+        self.app
+            .store()
+            .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?;
         let commit_us = crate::latency_trace::micros_since(committing);
         governance::committed(&self.app, room_id, &authored_governance);
         // PERF1: read the fallout queue again only when the commit left any
@@ -4124,6 +4333,7 @@ fn access_granted_control(
         grantee,
         history,
         mode,
+        ext: Default::default(),
     };
     Ok(RoomScopedControlAction::channel_access_granted(&action)?)
 }
@@ -4223,4 +4433,62 @@ fn require_channel_manager(
         });
     }
     Ok(())
+}
+
+/// The scale lab's view of how `room_id`'s operations reach this device
+/// (`crate::lab_support::LabAdmissionPaths`): each operation the room newly
+/// admits, as it is admitted, with how it came -- `"authored"`, `"pushed"`
+/// (an eager push, or a graft's answer), `"released"` from the pending
+/// buffer, or `"pulled"` through anti-entropy or a repair.
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_admission_paths(
+    app: &HubApp,
+    room_id: RoomId,
+) -> tokio::sync::mpsc::UnboundedReceiver<(RoomOperationId, &'static str, std::time::Instant)> {
+    let mut live = app.scoped_room_runtime.subscribe_live(room_id);
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            match live.recv().await {
+                Ok(admission) => {
+                    for admitted in admission.operations {
+                        let path = match admitted.path {
+                            registry::ScopedAdmissionPath::Broadcast => "authored",
+                            registry::ScopedAdmissionPath::Pushed { .. } => "pushed",
+                            registry::ScopedAdmissionPath::Released => "released",
+                            registry::ScopedAdmissionPath::Pulled => "pulled",
+                        };
+                        let id = admitted.operation.unsigned.operation_id;
+                        if sender
+                            .send((id, path, tokio::time::Instant::now().into_std()))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    receiver
+}
+
+/// The scale lab: why `operation_id` last waited in one of `app`'s pending
+/// buffers, as its pending reason reads, and what it was missing, if it
+/// ever waited.
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_pending_reason(
+    app: &HubApp,
+    operation_id: RoomOperationId,
+) -> Option<(String, Vec<RoomOperationId>)> {
+    app.scoped_room_runtime.lab_pending_reason(operation_id)
+}
+
+/// The scale lab: every session event counted so far, as `name=count`
+/// pairs (`metrics::SessionEvent`).
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_session_events() -> String {
+    metrics::session_events().to_string()
 }

@@ -66,7 +66,12 @@ import { joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActi
 import { scopedVoiceBindingLabel } from "./scopedVoiceKeyBinding";
 import { scopedVoiceSpeaksIn } from "./scopedVoiceModel";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
-import { scopedVoiceStore, useScopedVoiceStore, type ScopedVoiceCommand } from "./scopedVoiceStore";
+import {
+  SCOPED_VOICE_CALL_FULL_CODES,
+  scopedVoiceStore,
+  useScopedVoiceStore,
+  type ScopedVoiceCommand,
+} from "./scopedVoiceStore";
 import {
   NO_VOICE_PRESENCE,
   VOICE_STAGE_ROW,
@@ -247,6 +252,8 @@ export interface VoiceChannelView {
   status: VoiceChannelStatus;
   /** The participants read's typed refusal while `status` is `error`. */
   errorCode: string | null;
+  /** Why a large call has no room for this device, while it is not in this channel. */
+  refusalCode: string | null;
   tiles: VoiceTileModel[];
   counts: VoiceStageCounts;
   /** The slowest measured round trip of this device's links in the call. */
@@ -272,6 +279,7 @@ export function useVoiceChannelView(
   const voice = useScopedVoiceStore((state) => state.voice);
   const pending = useScopedVoiceStore((state) => state.pending);
   const joiningChannelId = useScopedVoiceStore((state) => state.joiningChannelId);
+  const commandError = useScopedVoiceStore((state) => state.errorCode);
   const selfName = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? (state.loadState.snapshot.account.profile?.displayName ?? null)
@@ -351,6 +359,10 @@ export function useVoiceChannelView(
       pending,
       status,
       errorCode: status === "error" ? (loaded?.errorCode ?? null) : null,
+      refusalCode:
+        !joined && commandError !== null && SCOPED_VOICE_CALL_FULL_CODES.includes(commandError)
+          ? commandError
+          : null,
       tiles,
       counts,
       slowestRttMs: voiceSlowestRoundTrip(tiles),
@@ -368,6 +380,7 @@ export function useVoiceChannelView(
       pending,
       status,
       loaded,
+      commandError,
       tiles,
       counts,
       liveSinceMs,
@@ -1110,6 +1123,13 @@ export function ScopedVoiceStageView({
                 className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-join"
               >
                 {joinButton("lg")}
+                {view.refusalCode !== null && (
+                  <p data-scope="voice-stage" data-part="refusal" role="alert"
+                    className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-refusal"
+                  >
+                    {messages.scopedSpaces.errorMessage(view.refusalCode)}
+                  </p>
+                )}
               </div>
             )
           )}

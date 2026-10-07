@@ -8,7 +8,8 @@
 //! While its user types in a text channel it may write in
 //! ([`ScopedRoomUseCases::set_typing`]), a device sends a typing signal
 //! signed by the device key its sessions run with to every session whose
-//! peer reads the channel, at most once per [`TYPING_REPEAT_DUE_MS`] (4 s)
+//! peer views the channel and may read it (P-PRESENCE-SCALE D2,
+//! `super::viewing`), at most once per [`TYPING_REPEAT_DUE_MS`] (4 s)
 //! -- its callers ask every [`TYPING_REPEAT_MS`] (5 s) -- and a `STOPPED`
 //! one when the user sends or clears the draft. Each signal is created after
 //! the device's last one. With the typing-indicator setting off (owner
@@ -47,9 +48,10 @@
 //! signed by an active device of the author's current manifest; and its
 //! author may write in the text channel
 //! (`hub_room::GovernanceState::typing_standing`). A valid typing signal is
-//! held and forwarded to every session of every other peer that reads the
-//! channel, on the writer queue's droppable live class; a `STOPPED` one
-//! is forwarded only when it ended a typer here. A dropped signal is never
+//! held and forwarded to every session of every other peer that views the
+//! channel and may read it, on the writer queue's droppable live class; a
+//! `STOPPED` one is forwarded only when it ended a typer here. A device that
+//! views nothing in a Space so receives no typing from it. A dropped signal is never
 //! forwarded, so the rate limit caps flooding across the whole Space, and a
 //! device's `STOPPED` signals never outnumber its typing ones.
 //!
@@ -468,9 +470,9 @@ pub(super) fn received(
         return;
     };
     if forward {
-        let voice = app.scoped_room_runtime.voice_presence();
+        let viewing = app.scoped_room_runtime.viewing();
         let frame = typing_frame(topic, signal);
-        for (_, queue) in voice.session_queues(room_id, &topic, Some(peer)) {
+        for queue in viewing.viewer_queues(room_id, unsigned.channel_id, &topic, Some(peer)) {
             if let Err(error) = queue.enqueue_live(frame.clone()) {
                 tracing::debug!(?error, "scoped typing: a frame did not encode");
             }
@@ -591,8 +593,8 @@ impl ScopedRoomUseCases {
     /// `typing`, a signal at most once per [`TYPING_REPEAT_DUE_MS`], for a
     /// caller asking every [`TYPING_REPEAT_MS`]; when not, one `STOPPED`
     /// signal after a typing one. Each goes to every session whose
-    /// peer reads the channel, signed by the device key the sessions run
-    /// with. Nothing while the typing-indicator setting is off, without a
+    /// peer views the channel and may read it, signed by the device key the
+    /// sessions run with. Nothing while the typing-indicator setting is off, without a
     /// running network, or when the local account may not write in the text
     /// channel.
     pub fn set_typing(
@@ -657,9 +659,9 @@ impl ScopedRoomUseCases {
         };
         let topic = signal.unsigned.topic()?;
         let frame = typing_frame(topic, signal);
-        for (_, queue) in runtime
-            .voice_presence()
-            .session_queues(room_id, &topic, None)
+        for queue in runtime
+            .viewing()
+            .viewer_queues(room_id, channel_id, &topic, None)
         {
             if let Err(error) = queue.enqueue_live(frame.clone()) {
                 tracing::debug!(?error, "scoped typing: a frame did not encode");

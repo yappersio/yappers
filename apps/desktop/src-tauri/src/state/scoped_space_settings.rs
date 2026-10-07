@@ -172,6 +172,7 @@ pub struct ScopedPendingJoinRequestsResponse {
 struct ScopedJoinRequestSummaryDto {
     requester_account_id: String,
     display_name: Option<String>,
+    note: Option<String>,
     requested_at_ms: u64,
 }
 
@@ -193,6 +194,7 @@ fn scoped_join_request_summary_dto(
     ScopedJoinRequestSummaryDto {
         requester_account_id: encode_id(summary.requester_account_id.as_bytes()),
         display_name: summary.display_name,
+        note: summary.note,
         requested_at_ms: summary.requested_at_ms,
     }
 }
@@ -284,10 +286,10 @@ fn parse_join_policy_wire_string(value: &str) -> Result<RoomScopedJoinPolicy, De
     }
 }
 
-/// `RoomHistoryEntitlement` decodes from the wire only through its own two
-/// named consts (`RoomHistoryEntitlement::from_code` rejects anything else
-/// at `Deserialize`), the same closed-type shape `join_policy_wire_string`
-/// gives the join policy (ADR 0055 plan slice S35d).
+/// Admitted governance holds only the two `RoomHistoryEntitlement` values this
+/// build knows: an action naming another decodes as unknown and takes no
+/// effect (P-FORWARD-COMPAT), the same shape `join_policy_wire_string` gives
+/// the join policy (ADR 0055 plan slice S35d).
 fn history_policy_wire_string(history: RoomHistoryEntitlement) -> &'static str {
     if history == RoomHistoryEntitlement::ALL_RETAINED {
         "all_retained"
@@ -449,7 +451,7 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
     match error {
         E::ContentUnavailable => ScopedErrorKind::NetworkUnavailable,
         E::Room(inner) => scoped_room_error_kind(inner),
-        E::NoAvatar(_) => ScopedErrorKind::NotFound,
+        E::NoAvatar(_) | E::NoMemberPhoto { .. } => ScopedErrorKind::NotFound,
         E::AlreadyAvailable => ScopedErrorKind::Internal,
         E::NoConnectedPeer | E::EveryPeerRefused(_) | E::EveryTransferFailed(_) => {
             ScopedErrorKind::NetworkUnavailable
@@ -459,7 +461,7 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
     }
 }
 
-fn map_scoped_space_avatar_fetch_network_error(
+pub(super) fn map_scoped_space_avatar_fetch_network_error(
     error: DesktopScopedSpaceAvatarFetchNetworkError,
 ) -> DesktopStateError {
     use DesktopScopedSpaceAvatarFetchNetworkError as E;
@@ -783,14 +785,17 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().search_messages(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            &query,
-            cursor,
-            limit,
-        );
+        // R-DESK-1: a search walks and decrypts channel history on the store.
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().search_messages(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                &query,
+                cursor,
+                limit,
+            )
+        });
         device.lock();
         let page = result.map_err(map_scoped_message_search_error)?;
         Ok(ScopedMessageSearchResponse {
@@ -925,8 +930,9 @@ impl DesktopState {
     /// caller's own point of view (can `scoped_space_avatar_image` be
     /// called now?) the two cases are identical.
     ///
-    /// The transfer runs under the `network` lock, and shutdown ends it, as
-    /// for `scoped_fetch_attachment`, whose doc has the reasons.
+    /// The `network` lock is held only to start the network and take its
+    /// fetcher, the download takes an attachment slot, and shutdown ends it,
+    /// as for `scoped_fetch_attachment`, whose doc has the reasons (R-DESK-2).
     pub async fn scoped_fetch_space_avatar(
         &self,
         space_id: String,
@@ -936,6 +942,7 @@ impl DesktopState {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
+        let _slot = self.attachment_fetch_slot().await?;
         let mut network = self.network.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::Scoped(
@@ -946,6 +953,10 @@ impl DesktopState {
             .ensure_running(Arc::clone(&self.app))
             .await
             .map_err(|error| map_scoped_space_avatar_fetch_network_error(error.into()))?;
+        let fetcher = network
+            .attachment_fetcher(DesktopScopedSpaceAvatarFetchNetworkError::Unconfigured)
+            .map_err(map_scoped_space_avatar_fetch_network_error)?;
+        drop(network);
         let fetched = self
             .until_shutdown(async {
                 #[cfg(test)]
@@ -959,21 +970,19 @@ impl DesktopState {
                 if let Some(gate) = fetch_gate {
                     gate.enter().await;
                 }
-                network.fetch_scoped_space_avatar(room_id).await
+                fetcher.fetch_scoped_space_avatar(room_id).await
             })
             .await;
-        drop(network);
         let Some(result) = fetched else {
             return Err(DesktopStateError::Scoped(
                 ScopedErrorKind::NetworkUnavailable,
             ));
         };
         match result {
-            Ok(_outcome) => Ok(ScopedFetchSpaceAvatarResponse { fetched: true }),
-            Err(DesktopScopedSpaceAvatarFetchNetworkError::Fetch(
-                ScopedSpaceAvatarFetchError::AlreadyAvailable,
-            )) => Ok(ScopedFetchSpaceAvatarResponse { fetched: true }),
-            Err(other) => Err(map_scoped_space_avatar_fetch_network_error(other)),
+            Ok(_) | Err(ScopedSpaceAvatarFetchError::AlreadyAvailable) => {
+                Ok(ScopedFetchSpaceAvatarResponse { fetched: true })
+            }
+            Err(other) => Err(map_scoped_space_avatar_fetch_network_error(other.into())),
         }
     }
 
@@ -1102,23 +1111,35 @@ impl DesktopState {
 
     /// Redeems a scoped-room approval join link over the network (ADR 0055
     /// plan slice S7b1b). Never holds `self.operations` across the network
-    /// call, matching `scoped_redeem_invite_link`.
+    /// call, matching `scoped_redeem_invite_link`. `note` is the requester's
+    /// optional note to whoever decides; a blank one is sent as none.
     pub async fn scoped_redeem_join_link(
         &self,
         link_text: String,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
         let link = ScopedJoinLink::parse(&link_text).map_err(map_scoped_join_link_error)?;
         {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
-        let mut network = self.network.lock().await;
-        let redemption = network
-            .redeem_scoped_join_link(Arc::clone(&self.app), link, display_name)
+        // R-DESK-2: the `network` lock is held only to take the session handle;
+        // the dial and the join exchange run without it.
+        let sessions = self
+            .network
+            .lock()
+            .await
+            .scoped_sessions(
+                Arc::clone(&self.app),
+                DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured,
+            )
             .await
             .map_err(map_scoped_join_link_redemption_network_error)?;
-        drop(network);
+        let redemption = sessions
+            .redeem_join_link(link, display_name, note)
+            .await
+            .map_err(|error| map_scoped_join_link_redemption_network_error(error.into()))?;
         Ok(match redemption {
             ScopedJoinLinkRedemption::Joined(room_id) => ScopedRedeemJoinLinkResponse::Joined {
                 space_id: encode_id(room_id.as_bytes()),
@@ -1229,6 +1250,41 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         (directory, state)
+    }
+
+    /// The directories and the mailbox [`ready_networked_state`] keeps, and its state.
+    type NetworkedState = (
+        [tempfile::TempDir; 2],
+        hub_mailbox::MailboxService,
+        DesktopState,
+    );
+
+    /// A ready account whose network is configured on the local-only
+    /// transport, naming a local mailbox: an avatar download then takes the
+    /// running network's fetcher and parks in its transfer (R-DESK-2). The
+    /// directories and the mailbox must outlive the state.
+    async fn ready_networked_state() -> NetworkedState {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = hub_mailbox::MailboxService::start(
+            hub_mailbox::MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(crate::network::DesktopNetworkConfig::local(route)),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+        state.initialize_content_storage().await.unwrap();
+        ([mailbox_directory, directory], mailbox, state)
     }
 
     /// ADR 0055 plan slice S41d: a channel's rename and topic show in its
@@ -1844,12 +1900,13 @@ mod tests {
 
     /// A Space avatar fetch ends when shutdown begins, as an attachment
     /// fetch does (see `scoped_attachment_fetch_ends_when_shutdown_begins`
-    /// in `scoped_attachments.rs`): shutdown takes the `network` lock a
-    /// parked fetch holds, so it would wait on it for good otherwise.
+    /// in `scoped_attachments.rs`): the parked download holds no `network`
+    /// lock (R-DESK-2), so shutdown proceeds, and the download must end with
+    /// it rather than run on a stopped network.
     #[tokio::test]
     async fn scoped_avatar_fetch_ends_when_shutdown_begins() {
         timeout(Duration::from_secs(60), async {
-            let (_directory, state) = ready_state().await;
+            let (_directories, _mailbox, state) = ready_networked_state().await;
             let state = Arc::new(state);
             let gate = DesktopAsyncContentTestGate::default();
             state

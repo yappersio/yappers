@@ -279,6 +279,24 @@ async fn a_space_member_who_is_no_contact_can_be_blocked_and_unblocked() {
     assert_eq!(contact.request_id, None);
     assert!(contact.profile.is_none());
     assert!(blocked_accounts_for_tests(&alice.app).contains(&carol.account_id));
+    // P-NO-CAPS D2: the block takes no contact entry, only its row of the block index.
+    let view = alice.app.current_account_view(alice.account_id).unwrap();
+    assert!(
+        view.snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .all(|contact| contact.peer_account != carol.account_id)
+    );
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .account_block(alice.account_id, carol.account_id)
+            .unwrap(),
+        Some(blocked.decision.operation_id)
+    );
 
     let repeated = decisions
         .block(&alice.device, carol.account_id, 3_050)

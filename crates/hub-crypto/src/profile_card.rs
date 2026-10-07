@@ -76,13 +76,14 @@ pub fn verify_profile_card(
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        domain::ProfileDisplayName,
+        codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+        domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
         governance::GovernanceRefs,
         ids::{AccountId, IrohEndpointId, MailboxInboxId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
-        profile_card::ProfileCardUnsigned,
+        profile_card::{ProfileCardExt, ProfileCardUnsigned},
         wire::WireVersion,
     };
 
@@ -101,28 +102,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn profile_card_requires_matching_active_manifest_signer() {
+    fn fixture() -> (DeviceKeyBundle, DeviceManifest, ProfileCardUnsigned) {
         let account_id = AccountId::from_bytes([7; 32]);
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(1)).unwrap();
         let manifest = build_manifest(account_id, &device);
-        let card = device
-            .sign_profile_card(ProfileCardUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                manifest_id: manifest.manifest_id,
-                manifest_generation: manifest.id_body.generation,
-                signer_device_id: device.device_id(),
-                signer_device_generation: device.generation(),
-                signer_public_key: device.signing_key().public_key(),
-                profile_revision: 3,
-                display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
-                about: None,
-                status: None,
-                small_avatar: None,
-                issued_at_ms: 50,
-            })
-            .unwrap();
+        let unsigned = ProfileCardUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            signer_public_key: device.signing_key().public_key(),
+            profile_revision: 3,
+            display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
+            about: Some(ProfileText::new("notes".to_owned()).unwrap()),
+            status: None,
+            small_avatar: None,
+            issued_at_ms: 50,
+            ext: ProfileCardExt::default(),
+        };
+        (device, manifest, unsigned)
+    }
+
+    fn banner(key: &str) -> Option<ProfileBannerKey> {
+        Some(ProfileBannerKey::new(key.to_owned()).unwrap())
+    }
+
+    #[test]
+    fn profile_card_requires_matching_active_manifest_signer() {
+        let (device, manifest, unsigned) = fixture();
+        let account_id = unsigned.account_id;
+        let card = device.sign_profile_card(unsigned).unwrap();
 
         assert_eq!(verify_profile_card(&card, &manifest).unwrap().card(), &card);
 
@@ -139,6 +150,54 @@ mod tests {
             verify_profile_card(&card, &wrong_manifest),
             Err(CryptoError::SelectorMismatch)
         ));
+    }
+
+    /// A card naming a banner signs it, round-trips, verifies, and no other
+    /// banner, nor none, verifies under its signature.
+    #[test]
+    fn a_banner_card_signs_verifies_and_binds_its_banner() {
+        let (device, manifest, mut unsigned) = fixture();
+        unsigned.ext.banner = banner("region-anatolia");
+        let card = device.sign_profile_card(unsigned).unwrap();
+        let bytes = encode_canonical_body(&card).unwrap();
+        let decoded = decode_canonical_body::<ProfileCard>(&bytes).unwrap();
+        assert_eq!(decoded, card);
+        verify_profile_card(&decoded, &manifest).unwrap();
+        for other in [None, banner("region-europe"), banner("no-such-backdrop")] {
+            let mut tampered = card.clone();
+            tampered.unsigned.ext.banner = other;
+            assert!(matches!(
+                verify_profile_card(&tampered, &manifest),
+                Err(CryptoError::InvalidSignature)
+            ));
+        }
+    }
+
+    /// A card without a banner ends without an extension region, and the empty
+    /// region written out is no card. The banner is the region's field 2, at
+    /// the card's end.
+    #[test]
+    fn a_card_without_a_banner_ends_without_a_region() {
+        let (device, manifest, mut unsigned) = fixture();
+        let plain = device.sign_profile_card(unsigned.clone()).unwrap();
+        let bytes = encode_canonical_body(&plain).unwrap();
+        // The card ends with the unsigned card's last core field, `issued_at_ms` (50).
+        assert_eq!(bytes.last(), Some(&50));
+        let decoded = decode_canonical_body::<ProfileCard>(&bytes).unwrap();
+        assert_eq!(decoded, plain);
+        verify_profile_card(&decoded, &manifest).unwrap();
+        let mut explicit = bytes.clone();
+        explicit.push(0);
+        assert!(matches!(
+            decode_canonical_body::<ProfileCard>(&explicit),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+
+        unsigned.ext.banner = banner("dawn");
+        let card = device.sign_profile_card(unsigned).unwrap();
+        let bytes = encode_canonical_body(&card).unwrap();
+        // Region length 7, field 2, value length 5: the string "dawn".
+        assert!(bytes.ends_with(&[7, 2, 5, 4, b'd', b'a', b'w', b'n']));
     }
 
     fn build_manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {

@@ -22,7 +22,6 @@ import type { WorkerCanvas, WorkerProgramRef } from "../../../ui/portal/effectsC
 import { textures } from "../../../ui/portal/textureCache";
 import { workerProgram } from "../../../ui/portal/workerDrawRegistry";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
-import { ARTWORK_MOSAIC, MOSAIC_ALPHABET, MOSAIC_COARSE, MOSAIC_FINE } from "./artworkMosaic";
 import { experiencePixelMessages as enPixel } from "../../../../i18n/catalogs/en/experiencePixel";
 import { experiencePixelMessages as trPixel } from "../../../../i18n/catalogs/tr/experiencePixel";
 import { CARD_FULL, CARD_IN, CARD_OUT, MOSAIC_PX, PORTAL_COVER_AT_MS, PORTAL_DURATION_MS, PORTAL_MS, PORTAL_REVEAL_AT_MS, heldKeys } from "./curves";
@@ -159,7 +158,7 @@ async function pictures(req: PortalRequest, area: Area, ctx: PortalContext, wait
 function refOf(
   program: RebuildOptions["program"],
   area: Area,
-  places: readonly PlaceRef[],
+  _places: readonly PlaceRef[],
   found: ReadonlyArray<PortalPicture | null>,
 ): WorkerProgramRef {
   const params: Record<string, number | string | boolean> = {
@@ -175,18 +174,8 @@ function refOf(
       params[`${side}SpanW`] = picture.spanW;
       params[`${side}SpanH`] = picture.spanH;
     }
-    const artwork = places[index].kind === "artwork" ? ARTWORK_MOSAIC[places[index].id] : null;
-    if (artwork !== null) {
-      params[`${side}Palette`] = artwork.palette.join(",");
-      params[`${side}Fine`] = artwork.fine;
-      params[`${side}Coarse`] = artwork.coarse;
-    }
+
   });
-  params.alphabet = MOSAIC_ALPHABET;
-  params.fineCols = MOSAIC_FINE.cols;
-  params.fineRows = MOSAIC_FINE.rows;
-  params.coarseCols = MOSAIC_COARSE.cols;
-  params.coarseRows = MOSAIC_COARSE.rows;
   return { experience: "pixel", program, params };
 }
 

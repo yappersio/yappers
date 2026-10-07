@@ -515,6 +515,13 @@
 /* Night Transit: the Peers panel                                                             */
 
 .hub-exp-night {
+  /* The badge type is set solid (line-height 1): inside a 2 px pad that clips a capital's dot,
+     so the pad moves into the line box and the chip keeps its height. */
+  .hub-scope-space-members:is(.hub-part-role-chip, .hub-part-role-more) {
+    padding-block: 0;
+    line-height: calc(1em + 4px);
+  }
+
   /* .peers__head: 56, gap 10, 0 10 0 16, a hairline below; the title 600 16 caps 0.12em */
   .hub-scope-space-members.hub-part-header {
     min-height: 56px;

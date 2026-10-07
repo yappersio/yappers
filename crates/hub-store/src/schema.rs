@@ -47,27 +47,6 @@ pub(crate) const ROOM_SCOPED_AUTHOR_CHAIN_TIPS: TableDefinition<&[u8], &[u8]> =
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_requests");
-// ADR 0055 plan slice M07f: operations a Space mailbox delivered, staged
-// until admission takes them (schema 63).
-pub(crate) const ROOM_SCOPED_MAILBOX_INTAKE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_intake");
-// ADR 0055 plan slice M07g1: this device's authored operations queued for
-// Space mailbox upload, its submission lanes and its handle key (schema 64).
-pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_QUEUE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_fanout_queue");
-pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_LANES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_fanout_lanes");
-pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_HANDLE_KEY: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_fanout_handle_key");
-// ADR 0055 plan slice M07h: the lanes this device submitted on within the
-// last seven days, the recipient memberships and mailboxes each lane
-// reached, and the cancels waiting for their mailbox (schema 65).
-pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_LANES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_cancel_lanes");
-pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_cancel_recipients");
-pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_PENDING: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_cancel_pending");
 // ADR 0055 plan slice S44c, owner decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
@@ -80,6 +59,11 @@ pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
 // member profile card, by room and account (schema 71).
 pub(crate) const ROOM_SCOPED_MEMBER_PROFILES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_member_profiles");
+// P-PRESENCE-SCALE section 3: what each stored card names -- profile
+// revision, display name and photo -- by room and account, kept beside the
+// card so a member list reads no signed card (schema 85).
+pub(crate) const ROOM_SCOPED_MEMBER_NAMES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_member_names");
 // Plan slice S47a: the profile card last queued for each accepted contact, by
 // contact account (schema 71).
 pub(crate) const PROFILE_CARD_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
@@ -114,6 +98,14 @@ pub(crate) const ROOM_SCOPED_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::KEY_GRANTS;
 pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::SEAL_RECIPIENTS;
+pub(crate) const ROOM_SCOPED_KEY_HISTORY_GRANTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::KEY_HISTORY_GRANTS;
+// P-KEY-BUNDLE (schema 89): this device's own parts of its key lines' bundles, by room, line
+// and epoch, and the whole bundles it holds as sealer or custodian (`room_scoped_key_bundle`).
+pub(crate) const ROOM_SCOPED_KEY_PARTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_key_parts");
+pub(crate) const ROOM_SCOPED_KEY_BUNDLES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_key_bundles");
 pub(crate) const ROOM_SCOPED_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FINGERPRINTS;
 pub(crate) const ROOM_SCOPED_SCOPE_REVISION: TableDefinition<&[u8], u64> =
@@ -126,6 +118,9 @@ pub(crate) const ROOM_SCOPED_LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::LOSS_SNAPSHOTS;
 pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REFUSALS;
+// P-SPACE-AUTHZ (schema 84): each writer lane chain's anchors.
+pub(crate) const ROOM_SCOPED_LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::LANE_ANCHORS;
 // ADR 0055 plan slice S46e (schema 72, design section 3.7, M8): this device's
 // own late-unread record, by account, room and channel.
 pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
@@ -145,6 +140,12 @@ pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::ATTACHMENT_REFS;
 pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MESSAGE_PAYLOAD_REFS;
+// P2.1 (schema 88, ADR 0057 D10): the mentions this device's decrypt worker
+// found, and each local account's unread count per channel.
+pub(crate) const ROOM_SCOPED_MENTIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::MENTIONS;
+pub(crate) const ROOM_SCOPED_UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::UNREAD_COUNTERS;
 // ADR 0055 plan slice S46g (schema 72): the publications this device stores
 // without their channel objects, by room, topic and creation time.
 pub(crate) const ROOM_SCOPED_OBJECTLESS: TableDefinition<&[u8], &[u8]> =
@@ -163,6 +164,27 @@ pub(crate) const ROOM_SCOPED_GOV_FRONTIERS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_FRONTIERS;
 pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHAINS;
+pub(crate) const ROOM_SCOPED_GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_CHECKPOINTS;
+pub(crate) const ROOM_SCOPED_GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_ATTESTATIONS;
+pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_STUBS;
+/// P-FORWARD-COMPAT D9: what this build received but could not apply
+/// (`crate::parked_unknown`).
+pub(crate) const PARKED_UNKNOWN: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("parked_unknown");
+/// P-ACCOUNT-LOG AL3: the account source signatures this device verified
+/// (`crate::account_verified_signatures`).
+pub(crate) const ACCOUNT_VERIFIED_SIGNATURES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_verified_signatures");
+/// P-NO-CAPS D2: the block index (`crate::account_blocks`).
+pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_blocks");
+/// P-RANGED-HISTORY part 1: the floor each writer-lane chain is held from
+/// (`crate::room_scoped_lane_floor`).
+pub(crate) const ROOM_SCOPED_LANE_FLOORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_lane_floors");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -171,6 +193,10 @@ pub(crate) const LOCAL_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_source_heads");
 pub(crate) const LOCAL_SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_source_usage");
+// P-ACCOUNT-LOG AL5 (schema 86): per source selector, the account checkpoint its activity pruning
+// runs under and the next sequence the pruning reads.
+pub(crate) const LOCAL_SOURCE_PRUNE_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_source_prune_cursors");
 pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("governance_frontier");
@@ -195,6 +221,15 @@ pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const OUTBOX_USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
 pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_attempts");
+// R-DELIV-1 (schema 78): one empty row per terminal outbox delivery, keyed by
+// terminal time and delivery id, so pruning finds the oldest and the count
+// (the table's length) without reading the outbox.
+pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("outbox_terminal_index");
+// A-9 (schema 87): one row per pending outbox delivery, keyed by sender account, recipient account
+// and delivery id and holding its next retry time, so a route's retry sweep reads its own rows.
+pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
+    TableDefinition::new("outbox_pending_routes");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators");
 pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
@@ -235,10 +270,10 @@ pub(crate) const PROFILE_CACHE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("profile_cache");
 pub(crate) const PROFILE_SEARCH_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("profile_search_index");
-pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_publications");
-pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_retention_ready");
+// P-ACCOUNT-LOG AL2 (schema 81): this device's per-packet activity, newest first by account,
+// with a count row per account. See `local_packet_activity` for the key encoding.
+pub(crate) const LOCAL_PACKET_ACTIVITY: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_packet_activity");
 pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("device_routes");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
@@ -284,8 +319,10 @@ pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
-pub(crate) const ACCOUNT_VIEW_VALIDATED_EVIDENCE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_validated_evidence");
+// P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
+// write that changes a row the evidence loader reads (see `account_evidence`).
+pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
+    TableDefinition::new("account_evidence_revision");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
 pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
@@ -298,13 +335,25 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_usage");
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
+// R-SYNC-6 (schema 79): when each peer pair was last used, by a per-local-account logical
+// clock (`local account` -> last tick, `local account || peer` -> its tick), so a full room
+// budget evicts the least recently used closure first.
+pub(crate) const PEER_GOVERNANCE_ROOM_RECENCY: TableDefinition<&[u8], u64> =
+    TableDefinition::new("peer_governance_room_recency");
 pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("hub_card_current");
-pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("content_transfers");
 pub(crate) const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
 pub(crate) const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_leases");
+// A-6 (schema 87): what the pin rows take together, so a pin write checks its quota without
+// reading the other rows; and the leases by content (`content id || token`) and by expiry
+// (`expires at || token`), empty rows, so a lease operation reads only the rows it concerns.
+pub(crate) const CONTENT_PIN_USAGE: TableDefinition<&str, u64> =
+    TableDefinition::new("content_pin_usage");
+pub(crate) const CONTENT_LEASE_CONTENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_lease_contents");
+pub(crate) const CONTENT_LEASE_EXPIRIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_lease_expiries");
 pub(crate) const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_quarantines");
 pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
@@ -339,8 +388,55 @@ pub(crate) const MESSAGE_ARCHIVE_CONVERSATION_USAGE: TableDefinition<&[u8], &[u8
     TableDefinition::new("message_archive_conversation_usage");
 pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_cursors");
+// P-MULTI-DEVICE-DM (schema 76): the archive's conversation timeline by
+// creation time, its DM history log and the log's id and allocator, this
+// device's cursor into each sibling's log, and the edit overlays, delete
+// tombstones and out-of-order edits and deletes. See
+// `message_archive::keys` for each table's key encoding.
+pub(crate) const MESSAGE_ARCHIVE_TIMELINE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_timeline");
+pub(crate) const MESSAGE_ARCHIVE_LOG: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_log");
+pub(crate) const MESSAGE_ARCHIVE_LOG_META: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_log_meta");
+pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_cursors");
+pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_edits");
+pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_tombstones");
+pub(crate) const MESSAGE_ARCHIVE_PENDING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_pending");
+// R-STORE-1 and R-FRIEND-3 (schema 77): the archive keeps all history. Who may fetch each DM
+// file (by blob hash, with a reverse key space per DM and the backfill state of DMs archived
+// before schema 77), each conversation's newest own message, and the record rows a repair
+// could not read, kept aside.
+pub(crate) const MESSAGE_ARCHIVE_ATTACHMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_attachments");
+pub(crate) const MESSAGE_ARCHIVE_OWN_FLOORS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_own_floors");
+pub(crate) const MESSAGE_ARCHIVE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_quarantine");
+// Schema 97: monotonic conversation watermarks and author-neutral trusted sibling tombstones.
+pub(crate) const MESSAGE_ARCHIVE_READ_THROUGH_MS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_read_through_ms");
+pub(crate) const MESSAGE_ARCHIVE_CLEAR_THROUGH_MS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_clear_through_ms");
+pub(crate) const MESSAGE_ARCHIVE_COPIED_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_copied_tombstones");
+// Schema 98 (MD5, ADR 0056 rule 1): each conversation's incoming tip, a derived cache the read
+// watermark reads instead of prefix-scanning the records. Clears rebuild/remove it; incoming
+// deletion invalidates grounding. Legacy caches rebuild lazily from a current snapshot.
+pub(crate) const MESSAGE_ARCHIVE_INCOMING_TIPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_incoming_tips");
+// Schema 99: bounded copied-deletion cache indexes; zero counts remove their conversation row.
+// The order table also holds the resumable backfill cursor for pre-99 tombstones.
+pub(crate) const MESSAGE_ARCHIVE_COPIED_ORDER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_copied_order");
+pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_copied_counts");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -365,8 +461,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
-    ACCOUNT_VIEW_VALIDATED_EVIDENCE,
-    ACTIVITY_RETENTION_READY,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,
@@ -376,7 +470,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 158] = [
+pub(crate) const TABLE_NAMES: [&str; 186] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -397,22 +491,17 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
-    "room_scoped_mailbox_intake",
-    "room_scoped_mailbox_fanout_queue",
-    "room_scoped_mailbox_fanout_lanes",
-    "room_scoped_mailbox_fanout_handle_key",
-    "room_scoped_mailbox_cancel_lanes",
-    "room_scoped_mailbox_cancel_recipients",
-    "room_scoped_mailbox_cancel_pending",
     "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
+    "room_scoped_member_names",
     "profile_card_publications",
     "meta",
     "local_source_log",
     "local_source_heads",
     "local_source_usage",
+    "local_source_prune_cursors",
     "governance",
     "governance_frontier",
     "governance_referenced",
@@ -427,6 +516,8 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "outbox_revisions",
     "outbox_usage",
     "outbox_attempts",
+    "outbox_terminal_index",
+    "outbox_pending_routes",
     "packet_allocators",
     "packet_nonces",
     "packet_sequences",
@@ -450,8 +541,7 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "local_diagnostic_allocators",
     "profile_cache",
     "profile_search_index",
-    "activity_publications",
-    "activity_retention_ready",
+    "local_packet_activity",
     "device_routes",
     "hub_cards",
     "local_mailbox_routes",
@@ -475,17 +565,20 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "relationship_event_publication",
     "relationship_staging",
     "account_view_checkpoints",
-    "account_view_validated_evidence",
+    "account_evidence_revision",
     "peer_governance_evidence",
     "peer_governance_frontier",
     "peer_governance_refresh",
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
+    "peer_governance_room_recency",
     "hub_card_current",
-    "content_transfers",
     "content_pins",
     "content_leases",
+    "content_pin_usage",
+    "content_lease_contents",
+    "content_lease_expiries",
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
@@ -503,6 +596,22 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
+    "message_archive_timeline",
+    "message_archive_log",
+    "message_archive_log_meta",
+    "message_archive_cursors",
+    "message_archive_edits",
+    "message_archive_tombstones",
+    "message_archive_pending",
+    "message_archive_attachments",
+    "message_archive_own_floors",
+    "message_archive_quarantine",
+    "message_archive_read_through_ms",
+    "message_archive_clear_through_ms",
+    "message_archive_copied_tombstones",
+    "message_archive_incoming_tips",
+    "message_archive_copied_order",
+    "message_archive_copied_counts",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",
@@ -516,6 +625,9 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "room_scoped_epoch_content",
     "room_scoped_key_grants",
     "room_scoped_seal_recipients",
+    "room_scoped_key_history_grants",
+    "room_scoped_key_parts",
+    "room_scoped_key_bundles",
     "room_scoped_fingerprints",
     "room_scoped_scope_revision",
     "room_scoped_fallout",
@@ -535,6 +647,16 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "room_scoped_gov_dependents",
     "room_scoped_gov_frontiers",
     "room_scoped_gov_chains",
+    "room_scoped_lane_anchors",
+    "room_scoped_mentions",
+    "room_scoped_unread_counters",
+    "room_scoped_gov_checkpoints",
+    "room_scoped_gov_attestations",
+    "parked_unknown",
+    "account_verified_signatures",
+    "room_scoped_gov_stubs",
+    "account_blocks",
+    "room_scoped_lane_floors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

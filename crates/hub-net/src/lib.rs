@@ -28,8 +28,9 @@ pub mod voice_link;
 
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
-    ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK, MVP_ALPNS,
+    ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_VOICE_LINK,
+    MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -48,10 +49,10 @@ pub use blobs::providers::{
 };
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
-    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS,
-    MAX_SCOPED_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedSpaceBlobFetch,
-    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    StoredCiphertextBlob, VerifiedSpaceBlobDownload,
+    CiphertextGcGuard, ContentPin, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
+    PreparedSpaceBlobFetch, PreparedSpaceBlobRange, ScopedAttachmentPin, SpaceAttachmentPinInstall,
+    SpaceBlobFetchPreparation, SpaceBlobRangesPreparation, StoredCiphertextBlob,
+    VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, endpoint_connection_snapshot,
@@ -72,11 +73,11 @@ pub use frame_io::{
 };
 pub use mailbox_probe::{MailboxProbeError, probe_mailbox};
 pub use protocols::{
-    DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
-    DeviceCatalogServiceError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
-    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendReceipt,
-    FriendRequestClient, FriendRequestClientError, FriendRequestHandler, FriendRequestService,
-    FriendRequestServiceError, HubCardGovernanceBootstrapResponse,
+    ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
+    DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody, FriendPacketClient,
+    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
+    FriendReceipt, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
     MAX_DEVICE_CATALOG_RESPONSE_BYTES, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
     MAX_MAILBOX_FETCH_RESPONSE_BYTES, MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES,
@@ -84,20 +85,19 @@ pub use protocols::{
     MailboxClientError, MailboxFetchFrame, MailboxFetchFrames, MailboxFetchItemBody,
     MailboxFetchResponseFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
     MailboxProtocolRequest, MailboxProtocolResponse, MailboxProtocolService,
-    MailboxProtocolServiceError, MailboxSpaceFetchItems, ManifestRefreshClient,
-    ManifestRefreshClientError, ManifestRefreshHandler, ManifestRefreshResponse,
-    ManifestRefreshResponseBuilder, ManifestRefreshService, ManifestRefreshServiceError,
-    PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
-    PairingCombinedHandler, PairingGovernanceProvider, PairingHandler, PairingRecoveryClient,
-    PairingRecoveryClientError, PairingRecoveryHandler, PairingRecoveryInstallSession,
-    PairingRecoveryService, PairingRecoveryServiceError, PairingResponseDelivery, PairingService,
-    PairingServiceError, PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler,
-    PeerGovernanceService, PeerGovernanceServiceError, PreparedFriendReceipt,
-    PreparedHubCardGovernanceBootstrapResponse, PreparedManifestRefreshResponse,
-    PreparedPairingBootstrap, PreparedPairingRecovery, PreparedPairingResponse,
-    UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
-    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components, reserve_space_fetch_response_bytes,
+    MailboxProtocolServiceError, ManifestRefreshClient, ManifestRefreshClientError,
+    ManifestRefreshHandler, ManifestRefreshResponse, ManifestRefreshResponseBuilder,
+    ManifestRefreshService, ManifestRefreshServiceError, PairingBootstrapDelivery,
+    PairingBootstrapService, PairingClient, PairingClientError, PairingCombinedHandler,
+    PairingGovernanceProvider, PairingHandler, PairingRecoveryClient, PairingRecoveryClientError,
+    PairingRecoveryHandler, PairingRecoveryInstallSession, PairingRecoveryService,
+    PairingRecoveryServiceError, PairingResponseDelivery, PairingService, PairingServiceError,
+    PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
+    PeerGovernanceServiceError, PreparedFriendReceipt, PreparedHubCardGovernanceBootstrapResponse,
+    PreparedManifestRefreshResponse, PreparedPairingBootstrap, PreparedPairingRecovery,
+    PreparedPairingResponse, UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult,
+    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
+    reserve_fetch_response_bytes, reserve_fetch_response_components,
 };
 pub use relays::{
     BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice,
@@ -125,7 +125,10 @@ pub use room_gossip::{
     ROOM_GOSSIP_GRAFT_TIMEOUT, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,
     RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats,
 };
-pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
+pub use router::{
+    HandshakeAdmissionPolicy, HubProtocol, HubProtocolHandler, HubRouterBuildError,
+    HubRouterBuilder, KnownPeerEndpoints, KnownPeerGroup,
+};
 pub use scoped_attachment_permit::{
     SCOPED_ATTACHMENT_PERMIT_GLOBAL_LIMIT, SCOPED_ATTACHMENT_PERMIT_TTL_MS,
     ScopedAttachmentPermitAuthority, ScopedAttachmentPermitBook, ScopedAttachmentPermitError,
@@ -151,6 +154,8 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_FRIEND_REQUEST => Some("friend-request"),
         ALPN_FRIEND_PACKET => Some("friend-packet"),
         ALPN_DEVICE_SYNC => Some("device-sync"),
+        ALPN_DM_HISTORY => Some("dm-history"),
+        ALPN_PROFILE_PHOTO => Some("profile-photo"),
         ALPN_PAIRING => Some("pairing"),
         ALPN_MAILBOX => Some("mailbox"),
         ALPN_DEVICE_CATALOG => Some("device-catalog"),

@@ -12,13 +12,16 @@ use crate::{StoreError, schema};
 use super::{
     codec::{
         IndexedReceipt, PACKET_BINDING_BYTES, decode_allocator, decode_indexed_receipt,
-        decode_replay, derive_envelope_commitment, encode_allocator, encode_receipt_bytes,
+        decode_packet_binding, decode_replay, derive_envelope_commitment, encode_allocator,
+        encode_packet_binding, encode_receipt_bytes, encode_replay,
     },
-    replay_usage::{ReplayUsage, load_usage_in_write as load_replay_usage_in_write},
+    replay_usage::{
+        ReplayUsage, load_usage_in_write as load_replay_usage_in_write,
+        store_usage_in_write as store_replay_usage_in_write,
+    },
     repository::{
-        DELIVERY_KEY_PREFIX, InboxReceiverSelector, InboxStoreError, MAX_REPLAY_BINDINGS,
-        MAX_REPLAY_BYTES, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, PacketBinding,
-        REPLAY_BINDING_KEY_BYTES, ReplayState, SenderSelector,
+        DELIVERY_KEY_PREFIX, InboxReceiverSelector, InboxStoreError, PACKET_KEY_PREFIX,
+        PacketBinding, REPLAY_BINDING_KEY_BYTES, REPLAY_WINDOW, ReplayState, SenderSelector,
     },
     usage::{
         InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
@@ -26,9 +29,22 @@ use super::{
     },
 };
 
+#[cfg(test)]
+thread_local! {
+    static DURABLE_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how many durable inbox write transactions this thread began.
+#[cfg(test)]
+pub(super) fn durable_writes_for_test() -> u64 {
+    DURABLE_WRITES.get()
+}
+
 pub(super) fn durable_write(
     database: &redb::Database,
 ) -> Result<redb::WriteTransaction, InboxStoreError> {
+    #[cfg(test)]
+    DURABLE_WRITES.set(DURABLE_WRITES.get() + 1);
     let mut write = database.begin_write().map_err(StoreError::from)?;
     write
         .set_durability(redb::Durability::Immediate)
@@ -38,29 +54,244 @@ pub(super) fn durable_write(
     Ok(write)
 }
 
-pub(super) fn prepare_replay_update(
+/// Records an admitted packet in its sender's replay state (R-FRIEND-5). A binding lives while
+/// its inbox packet does or while it is within [`REPLAY_WINDOW`] sequence numbers of the
+/// sender's highest: each new binding prunes the sender's bindings that left the window and
+/// whose packet is compacted, and compaction prunes its own out-of-window ones. An exact repeat
+/// of a pruned packet still answers from the permanent receipt index. So the replay state stays
+/// bounded per sender, and no global count can lock out a new sender.
+pub(super) fn record_replay_in_write(
     write: &redb::WriteTransaction,
     envelope: &PacketEnvelope,
-    _binding: PacketBinding,
-) -> Result<ReplayState, InboxStoreError> {
+    binding: PacketBinding,
+) -> Result<(), InboxStoreError> {
     let sender = sender_selector(envelope);
-    let key = replay_key(sender);
-    let mut state = {
-        let replay = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
-        replay
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| decode_replay(value.value()))
-            .transpose()?
-            .unwrap_or_default()
+    let state_key = replay_key(sender);
+    let (current, current_bytes) = load_replay_state(write, &state_key)?;
+    let mut state = current.unwrap_or_default();
+    let highest_seen = state.highest_seen.max(envelope.packet_seq);
+    let mut usage = load_replay_usage_in_write(write)?;
+    let encoded = encode_packet_binding(binding);
+    write
+        .open_table(schema::REPLAY_BINDINGS)
+        .map_err(StoreError::from)?
+        .insert(
+            replay_binding_key(sender, envelope.packet_seq).as_slice(),
+            encoded.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    state.highest_seen = highest_seen;
+    state.binding_count = increment(state.binding_count)?;
+    usage.binding_rows = increment(usage.binding_rows)?;
+    usage.total_bytes = add_bytes(usage.total_bytes, PACKET_BINDING_BYTES as u64)?;
+    if let Some(floor) = highest_seen.checked_sub(REPLAY_WINDOW) {
+        prune_compacted_bindings(write, sender, floor, &mut state, &mut usage)?;
+    }
+    store_replay_state(write, &state_key, &state, current_bytes, &mut usage)?;
+    store_replay_usage_in_write(write, usage)
+}
+
+/// After compaction removed the inbox packet of `envelope`: drops its replay binding when it
+/// has left its sender's window.
+pub(super) fn prune_compacted_binding_in_write(
+    write: &redb::WriteTransaction,
+    envelope: &PacketEnvelope,
+) -> Result<(), InboxStoreError> {
+    let sender = sender_selector(envelope);
+    let state_key = replay_key(sender);
+    let (Some(mut state), current_bytes) = load_replay_state(write, &state_key)? else {
+        return Ok(());
     };
-    state.highest_seen = state.highest_seen.max(envelope.packet_seq);
+    if envelope.packet_seq.saturating_add(REPLAY_WINDOW) > state.highest_seen {
+        return Ok(());
+    }
+    let mut usage = load_replay_usage_in_write(write)?;
+    if remove_binding(write, sender, envelope.packet_seq, &mut state, &mut usage)? {
+        store_replay_state(write, &state_key, &state, current_bytes, &mut usage)?;
+        store_replay_usage_in_write(write, usage)?;
+    }
+    Ok(())
+}
+
+/// Undoes the binding [`record_replay_in_write`] wrote for `envelope`, for a delivery refused in
+/// the same transaction. A sender left with no binding loses its state too.
+pub(super) fn forget_replay_in_write(
+    write: &redb::WriteTransaction,
+    envelope: &PacketEnvelope,
+) -> Result<(), InboxStoreError> {
+    let sender = sender_selector(envelope);
+    let state_key = replay_key(sender);
+    let (Some(mut state), current_bytes) = load_replay_state(write, &state_key)? else {
+        return Ok(());
+    };
+    let mut usage = load_replay_usage_in_write(write)?;
+    if !remove_binding(write, sender, envelope.packet_seq, &mut state, &mut usage)? {
+        return Ok(());
+    }
+    if state.binding_count == 0 {
+        write
+            .open_table(schema::REPLAY)
+            .map_err(StoreError::from)?
+            .remove(state_key.as_slice())
+            .map_err(StoreError::from)?;
+        usage.sender_rows = usage
+            .sender_rows
+            .checked_sub(1)
+            .ok_or(InboxStoreError::Corrupt("replay sender usage underflow"))?;
+        usage.total_bytes = sub_bytes(usage.total_bytes, current_bytes)?;
+    } else {
+        if envelope.packet_seq == state.highest_seen {
+            state.highest_seen = highest_binding_sequence(write, sender)?;
+        }
+        store_replay_state(write, &state_key, &state, current_bytes, &mut usage)?;
+    }
+    store_replay_usage_in_write(write, usage)
+}
+
+fn highest_binding_sequence(
+    write: &redb::WriteTransaction,
+    sender: SenderSelector,
+) -> Result<u64, InboxStoreError> {
+    let bindings = write
+        .open_table(schema::REPLAY_BINDINGS)
+        .map_err(StoreError::from)?;
+    let start = replay_binding_key(sender, 0);
+    let end = replay_binding_key(sender, u64::MAX);
+    let (last, _) = bindings
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .next_back()
+        .ok_or(InboxStoreError::Corrupt("replay sender binding is missing"))?
+        .map_err(StoreError::from)?;
+    binding_sequence(last.value())
+}
+
+fn binding_sequence(key: &[u8]) -> Result<u64, InboxStoreError> {
+    key.get(68..)
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_be_bytes)
+        .ok_or(InboxStoreError::Corrupt("replay binding key is invalid"))
+}
+
+fn load_replay_state(
+    write: &redb::WriteTransaction,
+    state_key: &[u8],
+) -> Result<(Option<ReplayState>, u64), InboxStoreError> {
+    let replay = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
+    let Some(value) = replay.get(state_key).map_err(StoreError::from)? else {
+        return Ok((None, 0));
+    };
+    Ok((
+        Some(decode_replay(value.value())?),
+        value.value().len() as u64,
+    ))
+}
+
+fn store_replay_state(
+    write: &redb::WriteTransaction,
+    state_key: &[u8],
+    state: &ReplayState,
+    current_bytes: u64,
+    usage: &mut ReplayUsage,
+) -> Result<(), InboxStoreError> {
+    let encoded = encode_replay(state)?;
+    if current_bytes == 0 {
+        usage.sender_rows = increment(usage.sender_rows)?;
+    }
+    usage.total_bytes = add_bytes(
+        sub_bytes(usage.total_bytes, current_bytes)?,
+        encoded.len() as u64,
+    )?;
+    write
+        .open_table(schema::REPLAY)
+        .map_err(StoreError::from)?
+        .insert(state_key, encoded.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+/// Drops the bindings of `sender` at or below `floor` whose inbox packet is gone.
+fn prune_compacted_bindings(
+    write: &redb::WriteTransaction,
+    sender: SenderSelector,
+    floor: u64,
+    state: &mut ReplayState,
+    usage: &mut ReplayUsage,
+) -> Result<(), InboxStoreError> {
+    let expired = {
+        let bindings = write
+            .open_table(schema::REPLAY_BINDINGS)
+            .map_err(StoreError::from)?;
+        let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let start = replay_binding_key(sender, 0);
+        let end = replay_binding_key(sender, floor);
+        let mut expired = Vec::new();
+        for entry in bindings
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let binding = decode_packet_binding(value.value())?;
+            if inbox
+                .get(packet_key(binding.packet_id).as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+            {
+                expired.push(binding_sequence(key.value())?);
+            }
+        }
+        expired
+    };
+    for sequence in expired {
+        remove_binding(write, sender, sequence, state, usage)?;
+    }
+    Ok(())
+}
+
+fn remove_binding(
+    write: &redb::WriteTransaction,
+    sender: SenderSelector,
+    sequence: u64,
+    state: &mut ReplayState,
+    usage: &mut ReplayUsage,
+) -> Result<bool, InboxStoreError> {
+    let removed = write
+        .open_table(schema::REPLAY_BINDINGS)
+        .map_err(StoreError::from)?
+        .remove(replay_binding_key(sender, sequence).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().len() as u64);
+    let Some(bytes) = removed else {
+        return Ok(false);
+    };
     state.binding_count = state
         .binding_count
+        .checked_sub(1)
+        .ok_or(InboxStoreError::Corrupt("replay binding count underflow"))?;
+    usage.binding_rows = usage
+        .binding_rows
+        .checked_sub(1)
+        .ok_or(InboxStoreError::Corrupt("replay binding usage underflow"))?;
+    usage.total_bytes = sub_bytes(usage.total_bytes, bytes)?;
+    Ok(true)
+}
+
+fn increment(value: u64) -> Result<u64, InboxStoreError> {
+    value
         .checked_add(1)
-        .filter(|count| *count <= MAX_REPLAY_BINDINGS)
-        .ok_or(InboxStoreError::ReplayBindingQuotaExceeded)?;
-    Ok(state)
+        .ok_or(InboxStoreError::Corrupt("replay count overflow"))
+}
+
+fn add_bytes(total: u64, bytes: u64) -> Result<u64, InboxStoreError> {
+    total
+        .checked_add(bytes)
+        .ok_or(InboxStoreError::Corrupt("replay byte usage overflow"))
+}
+
+fn sub_bytes(total: u64, bytes: u64) -> Result<u64, InboxStoreError> {
+    total.checked_sub(bytes).ok_or(InboxStoreError::Corrupt(
+        "replay byte usage disagrees with replay rows",
+    ))
 }
 
 pub(super) fn next_receipt_sequence(
@@ -197,58 +428,6 @@ pub(super) fn reserve_inbox_usage_for_new_rows(
     )?;
     enforce_usage_limits(usage, capacity_class)?;
     Ok(usage)
-}
-
-pub(super) fn enforce_replay_quota(
-    write: &redb::WriteTransaction,
-    state_key: &[u8],
-    replacement_state_bytes: u64,
-) -> Result<ReplayUsage, InboxStoreError> {
-    let old_state_bytes = {
-        let replay = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
-        replay
-            .get(state_key)
-            .map_err(StoreError::from)?
-            .map(|value| {
-                u64::try_from(value.value().len()).map_err(|_| {
-                    InboxStoreError::Corrupt("replay state length does not fit usage counter")
-                })
-            })
-            .transpose()?
-    };
-    let usage = load_replay_usage_in_write(write)?;
-    let sender_rows = usage
-        .sender_rows
-        .checked_add(u64::from(old_state_bytes.is_none()))
-        .ok_or(InboxStoreError::ReplayCountQuotaExceeded)?;
-    if sender_rows > MAX_REPLAY_SENDERS {
-        return Err(InboxStoreError::ReplayCountQuotaExceeded);
-    }
-    let binding_rows = usage
-        .binding_rows
-        .checked_add(1)
-        .ok_or(InboxStoreError::ReplayBindingQuotaExceeded)?;
-    if binding_rows > MAX_REPLAY_BINDINGS {
-        return Err(InboxStoreError::ReplayBindingQuotaExceeded);
-    }
-    let retained_bytes = usage
-        .total_bytes
-        .checked_sub(old_state_bytes.unwrap_or(0))
-        .ok_or(InboxStoreError::Corrupt(
-            "replay byte usage disagrees with sender state",
-        ))?;
-    let total_bytes = retained_bytes
-        .checked_add(replacement_state_bytes)
-        .and_then(|value| value.checked_add(PACKET_BINDING_BYTES as u64))
-        .ok_or(InboxStoreError::ReplayByteQuotaExceeded)?;
-    if total_bytes > MAX_REPLAY_BYTES {
-        return Err(InboxStoreError::ReplayByteQuotaExceeded);
-    }
-    Ok(ReplayUsage {
-        sender_rows,
-        binding_rows,
-        total_bytes,
-    })
 }
 
 pub(super) fn validate_receiver(

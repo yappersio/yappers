@@ -147,6 +147,7 @@ export function canTransferScopedOwnership(
 export type ScopedMemberMenuAction =
   | "kick"
   | "ban"
+  | "cutUse"
   | "appointAdmin"
   | "removeAdmin"
   | "transferOwnership";
@@ -154,8 +155,9 @@ export type ScopedMemberMenuAction =
 /**
  * What another member's row menu offers the local account, in menu order:
  * a kick and a ban where its moderation standing allows them and
- * `canModerateScopedMember` lets them reach this row, then the owner's "Make
- * Admin" or "Remove Admin" and "Transfer ownership". Nothing on the local
+ * `canModerateScopedMember` lets them reach this row, a `manage_roles` holder's
+ * "Cut use of the last role change" (P-SPACE-AUTHZ section 4), then the
+ * owner's "Make Admin" or "Remove Admin" and "Transfer ownership". Nothing on the local
  * account's own row or the owner's, and nothing before the standing is known
  * (`moderation` null) -- S36a's own rule for the member panel.
  */
@@ -170,6 +172,7 @@ export function scopedMemberMenuActions(
     if (moderation.canKick) actions.push("kick");
     if (moderation.canBan) actions.push("ban");
   }
+  if (canManageScopedMemberRoles(standing, member)) actions.push("cutUse");
   if (canAppointScopedAdmin(standing, member)) {
     actions.push(member.isAdmin ? "removeAdmin" : "appointAdmin");
   }

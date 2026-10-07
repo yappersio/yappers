@@ -142,7 +142,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
 .hub-scope-lock:is(.hub-part-ring, .hub-part-held) {
   border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
   border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
-  background: var(--hub-floating-bg, var(--hub-surface-overlay-solid));
+  background: var(--hub-surface-overlay-solid);
   box-shadow: var(--hub-floating-shadow, var(--hub-shadow-float));
   color: var(--hub-text-body);
 }
@@ -208,7 +208,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   margin: 0;
   padding: var(--hub-space-2) var(--hub-space-3);
   border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
-  background: var(--hub-floating-bg, var(--hub-surface-overlay-solid));
+  background: var(--hub-surface-overlay-solid);
   color: var(--hub-text-secondary);
 }
 

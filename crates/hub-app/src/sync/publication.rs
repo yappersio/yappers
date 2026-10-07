@@ -138,10 +138,11 @@ impl<'store> LocalDocumentPublisher<'store> {
                 AppendOutcome::AlreadyPresent => already_present_operations += 1,
             }
         }
+        // The last page ends at the head; pruned activity rows count as read (P-ACCOUNT-LOG AL5).
         let next_source_seq = page.next_source_seq.unwrap_or_else(|| {
-            from_source_seq
-                .checked_add(scanned_operations)
-                .expect("bounded source page cannot overflow sequence")
+            page.chain_head
+                .map_or(from_source_seq, |head| head.source_seq.saturating_add(1))
+                .max(from_source_seq)
         });
         let mut document_revision = persisted.revision();
         if inserted_operations > 0 {

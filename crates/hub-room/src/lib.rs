@@ -14,25 +14,26 @@ mod staging_document;
 
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 pub use governance::{
-    FUTURE_DATED_MS, Frontier, GovernanceDenial, GovernanceDeviceLoss, GovernanceDraft,
-    GovernanceDraftError, GovernanceEvaluator, GovernanceInput, GovernanceLossRecord,
-    GovernanceReference, GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot,
-    GovernanceState, GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion, HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES,
-    REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref,
+    BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial,
+    GovernanceDeviceLoss, GovernanceDraft, GovernanceDraftError, GovernanceEvaluator,
+    GovernanceInput, GovernanceLossRecord, GovernanceReference, GovernanceRefusal,
+    GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub, GovernanceVerdict,
+    GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND,
+    RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref, has_frontier,
 };
 pub use scoped_log_staging::{
     MAX_SCOPED_LOG_ACTIONS, RoomScopedLogStagingDocument, RoomScopedLogStagingError,
     RoomScopedLogStagingSnapshot,
 };
 pub use scoped_space::{
-    AccessLevel, AccessSource, ContentNeed, GovernanceView, GrantLoss, GrantLosses, LaneChainId,
-    LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile, LaneSegment,
-    LaneStanding, LaneVerdict, ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory,
-    ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
-    ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip, content_fingerprint,
-    lane_profile, lane_standing_at,
+    AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
+    LaneChainId, LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile,
+    LaneSegment, LaneStanding, LaneVerdict, ScopedAuthorization, ScopedChainCutoffs,
+    ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
+    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip,
+    content_fingerprint, lane_losses, lane_profile, lane_standing_at,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature

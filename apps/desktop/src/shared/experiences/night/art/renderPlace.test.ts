@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { derivePlace } from "../../../ui/art/placeModel";
-import { paintArtworkRegion, paintDrawnRegion, paintLightsMaster, paintLiteMaster } from "./renderPlace";
+import { paintCatalogRegion, paintDrawnRegion } from "./renderPlace";
 
 const source = vi.hoisted(() => {
   const image = { width: 2944, height: 1648, close: vi.fn() };
   return { image, decode: vi.fn().mockResolvedValue(image), rasterize: vi.fn() };
 });
-vi.mock("../../../ui/art/artworks", async () => {
+vi.mock("../../../ui/art/catalogImages", async () => {
   const { createArtworkDecoder } = await import("../../../ui/art/artworkDecoder");
   const decoder = createArtworkDecoder((id: string) => source.decode(id));
-  return { withArtwork: <T>(id: string, use: (master: ImageBitmap) => T | Promise<T>) => decoder.withArtwork(id, use) };
+  return { withCatalogImage: <T>(id: string,_look:string,use: (master: ImageBitmap) => T | Promise<T>) => decoder.withArtwork(id, use) };
 });
 vi.mock("../../../ui/art/artRaster", () => ({ rasterizeSvg: source.rasterize }));
 beforeEach(() => {
@@ -43,46 +43,29 @@ function harness(failDraw = 0) {
 }
 const region = { w: 50, h: 25, dpr: 2, art: { left: 0, top: 0, width: 50, height: 25 } };
 
-describe("Night owned scratch backings", () => {
-  it.each([
-    ["lite", false], ["lite", true], ["lights", false], ["lights", true],
-  ] as const)("retains every %s master surface through deferred snapshot (failure=%s)", async (kind, fail) => {
-    const h = harness(), entered = deferred<void>(), snapshot = deferred<ImageBitmap>(), output = bitmap();
-    vi.stubGlobal("createImageBitmap", () => { entered.resolve(); return snapshot.promise; });
-    const task = kind === "lite" ? paintLiteMaster("tokyo") : paintLightsMaster("tokyo");
-    const completion = fail ? expect(task).rejects.toThrow("snapshot failed") : expect(task).resolves.toBe(output);
-    await entered.promise;
-    expect(h.made).toHaveLength(kind === "lite" ? 1 : 2);
-    expect(h.made.every(canvas => canvas.width > 0 && canvas.height > 0)).toBe(true);
-    expect(source.image.close).not.toHaveBeenCalled();
-    if (fail) snapshot.reject(new Error("snapshot failed")); else snapshot.resolve(output);
-    await completion;
-    expect(h.made.every(canvas => canvas.width === 0 && canvas.height === 0)).toBe(true);
-    expect(source.image).toMatchObject({ width: 2944, height: 1648 });
-    expect(source.image.close).toHaveBeenCalledTimes(1);
-    expect(output.close).not.toHaveBeenCalled();
+describe("Night catalog region ownership",()=>{
+  it("keeps the returned region live for its consumer and releases the source only after drawing",async()=>{
+    const h=harness();const returned=await paintCatalogRegion("city-istanbul",region);
+    expect(returned).toBe(h.made[0]);expect([returned.width,returned.height]).toEqual([100,50]);
+    expect(h.made).toHaveLength(1);expect(source.decode).toHaveBeenCalledExactlyOnceWith("city-istanbul");expect(source.image.close).toHaveBeenCalledTimes(1);
   });
-
-  it("keeps a returned artwork region and borrowed masters alive, releasing only the temporary light layer", () => {
-    const h = harness(), lite = bitmap(), lights = bitmap();
-    const returned = paintArtworkRegion("tokyo", { lite, lights }, region);
-    expect(returned).toBe(h.made[0]);
-    expect([returned.width, returned.height]).toEqual([100, 50]);
-    expect(h.made[1]).toMatchObject({ width: 0, height: 0 });
-    // Tiny reusable window-grid tiles have their own persistent lifetime; they are not bake scratch.
-    expect(h.made.slice(2).map(canvas => [canvas.width, canvas.height])).toEqual([[1, 4], [3, 1]]);
-    expect(lite.close).not.toHaveBeenCalled();
-    expect(lights.close).not.toHaveBeenCalled();
+  it("shares a pending source and allocates only caller-owned regions; no old lights master exists",async()=>{
+    const h=harness(),ready=deferred<typeof source.image>();source.decode.mockReturnValueOnce(ready.promise);
+    const a=paintCatalogRegion("city-istanbul",region),b=paintCatalogRegion("city-istanbul",region);
+    expect(h.made).toHaveLength(2);expect(h.made.every((canvas)=>canvas.width===100&&canvas.height===50)).toBe(true);
+    await Promise.resolve();
+    expect(source.decode).toHaveBeenCalledTimes(1);expect(source.image.close).not.toHaveBeenCalled();ready.resolve(source.image);
+    const outputs=await Promise.all([a,b]);expect(outputs[0]).not.toBe(outputs[1]);expect(source.image.close).toHaveBeenCalledTimes(1);
   });
-
-  it("releases an unreturned region and light scratch on failure without closing borrowed masters", () => {
-    const h = harness(3), lite = bitmap(), lights = bitmap();
-    expect(() => paintArtworkRegion("tokyo", { lite, lights }, region)).toThrow("draw failed");
-    expect(h.made.every(canvas => canvas.width === 0 && canvas.height === 0)).toBe(true);
-    expect(lite.close).not.toHaveBeenCalled();
-    expect(lights.close).not.toHaveBeenCalled();
+  it("zeros an unreturned region on a synchronous draw failure",async()=>{
+    const h=harness(1);await expect(paintCatalogRegion("abstract-09",region)).rejects.toThrow("draw failed");
+    expect(h.made.every((canvas)=>canvas.width===0&&canvas.height===0)).toBe(true);expect(source.image.close).toHaveBeenCalledTimes(1);
   });
-
+  it("passes a decode failure, releases the region, and allows same-source retry",async()=>{
+    const h=harness(),failure=new Error("decode failed");source.decode.mockRejectedValueOnce(failure);
+    await expect(paintCatalogRegion("abstract-09",region)).rejects.toBe(failure);expect(h.made[0]).toMatchObject({width:0,height:0});
+    expect(await paintCatalogRegion("abstract-09",region)).toBe(h.made[1]);expect(source.decode).toHaveBeenCalledTimes(2);expect(source.image.close).toHaveBeenCalledTimes(1);
+  });
   it.each([false, true])("closes its drawn-city bitmap while preserving only a successful returned canvas (failure=%s)", async (fail) => {
     const h = harness(fail ? 1 : 0), city = bitmap();
     source.rasterize.mockResolvedValue(city);
@@ -96,56 +79,5 @@ describe("Night owned scratch backings", () => {
     }
     expect(city.close).toHaveBeenCalledTimes(1);
     if (fail) expect(h.made[0]).toMatchObject({ width: 0, height: 0 });
-  });
-});
-
-describe("Night shared source ownership", () => {
-  it("shares lite/lights decoding and keeps their source through both pending snapshots", async () => {
-    const h = harness();
-    const firstEntered = deferred<void>(); const secondEntered = deferred<void>();
-    const first = deferred<ImageBitmap>(); const second = deferred<ImageBitmap>();
-    let snapshots = 0;
-    vi.stubGlobal("createImageBitmap", () => {
-      snapshots += 1;
-      if (snapshots === 1) { firstEntered.resolve(); return first.promise; }
-      secondEntered.resolve(); return second.promise;
-    });
-    const lite = paintLiteMaster("tokyo"); const lights = paintLightsMaster("tokyo");
-    const failed = expect(lite).rejects.toThrow("lite snapshot failed");
-    await Promise.all([firstEntered.promise, secondEntered.promise]);
-    expect(source.decode).toHaveBeenCalledExactlyOnceWith("tokyo");
-    expect(source.image.close).not.toHaveBeenCalled();
-    expect(h.made).toHaveLength(3);
-    first.reject(new Error("lite snapshot failed"));
-    await failed;
-    expect(source.image.close).not.toHaveBeenCalled();
-    expect(h.made.filter((canvas) => canvas.width > 0)).toHaveLength(2);
-    const ownedLights = bitmap(); second.resolve(ownedLights);
-    expect(await lights).toBe(ownedLights);
-    expect(source.image.close).toHaveBeenCalledTimes(1);
-    expect(h.made.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
-    expect(ownedLights.close).not.toHaveBeenCalled();
-  });
-
-  it("releases both scratch and the shared source on a synchronous grade draw failure", async () => {
-    const h = harness(1);
-    const snapshot = vi.fn(); vi.stubGlobal("createImageBitmap", snapshot);
-    await expect(paintLightsMaster("istanbul")).rejects.toThrow("draw failed");
-    expect(snapshot).not.toHaveBeenCalled();
-    expect(source.image.close).toHaveBeenCalledTimes(1);
-    expect(h.made.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
-  });
-
-  it("passes original decode failure without allocating scratch and retries the same source", async () => {
-    const h = harness(); const failure = new Error("decode failed");
-    source.decode.mockRejectedValueOnce(failure);
-    await expect(paintLiteMaster("istanbul")).rejects.toBe(failure);
-    expect(h.made).toHaveLength(0);
-    expect(source.image.close).not.toHaveBeenCalled();
-    const output = bitmap(); vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(output));
-    expect(await paintLiteMaster("istanbul")).toBe(output);
-    expect(source.decode).toHaveBeenCalledTimes(2);
-    expect(source.image.close).toHaveBeenCalledTimes(1);
-    expect(output.close).not.toHaveBeenCalled();
   });
 });

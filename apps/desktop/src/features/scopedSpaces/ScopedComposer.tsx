@@ -8,6 +8,8 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
+
 import { useI18n } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -558,7 +560,13 @@ export function ScopedComposer({
     const answered = reply;
     if (selection === null) {
       // Queued and cleared at once: the next message can follow while this one sends.
-      scopedSendQueue.enqueue({ spaceId, channelId, ...(answered === null ? {} : { replyTo: answered }) }, trimmed);
+      const mentions = mention.picked(trimmed);
+      scopedSendQueue.enqueue({
+        spaceId,
+        channelId,
+        ...(answered === null ? {} : { replyTo: answered }),
+        ...(mentions.length === 0 ? {} : { mentions }),
+      }, trimmed);
       if (answered !== null) composerReplies.clear(replyKey);
       setValue("");
       typing.stop();
@@ -643,6 +651,7 @@ export function ScopedComposer({
       <HubComposer
         value={value}
         onValueChange={(next) => {
+          logoComposerInput();
           setValue(next);
           typing.input(next);
           wordFilter.typed();

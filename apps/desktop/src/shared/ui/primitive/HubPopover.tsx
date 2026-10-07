@@ -10,7 +10,7 @@ import { anatomyProps } from "../anatomy";
 // surface out of its trigger (M2).
 
 import { FloatingFocusManager, FloatingPortal, useMergeRefs } from "@floating-ui/react";
-import { X } from "lucide-react";
+import { CloseIcon } from "../icons/HubIcons";
 import {
   cloneElement,
   isValidElement,
@@ -222,7 +222,7 @@ export function HubPopover({
                 disabled={dismissLocked}
                 onClick={() => close({ focus: "trigger" })} className="hub-has-scope hub-scope-popover hub-has-part hub-part-close"
               >
-                <X aria-hidden="true" size={16} />
+                <CloseIcon aria-hidden="true" size={16} />
               </button>
             )}
           </header>

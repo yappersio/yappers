@@ -19,6 +19,16 @@ pub struct ConnectedPeersResponse {
     available: bool,
     partial: bool,
     peers: Vec<ConnectedPeerDto>,
+    device_connections: Vec<DeviceConnectionDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceConnectionDto {
+    device_id: String,
+    device_generation: u32,
+    online: Option<bool>,
+    last_seen_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -164,10 +174,14 @@ impl DesktopState {
         };
         let (own_labels, own_retired) =
             own_endpoint_labels(&devices.devices, identity.account_id());
+        let identifiable_siblings: BTreeSet<_> = own_labels
+            .values()
+            .map(|label| (label.device_id, label.device_generation))
+            .collect();
         for (endpoint, label) in own_labels {
             labels.identities.entry(endpoint).or_insert(label);
         }
-        let peers = snapshot
+        let peers: Vec<ConnectedPeerDto> = snapshot
             .peers
             .into_iter()
             .filter_map(|peer| {
@@ -184,14 +198,93 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
+        let captured_at_ms = now_ms()?.min(9_007_199_254_740_991);
+        let live_siblings: Vec<_> = peers
+            .iter()
+            .filter(|peer| peer.is_sibling && peer.connection_count > 0)
+            .filter_map(|peer| {
+                devices
+                    .devices
+                    .iter()
+                    .find(|device| {
+                        let subject = (device.device_id, device.device_generation);
+                        device.status == DeviceAuthorityStatus::Active
+                            && identifiable_siblings.contains(&subject)
+                            && peer.account_id.as_deref()
+                                == Some(encode_id(identity.account_id().as_bytes()).as_str())
+                            && peer.device_id.as_deref()
+                                == Some(encode_id(device.device_id.as_bytes()).as_str())
+                            && peer.device_generation == Some(device.device_generation)
+                            && device.iroh_endpoint_id.is_some_and(|endpoint| {
+                                encode_id(endpoint.as_bytes()) == peer.endpoint_id
+                            })
+                    })
+                    .map(|device| (device.device_id, device.device_generation))
+            })
+            .collect();
+        self.app.observe_current_sibling_connections(
+            identity.account_id(),
+            identity.device_id(),
+            identity.device_generation(),
+            &live_siblings,
+            captured_at_ms,
+        );
+        let device_connections = devices
+            .devices
+            .iter()
+            .take(256)
+            .map(|device| {
+                let subject = (device.device_id, device.device_generation);
+                let live = live_siblings.contains(&subject);
+                // Use the raw complete sample for absence. A peer filtered because its
+                // identity is revoked or conflicting is still physically present, so it
+                // can make the result unknown but can never prove Offline.
+                let endpoint_observed = device
+                    .iroh_endpoint_id
+                    .is_some_and(|endpoint| wanted.contains(&endpoint));
+                let online = if device.status != DeviceAuthorityStatus::Active {
+                    None
+                } else if device.is_local {
+                    available.then_some(true)
+                } else if live {
+                    Some(true)
+                } else if !available
+                    || snapshot.partial
+                    || !identifiable_siblings.contains(&subject)
+                    || endpoint_observed
+                {
+                    None
+                } else {
+                    Some(false)
+                };
+                let last_seen_ms = if device.is_local {
+                    online.filter(|online| *online).map(|_| captured_at_ms)
+                } else {
+                    self.app.last_successful_device_contact_at(
+                        identity.account_id(),
+                        identity.device_id(),
+                        identity.device_generation(),
+                        device.device_id,
+                        device.device_generation,
+                    )
+                };
+                DeviceConnectionDto {
+                    device_id: encode_id(device.device_id.as_bytes()),
+                    device_generation: device.device_generation,
+                    online,
+                    last_seen_ms,
+                }
+            })
+            .collect();
         Ok(ConnectedPeersResponse {
             account_id: encode_id(identity.account_id().as_bytes()),
             local_device_id: encode_id(identity.device_id().as_bytes()),
             local_device_generation: identity.device_generation(),
-            captured_at_ms: now_ms()?.min(9_007_199_254_740_991),
+            captured_at_ms,
             available,
             partial: snapshot.partial,
             peers,
+            device_connections,
         })
     }
 }

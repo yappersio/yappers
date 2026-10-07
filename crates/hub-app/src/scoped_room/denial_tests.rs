@@ -24,7 +24,7 @@ use std::{
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomScopedDenialKind},
@@ -788,8 +788,8 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
     );
 }
 
-/// A leave ends the leaver's membership with its own cutoff record: its
-/// device refuses every further write, the Space leaves its list, the owner
+/// A leave ends the leaver's membership and states nothing in channels
+/// (P-SPACE-AUTHZ decision D3): its device refuses every further write, the Space leaves its list, the owner
 /// admits the leave and still shows what the leaver wrote -- and, a leave
 /// being no ban, may invite it again.
 #[tokio::test]
@@ -856,14 +856,11 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         owner_space.denial(leave_id).map(|leave| leave.kind),
         Some(RoomScopedDenialKind::MEMBER_LEFT)
     );
-    let record = space_state(&owner, room_id)
-        .revocation_record(leave_id, channel_id, bob_account)
-        .cloned()
-        .expect("the leaver recorded its own lane");
-    assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_membership), &bob.device),
-        2,
-        "the leaver keeps its writer lane's OPENED and its message"
+    assert!(
+        space_state(&owner, room_id)
+            .revocation_record(leave_id, channel_id, bob_account)
+            .is_none(),
+        "a leave states nothing in channels"
     );
     assert_eq!(member_ids(&owner, room_id), vec![owner.account_id()]);
     let shown = channel_messages(&owner, room_id, channel_id);
@@ -1038,7 +1035,7 @@ async fn banned_account_is_refused_an_invite_a_join_request_and_an_acceptance() 
         owner
             .app
             .scoped_rooms()
-            .record_join_request(room_id, dave_account, None, 1_040),
+            .record_join_request(room_id, dave_account, None, None, 1_040),
         Err(ScopedJoinRequestError::Room(ScopedRoomError::AccountBanned { account_id, .. }))
             if account_id == dave_account
     ));
@@ -1289,4 +1286,35 @@ async fn kicked_device_rejoins_through_a_fresh_invite_over_the_runtimes() {
 
     let _ = bob_runtime.shutdown().await;
     let _ = owner_runtime.shutdown().await;
+}
+
+/// P-SPACE-AUTHZ decision D6: a record of an account with more than
+/// `ROOM_SCOPED_CHAIN_CUTOFFS` lane chains keeps those with the highest tips,
+/// ascending by chain, and leaves the oldest out, cutting them at 0, rather
+/// than failing.
+#[test]
+fn lane_list_over_sixty_four_cuts_the_oldest_at_zero() {
+    let membership = RoomOperationId::from_bytes([1; 32]);
+    let heads: super::denial::ChainHeads = (1..=70_u8)
+        .map(|index| {
+            let chain = (Some(membership), DeviceId::from_bytes([index; 32]), 1);
+            (
+                chain,
+                (u64::from(index), RoomOperationId::from_bytes([index; 32])),
+            )
+        })
+        .collect();
+    let cutoffs = super::denial::lane_cutoffs(heads);
+    let kept: Vec<u64> = cutoffs
+        .as_slice()
+        .iter()
+        .map(|cutoff| cutoff.author_seq)
+        .collect();
+    assert_eq!(kept, (7..=70).collect::<Vec<u64>>());
+    assert!(
+        cutoffs
+            .as_slice()
+            .windows(2)
+            .all(|pair| pair[0].chain() < pair[1].chain())
+    );
 }

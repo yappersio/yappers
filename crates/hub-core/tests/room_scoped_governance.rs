@@ -1,14 +1,15 @@
 use hub_core::{
     bounded::BoundedVec,
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ChainRef, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
         GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_NAMED_IDS, SUBJECT_CLOCK_BYTES,
-        SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_WRITE_BYTES,
+        SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
-        RoomChannelAccessGrantee, RoomScopedControlAction, RoomSpaceArchivedAction,
+        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomScopedControlAction,
+        RoomScopedUnknownAction, RoomSpaceArchivedAction,
     },
     room_scoped_governance::*,
     wire::WireVersion,
@@ -116,6 +117,7 @@ fn header_minimal() -> GovernanceHeader {
 fn action_space_archived() -> RoomScopedControlAction {
     RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
         version: WireVersion::new(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -322,11 +324,116 @@ fn governance_header_rejects_oversize() {
     ));
 }
 
+/// P-FORWARD-COMPAT slice 4: a subject tag past the twenty this build knows
+/// is followed by its body as one length-prefixed byte string, which decodes
+/// as `Unknown`, re-encodes byte for byte and is kept within its bound; a
+/// known tag cut short is still malformed.
 #[test]
-fn subject_key_rejects_unknown_kind() {
-    // varint(18): one past `SubjectKey`'s last declared variant (index 17).
-    let unknown = vec![0x12];
-    assert!(decode_canonical_body::<SubjectKey>(&unknown).is_err());
+fn subject_key_reads_an_unknown_tag_as_opaque() {
+    // varint(21), then a three-byte body.
+    let unknown = vec![0x15, 0x03, 0xaa, 0xbb, 0xcc];
+    let key = decode_canonical_body::<SubjectKey>(&unknown).unwrap();
+    let SubjectKey::Unknown { tag, body } = key else {
+        panic!("an unknown tag decodes as unknown: {key:?}");
+    };
+    assert_eq!(tag, 21);
+    assert_eq!(body.as_slice(), &[0xaa, 0xbb, 0xcc]);
+    assert_eq!(key.unknown_code(), Some(21));
+    assert_eq!(encode_canonical_body(&key).unwrap(), unknown);
+
+    let mut oversize = vec![0x14, u8::try_from(UNKNOWN_SUBJECT_BODY_BYTES + 1).unwrap()];
+    oversize.extend(vec![0; UNKNOWN_SUBJECT_BODY_BYTES + 1]);
+    assert!(decode_canonical_body::<SubjectKey>(&oversize).is_err());
+    // varint(20) with no body, and varint(18) -- WORD_FILTER_PAGE -- with
+    // no page byte.
+    assert!(decode_canonical_body::<SubjectKey>(&[0x14]).is_err());
+    assert!(decode_canonical_body::<SubjectKey>(&[0x12]).is_err());
+    // A known tag never travels as an unknown one.
+    let forged = SubjectKey::Unknown {
+        tag: 3,
+        body: UnknownSubjectBody::new(&[0; 32]).unwrap(),
+    };
+    assert!(encode_canonical_body(&forged).is_err());
+}
+
+/// P-FORWARD-COMPAT slice 4: a Space or channel field this build does not
+/// know is a bare code that decodes, and known fields keep the bytes of the
+/// unit variants they were.
+#[test]
+fn subject_fields_are_open_codes() {
+    let space_field = SubjectKey::SpaceField(SpaceField::WordFilter);
+    assert_eq!(
+        encode_canonical_body(&space_field).unwrap(),
+        vec![0x01, 0x05]
+    );
+    let unknown = decode_canonical_body::<SubjectKey>(&[0x01, 0x07]).unwrap();
+    assert_eq!(unknown, SubjectKey::SpaceField(SpaceField::Unknown(7)));
+    assert_eq!(unknown.unknown_code(), Some(7));
+    assert_eq!(space_field.unknown_code(), None);
+    let channel = RoomChannelId::from_bytes(fid(0x82));
+    let mut bytes = vec![0x0c];
+    bytes.extend(fid(0x82));
+    bytes.push(0x08);
+    assert_eq!(
+        decode_canonical_body::<SubjectKey>(&bytes).unwrap(),
+        SubjectKey::ChannelField {
+            channel_id: channel,
+            field: ChannelField::Unknown(8),
+        }
+    );
+}
+
+/// P-FORWARD-COMPAT slice 4: a record whose action kind or a subject of whose
+/// header this build does not know decodes, and its action reads as
+/// `Unknown`, a critical part before an ignorable one.
+#[test]
+fn a_record_this_build_cannot_apply_decodes_as_unknown() {
+    let mut action = encode_canonical_body(&action_space_archived()).unwrap();
+    // The version's one varint byte, then the kind's: 101 is odd, critical.
+    action[1] = 101;
+    let mut bytes = vector("header.minimal");
+    bytes.extend(&action);
+    let record = decode_canonical_body::<GovernanceRecord>(&bytes).unwrap();
+    assert_eq!(encode_canonical_body(&record).unwrap(), bytes);
+    let decoded = record.decode_action().unwrap();
+    let DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction { kind, part }) = decoded
+    else {
+        panic!("an unknown kind decodes as unknown: {decoded:?}");
+    };
+    assert_eq!(kind.code(), 101);
+    assert_eq!(part, UnknownGovernancePart::Action(UnknownPart::Kind(101)));
+    assert!(part.is_critical());
+
+    let mut known = GovernanceRecord {
+        header: header_minimal(),
+        action: action_space_archived(),
+    };
+    assert!(matches!(
+        known.decode_action(),
+        Ok(DecodedRoomScopedControlAction::SpaceArchived(_))
+    ));
+    let mut writes = known.header.writes.as_slice().to_vec();
+    writes.push(SubjectWrite {
+        subject: SubjectKey::Unknown {
+            tag: 23,
+            body: UnknownSubjectBody::new(&[1, 2]).unwrap(),
+        },
+        supersedes: BoundedVec::new(Vec::new()).unwrap(),
+        clock: clock_small(),
+    });
+    known.header.writes = BoundedVec::new(writes).unwrap();
+    let bytes = encode_canonical_body(&known).unwrap();
+    let decoded = decode_canonical_body::<GovernanceRecord>(&bytes)
+        .unwrap()
+        .decode_action()
+        .unwrap();
+    assert_eq!(
+        decoded,
+        DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction {
+            kind: action_space_archived().kind,
+            part: UnknownGovernancePart::Subject(23),
+        })
+    );
 }
 
 #[test]

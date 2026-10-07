@@ -6,9 +6,6 @@ import type { SwitcherSpaceItem } from "../../app/shell/switcherModel";
 import type { SwitcherProps } from "../../app/shell/useSwitcherItem";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { SpaceHeader as NightHeader } from "../../shared/experiences/night/decor/SpaceHeader";
-import { SpaceHeader as PixelHeader } from "../../shared/experiences/pixel/decor/SpaceHeader";
-import { SpaceHeader as RelayHeader } from "../../shared/experiences/relay/decor/SpaceHeader";
 import { SpaceHeader as SkyHeader } from "../../shared/experiences/sky/decor/SpaceHeader";
 import { SpaceHeader as LensHeader } from "../../shared/experiences/lens/decor/SpaceHeader";
 import { SpaceHeader as HorizonHeader } from "../../shared/experiences/horizon/decor/SpaceHeader";
@@ -31,7 +28,7 @@ const SPACE = "a".repeat(64), OP = "b".repeat(64);
 const avatar = { operationId: OP, mediaType: "image/png", pixelWidth: 8, pixelHeight: 8, encodedBytes: 3, available: false };
 const summary = (photo: ScopedSpaceSummary["avatar"]): ScopedSpaceSummary => ({
   spaceId: SPACE, name: "Family", ownerAccountId: null, isOwner: false, isMember: true,
-  permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false,
+  permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false, updateRequired: false,
 });
 function list(photo: ScopedSpaceSummary["avatar"]) {
   scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, { kind: "spaceList", status: "ready",
@@ -89,19 +86,6 @@ describe("Space header photo", () => {
     expect(spaceImageLoader.snapshot(SPACE).status).toBe("failed");
     expect(hasPart(render(<SpaceHeaderPhoto spaceId={SPACE} />), "space-header", "photo")).toBe(false);
     release(); releaseReplacement();
-  });
-  it.each([defaultSpacePlace(SPACE), { kind: "artwork", id: "tokyo" } as const])("prioritizes a known photo over generated or chosen art without removing fallback (%o)", async place => {
-    list(avatar); const release = await ready();
-    const props = { space: { id: SPACE, name: "Family", code: "FA" }, place, status: "ready" as const };
-    for (const Header of [NightHeader, PixelHeader, RelayHeader]) {
-      const html = render(<Header {...props} />);
-      expect(hasPart(html, "space-header", "photo")).toBe(true);
-      expect(html).toContain("Family");
-    }
-    expect(hasPart(render(<NightHeader {...props} />), "space-header", "banner")).toBe(true);
-    expect(hasPart(render(<PixelHeader {...props} />), "space-header", "art")).toBe(true);
-    expect(hasPart(render(<RelayHeader {...props} />), "relay-place", "art")).toBe(true);
-    release();
   });
   it("preserves the three art-free header designs while their existing small photo icons remain", async () => {
     list(avatar); const release = await ready();

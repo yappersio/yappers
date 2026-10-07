@@ -2,7 +2,8 @@ mod support;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    ids::{AccountId, DeviceId, EncryptionKeyId, ManifestId},
+    dm_history::DmHistoryDelete,
+    ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     wire::{
         ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind, PayloadClass,
@@ -12,7 +13,10 @@ use hub_core::{
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, open_local_message,
 };
-use hub_store::{MessageArchiveStoreError, OutboxAllocation, OutboxStoreError, SenderSelector};
+use hub_store::{
+    CopiedArchiveMessage, MessageArchiveInsertOutcome, MessageArchiveStoreError, OutboxAllocation,
+    OutboxState, OutboxStoreError, SenderSelector,
+};
 use support::outbox::open_store_with_accepted_contact;
 
 const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -63,6 +67,192 @@ fn text_enqueue_archives_and_decrypts_message() {
         .unwrap(),
         "outgoing archive text"
     );
+}
+
+#[test]
+fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes() {
+    let directory = tempfile::tempdir().unwrap();
+    let device = device(7);
+    let sender = sender(&device);
+    let peer = account(8);
+    let store = open_store_with_accepted_contact(directory.path(), sender.account_id, peer);
+    assert!(matches!(
+        store
+            .message_archive()
+            .admit_copied(
+                &device,
+                sender.account_id,
+                CopiedArchiveMessage {
+                    sibling_device_id: DeviceId::from_bytes([90; 32]),
+                    sibling_device_generation: 1,
+                    peer_account_id: peer,
+                    direction: LocalMessageDirection::Incoming,
+                    delivery_id: DeliveryId::from_bytes([91; 16]),
+                    packet_id: PacketId::from_bytes([92; 32]),
+                    created_at_ms: u64::MAX,
+                    content_type: TEXT_CONTENT_TYPE,
+                    body: b"future incoming",
+                },
+                1_000,
+                &mut PatternEntropy::new(40),
+            )
+            .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    assert_eq!(
+        store
+            .message_archive()
+            .clear_conversation_with_outcome_at(sender.account_id, peer, 1_000)
+            .unwrap(),
+        (1, true)
+    );
+
+    for (index, created_at_ms) in [1_000, 999].into_iter().enumerate() {
+        let queued = store
+            .outbox()
+            .enqueue_new_text_message_with_payload_source_at_governance_frontier(
+                sender,
+                peer,
+                &[],
+                &device,
+                b"fresh native send",
+                1_001 + index as u64,
+                &mut PatternEntropy::new(50 + index as u8 * 10),
+                |allocation, entropy| {
+                    let mut packet =
+                        envelope(sender, peer, allocation, TEXT_CONTENT_TYPE, entropy)?;
+                    packet.created_at_ms = created_at_ms;
+                    packet.packet_id = derive_packet_id(&packet.packet_id_body()).unwrap();
+                    Ok((packet, b"sealed fresh payload".to_vec()))
+                },
+            )
+            .unwrap();
+        let delivery_id = queued.envelope.delivery_id;
+        assert_eq!(queued.state, OutboxState::Pending);
+        let message = store
+            .message_archive()
+            .message(sender.account_id, delivery_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.direction(), LocalMessageDirection::Outgoing);
+        assert_eq!(message.created_at_ms(), created_at_ms);
+        assert_eq!(
+            open_local_message(
+                &device,
+                &message.binding(&device).unwrap(),
+                message.sealed()
+            )
+            .unwrap(),
+            "fresh native send"
+        );
+        let refreshed = store
+            .outbox()
+            .refresh_revision(
+                delivery_id,
+                &mut PatternEntropy::new(80 + index as u8),
+                |allocation, entropy| {
+                    let mut packet =
+                        envelope(sender, peer, allocation, TEXT_CONTENT_TYPE, entropy)?;
+                    packet.created_at_ms = created_at_ms;
+                    packet.packet_id = derive_packet_id(&packet.packet_id_body()).unwrap();
+                    Ok(packet)
+                },
+            )
+            .unwrap();
+        assert!(refreshed.envelope.delivery_revision > queued.envelope.delivery_revision);
+        assert!(
+            store
+                .outbox()
+                .pending_due(u64::MAX, 10)
+                .unwrap()
+                .iter()
+                .any(|pending| {
+                    pending.envelope.delivery_id == delivery_id
+                        && pending.envelope.packet_id == refreshed.envelope.packet_id
+                })
+        );
+        assert!(
+            store
+                .message_archive()
+                .message(sender.account_id, delivery_id)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // A failed preflight leaves its allocation available. Reuse it to prove that the native
+    // floor exemption still refuses an explicitly deleted delivery atomically.
+    let mut deleted_target = None;
+    let error = store
+        .outbox()
+        .enqueue_new_text_message_with_payload_source_at_governance_frontier(
+            sender,
+            peer,
+            &[],
+            &device,
+            &[0xff],
+            1_010,
+            &mut PatternEntropy::new(100),
+            |allocation, entropy| {
+                deleted_target = Some(allocation.delivery_id);
+                Ok((
+                    envelope(sender, peer, allocation, TEXT_CONTENT_TYPE, entropy)?,
+                    b"payload".to_vec(),
+                ))
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        OutboxStoreError::MessageArchive(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+    let target = deleted_target.unwrap();
+    store
+        .message_archive()
+        .admit_copied_delete(
+            sender.account_id,
+            peer,
+            &DmHistoryDelete {
+                target,
+                deleted_at_ms: 1_010,
+                ext: Default::default(),
+            },
+            1_010,
+        )
+        .unwrap();
+    let error = store
+        .outbox()
+        .enqueue_new_text_message_with_payload_source_at_governance_frontier(
+            sender,
+            peer,
+            &[],
+            &device,
+            b"deleted native send",
+            1_011,
+            &mut PatternEntropy::new(100),
+            |allocation, entropy| {
+                assert_eq!(allocation.delivery_id, target);
+                Ok((
+                    envelope(sender, peer, allocation, TEXT_CONTENT_TYPE, entropy)?,
+                    b"payload".to_vec(),
+                ))
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        OutboxStoreError::MessageArchive(MessageArchiveStoreError::ChangeRefused)
+    ));
+    assert!(store.outbox().get(target).unwrap().is_none());
+    assert!(
+        store
+            .message_archive()
+            .message(sender.account_id, target)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.outbox().pending_due(u64::MAX, 10).unwrap().len(), 2);
+    store.outbox().audit(sender).unwrap();
 }
 
 #[test]

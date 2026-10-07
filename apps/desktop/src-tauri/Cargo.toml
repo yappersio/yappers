@@ -91,6 +91,105 @@ windows = { workspace = true, features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
+# T13 SS8: the native screen capture (`state/screen_share/native/`). The three
+# crates the owner approved for one fetch on 2026-09-30 -- ScreenCaptureKit's
+# system picker and stream, VideoToolbox's hardware H.264 encoder, Core Media's
+# sample buffers between them -- without their default features, which pull in
+# frameworks nothing here uses and the lockfile does not hold. The other objc2
+# crates are the versions Tauri already locks.
+# Every one is pinned exactly (`=`): the owner approved these versions and no
+# other may be fetched, and all objc2 crates in the app share one runtime and
+# one class registry with Tauri's, wry's and cpal's, so a newer one that
+# `cargo update` picked on its own could split them. A bump is a decision,
+# made for all of them at once.
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "dispatch2",
+    "objc2-core-foundation",
+    "objc2-core-media",
+    "SCContentSharingPicker",
+    "SCError",
+    "SCShareableContent",
+    "SCStream",
+] }
+objc2-video-toolbox = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "objc2",
+    "objc2-core-media",
+    "objc2-core-video",
+    "VTBase",
+    "VTCompressionProperties",
+    "VTCompressionSession",
+    "VTErrors",
+    "VTSession",
+] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "objc2",
+    "objc2-core-audio-types",
+    "objc2-core-video",
+    "CMAttachment",
+    "CMBase",
+    "CMBlockBuffer",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMSync",
+    "CMTime",
+] }
+objc2 = "=0.6.4"
+block2 = "=0.6.2"
+dispatch2 = "=0.3.1"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSString",
+    "NSValue",
+] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CFArray",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVReturn",
+] }
+objc2-core-audio-types = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "CoreAudioBaseTypes",
+] }
+# The YouTube window's UI delegate (`link_video_window.rs`), which refuses
+# the page the microphone and the camera; the versions wry already locks.
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKWebView",
+] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+] }
 
 [dev-dependencies]
 redb.workspace = true

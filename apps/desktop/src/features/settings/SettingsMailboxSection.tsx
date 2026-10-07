@@ -17,10 +17,12 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import {
   applyMailboxDraft,
   IDLE_ROUTE_TEST,
+  mailboxDraftDirty,
   mailboxSettingInput,
   routeTestFor,
   testMailboxRouteText,
@@ -30,7 +32,7 @@ import {
   type MailboxRouteTextError,
 } from "./mailboxSettingsModel";
 import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
-import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
 
 /** Why the last apply did not take: a malformed custom route, never sent, or the backend's refusal code. */
 export type MailboxApplyError =
@@ -155,6 +157,12 @@ export function SettingsMailboxSection() {
       }}
       onTest={() => void test()}
       onApply={() => void apply()}
+      onDiscard={() => {
+        if (settings === null) return;
+        setDraft(toMailboxDraft(settings));
+        setApplyError(null);
+        setApplied(false);
+      }}
     />
   );
 }
@@ -193,6 +201,7 @@ export function MailboxSettingsView({
   onDraft,
   onTest,
   onApply,
+  onDiscard,
 }: {
   settings: MailboxSettings | null;
   draft: MailboxDraft | null;
@@ -206,6 +215,8 @@ export function MailboxSettingsView({
   onDraft(draft: MailboxDraft): void;
   onTest(): void;
   onApply(): void;
+  /** Returns the draft to the saved choice. */
+  onDiscard(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.mailbox;
@@ -216,6 +227,13 @@ export function MailboxSettingsView({
   const shownTest = draft === null ? IDLE_ROUTE_TEST : routeTestFor(routeTest, draft.customText);
   const testing = shownTest.kind === "testing";
   const outcome = testOutcome(shownTest, text, localeTag);
+  const dirty = settings !== null && draft !== null && mailboxDraftDirty(draft, settings);
+  // A card moved away from the saved choice can be pointed back at it by applying it again.
+  const canSave =
+    dirty ||
+    (settings !== null &&
+      settings.fallbackReason !== null &&
+      settings.fallbackReason !== "waits_for_network");
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -225,12 +243,15 @@ export function MailboxSettingsView({
   const options: HubRadioOption[] = settings === null ? [] : [
     {
       value: "operator",
-      label: (
+      // Recommended only where it can be chosen.
+      label: settings.operatorAvailable ? (
         <>
           {text.operator}
           <HubBadge kind="label" tone="positive" value={text.recommended} />
           <HubVisuallyHidden> ({text.recommended})</HubVisuallyHidden>
         </>
+      ) : (
+        text.operator
       ),
       description: settings.operatorAvailable ? text.operatorHint : text.operatorUnavailable,
       disabled: !settings.operatorAvailable,
@@ -304,16 +325,12 @@ export function MailboxSettingsView({
                 hint={text.routeHint}
                 error={applyError?.kind === "invalid" ? text.routeError(applyError.error) : null}
               >
-                <textarea
-                  data-scope="settings-mailbox"
-                  data-part="route"
+                <HubTextArea
                   value={draft.customText}
-                  rows={7}
-                  spellCheck={false}
-                  autoComplete="off"
+                  rowsMin={7}
+                  rowsMax={14}
                   disabled={applying}
                   onChange={(event) => onDraft({ ...draft, customText: event.target.value })}
-                  className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-route"
                 />
               </HubField>
               <div data-scope="settings-mailbox" data-part="route-actions"
@@ -368,18 +385,14 @@ export function MailboxSettingsView({
           {applied && settings.fallbackReason !== "waits_for_network" && (
             <SettingsResult tone="success">{text.applied}</SettingsResult>
           )}
-          <footer data-scope="settings-page" data-part="actions"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
-          >
-            <HubButton
-              variant="primary"
-              type="submit"
-              busy={applying}
-              icon={<Check aria-hidden="true" size={16} />}
-            >
-              {text.apply}
-            </HubButton>
-          </footer>
+          <SettingsSaveBar
+            dirty={dirty}
+            canSave={canSave}
+            busy={applying}
+            label={text.apply}
+            icon={<Check aria-hidden="true" size={16} />}
+            onDiscard={onDiscard}
+          />
         </form>
       )}
     </SettingsPage>

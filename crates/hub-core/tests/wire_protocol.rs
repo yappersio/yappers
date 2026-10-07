@@ -47,12 +47,17 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::RoomJoin, 0x001f),
         (MessageType::ArtifactAuthority, 0x0020),
         (MessageType::RoomScoped, 0x0021),
+        (MessageType::DmHistoryHello, 0x0022),
+        (MessageType::DmHistoryWant, 0x0023),
+        (MessageType::DmHistoryPage, 0x0024),
+        (MessageType::ProfilePhotoRequest, 0x0025),
+        (MessageType::ProfilePhotoResponse, 0x0026),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0022, u16::MAX] {
+    for code in [0, 0x0027, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }

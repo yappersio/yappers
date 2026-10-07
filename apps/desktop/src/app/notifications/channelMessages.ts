@@ -49,9 +49,12 @@ export function detectNewChannelMessages(input: NewChannelMessagesInput): NewCha
   const { seen, page, localAccountId, blockedAuthors, nowMs } = input;
   const compare = (a:ScopedMessage,b:ScopedMessage) => a.createdAtMs-b.createdAtMs ||
     (a.createOperationId<b.createOperationId?-1:a.createOperationId>b.createOperationId?1:0);
-  // Own interactions refer to an exact admitted message cursor, not the reaction's timestamp.
+  // Own interactions refer to an exact admitted message cursor, not the reaction's timestamp. Only
+  // one new to the watcher reads through: a foreign message that arrives after an own one the
+  // watcher already looked at came later, whatever its author's clock says, and is news.
   let ownThrough:ScopedMessage|undefined;
   for (const message of page) if (message.content.kind==="available" && !message.blockedAuthor &&
+      (seen === undefined || !seen.ids.has(message.messageId)) &&
       !blockedAuthors.has(message.authorAccountId) &&
       (message.authorAccountId===localAccountId || message.reactions.some(reaction=>reaction.reactedByMe)) &&
       (ownThrough===undefined || compare(message,ownThrough)>0)) ownThrough=message;

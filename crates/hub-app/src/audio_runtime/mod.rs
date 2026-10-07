@@ -19,6 +19,7 @@ mod space_link;
 mod transport;
 mod voice_activity;
 mod voice_engine;
+mod voice_forwarding;
 mod voice_session;
 
 use admission::*;
@@ -29,7 +30,7 @@ use media_crypto::*;
 pub(crate) use media_io::LiveAudioMediaControls;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
-    LiveAudioMediaIo, MediaQueuePush, VoiceReceiveTotals, live_audio_media_channel,
+    LiveAudioMediaIo, MediaQueuePush, MediaSpeaking, VoiceReceiveTotals, live_audio_media_channel,
 };
 pub use media_settings::VoiceMediaSettings;
 pub use responder::{
@@ -47,11 +48,21 @@ pub use screen_share::{
     WatchTotals,
 };
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
-pub(crate) use space_link::{SpaceLinkEnded, SpaceLinkSetup};
+pub(crate) use space_link::{ForwardInbound, SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,
 };
+pub(crate) use voice_engine::VoiceSpeaker;
 pub use voice_engine::{MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS, VoiceLinkKind};
+pub(crate) use voice_forwarding::{
+    CallMember,
+    capacity::{ForwardingSettings, relayed_slots, reported_capacity, voice_reserve},
+    election::{
+        CallMode, ClaimStep, ForwarderElection, HomeCandidate, JoinVerdict, ModeTracker,
+        home_order, join_verdict, over_the_cap,
+    },
+    plan::{Directed, ForwardEvent, ForwardingPlan, LinkRole, LocalSpeech},
+};
 pub(crate) use voice_session::VoiceDeviceClaims;
 pub use voice_session::{VoiceSession, VoiceSessionLinks, VoiceSessionReport, start_voice_session};
 
@@ -263,11 +274,13 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         if self.is_ring(initiator.parameters.context.session_id)? {
             let (responder, attempt) = ring_admission::ring_responder(
                 Arc::clone(&self.app),
+                self.app.dm_calls().network_endpoint(),
                 self.local_account_id,
                 Arc::clone(&self.local_device),
                 peer,
                 initiator,
-            )?;
+            )
+            .await?;
             return Ok(PreparedAudioResponder::new(responder, attempt));
         }
         let snapshot = load_snapshot(
@@ -502,7 +515,7 @@ impl HubAudioAuthority {
                         self.peer_device.device_generation,
                     ),
                 )
-                .map_err(authority_error)?;
+                .map_err(|failed| authority_error(failed.error))?;
                 if !current.keeps_peer_device(&self.peer_device) {
                     return Err(AudioAuthorityError::Changed);
                 }

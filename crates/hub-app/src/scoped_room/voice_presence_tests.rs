@@ -26,7 +26,9 @@ use hub_core::{
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates,
     },
-    voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
+    voice_state::{
+        SignedVoiceState, VoiceJoinId, VoiceStateExt, VoiceStateFlags, VoiceStateUnsigned,
+    },
     wire::{Ed25519Signature, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -325,6 +327,7 @@ fn signed_state(
             sequence,
             flags,
             created_at_ms,
+            ext: VoiceStateExt::default(),
         })
         .expect("sign a voice state")
 }
@@ -347,7 +350,7 @@ fn carried_state(kind: &RoomScopedFrameKind, account_id: AccountId) -> Option<Vo
         .as_slice()
         .iter()
         .find(|state| state.unsigned.account_id == account_id)
-        .map(|state| state.unsigned)
+        .map(|state| state.unsigned.clone())
 }
 
 /// Whether `kind` shows anything of the voice channel `topic` names: its

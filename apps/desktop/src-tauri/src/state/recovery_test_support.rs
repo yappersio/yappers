@@ -306,6 +306,7 @@ pub async fn stage_missing_peer_governance(
                     receipt_seq: context.receipt_seq,
                     status: ReceiptStatus::RECEIVED,
                     received_at_ms: 2_000 + context.receipt_seq,
+                    ext: Default::default(),
                 })
                 .unwrap();
             Ok(verify_receipt_for_manifest(&receipt, &local_manifest).unwrap())

@@ -10,6 +10,10 @@ import { byRole, parseMarkup, textContent } from "../../test/markup";
 import {
   attemptScopedJoin,
   JOIN_DIALOG_START,
+  JOIN_NOTE_MAX_CHARS,
+  joinNoteFits,
+  joinNoteLength,
+  joinNoteToSend,
   joinDialogReducer,
   ScopedJoinDialogView,
   type JoinDialogAction,
@@ -110,7 +114,7 @@ describe("the join form", () => {
   it("asks for the code or link and a display name under Join", () => {
     const html = render(typed("7k2p9qxm"));
     expect(html).toContain("Invite code or link");
-    expect(html).toContain("Display name");
+    expect(html).toContain("Name for the owner");
     expect(html).toContain(CODE);
     expect(byRole(html, "button", "Join")).not.toBeNull();
     expect(byRole(html, "button", "Check approval")).toBeNull();
@@ -148,8 +152,8 @@ describe("a pending request", () => {
       spaceId: SPACE_ID,
     });
     expect(redeem).toHaveBeenCalledTimes(2);
-    expect(redeem).toHaveBeenNthCalledWith(1, scopedSpaceQueryStore, CODE, "Ada");
-    expect(redeem).toHaveBeenNthCalledWith(2, scopedSpaceQueryStore, CODE, "Ada");
+    expect(redeem).toHaveBeenNthCalledWith(1, scopedSpaceQueryStore, CODE, "Ada", null);
+    expect(redeem).toHaveBeenNthCalledWith(2, scopedSpaceQueryStore, CODE, "Ada", null);
   });
 
   it("stays pending and says it is still waiting when a check finds no approval yet", async () => {
@@ -168,8 +172,8 @@ describe("a pending request", () => {
     await attemptScopedJoin(sent, enCatalog);
     await attemptScopedJoin(waiting(sent), enCatalog);
     expect(redeem).toHaveBeenCalledTimes(2);
-    expect(redeem).toHaveBeenNthCalledWith(1, scopedSpaceQueryStore, link, null);
-    expect(redeem).toHaveBeenNthCalledWith(2, scopedSpaceQueryStore, link, null);
+    expect(redeem).toHaveBeenNthCalledWith(1, scopedSpaceQueryStore, link, null, null);
+    expect(redeem).toHaveBeenNthCalledWith(2, scopedSpaceQueryStore, link, null, null);
   });
 
   it("shows a failed check in the dialog and stays pending: no field is there for it", async () => {
@@ -194,11 +198,29 @@ describe("a pending request", () => {
 });
 
 describe("attemptScopedJoin", () => {
+  it("sends the note cleaned and trimmed, and a blank one as none", async () => {
+    redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
+    const form = stateAfter([{ kind: "note", value: "  Hi\r\nAda\tsent me  " }], typed("7k2p9qxm"));
+    await attemptScopedJoin(form, enCatalog);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, "Hi\nAda sent me");
+    await attemptScopedJoin(stateAfter([{ kind: "note", value: " \n " }], form), enCatalog);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
+  });
+
+  it("counts the note in characters and holds it to both bounds", () => {
+    expect(joinNoteLength(" \u{1F600}ab ")).toBe(3);
+    expect(joinNoteFits("a".repeat(JOIN_NOTE_MAX_CHARS))).toBe(true);
+    expect(joinNoteFits("a".repeat(JOIN_NOTE_MAX_CHARS + 1))).toBe(false);
+    // 257 four-byte characters fit the character bound, not the byte bound.
+    expect(joinNoteFits("\u{1F600}".repeat(257))).toBe(false);
+    expect(joinNoteToSend("   ")).toBeNull();
+  });
+
   it("redeems the same inner link that a pasted deep link previews", async () => {
     const link = `hubjoin1:${"A".repeat(40)}`;
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
     await attemptScopedJoin(typed(`iroh-hub://spaces/join?link=${encodeURIComponent(link)}`), enCatalog);
-    expect(redeem).toHaveBeenCalledWith(scopedSpaceQueryStore, link, null);
+    expect(redeem).toHaveBeenCalledWith(scopedSpaceQueryStore, link, null, null);
   });
   it("asks for a code without calling anything when the field is empty", async () => {
     await expect(attemptScopedJoin(typed("   "), enCatalog)).resolves.toEqual({
@@ -211,9 +233,9 @@ describe("attemptScopedJoin", () => {
   it("redeems the trimmed text and sends the name only when there is one", async () => {
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
     await attemptScopedJoin(typed(" 7k2p9qxm ", "  "), enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
     await attemptScopedJoin(typed("hubinvite1:x", " Ada "), enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "hubinvite1:x", "Ada");
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "hubinvite1:x", "Ada", null);
   });
 
   it("puts a code's own failures in the code field while it is on screen", async () => {

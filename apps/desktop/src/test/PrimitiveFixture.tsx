@@ -11,7 +11,8 @@
  * children, legacy skeleton and avatar sizes) so their look stays checked.
  */
 
-import { CircleAlert, Mic, Minus, Paperclip, Plus, Save, Search } from "lucide-react";
+import { Mic, Minus, Paperclip, Plus, Save, Search } from "lucide-react";
+import { AlertIcon } from "../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 
@@ -762,7 +763,7 @@ function FeedbackSection({ copy }: { copy: Copy }) {
         <HubMeter value={0.7} label={copy.threshold} />
       </Cell>
       <Cell title={copy.emptyTitle} wide>
-        <HubCallout tone="warning" icon={<CircleAlert aria-hidden="true" size={16} />} title={copy.degraded}>
+        <HubCallout tone="warning" icon={<AlertIcon aria-hidden="true" size={16} />} title={copy.degraded}>
           {copy.emptyDetail}
         </HubCallout>
       </Cell>

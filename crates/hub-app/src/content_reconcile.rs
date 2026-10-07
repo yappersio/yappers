@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::ids::ContentId;
-use hub_net::{CiphertextBlobStatus, FilesystemBlobStore, MAX_CONTENT_PINS};
+use hub_net::{CiphertextBlobStatus, FilesystemBlobStore};
 use hub_store::PhysicalBlobKey;
 
 use crate::HubApp;
@@ -20,9 +20,10 @@ pub async fn reconcile_content_pins(
     now_ms: u64,
 ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
     let _operation = app.acquire_physical_blob_operation().await;
-    app.store().content_gc().refresh_eligibility(now_ms)?;
+    // R-DESK-1: both walk every durable pin record on the store.
+    crate::run_store_work(|| app.store().content_gc().refresh_eligibility(now_ms))?;
     let pins = blobs.list_content_pins().await?;
-    let records = app.store().content_pins().list()?;
+    let records = crate::run_store_work(|| app.store().content_pins().list())?;
     let durable_keys = records
         .iter()
         .map(|record| PhysicalBlobKey::from_bytes(*record.hash.as_bytes()))
@@ -31,9 +32,6 @@ pub async fn reconcile_content_pins(
         .iter()
         .filter(|record| record.has_live_reference(now_ms))
         .collect::<Vec<_>>();
-    if pinned_records.len() > MAX_CONTENT_PINS {
-        return Err(ContentPinReconciliationError::PinQuotaExceeded);
-    }
     let mut pins_by_content = pins
         .iter()
         .copied()
@@ -70,9 +68,7 @@ pub async fn reconcile_content_pins(
             now_ms,
         )?;
         if blobs.remove_content_pin_if_hash(pin).await? {
-            removed_orphans = removed_orphans
-                .checked_add(1)
-                .ok_or(ContentPinReconciliationError::PinQuotaExceeded)?;
+            removed_orphans += 1;
         }
     }
     for hash in blobs.list_ciphertext_hashes().await? {
@@ -133,8 +129,6 @@ fn validate_pinned_blob_status(
 pub enum ContentPinReconciliationError {
     #[error("system clock is unavailable for content reconciliation")]
     ClockUnavailable,
-    #[error("content pin count exceeds local reconciliation quota")]
-    PinQuotaExceeded,
     #[error("content pin list contains a duplicate content id")]
     DuplicatePin,
     #[error("durable pinned content has no Iroh pin: {0:?}")]

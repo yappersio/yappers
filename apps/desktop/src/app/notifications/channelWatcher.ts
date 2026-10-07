@@ -24,6 +24,11 @@ import { rememberBounded } from "./boundedMemory";
 import { detectNewChannelMessages, type ChannelSeen } from "./channelMessages";
 import { mentionsAny } from "./mentions";
 import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
+import {
+  learnSpaceMemberTotal,
+  notificationLevelsStore,
+  spaceNotificationLevel,
+} from "./notificationLevels";
 import { channelNotice } from "./notificationText";
 import { readReadyAccount } from "./readAccount";
 import type { Watcher, WatcherContext } from "./watcherContext";
@@ -103,11 +108,15 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     // The notice tells of the message that mentions the reader, else of the newest one.
     const subject = result.fresh.find(mentions) ?? result.fresh[0];
     const mention = mentions(subject);
+    // A Space's default level follows its member count (P-PRESENCE-SCALE section 4).
+    await learnSpaceMemberTotal(spaceId);
+    if (!context.active()) return;
     const delivery = decideChannelMessage(
       context.preferences(),
       context.attention(),
       { spaceId, channelId },
       mention,
+      spaceNotificationLevel(context.preferences(), notificationLevelsStore.getState(), spaceId),
     );
     if (delivery === null) return;
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];

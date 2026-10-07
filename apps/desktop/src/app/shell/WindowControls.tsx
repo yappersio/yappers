@@ -6,7 +6,8 @@
 // menu with the same actions. Without custom chrome the native bar keeps
 // these and nothing is rendered.
 
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Square } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useState, type ReactNode } from "react";
 
 import {
@@ -25,7 +26,7 @@ const GLYPH: Record<"minimize" | "maximize" | "restore" | "close", ReactNode> = 
   minimize: <Minus size={14} strokeWidth={1.5} />,
   maximize: <Square size={11} strokeWidth={1.5} />,
   restore: <Copy size={11} strokeWidth={1.5} />,
-  close: <X size={14} strokeWidth={1.5} />,
+  close: <CloseIcon size={14} strokeWidth={1.5} />,
 };
 
 function Glyph({ of }: { of: keyof typeof GLYPH }) {

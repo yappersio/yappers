@@ -5,9 +5,8 @@
 // place (Tokyo's lattice tower, Istanbul's Galata), else one spread over the whole library by
 // the Space's id, stepped on so neighbours on the bar rarely repeat.
 
-import { derivePlace } from "../../../ui/art/placeModel";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
-import { BLINK, LANDMARK_SPRITES, LIT, landmarkSprite, type LandmarkSprite } from "./sprites";
+import { BLINK, LANDMARK_SPRITES, LIT, type LandmarkSprite } from "./sprites";
 
 const WATER_TOWER: LandmarkSprite = {
   palette: { T: "#7fa7c4", t: "#4e7591", W: "#f7f2e4", A: "#56697a", a: "#8e9aa5", R: "#c8442b" },
@@ -70,18 +69,13 @@ function hashOf(text: string): number {
   return hash;
 }
 
-/** The sprite an artwork place keeps (its own landmark); `null` for a generated place. */
-function artworkSprite(model: ReturnType<typeof derivePlace>): LandmarkSprite | null {
-  return model.artwork === null ? null : landmarkSprite(model);
-}
-
 export interface BarSpace {
   spaceId: string;
   place: PlaceRef;
 }
 
 /** What one Space stands as: a library building, or its artwork place's own landmark. */
-export type BarBuilding = { kind: "building"; id: PixelBuildingId } | { kind: "artwork"; sprite: LandmarkSprite };
+export type BarBuilding = { kind: "building"; id: PixelBuildingId };
 
 /**
  * The buildings of the bar's Spaces, in bar order: the person's choice, else the automatic
@@ -100,12 +94,6 @@ export function assignBuildings(
       recent.push(own);
       continue;
     }
-    const artwork = artworkSprite(derivePlace(space.place));
-    if (artwork !== null) {
-      result.set(space.spaceId, { kind: "artwork", sprite: artwork });
-      recent.push(null);
-      continue;
-    }
     const avoid = new Set(recent.slice(-2));
     let index = hashOf(space.spaceId) % PIXEL_BUILDING_IDS.length;
     for (let step = 0; step < PIXEL_BUILDING_IDS.length && avoid.has(PIXEL_BUILDING_IDS[index]); step += 1) {
@@ -119,5 +107,5 @@ export function assignBuildings(
 }
 
 export function buildingSprite(building: BarBuilding): LandmarkSprite {
-  return building.kind === "artwork" ? building.sprite : PIXEL_BUILDINGS[building.id];
+  return PIXEL_BUILDINGS[building.id];
 }

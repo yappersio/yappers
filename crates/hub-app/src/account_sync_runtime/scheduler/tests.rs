@@ -5,8 +5,8 @@ use hub_crypto::VaultPassword;
 use iroh::{EndpointAddr, SecretKey};
 
 use super::{
-    AccountSyncFailureClass, PendingRoutes, classify_sync_failure, initial_route_map,
-    run_with_attempt_timeout, runtime_task_failure_report,
+    AccountSyncFailureClass, PendingRoutes, classify_sync_failure, failure_detail,
+    initial_route_map, run_with_attempt_timeout, runtime_task_failure_report,
 };
 use crate::{
     AccountSyncError, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
@@ -176,7 +176,9 @@ fn sync_failures_have_fixed_redacted_classes() {
         AccountSyncFailureClass::Catalog
     );
     assert_eq!(
-        classify_sync_failure(&AccountSyncError::PeerGovernanceTargetMismatch),
+        classify_sync_failure(&AccountSyncError::PeerGovernanceRefreshFailed {
+            detail: "target_mismatch",
+        }),
         AccountSyncFailureClass::PeerGovernance
     );
     assert_eq!(
@@ -184,6 +186,39 @@ fn sync_failures_have_fixed_redacted_classes() {
             DeviceSyncNetworkError::InvalidTarget,
         ))),
         AccountSyncFailureClass::DeviceSync
+    );
+}
+
+#[test]
+fn offline_sibling_pass_failures_name_their_exact_variant() {
+    let refresh = AccountSyncError::PeerGovernanceRefreshFailed {
+        detail: "target_mismatch",
+    };
+    assert_eq!(
+        failure_detail(classify_sync_failure(&refresh), &refresh),
+        "target_mismatch"
+    );
+    let peer =
+        AccountSyncError::PeerGovernance(Box::new(crate::PeerGovernanceError::AuthorityChanged));
+    assert_eq!(
+        failure_detail(classify_sync_failure(&peer), &peer),
+        "refresh_authority_changed"
+    );
+    let local = AccountSyncError::AcceptedCatalogAdoption(
+        crate::AcceptedContactHubCardAdoptionError::Adoption(Box::new(
+            hub_store::AcceptedContactManifestAdoptionError::Store(hub_store::StoreError::Corrupt(
+                "fixture",
+            )),
+        )),
+    );
+    assert_eq!(
+        classify_sync_failure(&local),
+        AccountSyncFailureClass::LocalState,
+        "only local store failures leave the per-contact adoption"
+    );
+    assert_eq!(
+        failure_detail(AccountSyncFailureClass::LocalState, &local),
+        "catalog_adoption_store"
     );
 }
 

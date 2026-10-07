@@ -1,15 +1,15 @@
-//! T18: local dashboard aggregates over current governance, the existing bounded content
-//! index and ephemeral presence. No network, signed record, or new durable index format.
-use std::collections::{BTreeMap, HashMap};
+//! T18: local dashboard aggregates over current governance, the content index and ephemeral
+//! presence. No network or signed record. P2.1: mentions are counted from the rows the decrypt
+//! worker filed once (`super::derived`), never by decrypting unread messages here.
+use std::collections::BTreeMap;
 
-use hub_core::ids::{AccountId, RoomId, RoomOperationId};
+use hub_core::ids::{AccountId, RoomId};
 use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedChannelHistory;
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use super::{
-    ScopedChannelSummary, ScopedMessageContent, ScopedMessageView, ScopedProjectionError,
-    ScopedReplyState, ScopedRoomUseCases, governance, member_profiles,
+    ScopedChannelSummary, ScopedMessageContent, ScopedProjectionError, ScopedRoomUseCases,
+    governance,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub struct ScopedSpaceDashboard {
     pub online_count: Option<u32>,
     /// Sum of the existing capped channel badges, a lower bound when a badge reaches100.
     pub unread_count: u32,
-    /// Confirmed mentions among at most100 current unread creates per visible channel.
+    /// Mentions among the current unread creates of each visible channel, at most 100 each.
     pub mention_count: u32,
     pub mentions_partial: bool,
     /// Newest reader-visible create among each channel's newest100 locally listed creates.
@@ -67,9 +67,6 @@ impl ScopedRoomUseCases {
             } else {
                 None
             };
-            let names =
-                member_profiles::member_display_names(&self.app, space.room_id, &state, local);
-            let name = names.get(&local).map(String::as_str);
             let mut channels = Vec::new();
             let mut unread_count = 0u32;
             let mut mention_count = 0u32;
@@ -81,40 +78,18 @@ impl ScopedRoomUseCases {
                 };
                 let text =
                     summary.channel_type == hub_core::room_scoped_control::RoomChannelType::TEXT;
-                let mut views: HashMap<RoomOperationId, Option<ScopedMessageView>> = HashMap::new();
-                let mut channel_mentions = 0u32;
-                let mut channel_partial = false;
-                if text {
-                    let (creates, truncated) = self.dashboard_unread_creates(
-                        space.room_id,
-                        summary.channel_id,
-                        local,
-                        history,
-                    )?;
-                    channel_partial =
-                        truncated || summary.unread_count >= super::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
-                    for operation_id in creates {
-                        let view = self.scoped_message_view(
-                            device,
-                            space.room_id,
-                            summary.channel_id,
-                            operation_id,
-                        )?;
-                        if let Some(view) = &view {
-                            channel_partial |= matches!(
-                                view.content,
-                                ScopedMessageContent::KeyPending
-                                    | ScopedMessageContent::ContentPending
-                            );
-                            if view.author_account_id != local && mentions_reader(view, name) {
-                                channel_mentions = channel_mentions.saturating_add(1);
-                            }
-                        }
-                        views.insert(operation_id, view);
-                    }
-                }
+                let (channel_mentions, channel_partial) = if text {
+                    let (mentions, partial) =
+                        self.unread_mentions(space.room_id, summary.channel_id, local, history)?;
+                    (
+                        mentions,
+                        partial || summary.unread_count >= super::MAX_SCOPED_CHANNEL_UNREAD_COUNT,
+                    )
+                } else {
+                    (0, false)
+                };
                 let activity = if text {
-                    self.dashboard_activity(device, space.room_id, &summary, history, &mut views)?
+                    self.dashboard_activity(device, space.room_id, &summary, history)?
                 } else {
                     None
                 };
@@ -172,87 +147,17 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel: &ScopedChannelSummary,
         history: ScopedChannelHistory,
-        views: &mut HashMap<RoomOperationId, Option<ScopedMessageView>>,
     ) -> Result<Option<u64>, ScopedProjectionError> {
         let (window, _) = self.timeline_scan(room_id, channel.channel_id, history, None, 100)?;
         for (_, operation_id) in window.into_iter().rev() {
-            if let std::collections::hash_map::Entry::Vacant(entry) = views.entry(operation_id) {
-                entry.insert(self.scoped_message_view(
-                    device,
-                    room_id,
-                    channel.channel_id,
-                    operation_id,
-                )?);
-            }
-            if let Some(view) = &views[&operation_id]
+            let view =
+                self.scoped_message_view(device, room_id, channel.channel_id, operation_id)?;
+            if let Some(view) = view
                 && !matches!(view.content, ScopedMessageContent::Deleted)
             {
                 return Ok(Some(view.created_at_ms));
             }
         }
         Ok(None)
-    }
-}
-
-fn mentions_reader(view: &ScopedMessageView, name: Option<&str>) -> bool {
-    let reply = view.reply_to.as_ref().is_some_and(|reply| {
-        matches!(
-            reply.state,
-            ScopedReplyState::Available {
-                mentions_reader: true,
-                ..
-            } | ScopedReplyState::Deleted {
-                mentions_reader: true,
-                ..
-            }
-        )
-    });
-    reply
-        || matches!(&view.content, ScopedMessageContent::Available { text: Some(text), .. }
-        if name.is_some_and(|name| mentions_name(text, name)))
-}
-
-fn fold_mention(value: &str) -> String {
-    let letters: String = value
-        .nfd()
-        .filter(|point| !is_combining_mark(*point))
-        .flat_map(|point| if point == '\u{131}' { 'i' } else { point }.to_lowercase())
-        .collect();
-    letters.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-fn mentions_name(text: &str, name: &str) -> bool {
-    let target = fold_mention(name);
-    if target.encode_utf16().count() < 2 {
-        return false;
-    }
-    let haystack = fold_mention(text);
-    let needle = format!("@{target}");
-    haystack.match_indices(&needle).any(|(at, _)| {
-        let word = |point: char| point.is_alphanumeric() || point == '_';
-        let before = haystack[..at].chars().next_back();
-        let after = haystack[at + needle.len()..].chars().next();
-        !before.is_some_and(|point| word(point) || point == '.') && !after.is_some_and(word)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mentions_name;
-    #[test]
-    fn dashboard_mentions_match_existing_bilingual_whole_name_and_address_boundaries() {
-        for text in ["Hi @ÇAĞRI", "@cagri'ya", "@Cagri  hello", "(@Cagri)"] {
-            assert!(mentions_name(text, "Çağrı"), "{text}");
-        }
-        for text in [
-            "mail@cagri.test",
-            "@Cagrilar",
-            "prefix.@Cagri",
-            "@Cagri_2",
-            "@a",
-        ] {
-            assert!(!mentions_name(text, "Çağrı"), "{text}");
-        }
-        assert!(mentions_name("hello @Deniz Kaya!", "Deniz   Kaya"));
-        assert!(!mentions_name("@a", "a"));
     }
 }

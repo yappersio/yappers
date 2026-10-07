@@ -13,7 +13,10 @@ use hub_core::{
     frame::FRAME_HEADER_LEN,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     ids::IrohEndpointId as CoreEndpointId,
-    limits::{ARTIFACT_AUTHORITY_SESSION_BYTES, STREAM_MAX_UNI_STREAMS},
+    limits::{
+        ARTIFACT_AUTHORITY_SESSION_BYTES, MAX_ACCOUNT_DEVICES,
+        STREAM_CONNECTION_RECEIVE_WINDOW_BYTES, STREAM_MAX_UNI_STREAMS,
+    },
     manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
@@ -367,9 +370,15 @@ pub fn wait_for_endpoint_addr_change(
 pub struct ProtocolLimits {
     pub max_connections: usize,
     pub max_inbound_connections_per_endpoint: usize,
+    /// Inbound connections one direct source address may hold; `None` for no
+    /// cap. A relayed connection names no address and counts only per endpoint.
+    pub max_inbound_connections_per_ip: Option<usize>,
     pub max_streams: usize,
     pub max_bi_streams: usize,
     pub max_uni_streams: usize,
+    /// The connection-wide receive window a connection of this protocol
+    /// keeps; `None` keeps the endpoint's.
+    pub receive_window_bytes: Option<u32>,
     pub post_alpn_accept_timeout: Duration,
     pub handler_timeout: Option<Duration>,
     pub connection_timeout: Duration,
@@ -391,10 +400,11 @@ impl ProtocolLimits {
                 15,
                 ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
             ),
+            // One DM goes out to each served device of the peer at once (P-DEVICE-CAP).
             HubProtocol::FriendPacket => Self::authority_transfer_with_hard_max(
                 16,
                 4,
-                4,
+                MAX_ACCOUNT_DEVICES,
                 10,
                 60,
                 15,
@@ -402,6 +412,7 @@ impl ProtocolLimits {
                 ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
             ),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
+            HubProtocol::DmHistory => Self::dm_history(),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
             HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
                 16,
@@ -437,7 +448,24 @@ impl ProtocolLimits {
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
+            HubProtocol::ProfilePhoto => Self::profile_photo(),
         }
+    }
+
+    const fn profile_photo() -> Self {
+        let mut limits = Self::new(8, 1, 1, 3, 10, 3, 3);
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
+                as u32,
+        );
+        limits
+    }
+
+    const fn dm_history() -> Self {
+        let mut limits = Self::new(8, 1, 1, 10, 65, 60, 15);
+        limits.receive_window_bytes =
+            Some((2 * (hub_core::limits::DM_HISTORY_PAGE_BODY_BYTES + FRAME_HEADER_LEN)) as u32);
+        limits
     }
 
     const fn new(
@@ -452,9 +480,11 @@ impl ProtocolLimits {
         Self {
             max_connections,
             max_inbound_connections_per_endpoint,
+            max_inbound_connections_per_ip: None,
             max_streams,
             max_bi_streams: max_streams,
             max_uni_streams: 0,
+            receive_window_bytes: None,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
             connection_timeout: Duration::from_secs(connection_seconds),
@@ -530,6 +560,21 @@ impl ProtocolLimits {
         limits
     }
 
+    /// The hosted mailbox service's inbound side, which serves every account
+    /// that names it rather than one device's peers: thousands of reused
+    /// connections, four requests at a time on each, a 2 s handshake
+    /// deadline so a peer that stalls after ALPN frees its slot quickly, and
+    /// caps per endpoint and per source address. A connection lives while it
+    /// carries requests; the mailbox handler closes it once idle. Clients
+    /// keep [`Self::for_protocol`]'s mailbox limits.
+    #[must_use]
+    pub const fn mailbox_service() -> Self {
+        let mut limits = Self::new_long_lived(4_096, 8, 8_192, 2, 60, 15, 15);
+        limits.max_inbound_connections_per_ip = Some(256);
+        limits.max_bi_streams = 4;
+        limits
+    }
+
     const fn byte_stream() -> Self {
         let mut limits = Self::new_long_lived(64, 4, 128, 10, 1_800, 60, 60);
         limits.max_bi_streams = 2;
@@ -538,13 +583,16 @@ impl ProtocolLimits {
     }
 
     /// One control stream per call, and (T13) up to
-    /// [`STREAM_MAX_UNI_STREAMS`] video frame streams each way while a
-    /// screen share runs.
+    /// [`STREAM_MAX_UNI_STREAMS`] frame streams of a share's video and
+    /// sound each way while a screen share runs, all of a connection's
+    /// streams buffering at most [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`]
+    /// unread.
     const fn live_audio() -> Self {
         let max_uni_streams = STREAM_MAX_UNI_STREAMS as usize;
         let mut limits = Self::new_long_lived(16, 2, 16 + 2 * max_uni_streams, 10, 7_200, 10, 10);
         limits.max_bi_streams = 1;
         limits.max_uni_streams = max_uni_streams;
+        limits.receive_window_bytes = Some(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES);
         limits
     }
 }
@@ -586,6 +634,7 @@ pub struct ProtocolRuntime {
     limits: ProtocolLimits,
     connections: Arc<Semaphore>,
     inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
+    inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
     streams: Arc<Semaphore>,
 }
 
@@ -596,6 +645,7 @@ impl ProtocolRuntime {
             limits,
             connections: Arc::new(Semaphore::new(limits.max_connections)),
             inbound_connections: Arc::new(Mutex::new(HashMap::new())),
+            inbound_ips: Arc::new(Mutex::new(HashMap::new())),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -612,26 +662,45 @@ impl ProtocolRuntime {
             .map_err(|_| ProtocolResourceError::ConnectionLimit)
     }
 
-    /// Acquires bounded inbound capacity after Iroh authenticated `remote_id`.
+    /// Acquires bounded inbound capacity after Iroh authenticated
+    /// `endpoint_id`, reached directly from `direct_ip` or relayed (`None`).
     pub fn try_acquire_inbound_connection(
         &self,
         endpoint_id: EndpointId,
+        direct_ip: Option<IpAddr>,
     ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
         let connection = self.try_acquire_connection()?;
         let mut counts = self
             .inbound_connections
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let count = counts.entry(endpoint_id).or_default();
-        if *count >= self.limits.max_inbound_connections_per_endpoint {
+        if counts.get(&endpoint_id).copied().unwrap_or_default()
+            >= self.limits.max_inbound_connections_per_endpoint
+        {
             return Err(ProtocolResourceError::EndpointConnectionLimit);
         }
-        *count += 1;
+        let ip = match (direct_ip, self.limits.max_inbound_connections_per_ip) {
+            (Some(ip), Some(limit)) => {
+                let mut ips = self
+                    .inbound_ips
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if ips.get(&ip).copied().unwrap_or_default() >= limit {
+                    return Err(ProtocolResourceError::IpConnectionLimit);
+                }
+                *ips.entry(ip).or_default() += 1;
+                Some(ip)
+            }
+            _ => None,
+        };
+        *counts.entry(endpoint_id).or_default() += 1;
         drop(counts);
         Ok(InboundConnectionPermit {
             _connection: connection,
             endpoint_id,
             inbound_connections: self.inbound_connections.clone(),
+            ip,
+            inbound_ips: self.inbound_ips.clone(),
         })
     }
 
@@ -649,6 +718,8 @@ pub struct InboundConnectionPermit {
     _connection: OwnedSemaphorePermit,
     endpoint_id: EndpointId,
     inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
+    ip: Option<IpAddr>,
+    inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
 }
 
 impl Drop for InboundConnectionPermit {
@@ -658,6 +729,14 @@ impl Drop for InboundConnectionPermit {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         decrement_count(&mut counts, self.endpoint_id);
+        drop(counts);
+        if let Some(ip) = self.ip {
+            let mut ips = self
+                .inbound_ips
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            decrement_count(&mut ips, ip);
+        }
     }
 }
 
@@ -1261,6 +1340,34 @@ mod authority_transfer_tests {
             Some(PEER_GOVERNANCE_EXCHANGE_HARD_MAX)
         );
     }
+
+    #[test]
+    fn dm_history_keeps_one_stream_and_room_for_bounded_pages_and_idle_close() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::DmHistory);
+        assert_eq!(limits.max_bi_streams, 1);
+        assert_eq!(limits.max_uni_streams, 0);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
+        assert!(
+            limits.receive_window_bytes.unwrap() as usize
+                >= 2 * (hub_core::limits::DM_HISTORY_PAGE_BODY_BYTES
+                    + hub_core::frame::FRAME_HEADER_LEN)
+        );
+        assert!(limits.frame_read_timeout >= std::time::Duration::from_secs(60));
+        assert!(limits.handler_timeout.unwrap() > limits.frame_read_timeout);
+    }
+
+    #[test]
+    fn profile_photos_bound_one_endpoint_and_one_short_lived_frame_stream() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::ProfilePhoto);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
+        assert_eq!(limits.max_bi_streams, 1);
+        assert_eq!(limits.max_uni_streams, 0);
+        assert_eq!(limits.frame_read_timeout, std::time::Duration::from_secs(3));
+        assert_eq!(
+            limits.frame_write_timeout,
+            std::time::Duration::from_secs(3)
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -1269,6 +1376,8 @@ pub enum ProtocolResourceError {
     ConnectionLimit,
     #[error("protocol inbound connection limit reached for authenticated endpoint")]
     EndpointConnectionLimit,
+    #[error("protocol inbound connection limit reached for one source address")]
+    IpConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
     #[error("admitted pairing pre-authorization session limit reached")]
@@ -1293,6 +1402,38 @@ pub enum ProtocolResourceError {
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]
     ConnectionTimeout,
+}
+
+/// The path `connection` currently uses, and the remote address when it is a
+/// direct one.
+pub(crate) fn selected_transport(connection: &Connection) -> HubTransportObservation {
+    let paths = connection.paths();
+    let Some(path) = paths.iter().find(|path| path.is_selected()) else {
+        return HubTransportObservation {
+            path: HubTransportPath::Unknown,
+            direct_ip: None,
+        };
+    };
+    if path.is_ip() {
+        let direct_ip = match path.remote_addr() {
+            iroh::TransportAddr::Ip(address) => Some(address.ip()),
+            _ => None,
+        };
+        HubTransportObservation {
+            path: HubTransportPath::Direct,
+            direct_ip,
+        }
+    } else if path.is_relay() {
+        HubTransportObservation {
+            path: HubTransportPath::Relay,
+            direct_ip: None,
+        }
+    } else {
+        HubTransportObservation {
+            path: HubTransportPath::Unknown,
+            direct_ip: None,
+        }
+    }
 }
 
 /// Resource-bounded outbound connector for one Hub ALPN.
@@ -1353,6 +1494,9 @@ impl HubDialer {
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,
         ));
+        if let Some(window) = self.runtime.limits().receive_window_bytes {
+            connection.set_receive_window(iroh::endpoint::VarInt::from_u32(window));
+        }
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),
@@ -1447,6 +1591,12 @@ impl HubConnection {
         self.local_id
     }
 
+    /// The limits the connection was admitted or dialed under.
+    #[must_use]
+    pub const fn limits(&self) -> ProtocolLimits {
+        self.runtime.limits()
+    }
+
     #[must_use]
     pub(crate) fn authority_transfer_resources(&self) -> AuthorityTransferResources {
         self.authority_transfer_resources.clone()
@@ -1454,33 +1604,13 @@ impl HubConnection {
 
     #[must_use]
     pub fn selected_transport(&self) -> HubTransportObservation {
-        let paths = self.inner.paths();
-        let Some(path) = paths.iter().find(|path| path.is_selected()) else {
-            return HubTransportObservation {
-                path: HubTransportPath::Unknown,
-                direct_ip: None,
-            };
-        };
-        if path.is_ip() {
-            let direct_ip = match path.remote_addr() {
-                iroh::TransportAddr::Ip(address) => Some(address.ip()),
-                _ => None,
-            };
-            HubTransportObservation {
-                path: HubTransportPath::Direct,
-                direct_ip,
-            }
-        } else if path.is_relay() {
-            HubTransportObservation {
-                path: HubTransportPath::Relay,
-                direct_ip: None,
-            }
-        } else {
-            HubTransportObservation {
-                path: HubTransportPath::Unknown,
-                direct_ip: None,
-            }
-        }
+        selected_transport(&self.inner)
+    }
+
+    /// Whether the connection closed, from either side or by idling out.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.close_reason().is_some()
     }
 
     /// Current RTT estimate for the selected direct or relay path.

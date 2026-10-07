@@ -182,7 +182,7 @@ describe("the Privacy section", () => {
     );
     const password = html.indexOf("App password");
     const deadhand = html.indexOf("Panic and deadhand");
-    const statements = html.indexOf("Root seed");
+    const statements = html.indexOf("Your IP address");
     expect(password).toBeGreaterThan(-1);
     expect(deadhand).toBeGreaterThan(password);
     expect(statements).toBeGreaterThan(deadhand);

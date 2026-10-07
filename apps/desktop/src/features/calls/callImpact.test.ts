@@ -39,6 +39,7 @@ function voiceIn(spaceId: string | null, channelId = LOUNGE): ScopedVoiceState {
     channel: spaceId === null ? null : { spaceId, channelId, muted: false, deafened: false },
     mediaActive: spaceId !== null,
     mediaError: null,
+    call: { forwarded: false, relayingFor: 0, notice: null },
   } as ScopedVoiceState;
 }
 

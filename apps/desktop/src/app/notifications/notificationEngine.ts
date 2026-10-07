@@ -61,6 +61,7 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
       attention,
       deliver(delivery: Delivery | null, notice: Notice | null) {
         if (delivery === null || !active()) return;
+        deps.visualNotice?.(accountId);
         if (delivery.sound !== null) deps.sounds.play(delivery.sound);
         if (!delivery.toast || notice === null) return;
         const now = deps.environment.now();

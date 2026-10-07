@@ -57,7 +57,7 @@ impl ManifestRefreshIngress {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let _account_guard = ManifestRefreshAccountGuard::acquire(unsigned.account_id)?;
+        let _account_guard = ManifestRefreshAccountGuard::acquire(&self.app, unsigned.account_id)?;
         let before = self
             .app
             .store()

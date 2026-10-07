@@ -2,12 +2,12 @@ use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, encode_canonical_body},
     domain::{
-        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileDisplayName,
-        ProfileSet, ProfileSmallAvatar, ProfileText,
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileBannerKey,
+        ProfileDisplayName, ProfileSet, ProfileSetExt, ProfileSmallAvatar, ProfileText,
     },
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::OperationId,
-    profile_avatar::{SmallAvatarError, inspect_small_avatar},
+    profile_avatar::{ProfileAvatarBlobRef, SmallAvatarError, inspect_small_avatar},
     view::ProfileView,
     wire::{AccountOperationKind, DeviceOperationKind, WireVersion},
 };
@@ -28,13 +28,14 @@ pub struct ProfileAuthoring<'app> {
 }
 
 /// A new revision of the local account's profile: its text, and what
-/// becomes of its photo.
+/// becomes of its photo and its banner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileUpdate {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
     pub avatar: ProfileAvatarUpdate,
+    pub banner: ProfileBannerUpdate,
 }
 
 /// Test round 1, T9: what a profile update does with the small profile
@@ -50,6 +51,18 @@ pub enum ProfileAvatarUpdate {
     Remove,
 }
 
+/// C25: what a profile update does with the profile's banner, the built-in
+/// backdrop (`ProfileBannerKey`) friends see when they open the profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileBannerUpdate {
+    /// The current banner, or none, stays.
+    Keep,
+    /// This backdrop becomes the banner.
+    Set(ProfileBannerKey),
+    /// The profile shows the default banner again.
+    Remove,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileWrite {
     Inserted,
@@ -61,6 +74,8 @@ pub struct ProfileWriteOutcome {
     pub operation_id: OperationId,
     pub write: ProfileWrite,
     pub profile: ProfileView,
+    /// C25: the banner of `profile`, which the stored view does not carry.
+    pub banner: Option<ProfileBannerKey>,
 }
 
 impl<'app> ProfileAuthoring<'app> {
@@ -110,13 +125,38 @@ impl<'app> ProfileAuthoring<'app> {
                 continue;
             }
             self.app.recover_local_account_core_document(identity)?;
+            let small_avatar_ref = match &update.avatar {
+                ProfileAvatarUpdate::Set(avatar) => Some(crate::profile_photo::store_photo(
+                    self.app, account_id, avatar,
+                )?),
+                ProfileAvatarUpdate::Keep => match reduction.profile().small_avatar_ref {
+                    Some(reference) => Some(reference),
+                    None => reduction
+                        .profile()
+                        .profile
+                        .as_ref()
+                        .and_then(|profile| profile.small_avatar.as_ref())
+                        .map(|avatar| {
+                            crate::profile_photo::store_photo(self.app, account_id, avatar)
+                        })
+                        .transpose()?,
+                },
+                ProfileAvatarUpdate::Remove => None,
+            };
             if let Some(profile) = reduction.profile().profile.as_ref()
-                && profile_matches(profile, &update)
+                && profile_matches(
+                    profile,
+                    reduction.profile().banner.as_ref(),
+                    reduction.profile().small_avatar_ref,
+                    small_avatar_ref,
+                    &update,
+                )
             {
                 return Ok(ProfileWriteOutcome {
                     operation_id: profile.operation_id,
                     write: ProfileWrite::AlreadyApplied,
                     profile: profile.clone(),
+                    banner: reduction.profile().banner.clone(),
                 });
             }
 
@@ -127,6 +167,7 @@ impl<'app> ProfileAuthoring<'app> {
                 expected_head,
                 reduction.profile(),
                 &update,
+                small_avatar_ref,
                 created_at_ms,
             )?;
             let local = device.prove_locally_authored(&operation)?;
@@ -139,13 +180,14 @@ impl<'app> ProfileAuthoring<'app> {
                 DocumentLimits::production(),
             ) {
                 Ok(_) => {
-                    let profile =
+                    let (profile, banner) =
                         finish_committed(self.app, account_id, operation.unsigned.operation_id)?;
                     self.app.notify_account_projection_changed(account_id);
                     return Ok(ProfileWriteOutcome {
                         operation_id: operation.unsigned.operation_id,
                         write: ProfileWrite::Inserted,
                         profile,
+                        banner,
                     });
                 }
                 Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
@@ -153,7 +195,7 @@ impl<'app> ProfileAuthoring<'app> {
                     if source_contains_operation(self.app, selector, &operation)? {
                         match self.app.recover_local_account_core_document(identity) {
                             Ok(()) => {
-                                let profile = finish_committed(
+                                let (profile, banner) = finish_committed(
                                     self.app,
                                     account_id,
                                     operation.unsigned.operation_id,
@@ -163,6 +205,7 @@ impl<'app> ProfileAuthoring<'app> {
                                     operation_id: operation.unsigned.operation_id,
                                     write: ProfileWrite::Inserted,
                                     profile,
+                                    banner,
                                 });
                             }
                             Err(source) => {
@@ -218,7 +261,7 @@ fn finish_committed(
     app: &HubApp,
     account_id: hub_core::ids::AccountId,
     operation_id: OperationId,
-) -> Result<ProfileView, ProfileAuthoringError> {
+) -> Result<(ProfileView, Option<ProfileBannerKey>), ProfileAuthoringError> {
     let rebuilt = match rebuild_after_commit(app, account_id) {
         Ok(rebuilt) => rebuilt,
         Err(source) => {
@@ -236,11 +279,12 @@ fn finish_committed(
     {
         return Err(ProfileAuthoringError::OperationRejected);
     }
-    rebuilt
-        .profile()
+    let profile = rebuilt.profile();
+    let view = profile
         .profile
         .clone()
-        .ok_or(ProfileAuthoringError::OperationRejected)
+        .ok_or(ProfileAuthoringError::OperationRejected)?;
+    Ok((view, profile.banner.clone()))
 }
 
 fn rebuild_after_commit(
@@ -257,14 +301,22 @@ fn rebuild_after_commit(
     Err(last_error.expect("bounded retry count is nonzero"))
 }
 
-fn profile_matches(profile: &ProfileView, update: &ProfileUpdate) -> bool {
+fn profile_matches(
+    profile: &ProfileView,
+    banner: Option<&ProfileBannerKey>,
+    current_avatar_ref: Option<ProfileAvatarBlobRef>,
+    next_avatar_ref: Option<ProfileAvatarBlobRef>,
+    update: &ProfileUpdate,
+) -> bool {
     profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
-        && match &update.avatar {
-            ProfileAvatarUpdate::Keep => true,
-            ProfileAvatarUpdate::Set(avatar) => profile.small_avatar.as_ref() == Some(avatar),
-            ProfileAvatarUpdate::Remove => profile.small_avatar.is_none(),
+        && profile.small_avatar.is_none()
+        && current_avatar_ref == next_avatar_ref
+        && match &update.banner {
+            ProfileBannerUpdate::Keep => true,
+            ProfileBannerUpdate::Set(key) => banner == Some(key),
+            ProfileBannerUpdate::Remove => banner.is_none(),
         }
 }
 
@@ -296,6 +348,7 @@ fn build_operation(
     expected_head: Option<SourceHead>,
     reduction: &hub_viewbase::ProfileReduction,
     update: &ProfileUpdate,
+    small_avatar_ref: Option<ProfileAvatarBlobRef>,
     created_at_ms: u64,
 ) -> Result<hub_core::governance::SignedOp, ProfileAuthoringError> {
     let revision = reduction
@@ -309,13 +362,10 @@ fn build_operation(
                 .ok_or(ProfileAuthoringError::RevisionExhausted)
         })?;
     let profile_parents = OperationCausalParents::new(reduction.heads.clone())?;
-    let small_avatar = match &update.avatar {
-        ProfileAvatarUpdate::Keep => reduction
-            .profile
-            .as_ref()
-            .and_then(|profile| profile.small_avatar.clone()),
-        ProfileAvatarUpdate::Set(avatar) => Some(avatar.clone()),
-        ProfileAvatarUpdate::Remove => None,
+    let banner = match &update.banner {
+        ProfileBannerUpdate::Keep => reduction.banner.clone(),
+        ProfileBannerUpdate::Set(key) => Some(key.clone()),
+        ProfileBannerUpdate::Remove => None,
     };
     let profile = ProfileSet {
         version: WireVersion::new(),
@@ -324,7 +374,12 @@ fn build_operation(
         display_name: update.display_name.clone(),
         about: update.about.clone(),
         status: update.status.clone(),
-        small_avatar,
+        small_avatar: None,
+        banner,
+        ext: ProfileSetExt {
+            small_avatar_ref,
+            ..ProfileSetExt::default()
+        },
     };
     let payload = AccountOperationPayload {
         version: WireVersion::new(),
@@ -395,6 +450,8 @@ pub enum ProfileAuthoringError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Photo(#[from] crate::profile_photo::ProfilePhotoError),
     #[error(transparent)]
     Source(#[from] SourceStoreError),
     #[error(transparent)]

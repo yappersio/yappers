@@ -133,6 +133,7 @@ describe("DmCallStage", () => {
         self={{ accountId: ME, name: "Deniz" }}
         peer={{ accountId: PEER, name: "Aiko Tanaka" }}
         connectedAtMs={held === "in_call" ? 1_000 : null}
+        speakers={[]}
         muted={false}
         deafened={false}
         mediaError={null}

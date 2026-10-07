@@ -6,13 +6,11 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 
 import {
   ScopedChannelSearchField,
@@ -25,9 +23,6 @@ export interface ScopedChannelHeaderProps {
   channel: ScopedChannelSummary;
   /** The channel's category name, when it has one (Relay's kicker). */
   categoryName: string | null;
-  /** The channel's 1-based position in the Space's list (Relay's "CH 02"). */
-  position: number;
-  place: PlaceRef;
   membersOpen: boolean;
   onToggleMembers(): void;
   pinsOpen: boolean;
@@ -60,9 +55,8 @@ export interface ScopedChannelHeaderProps {
  * ending "END-TO-END ENCRYPTED"; the abbreviations read out in full.
  *
  * Every part carries an anatomy hook, so each experience's skin draws the
- * header its concept shows: Relay's kicker line ("CH 02 // LOBBY", from
- * the channel's real position and category) and Aperture's place
- * thumbnail are rendered here and shown only by their skins. The channel's
+ * header its concept shows: Relay's kicker line (the channel's category, then
+ * its encryption) is rendered here and shown only by its skin. The channel's
  * topic sits under its name (test round 1, T29b): one line, and a click opens
  * a long one in full (`ScopedChannelTopic`).
  */
@@ -70,8 +64,6 @@ export function ScopedChannelHeader({
   spaceId,
   channel,
   categoryName,
-  position,
-  place,
   membersOpen,
   onToggleMembers,
   pinsOpen,
@@ -84,7 +76,7 @@ export function ScopedChannelHeader({
   onEnterResults,
   searchRef,
 }: ScopedChannelHeaderProps) {
-  const { localeTag, messages } = useI18n();
+  const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
   const readOnly = channel.mode === "read_only";
@@ -92,7 +84,6 @@ export function ScopedChannelHeader({
   // The channel's own icon (test round 1, T19), unless the library does not have it.
   const ownIcon = useGameIconStatus(channel.icon) === "unknown" ? null : channel.icon;
   const lang = userTextLang(channel.name);
-  const ordinal = new Intl.NumberFormat(localeTag, { minimumIntegerDigits: 2 }).format(position);
 
   return (
     <div
@@ -101,26 +92,19 @@ export function ScopedChannelHeader({
       data-private={channel.isPrivate ? "" : undefined}
       data-read-only={readOnly ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
     >
-      {effective.experience === "lens" && <ChannelPlace place={place} />}
       <div data-scope="channel-header" data-part="heading" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-heading">
         <p data-scope="channel-header" data-part="kicker" data-type="micro" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker">
-          <span data-numeric="" aria-hidden="true">
-            {text.channelKicker(ordinal)}
-          </span>
           {categoryName !== null && (
             <>
-              <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
-                {" // "}
-              </span>
               <span lang={userTextLang(categoryName)} aria-hidden="true">
                 {categoryName}
+              </span>
+              <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
+                {" \u00b7 "}
               </span>
             </>
           )}
           {/* Relay's kicker ends with the channel's encryption. */}
-          <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
-            {" // "}
-          </span>
           <Lock aria-hidden="true" size={10} data-scope="channel-header" data-part="kicker-icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-icon" />
           <span data-scope="channel-header" data-part="kicker-e2ee" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-e2ee">
             {text.e2eeStatement}
@@ -230,15 +214,5 @@ export function ScopedChannelHeaderSkeleton() {
         <HubSkeleton width="medium" />
       </span>
     </div>
-  );
-}
-
-/** Aperture's header window onto the Space's place (design-system 10.2 theme notes). */
-function ChannelPlace({ place }: { place: PlaceRef }) {
-  const art = usePlaceArt({ place, kind: "thumb", size: 176 });
-  return (
-    <span data-scope="channel-header" data-part="place" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-place">
-      {art.status === "url" && <img src={art.url} alt="" draggable={false} />}
-    </span>
   );
 }

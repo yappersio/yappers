@@ -1,12 +1,13 @@
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
+use hub_core::{
+    dm_history::DmHistoryLogId,
+    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, PacketId},
+};
 use hub_crypto::{DeviceKeyBundle, LocalMessageBinding, LocalMessageDirection, SealedLocalMessage};
 
 use crate::{Store, StoreError};
 
-pub const MAX_MESSAGE_ARCHIVE_RECORDS: u64 = 50_000;
-pub const MAX_MESSAGE_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
-pub const MAX_MESSAGES_PER_CONVERSATION: u64 = 10_000;
-pub const MESSAGE_ARCHIVE_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
+/// The most messages one archive page or account scan returns. The archive itself keeps every
+/// DM (R-STORE-1): it has no age, count or byte limit and never evicts.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
 /// The content type of a DM that answers nothing: its plaintext is the bare
 /// UTF-8 text. A DM that answers another is archived too, from
@@ -26,21 +27,6 @@ pub enum ArchivedMessageBody {
     /// open them -- opened with `hub_crypto::open_local_message_body`.
     Attachments,
 }
-
-#[derive(Clone, Copy)]
-pub(super) struct ArchiveLimits {
-    pub total_records: u64,
-    pub total_bytes: u64,
-    pub conversation_records: u64,
-    pub retention_ms: u64,
-}
-
-pub(super) const DEFAULT_LIMITS: ArchiveLimits = ArchiveLimits {
-    total_records: MAX_MESSAGE_ARCHIVE_RECORDS,
-    total_bytes: MAX_MESSAGE_ARCHIVE_BYTES,
-    conversation_records: MAX_MESSAGES_PER_CONVERSATION,
-    retention_ms: MESSAGE_ARCHIVE_RETENTION_MS,
-};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchivedMessage {
@@ -128,6 +114,15 @@ impl ArchivedMessage {
         &self.sealed
     }
 
+    /// This message's place in its conversation's timeline.
+    #[must_use]
+    pub const fn cursor(&self) -> MessageArchiveCursor {
+        MessageArchiveCursor {
+            created_at_ms: self.created_at_ms,
+            archive_seq: self.archive_seq,
+        }
+    }
+
     pub fn binding(
         &self,
         device: &DeviceKeyBundle,
@@ -151,15 +146,236 @@ impl ArchivedMessage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageArchiveInsertOutcome {
-    Inserted { archive_seq: u64 },
-    AlreadyPresent { archive_seq: u64 },
+    Inserted {
+        archive_seq: u64,
+    },
+    AlreadyPresent {
+        archive_seq: u64,
+    },
+    /// Its author deleted the DM for everyone (P-MULTI-DEVICE-DM, D4): a tombstone, or a delete
+    /// that waited for it, keeps it out of the archive.
+    Deleted,
 }
 
+/// The archive sequence an edit overlay's seal is bound under: no record ever takes it, so an
+/// overlay never opens as a record, and its seal does not depend on the record it edits.
+pub(super) const EDIT_BINDING_SEQ: u64 = u64::MAX;
+
+/// The newest edit of an archived DM (P-MULTI-DEVICE-DM, D4): its new text, sealed with this
+/// device's key under the edit's own delivery, packet and time, as an overlay on the untouched
+/// record of `target`. For a DM that carries files the text is its new caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedEdit {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+    pub(super) peer_account_id: AccountId,
+    /// Who wrote the edit, as the DM it edits: only its author edits a DM.
+    pub(super) direction: LocalMessageDirection,
+    pub(super) target: DeliveryId,
+    pub(super) edit_delivery_id: DeliveryId,
+    pub(super) edit_packet_id: PacketId,
+    pub(super) edited_at_ms: u64,
+    pub(super) admitted_at_ms: u64,
+    pub(super) sealed: SealedLocalMessage,
+}
+
+impl ArchivedEdit {
+    #[must_use]
+    pub const fn peer_account_id(&self) -> AccountId {
+        self.peer_account_id
+    }
+
+    #[must_use]
+    pub const fn direction(&self) -> LocalMessageDirection {
+        self.direction
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> DeliveryId {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn edit_delivery_id(&self) -> DeliveryId {
+        self.edit_delivery_id
+    }
+
+    #[must_use]
+    pub const fn edit_packet_id(&self) -> PacketId {
+        self.edit_packet_id
+    }
+
+    #[must_use]
+    pub const fn edited_at_ms(&self) -> u64 {
+        self.edited_at_ms
+    }
+
+    #[must_use]
+    pub const fn sealed(&self) -> &SealedLocalMessage {
+        &self.sealed
+    }
+
+    /// Whether this edit wins over `other` of the same DM: the newer by edit time, then by edit
+    /// delivery.
+    pub(super) fn supersedes(&self, other: &Self) -> bool {
+        (self.edited_at_ms, self.edit_delivery_id.as_bytes())
+            > (other.edited_at_ms, other.edit_delivery_id.as_bytes())
+    }
+
+    /// The UTF-8 length of the sealed text.
+    pub(super) fn text_bytes(&self) -> usize {
+        self.sealed
+            .ciphertext_len()
+            .saturating_sub(hub_core::limits::PAYLOAD_AEAD_TAG_BYTES)
+    }
+
+    /// The binding the text is sealed under; opened with `hub_crypto::open_local_message`.
+    pub fn binding(
+        &self,
+        device: &DeviceKeyBundle,
+    ) -> Result<LocalMessageBinding, MessageArchiveStoreError> {
+        if device.device_id() != self.device_id || device.generation() != self.device_generation {
+            return Err(MessageArchiveStoreError::WrongDevice);
+        }
+        Ok(LocalMessageBinding::new(
+            device,
+            self.account_id,
+            self.peer_account_id,
+            self.direction,
+            self.edit_delivery_id,
+            self.edit_packet_id,
+            self.edited_at_ms,
+            self.admitted_at_ms,
+            EDIT_BINDING_SEQ,
+        ))
+    }
+}
+
+/// A place in a conversation's timeline (P-MULTI-DEVICE-DM, D3): messages are ordered by when
+/// they were written, then by archive sequence, so a DM a sibling backfills lands among the
+/// messages written around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MessageArchiveCursor {
+    pub created_at_ms: u64,
+    pub archive_seq: u64,
+}
+
+/// One newest-first page of a conversation's timeline. `next_before` resumes the older messages,
+/// `None` once the oldest was read; `read_through_seq` is in archive sequence, which unread
+/// counting keeps (arrival order).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageArchivePage {
     pub messages: Vec<ArchivedMessage>,
-    pub next_before_seq: Option<u64>,
+    /// The newest edit of each message of the page that has one.
+    pub edits: Vec<ArchivedEdit>,
+    pub next_before: Option<MessageArchiveCursor>,
     pub read_through_seq: Option<u64>,
+    /// Incoming backfill at or before this sibling-synced creation time is already read.
+    pub read_through_created_at_ms: Option<u64>,
+}
+
+/// A DM a sibling device of the same account holds, copied into this device's archive
+/// (P-MULTI-DEVICE-DM, D2): the identity it has on the sibling and the plaintext of its content
+/// type, from a `hub_core::dm_history::DmHistoryMessage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopiedArchiveMessage<'body> {
+    /// The sibling device whose DM history log holds it (P-ACCOUNT-LOG D2).
+    pub sibling_device_id: DeviceId,
+    pub sibling_device_generation: u32,
+    pub peer_account_id: AccountId,
+    pub direction: LocalMessageDirection,
+    pub delivery_id: DeliveryId,
+    pub packet_id: PacketId,
+    pub created_at_ms: u64,
+    pub content_type: &'body str,
+    pub body: &'body [u8],
+}
+
+/// One file an archived DM carries, as the archive's audience index keeps it (R-FRIEND-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchivedAttachmentRef {
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub content_id: ContentId,
+    pub ciphertext_bytes: u64,
+}
+
+/// One account that may fetch a DM file from this device (R-FRIEND-3): the conversation peer
+/// of an archived DM that carries the file, sent or received, with that file's identity as the
+/// DM names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchivedAttachmentAudience {
+    pub peer_account_id: AccountId,
+    pub delivery_id: DeliveryId,
+    pub direction: LocalMessageDirection,
+    pub content_id: ContentId,
+    pub ciphertext_bytes: u64,
+}
+
+/// The DMs archived before schema 77 whose files the audience index does not hold yet: archive
+/// sequences after `after_seq` through `through_seq`. hub-app opens them with the device key and
+/// hands their files to `MessageArchiveRepository::index_backfilled_attachments`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachmentIndexBackfill {
+    pub after_seq: u64,
+    pub through_seq: u64,
+}
+
+/// One row of this device's DM history log, with what it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageArchiveHistoryEntry {
+    /// A DM this device holds: its sealed record, which only this device's key opens.
+    Message {
+        history_seq: u64,
+        message: ArchivedMessage,
+    },
+    /// The newest edit of a DM this device holds: its sealed overlay.
+    Edit {
+        history_seq: u64,
+        edit: ArchivedEdit,
+    },
+    /// A DM deleted for everyone.
+    Delete {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+        deleted_at_ms: u64,
+    },
+    Read {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        through_created_at_ms: u64,
+    },
+    Clear {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        through_created_at_ms: u64,
+    },
+}
+
+impl MessageArchiveHistoryEntry {
+    #[must_use]
+    pub const fn history_seq(&self) -> u64 {
+        match self {
+            Self::Message { history_seq, .. }
+            | Self::Edit { history_seq, .. }
+            | Self::Delete { history_seq, .. }
+            | Self::Read { history_seq, .. }
+            | Self::Clear { history_seq, .. } => *history_seq,
+        }
+    }
+}
+
+/// The rows of this device's DM history log after a sequence, oldest first, read in one
+/// transaction: `next_seq` is where the next read resumes, at least the last entry's sequence,
+/// and `head_seq` the newest sequence the log allocated, at least `next_seq`. Rows a newer event
+/// replaced, or whose DM left the archive, leave gaps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageArchiveHistoryPage {
+    pub log_id: DmHistoryLogId,
+    pub entries: Vec<MessageArchiveHistoryEntry>,
+    pub next_seq: u64,
+    pub head_seq: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,8 +401,10 @@ pub(super) struct RecordMetadata {
     pub account_id: AccountId,
     pub peer_account_id: AccountId,
     pub delivery_id: DeliveryId,
-    pub archive_seq: u64,
+    pub direction: LocalMessageDirection,
+    pub created_at_ms: u64,
     pub admitted_at_ms: u64,
+    pub archive_seq: u64,
     pub encoded_bytes: u64,
 }
 
@@ -197,18 +415,6 @@ pub(super) struct ConversationUsage {
 }
 
 impl ConversationUsage {
-    pub fn add(&mut self, bytes: u64) -> Result<(), MessageArchiveStoreError> {
-        self.records = self
-            .records
-            .checked_add(1)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
-        self.bytes = self
-            .bytes
-            .checked_add(bytes)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
-        Ok(())
-    }
-
     pub fn remove(&mut self, bytes: u64) -> Result<(), MessageArchiveStoreError> {
         self.records = self
             .records
@@ -223,6 +429,36 @@ impl ConversationUsage {
                 "conversation usage underflow",
             ))?;
         Ok(())
+    }
+
+    pub fn add(&mut self, bytes: u64) -> Result<(), MessageArchiveStoreError> {
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage overflow",
+            ))?;
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage overflow",
+            ))?;
+        Ok(())
+    }
+}
+
+/// The DM history log's id and the sequence its next row takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LogMeta {
+    pub log_id: DmHistoryLogId,
+    pub next_seq: u64,
+}
+
+impl LogMeta {
+    /// The newest sequence the log allocated, 0 for a log that never held a row.
+    pub const fn head_seq(&self) -> u64 {
+        self.next_seq - 1
     }
 }
 
@@ -249,7 +485,17 @@ enum PreparedMessageArchiveInsertKind {
         expected_global: GlobalUsage,
         message: ArchivedMessage,
         encoded: Vec<u8>,
+        attachments: Vec<ArchivedAttachmentRef>,
     },
+}
+
+/// What a prepared new record writes: the usage it expects, the record, its encoding and the
+/// files it carries.
+pub(super) struct PreparedRecord<'prepared> {
+    pub expected_global: GlobalUsage,
+    pub message: &'prepared ArchivedMessage,
+    pub encoded: &'prepared [u8],
+    pub attachments: &'prepared [ArchivedAttachmentRef],
 }
 
 impl PreparedMessageArchiveInsert {
@@ -263,11 +509,13 @@ impl PreparedMessageArchiveInsert {
         expected_global: GlobalUsage,
         message: ArchivedMessage,
         encoded: Vec<u8>,
+        attachments: Vec<ArchivedAttachmentRef>,
     ) -> Self {
         let kind = PreparedMessageArchiveInsertKind::Insert {
             expected_global,
             message,
             encoded,
+            attachments,
         };
         let digest = prepared_digest(&kind);
         Self { kind, digest }
@@ -286,14 +534,20 @@ impl PreparedMessageArchiveInsert {
         }
     }
 
-    pub(super) fn insert_record(&self) -> Option<(GlobalUsage, &ArchivedMessage, &[u8])> {
+    pub(super) fn insert_record(&self) -> Option<PreparedRecord<'_>> {
         match &self.kind {
             PreparedMessageArchiveInsertKind::Existing { .. } => None,
             PreparedMessageArchiveInsertKind::Insert {
                 expected_global,
                 message,
                 encoded,
-            } => Some((*expected_global, message, encoded)),
+                attachments,
+            } => Some(PreparedRecord {
+                expected_global: *expected_global,
+                message,
+                encoded,
+                attachments,
+            }),
         }
     }
 }
@@ -309,8 +563,15 @@ fn prepared_digest(kind: &PreparedMessageArchiveInsertKind) -> [u8; 32] {
             expected_global,
             message,
             encoded,
+            attachments,
         } => {
             hasher.update(&[2]);
+            hasher.update(&(attachments.len() as u64).to_be_bytes());
+            for attachment in attachments {
+                hasher.update(attachment.ciphertext_blob_hash.as_bytes());
+                hasher.update(attachment.content_id.as_bytes());
+                hasher.update(&attachment.ciphertext_bytes.to_be_bytes());
+            }
             hasher.update(&expected_global.next_seq.to_be_bytes());
             hasher.update(&expected_global.last_admitted_at_ms.to_be_bytes());
             hasher.update(&expected_global.records.to_be_bytes());
@@ -370,11 +631,11 @@ impl GlobalUsage {
         self.records = self
             .records
             .checked_add(1)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
+            .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))?;
         self.bytes = self
             .bytes
             .checked_add(bytes)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
+            .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))?;
         Ok(())
     }
 
@@ -393,10 +654,20 @@ impl GlobalUsage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageArchiveStoreError {
+    #[error("message archive local clock precedes the Unix epoch")]
+    Clock(#[from] std::time::SystemTimeError),
+    #[error("message archive local clock does not fit milliseconds")]
+    ClockOutOfRange,
+    #[error("copied tombstone indexes are being rebuilt; retry this mutation")]
+    CopiedTombstoneIndexPending,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
+    Outbox(Box<crate::OutboxStoreError>),
+    #[error(transparent)]
     LocalMessage(#[from] hub_crypto::LocalMessageError),
+    #[error(transparent)]
+    Entropy(#[from] hub_crypto::EntropyError),
     #[error("message archive accepts only validated generic inline DM envelopes")]
     InvalidEnvelope,
     #[error("message archive plaintext is not a valid bounded DM body")]
@@ -409,12 +680,18 @@ pub enum MessageArchiveStoreError {
     InvalidPage,
     #[error("message archive read cursor is invalid")]
     InvalidCursor,
+    #[error("message archive history log request is invalid")]
+    InvalidHistoryRequest,
+    #[error("copied edit without a direction hint needs its original message first")]
+    CopiedEditNeedsOriginal,
     #[error("message archive delivery id conflicts with an existing record")]
     DeliveryConflict,
+    /// P-MULTI-DEVICE-DM, D4: this device's own edit or delete names no DM of its own in the
+    /// conversation.
+    #[error("message archive edit or delete names no own message of the conversation")]
+    ChangeRefused,
     #[error("message archive sequence allocator is exhausted")]
     SequenceExhausted,
-    #[error("message archive hard quota cannot admit the record")]
-    QuotaExceeded,
     #[error("message archive prepared admission state changed before apply")]
     PreparedStateChanged,
     #[error("message archive stored record is invalid")]

@@ -1,23 +1,24 @@
 /*
- * Aperture, Graphite (`lens-dark`) colour tokens: the 147 names of the colour contract
+ * Aperture, Graphite (`lens-dark`) colour tokens: the 148 names of the colour contract
  * (design-system 3.3) with the values of design-system 3.4.5. Imported into
  * hub.tokens by styles/imports/p1a.css; tokenParity.test.ts and
  * tokenContrast.test.ts read this file.
  */
 .hub-look-lens-dark {
   color-scheme: dark;
+  --hub-panel-opacity: 90%;
   --hub-bg-window: #121315;
-  --hub-surface-chrome: #121315;
+  --hub-surface-chrome: color-mix(in srgb, var(--hub-surface-chrome-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-chrome-solid: #121315;
-  --hub-surface-nav: #121315;
+  --hub-surface-nav: color-mix(in srgb, var(--hub-surface-nav-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-nav-solid: #121315;
-  --hub-surface-reading: #1a1b1e;
+  --hub-surface-reading: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-reading-solid: #1a1b1e;
-  --hub-surface-aside: #1a1b1e;
+  --hub-surface-aside: color-mix(in srgb, var(--hub-surface-aside-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-aside-solid: #1a1b1e;
   --hub-surface-raised: #1f2024;
   --hub-surface-sunken: #222327;
-  --hub-surface-overlay: #222327;
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
   --hub-surface-overlay-solid: #222327;
   --hub-surface-scrim: rgba(0, 0, 0, 0.55);
   --hub-surface-hover: #222327;
@@ -28,7 +29,7 @@
   --hub-text-primary: #f2f2ef;
   --hub-text-body: #e3e3df;
   --hub-text-secondary: #b8bbc2;
-  --hub-text-tertiary: #9095a0;
+  --hub-text-tertiary: #9ba0ab;
   --hub-text-disabled: #62666e;
   --hub-text-placeholder: #9095a0;
   --hub-text-on-accent: #0b1020;
@@ -152,4 +153,15 @@
   --hub-match-fg: #f2f2ef;
   --hub-skeleton: rgba(255, 255, 255, 0.06);
   --hub-caret: #7ea2ff;
+
+  /* Shared bird: approved palette, no per-component raw colors. */
+  --hub-logo-body: var(--hub-text-primary);
+  --hub-logo-beak: #e2513a;
+  --hub-logo-gradient-start: var(--hub-text-primary);
+  --hub-logo-gradient-mid: var(--hub-text-primary);
+  --hub-logo-gradient-end: var(--hub-text-primary);
+  --hub-logo-stroke: var(--hub-text-primary);
+  --hub-logo-shade: var(--hub-text-primary);
+  --hub-logo-highlight: var(--hub-text-primary);
+  --hub-logo-rim: var(--hub-text-primary);
 }

@@ -29,8 +29,8 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce, seal_outbox_payload,
-    verify_hub_card,
+    DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_for_devices,
+    seal_outbox_payload, verify_hub_card,
 };
 use hub_store::{OutboxDelivery, OutboxStoreError, RelationshipDocumentDescriptor, SenderSelector};
 use hub_viewbase::{
@@ -167,6 +167,12 @@ impl<'app> FriendRequestAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            peer_account,
+            peer.manifest(),
+        );
         let delivery = self
             .app
             .store()
@@ -176,10 +182,11 @@ impl<'app> FriendRequestAuthoring<'app> {
                 peer_account,
                 entropy,
                 |allocation, entropy| {
-                    let envelope = encrypt_packet_with_nonce(
+                    let envelope = encrypt_packet_for_devices(
                         device,
                         &local.manifest,
                         peer.manifest(),
+                        &recipients,
                         PacketMetadata {
                             delivery_id: allocation.delivery_id,
                             delivery_revision: allocation.delivery_revision,
@@ -211,11 +218,9 @@ impl<'app> FriendRequestAuthoring<'app> {
                 &reduction,
                 std::slice::from_ref(&record),
             )?;
-        // Activity is derived from durable outbox evidence and can be recovered after a crash.
         let _ = self
             .app
-            .activity()
-            .publish_sent(device, &local.manifest, &delivery.envelope);
+            .publish_state_invalidation(local_account, [crate::StateInvalidationScope::Activity]);
         let checkpoint = self.app.rebuild_account_view(local_account)?;
         require_contact_state(
             &checkpoint,
@@ -472,6 +477,12 @@ impl<'app> FriendRequestAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            peer_account,
+            peer_manifest,
+        );
         let delivery = self
             .app
             .store()
@@ -481,10 +492,11 @@ impl<'app> FriendRequestAuthoring<'app> {
                 peer_account,
                 entropy,
                 |allocation, entropy| {
-                    let envelope = encrypt_packet_with_nonce(
+                    let envelope = encrypt_packet_for_devices(
                         device,
                         &local.manifest,
                         peer_manifest,
+                        &recipients,
                         PacketMetadata {
                             delivery_id: allocation.delivery_id,
                             delivery_revision: allocation.delivery_revision,
@@ -518,8 +530,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             )?;
         let _ = self
             .app
-            .activity()
-            .publish_sent(device, &local.manifest, &delivery.envelope);
+            .publish_state_invalidation(local_account, [crate::StateInvalidationScope::Activity]);
         Ok((event, delivery))
     }
 

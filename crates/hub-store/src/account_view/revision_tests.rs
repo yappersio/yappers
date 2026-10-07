@@ -1,0 +1,518 @@
+//! P-ACCOUNT-LOG AL1: the account-view evidence revision.
+
+use hub_core::{
+    account_view::{
+        AccountEvidenceFrontier, AccountGovernanceHeads, AccountPeerGovernanceFrontiers,
+        AccountViewCheckpoint, AccountViewIdBody, AccountViewSnapshot,
+        TrustedRelationshipLaneHeads, derive_account_view_id,
+    },
+    bounded::{BoundedBytes, BoundedVec},
+    governance::{
+        DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+        SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
+    },
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    relationship_store::RelationshipQuarantineFrontier,
+    view::{ContactView, SpaceDirectoryViews},
+    wire::{ContactState, DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
+use redb::ReadableDatabase;
+
+use super::*;
+use crate::{DocumentDescriptor, account_evidence};
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        self.0 = self.0.wrapping_add(1);
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+/// An account's root, its governance and the manifest that governance names.
+struct Identity {
+    root: RootSigningKey,
+    account: AccountId,
+    operations: Vec<RootGovernanceEnvelope>,
+}
+
+impl Identity {
+    fn new(marker: u8) -> Self {
+        let root = AccountMnemonic::generate(&mut PatternEntropy(marker))
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let account = root.account_id();
+        let mut identity = Self {
+            root,
+            account,
+            operations: Vec::new(),
+        };
+        identity.authorize(marker.wrapping_add(50));
+        identity
+    }
+
+    /// Authorizes one more device on top of the governance so far.
+    fn authorize(&mut self, marker: u8) {
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
+        let parents = self
+            .operations
+            .last()
+            .map(|operation| vec![operation.unsigned.governance_op_id])
+            .unwrap_or_default();
+        let height = self.operations.len() as u64;
+        self.operations.push(
+            self.root
+                .authorize_device(
+                    &device,
+                    IrohEndpointId::from_bytes([marker; 32]),
+                    MailboxInboxId::from_bytes([marker; 32]),
+                    GovernanceRefs::new(parents).unwrap(),
+                    height,
+                )
+                .unwrap(),
+        );
+    }
+
+    fn frontier(&self) -> Vec<hub_core::ids::GovernanceOpId> {
+        vec![self.operations.last().unwrap().unsigned.governance_op_id]
+    }
+
+    fn manifest(&self) -> ValidatedManifest {
+        let authority = validate_complete_governance(self.account, &self.operations)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap();
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(authority.manifest(), &self.operations)
+            .unwrap();
+        catalog
+            .validated_manifest(authority.manifest().manifest_id)
+            .unwrap()
+    }
+
+    /// Stores the governance and its manifest, as the account's own.
+    fn install(&self, store: &Store) {
+        store
+            .governance()
+            .merge_closure(&self.operations, &self.frontier())
+            .unwrap();
+        store.manifests().put_trusted(&self.manifest()).unwrap();
+    }
+
+    /// Publishes a checkpoint of the account at its current governance.
+    fn publish_checkpoint(&self, store: &Store) -> AccountViewCheckpoint {
+        self.publish_checkpoint_with_contacts(store, Vec::new())
+    }
+
+    /// [`Self::publish_checkpoint`] with `contacts` in the view.
+    fn publish_checkpoint_with_contacts(
+        &self,
+        store: &Store,
+        contacts: Vec<ContactView>,
+    ) -> AccountViewCheckpoint {
+        let manifest = self.manifest().manifest().clone();
+        let account = self.account;
+        let id_body = AccountViewIdBody {
+            version: WireVersion::new(),
+            account_id: account,
+            manifest: manifest.clone(),
+            source_heads: BoundedVec::new(Vec::new()).unwrap(),
+            relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+            profile: None,
+            contacts: BoundedVec::new(contacts).unwrap(),
+            space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
+        };
+        let checkpoint = AccountViewCheckpoint {
+            version: WireVersion::new(),
+            account_id: account,
+            frontier: AccountEvidenceFrontier {
+                version: WireVersion::new(),
+                account_id: account,
+                governance_heads: AccountGovernanceHeads::new(
+                    manifest.id_body.governance_heads.as_slice().to_vec(),
+                )
+                .unwrap(),
+                source_heads: BoundedVec::new(Vec::new()).unwrap(),
+                quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
+                documents: BoundedVec::new(Vec::new()).unwrap(),
+                peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
+            },
+            snapshot: AccountViewSnapshot {
+                version: WireVersion::new(),
+                view_id: derive_account_view_id(&id_body).unwrap(),
+                id_body,
+            },
+        };
+        checkpoint.validate_integrity().unwrap();
+        put_trusted_checkpoint_for_test(store, &checkpoint);
+        checkpoint
+    }
+}
+
+fn account_document(account: AccountId, kind: DocumentKind, partition: u32) -> DocumentDescriptor {
+    DocumentDescriptor::new(
+        account,
+        DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+            document_kind: kind,
+            partition,
+            generation: 1,
+        },
+    )
+    .unwrap()
+}
+
+fn revision(store: &Store, account: AccountId) -> u64 {
+    let read = store.database().begin_read().unwrap();
+    account_evidence::revision_in_read(&read, account).unwrap()
+}
+
+fn current(store: &Store, account: AccountId) -> Option<AccountViewCheckpoint> {
+    store
+        .account_views()
+        .load_current_checkpoint(account)
+        .unwrap()
+}
+
+fn reserve(store: &Store, local: AccountId, peer: AccountId) {
+    let write = store.database().begin_write().unwrap();
+    crate::relationship::reservation::install_reserved_for_test(&write, local, peer);
+    write.commit().unwrap();
+}
+
+fn source_operation(account: AccountId) -> SignedOp {
+    let scope_id = derive_scope_id(&ScopeIdBody::account(account)).unwrap();
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id: account,
+        scope_id,
+        document_id: derive_document_id(&DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id,
+            document_kind: DocumentKind::NOTE,
+            partition: 1,
+            generation: 1,
+        })
+        .unwrap(),
+        author_device_id: hub_core::ids::DeviceId::from_bytes([4; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([5; 32]),
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(vec![1]).unwrap(),
+    };
+    SignedOp {
+        version: WireVersion::new(),
+        unsigned: SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        },
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    }
+}
+
+/// One writer of a table the evidence loader reads: what it needs before the checkpoint is
+/// published, and the write itself.
+struct EvidenceWriter {
+    name: &'static str,
+    setup: fn(&Store, &mut Identity, &Identity),
+    write: fn(&Store, &mut Identity, &Identity),
+}
+
+const EVIDENCE_WRITERS: &[EvidenceWriter] = &[
+    EvidenceWriter {
+        name: "account document",
+        setup: |_, _, _| {},
+        write: |store, identity, _| {
+            store
+                .documents()
+                .compare_and_replace(
+                    &account_document(identity.account, DocumentKind::NOTE, 1),
+                    None,
+                    &[],
+                    b"note",
+                )
+                .unwrap();
+        },
+    },
+    EvidenceWriter {
+        name: "governance",
+        setup: |_, _, _| {},
+        write: |store, identity, _| {
+            identity.authorize(90);
+            store
+                .governance()
+                .merge_closure(&identity.operations, &identity.frontier())
+                .unwrap();
+        },
+    },
+    EvidenceWriter {
+        name: "own manifest",
+        setup: |store, identity, _| {
+            identity.authorize(91);
+            store
+                .governance()
+                .merge_closure(&identity.operations, &identity.frontier())
+                .unwrap();
+        },
+        write: |store, identity, _| {
+            store.manifests().put_trusted(&identity.manifest()).unwrap();
+        },
+    },
+    EvidenceWriter {
+        name: "local source log",
+        setup: |_, _, _| {},
+        write: |store, identity, _| {
+            store
+                .local_sources()
+                .append_local_operation(&source_operation(identity.account), None)
+                .unwrap();
+        },
+    },
+    EvidenceWriter {
+        name: "relationship reservation and quarantine frontier",
+        setup: |_, _, _| {},
+        write: |store, identity, peer| reserve(store, identity.account, peer.account),
+    },
+    EvidenceWriter {
+        name: "relationship peer governance and manifest",
+        setup: |store, identity, peer| reserve(store, identity.account, peer.account),
+        write: |store, identity, peer| {
+            store
+                .peer_governance()
+                .merge_verified_closure(identity.account, peer.account, &peer.operations)
+                .unwrap();
+        },
+    },
+    EvidenceWriter {
+        name: "relationship peer manifest",
+        setup: |store, identity, peer| reserve(store, identity.account, peer.account),
+        write: |store, _, peer| {
+            store.manifests().put_trusted(&peer.manifest()).unwrap();
+        },
+    },
+];
+
+/// A store holding `identity` with a published checkpoint, after `writer`'s setup.
+fn published(writer: &EvidenceWriter) -> (tempfile::TempDir, Store, Identity, Identity) {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut identity = Identity::new(1);
+    let peer = Identity::new(120);
+    identity.install(&store);
+    (writer.setup)(&store, &mut identity, &peer);
+    identity.publish_checkpoint(&store);
+    assert!(
+        current(&store, identity.account).is_some(),
+        "{}",
+        writer.name
+    );
+    (temp, store, identity, peer)
+}
+
+#[test]
+fn current_checkpoint_is_read_without_loading_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    identity.install(&store);
+    for partition in 1..=32 {
+        store
+            .documents()
+            .compare_and_replace(
+                &account_document(identity.account, DocumentKind::NOTE, partition),
+                None,
+                &[],
+                &vec![7; 64 * 1024],
+            )
+            .unwrap();
+    }
+    let checkpoint = identity.publish_checkpoint(&store);
+
+    let loads = evidence_loads_for_test();
+    for _ in 0..100 {
+        assert_eq!(current(&store, identity.account), Some(checkpoint.clone()));
+    }
+    let read = store.database().begin_read().unwrap();
+    prepare_current_accepted_contact_in_read(
+        &read,
+        identity.account,
+        AccountId::from_bytes([9; 32]),
+    )
+    .expect_err("the checkpoint holds no contact");
+    drop(read);
+    assert_eq!(evidence_loads_for_test(), loads);
+}
+
+#[test]
+fn every_evidence_writer_bumps_the_revision() {
+    for writer in EVIDENCE_WRITERS {
+        let (_temp, store, mut identity, peer) = published(writer);
+        let before = revision(&store, identity.account);
+        (writer.write)(&store, &mut identity, &peer);
+        assert!(
+            revision(&store, identity.account) > before,
+            "{} must bump the revision",
+            writer.name
+        );
+        assert!(
+            current(&store, identity.account).is_none(),
+            "{} must leave the view stale",
+            writer.name
+        );
+    }
+}
+
+#[test]
+fn publish_after_any_evidence_write_is_refused() {
+    for writer in EVIDENCE_WRITERS {
+        let (_temp, store, mut identity, peer) = published(writer);
+        let candidate = store
+            .account_views()
+            .load_checkpoint_candidate(identity.account)
+            .unwrap();
+        (writer.write)(&store, &mut identity, &peer);
+        let write = store.database().begin_write().unwrap();
+        assert!(
+            matches!(
+                check_prepared_account_evidence_in_write(
+                    &write,
+                    candidate.prepared_account_cas().unwrap(),
+                ),
+                Err(AccountViewCheckpointStoreError::CandidateChanged)
+            ),
+            "a publication after {} must be refused",
+            writer.name
+        );
+    }
+}
+
+#[test]
+fn peer_manifest_write_bumps_only_a_relationship_peer() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let contact = Identity::new(120);
+    let stranger = Identity::new(140);
+    identity.install(&store);
+    reserve(&store, identity.account, contact.account);
+    identity.publish_checkpoint(&store);
+    let before = revision(&store, identity.account);
+
+    store.manifests().put_trusted(&stranger.manifest()).unwrap();
+    assert_eq!(revision(&store, identity.account), before);
+    assert!(current(&store, identity.account).is_some());
+
+    store.manifests().put_trusted(&contact.manifest()).unwrap();
+    assert!(revision(&store, identity.account) > before);
+    assert!(current(&store, identity.account).is_none());
+}
+
+#[test]
+fn space_member_governance_leaves_the_view_current() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let member = Identity::new(150);
+    identity.install(&store);
+    let checkpoint = identity.publish_checkpoint(&store);
+    let before = revision(&store, identity.account);
+
+    store
+        .peer_governance()
+        .merge_verified_closure(identity.account, member.account, &member.operations)
+        .unwrap();
+    assert_eq!(revision(&store, identity.account), before);
+    assert_eq!(current(&store, identity.account), Some(checkpoint));
+}
+
+/// P-NO-CAPS D2: schema 95 fills the block index from the blocked contacts of the stored
+/// checkpoints.
+#[test]
+fn schema_94_store_fills_the_block_index_from_its_checkpoints() {
+    let temp = tempfile::tempdir().unwrap();
+    let identity = Identity::new(1);
+    let blocked = AccountId::from_bytes([3; 32]);
+    let block = OperationId::from_bytes([5; 32]);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        identity.install(&store);
+        // A blocked contact names its block and nothing of a request.
+        identity.publish_checkpoint_with_contacts(
+            &store,
+            vec![ContactView {
+                version: WireVersion::new(),
+                peer_account: blocked,
+                state: ContactState::BLOCKED,
+                request_id: None,
+                requested: None,
+                accepted: None,
+                private_policy_operation_id: Some(block),
+            }],
+        );
+    }
+    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 94);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.account_blocks(identity.account).unwrap(),
+        BTreeMap::from([(blocked, block)])
+    );
+}
+
+#[test]
+fn schema_80_store_migrates_and_rebuilds_on_first_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let identity = Identity::new(1);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        identity.install(&store);
+        identity.publish_checkpoint(&store);
+        assert!(current(&store, identity.account).is_some());
+    }
+    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 80);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
+    // The stored checkpoint was current by the dropped token: the first read rebuilds the view.
+    assert!(current(&store, identity.account).is_none());
+    assert_eq!(revision(&store, identity.account), 0);
+    let candidate = store
+        .account_views()
+        .load_checkpoint_candidate(identity.account)
+        .unwrap();
+    assert_eq!(candidate.governance_frontier(), identity.frontier());
+    assert!(
+        store.run_deferred_audits().iter().all(|finding| ![
+            "account_views",
+            "local_packet_activity"
+        ]
+        .contains(&finding.table))
+    );
+}

@@ -114,11 +114,14 @@ export function StatusPill({
   network,
   storageDegraded,
   detail,
+  hideHealthy = false,
 }: {
   network: NetworkState;
   storageDegraded: boolean;
   /** Whether the experience's status line states its details (`ShellMetrics.statusDetail`). */
   detail: boolean;
+  /** The main shell omits the redundant healthy state while retaining every warning/error state. */
+  hideHealthy?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.shell.status;
@@ -167,6 +170,7 @@ export function StatusPill({
   const label = revoked ? messages.devices.thisDeviceRevokedShort : storageDegraded && coarse.tone === "running" ? text.storageLimited : words[network];
   const stack = [...new Set([...Object.values(words), text.storageLimited, messages.devices.thisDeviceRevokedShort])];
   const spoken = [label, ...shownDetails.map((part) => part.spoken)].join(", ");
+  if (hideHealthy && tone === "positive") return null;
   const pill = (
     <button
       type="button"

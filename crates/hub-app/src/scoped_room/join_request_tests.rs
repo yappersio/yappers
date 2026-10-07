@@ -212,11 +212,13 @@ fn record_join_request_is_refused_under_invite_only() {
     let room_id = space.room_id;
     let requester_account_id = AccountId::from_bytes([0x30; 32]);
 
-    let result =
-        owner
-            .app
-            .scoped_rooms()
-            .record_join_request(room_id, requester_account_id, None, 3_010);
+    let result = owner.app.scoped_rooms().record_join_request(
+        room_id,
+        requester_account_id,
+        None,
+        None,
+        3_010,
+    );
     assert!(matches!(
         result,
         Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id: refused })
@@ -248,13 +250,19 @@ fn record_join_request_stores_under_approval_and_a_repeat_refreshes_one_row() {
     let first = owner
         .app
         .scoped_rooms()
-        .record_join_request(room_id, requester_account_id, Some("Ada"), 4_020)
+        .record_join_request(room_id, requester_account_id, Some("Ada"), None, 4_020)
         .unwrap();
     assert_eq!(first, ScopedJoinRequestRecorded::Stored);
     let second = owner
         .app
         .scoped_rooms()
-        .record_join_request(room_id, requester_account_id, Some("Ada Lovelace"), 4_030)
+        .record_join_request(
+            room_id,
+            requester_account_id,
+            Some("Ada Lovelace"),
+            None,
+            4_030,
+        )
         .unwrap();
     assert_eq!(second, ScopedJoinRequestRecorded::Stored);
 
@@ -298,7 +306,13 @@ fn record_join_request_publishes_a_space_invalidation_on_store_and_refresh() {
         let recorded = owner
             .app
             .scoped_rooms()
-            .record_join_request(room_id, requester_account_id, Some(display_name), now_ms)
+            .record_join_request(
+                room_id,
+                requester_account_id,
+                Some(display_name),
+                None,
+                now_ms,
+            )
             .unwrap();
         assert_eq!(recorded, ScopedJoinRequestRecorded::Stored);
         let published = invalidations
@@ -331,7 +345,7 @@ fn record_join_request_under_open_approves_now_and_stores_nothing() {
     let outcome = owner
         .app
         .scoped_rooms()
-        .record_join_request(room_id, requester_account_id, None, 5_020)
+        .record_join_request(room_id, requester_account_id, None, None, 5_020)
         .unwrap();
     assert_eq!(outcome, ScopedJoinRequestRecorded::ApproveNow);
     assert!(
@@ -365,7 +379,7 @@ fn record_join_request_refuses_an_existing_member() {
         owner
             .app
             .scoped_rooms()
-            .record_join_request(room_id, member_account_id, None, 6_110);
+            .record_join_request(room_id, member_account_id, None, None, 6_110);
     assert!(matches!(
         result,
         Err(ScopedJoinRequestError::AlreadyMember { room_id: refused, account_id })
@@ -392,7 +406,7 @@ fn owner_lists_pending_requests_and_member_without_invite_is_refused() {
     owner
         .app
         .scoped_rooms()
-        .record_join_request(room_id, requester_account_id, Some("Grace"), 7_110)
+        .record_join_request(room_id, requester_account_id, Some("Grace"), None, 7_110)
         .unwrap();
 
     let pending = owner
@@ -437,7 +451,7 @@ fn approving_creates_targeted_invite_for_requester_and_removes_the_request() {
     owner
         .app
         .scoped_rooms()
-        .record_join_request(room_id, requester_account_id, None, 8_020)
+        .record_join_request(room_id, requester_account_id, None, None, 8_020)
         .unwrap();
 
     let ticket = owner
@@ -520,7 +534,7 @@ fn denying_removes_request_and_a_second_deny_returns_false() {
     owner
         .app
         .scoped_rooms()
-        .record_join_request(room_id, requester_account_id, None, 10_020)
+        .record_join_request(room_id, requester_account_id, None, None, 10_020)
         .unwrap();
 
     assert!(
@@ -544,5 +558,100 @@ fn denying_removes_request_and_a_second_deny_returns_false() {
             .scoped_rooms()
             .deny_join_request(room_id, requester_account_id)
             .unwrap()
+    );
+}
+
+#[test]
+fn inviting_into_a_full_space_is_refused_before_signing() {
+    let owner = TestAccount::create("mc3-full-owner");
+    let member = TestAccount::create("mc3-full-member");
+    let (room_id, _) = setup_space_membership(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            1_100,
+        )
+        .unwrap();
+    let target = AccountId::from_bytes([0xa5; 32]);
+    rooms
+        .record_join_request(room_id, target, None, None, 1_110)
+        .unwrap();
+    rooms.set_member_cap_for_test(2);
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(state.member_count(), 2);
+    let before = authoring::next_author_step(
+        owner.app.store(),
+        authoring::space_scope(room_id),
+        owner.account_id(),
+        owner.device().device_id(),
+        owner.device().generation(),
+    )
+    .unwrap();
+    assert!(matches!(
+        rooms.invite(owner.device(), room_id, target, 1_120),
+        Err(ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull))
+    ));
+    assert!(matches!(
+        rooms.approve_join_request(owner.device(), room_id, target, 1_120),
+        Err(ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+            ScopedRejectReason::SpaceFull
+        )))
+    ));
+    assert!(matches!(
+        rooms.record_join_request(
+            room_id,
+            AccountId::from_bytes([0xa6; 32]),
+            None,
+            None,
+            1_120
+        ),
+        Err(ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+            ScopedRejectReason::SpaceFull
+        )))
+    ));
+    let address = hub_net::endpoint_addr_from_id(owner.identity.iroh_endpoint_id())
+        .unwrap()
+        .with_ip_addr(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            4_433,
+        )));
+    let hint = super::ScopedEndpointHint::from_endpoint_addr(&address).unwrap();
+    assert!(matches!(
+        rooms.create_join_link(room_id, hint),
+        Err(super::ScopedJoinLinkCreateError::Room(
+            ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull)
+        ))
+    ));
+    assert_eq!(
+        authoring::next_author_step(
+            owner.app.store(),
+            authoring::space_scope(room_id),
+            owner.account_id(),
+            owner.device().device_id(),
+            owner.device().generation()
+        )
+        .unwrap(),
+        before
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_join_request(room_id, target)
+            .unwrap()
+            .is_some()
+    );
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    assert!(state.is_member(owner.account_id()));
+    assert!(state.is_member(member.account_id()));
+    assert_eq!(state.member_count(), 2);
+    // Existing membership remains usable at the cap; the gate only protects a new slot.
+    assert!(
+        rooms
+            .require_new_member_capacity(&state, member.account_id())
+            .is_ok()
     );
 }

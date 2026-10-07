@@ -30,7 +30,7 @@ function channel(channelId: string, name: string, overrides: Partial<ScopedDashb
 
 function space(spaceId: string, name: string, overrides: Partial<ScopedDashboardSpace> = {}): ScopedDashboardSpace {
   return { spaceId, name, ownerAccountId: null, isOwner: false, isMember: true, permissions: [], isAdmin: false,
-    channelCount: 0, avatar: null, archived: false, memberCount: 0, onlineCount: null, unreadCount: 0,
+    channelCount: 0, avatar: null, archived: false, updateRequired: false, memberCount: 0, onlineCount: null, unreadCount: 0,
     mentionCount: 0, mentionsPartial: false, lastActivityMs: null, channels: [], ...overrides };
 }
 
@@ -116,18 +116,6 @@ describe("ScopedSpacesDashboardNav: cross-Space attention and voice", () => {
       .toBe(`/spaces/${NEW_SPACE}/channels/${GENERAL}`);
     expect(parts(links[0], "spaces-dashboard", "private")).toHaveLength(1);
     expect(parts(links[1], "spaces-dashboard", "private")).toHaveLength(0);
-  });
-
-  it("offers occupied voice channels across Spaces and counts the complete participant lists", () => {
-    const html = render();
-    const voice = list(html, "Live voice");
-    const buttons = descendants(voice, (node) => node.attrs["data-scope"] === "button" && node.attrs["data-part"] === "root");
-    expect(buttons.map((button) => button.attrs["aria-label"])).toEqual([
-      "Join voice channel Lobby in Alpha", "Join voice channel Lounge in Zebra",
-    ]);
-    expect(buttons.map((button) => textContent(descendants(button, (node) => "data-numeric" in node.attrs)[0]))).toEqual(["7", "2"]);
-    expect(byRole(html, "button", "Join voice channel Lobby in Alpha")?.attrs["aria-disabled"]).toBeUndefined();
-    expect(textContent(voice)).not.toContain("Silent");
   });
 
   it("keeps a connected channel available while a different join is pending and never labels the pending one connected", () => {

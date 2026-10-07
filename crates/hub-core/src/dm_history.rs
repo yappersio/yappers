@@ -1,0 +1,521 @@
+//! The DM history log session (P-MULTI-DEVICE-DM, D2): how the current
+//! devices of one account hand each other the DMs, edits, deletes, clears and
+//! read markers each one holds, over `/hub/dm-history/1`.
+//!
+//! Each device keeps an append-only log over its message archive; every row
+//! has the next `seq` of that log, and the log has a random 16-byte `log_id`
+//! created with the store. The session is symmetric: each side sends one
+//! [`DmHistoryHello`] naming its log and head, then pulls what it lacks with
+//! [`DmHistoryWant`] and receives [`DmHistoryPage`]s, oldest first, at most
+//! [`DM_HISTORY_PAGE_ENTRIES`] entries and [`DM_HISTORY_PAGE_BODY_BYTES`] each,
+//! one outstanding Want per direction. Each frame has its own
+//! [`MessageType`], so a reader tells a Want from a Page by its header.
+//!
+//! Shapes only are checked here. Each entry names its kind and carries that
+//! kind's canonical payload, which ends with an extension region
+//! (P-FORWARD-COMPAT). An entry of a kind this build does not know keeps its
+//! payload as received and decodes as unknown, and the cursor moves past it.
+//! A [`DmHistoryMessage`] body is the plaintext of its original content type,
+//! which the receiver validates as packet admission does before it seals the
+//! record with its own device key; who may author an edit or delete is
+//! checked against the archived target.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        UnknownPart, WireBody, decode_canonical_body, encode_canonical_body, extensions, private,
+    },
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_BYTES, DIRECT_MESSAGE_REPLY_BYTES, DIRECT_MESSAGE_TEXT_BYTES,
+        DirectMessageText,
+    },
+    ids::{AccountId, DeliveryId, PacketId},
+    limits::{
+        DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
+        DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, SMALL_EXTENSION_BYTES,
+    },
+    message::MessageType,
+    wire::{ActivityDirection, ContentType, WireVersion},
+};
+
+/// The length of a history log's id.
+pub const DM_HISTORY_LOG_ID_BYTES: usize = 16;
+
+/// The bound of one copied DM's body: the largest plaintext a DM content type
+/// carries, a reply's ([`DIRECT_MESSAGE_REPLY_BYTES`]) with its extension
+/// region, so every DM a device admitted from a packet fits one entry.
+pub const DM_HISTORY_MESSAGE_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES + FRAME_EXTENSION_BYTES;
+
+const _: () = assert!(
+    DIRECT_MESSAGE_TEXT_BYTES <= DM_HISTORY_MESSAGE_BODY_BYTES
+        && DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES
+            <= DM_HISTORY_MESSAGE_BODY_BYTES
+);
+
+/// One encoded [`DmHistoryMessage`]'s bound: direction (1) + delivery id
+/// (16) + packet id (32) + creation time (a u64 varint, 10) + content type
+/// (one-byte length, [`ContentType::MAX_BYTES`] being under 128, and the
+/// type) + body (three-byte length and [`DM_HISTORY_MESSAGE_BODY_BYTES`]) +
+/// the extension region.
+pub const DM_HISTORY_MESSAGE_ENTRY_BYTES: usize = 1
+    + DeliveryId::BYTE_LEN
+    + PacketId::BYTE_LEN
+    + 10
+    + 1
+    + ContentType::MAX_BYTES
+    + 3
+    + DM_HISTORY_MESSAGE_BODY_BYTES
+    + SMALL_EXTENSION_BYTES;
+
+/// One encoded [`DmHistoryEdit`]'s bound: target, edit delivery and edit
+/// packet ids (16 + 16 + 32) + edit time (10) + text (three-byte length and
+/// [`DIRECT_MESSAGE_TEXT_BYTES`]) + the extension region.
+const DM_HISTORY_EDIT_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
+    + PacketId::BYTE_LEN
+    + 10
+    + 3
+    + DIRECT_MESSAGE_TEXT_BYTES
+    + SMALL_EXTENSION_BYTES;
+
+/// One encoded [`DmHistoryDelete`]'s bound: target (16) + time (10) + the
+/// extension region.
+const DM_HISTORY_DELETE_ENTRY_BYTES: usize = DeliveryId::BYTE_LEN + 10 + SMALL_EXTENSION_BYTES;
+
+/// One encoded [`DmHistoryClear`]'s or [`DmHistoryRead`]'s bound: the time
+/// (10) + the extension region.
+const DM_HISTORY_THROUGH_ENTRY_BYTES: usize = 10 + SMALL_EXTENSION_BYTES;
+
+/// The bound of one entry's payload, whatever its kind: a message's, the
+/// largest kind, so a newer kind is never refused on size before its kind is
+/// read.
+pub const DM_HISTORY_ENTRY_PAYLOAD_BYTES: usize = DM_HISTORY_MESSAGE_ENTRY_BYTES;
+
+const _: () = assert!(
+    ContentType::MAX_BYTES < 128
+        && DM_HISTORY_MESSAGE_BODY_BYTES < 1 << 21
+        && DM_HISTORY_EDIT_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+);
+
+/// A history log's random id; a changed id tells a sibling to restart its
+/// cursor from 0.
+pub type DmHistoryLogId = [u8; DM_HISTORY_LOG_ID_BYTES];
+
+/// One copied DM's body: exactly the plaintext of its content type.
+pub type DmHistoryMessageBody = BoundedBytes<DM_HISTORY_MESSAGE_BODY_BYTES>;
+
+/// One entry's payload: the canonical body of its kind.
+pub type DmHistoryEntryPayload = BoundedBytes<DM_HISTORY_ENTRY_PAYLOAD_BYTES>;
+
+/// The first frame each side sends: its log and the newest `seq` in it, 0 for
+/// an empty log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryHello {
+    pub version: WireVersion,
+    pub log_id: DmHistoryLogId,
+    pub head_seq: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryHello {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        validate_log_id(&self.log_id)
+    }
+}
+
+/// A pull: the entries of `log_id` after `after_seq`, at most `max_entries`
+/// of them, between 1 and [`DM_HISTORY_PAGE_ENTRIES`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryWant {
+    pub version: WireVersion,
+    pub log_id: DmHistoryLogId,
+    pub after_seq: u64,
+    pub max_entries: u16,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryWant {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        validate_log_id(&self.log_id)?;
+        if self.max_entries == 0 || usize::from(self.max_entries) > DM_HISTORY_PAGE_ENTRIES {
+            return Err(DmHistoryShapeError::InvalidMaxEntries);
+        }
+        Ok(())
+    }
+}
+
+/// The answer to one Want: entries in strictly ascending `seq`, the cursor
+/// the next Want resumes after (`next_seq`, at least the last entry's `seq`)
+/// and the log's head when the page was cut (at least `next_seq`). Rows a
+/// newer event replaced leave gaps in `seq`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryPage {
+    pub version: WireVersion,
+    pub log_id: DmHistoryLogId,
+    pub entries: BoundedVec<DmHistoryEntry, DM_HISTORY_PAGE_ENTRIES>,
+    pub next_seq: u64,
+    pub head_seq: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryPage {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        validate_log_id(&self.log_id)?;
+        let mut previous = 0;
+        for entry in self.entries.as_slice() {
+            entry.validate_shape()?;
+            if entry.seq <= previous {
+                return Err(DmHistoryShapeError::EntriesNotAscending);
+            }
+            previous = entry.seq;
+        }
+        if self.next_seq < previous || self.head_seq < self.next_seq {
+            return Err(DmHistoryShapeError::InvalidCursor);
+        }
+        Ok(())
+    }
+}
+
+/// What one history log row records. Open (P-FORWARD-COMPAT D3): a row of a
+/// kind this build does not know keeps its payload as received, and the
+/// cursor moves past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DmHistoryEntryKind(u16);
+
+impl DmHistoryEntryKind {
+    pub const MESSAGE: Self = Self(1);
+    pub const EDIT: Self = Self(2);
+    pub const DELETE: Self = Self(3);
+    pub const CLEAR: Self = Self(4);
+    pub const READ: Self = Self(5);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    /// Whether this build knows the kind.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        matches!(self.0, 1..=5)
+    }
+}
+
+impl Serialize for DmHistoryEntryKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for DmHistoryEntryKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        u16::deserialize(deserializer).map(Self)
+    }
+}
+
+/// One history log row: `seq`, its place in the serving device's log, never
+/// 0; `peer`, the conversation; and `payload`, the canonical body of its
+/// `kind` ([`DecodedDmHistoryEntry`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryEntry {
+    pub seq: u64,
+    pub peer: AccountId,
+    pub kind: DmHistoryEntryKind,
+    pub payload: DmHistoryEntryPayload,
+}
+
+impl DmHistoryEntry {
+    /// The row at `seq` of `peer`'s conversation that records `entry`.
+    pub fn encode(
+        seq: u64,
+        peer: AccountId,
+        entry: &DecodedDmHistoryEntry,
+    ) -> Result<Self, CanonicalWireError> {
+        let (kind, payload) = match entry {
+            DecodedDmHistoryEntry::Message(body) => {
+                (DmHistoryEntryKind::MESSAGE, encode_canonical_body(body)?)
+            }
+            DecodedDmHistoryEntry::Edit(body) => {
+                (DmHistoryEntryKind::EDIT, encode_canonical_body(body)?)
+            }
+            DecodedDmHistoryEntry::Delete(body) => {
+                (DmHistoryEntryKind::DELETE, encode_canonical_body(body)?)
+            }
+            DecodedDmHistoryEntry::Clear(body) => {
+                (DmHistoryEntryKind::CLEAR, encode_canonical_body(body)?)
+            }
+            DecodedDmHistoryEntry::Read(body) => {
+                (DmHistoryEntryKind::READ, encode_canonical_body(body)?)
+            }
+        };
+        let actual = payload.len();
+        Ok(Self {
+            seq,
+            peer,
+            kind,
+            payload: BoundedBytes::new(payload).map_err(|_| CanonicalWireError::BodyTooLarge {
+                body_name: "dm-history-entry-payload-v1",
+                actual,
+                max: DM_HISTORY_ENTRY_PAYLOAD_BYTES,
+            })?,
+        })
+    }
+
+    /// What the row records. A kind, or a critical field, this build does not
+    /// know is [`CanonicalWireError::Unknown`].
+    pub fn decode(&self) -> Result<DecodedDmHistoryEntry, CanonicalWireError> {
+        let payload = self.payload.as_slice();
+        match self.kind {
+            DmHistoryEntryKind::MESSAGE => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Message)
+            }
+            DmHistoryEntryKind::EDIT => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Edit)
+            }
+            DmHistoryEntryKind::DELETE => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Delete)
+            }
+            DmHistoryEntryKind::CLEAR => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Clear)
+            }
+            DmHistoryEntryKind::READ => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Read)
+            }
+            kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
+        }
+    }
+
+    /// A nonzero `seq` and `peer`, and a payload that is its kind's, or one
+    /// this build does not know.
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if self.seq == 0 || all_zero(self.peer.as_bytes()) {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        match self.decode() {
+            Ok(_) | Err(CanonicalWireError::Unknown(_)) => Ok(()),
+            Err(_) => Err(DmHistoryShapeError::InvalidEntry),
+        }
+    }
+}
+
+/// A history log row's record, by kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodedDmHistoryEntry {
+    Message(DmHistoryMessage),
+    Edit(DmHistoryEdit),
+    Delete(DmHistoryDelete),
+    Clear(DmHistoryClear),
+    Read(DmHistoryRead),
+}
+
+/// A DM the serving device holds, under the delivery and packet ids both
+/// ends archive it by: `SENT` by this account or `RECEIVED` from the peer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryMessage {
+    pub direction: ActivityDirection,
+    pub delivery_id: DeliveryId,
+    pub packet_id: PacketId,
+    pub created_at_ms: u64,
+    pub content_type: ContentType,
+    pub body: DmHistoryMessageBody,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryMessage {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.delivery_id.as_bytes())
+            || all_zero(self.packet_id.as_bytes())
+            || self.created_at_ms == 0
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+extensions! {
+    pub struct DmHistoryEditExt {
+        /// Routing/sealing context supplied by an authenticated current sibling.
+        2 => direction: ActivityDirection,
+    }
+}
+
+/// The newest edit of `target`, itself delivered as `edit_delivery_id` in
+/// packet `edit_packet_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryEdit {
+    pub target: DeliveryId,
+    pub edit_delivery_id: DeliveryId,
+    pub edit_packet_id: PacketId,
+    pub edited_at_ms: u64,
+    pub text: DirectMessageText,
+    pub ext: DmHistoryEditExt,
+}
+
+impl DmHistoryEdit {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes())
+            || all_zero(self.edit_delivery_id.as_bytes())
+            || all_zero(self.edit_packet_id.as_bytes())
+            || self.target == self.edit_delivery_id
+            || self.edited_at_ms == 0
+            || self.text.as_str().trim().is_empty()
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+/// `target` was deleted for everyone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryDelete {
+    pub target: DeliveryId,
+    pub deleted_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryDelete {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes()) || self.deleted_at_ms == 0 {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+/// The conversation was cleared through this creation time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryClear {
+    pub through_created_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryClear {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        validate_through(self.through_created_at_ms)
+    }
+}
+
+/// The conversation was read through this creation time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryRead {
+    pub through_created_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryRead {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        validate_through(self.through_created_at_ms)
+    }
+}
+
+fn validate_through(through_created_at_ms: u64) -> Result<(), DmHistoryShapeError> {
+    if through_created_at_ms == 0 {
+        return Err(DmHistoryShapeError::InvalidEntry);
+    }
+    Ok(())
+}
+
+fn validate_log_id(log_id: &DmHistoryLogId) -> Result<(), DmHistoryShapeError> {
+    if all_zero(log_id) {
+        return Err(DmHistoryShapeError::InvalidLogId);
+    }
+    Ok(())
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+macro_rules! canonical {
+    ($type:ty, $name:literal, $max:expr, $max_extension:expr) => {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
+            const BODY_NAME: &'static str = $name;
+            const MAX_BODY_BYTES: usize = $max;
+            const MAX_EXTENSION_BYTES: usize = $max_extension;
+            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+                Some(&self.ext)
+            }
+            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+                self.validate_shape()
+                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
+            }
+        }
+    };
+    ($type:ty, $name:literal, $max:expr, $max_extension:expr, $message_type:expr) => {
+        canonical!($type, $name, $max, $max_extension);
+        impl WireBody for $type {
+            const MESSAGE_TYPE: MessageType = $message_type;
+        }
+    };
+}
+
+canonical!(
+    DmHistoryHello,
+    "dm-history-hello-v1",
+    DM_HISTORY_HELLO_BODY_BYTES,
+    FRAME_EXTENSION_BYTES,
+    MessageType::DmHistoryHello
+);
+canonical!(
+    DmHistoryWant,
+    "dm-history-want-v1",
+    DM_HISTORY_WANT_BODY_BYTES,
+    FRAME_EXTENSION_BYTES,
+    MessageType::DmHistoryWant
+);
+canonical!(
+    DmHistoryPage,
+    "dm-history-page-v1",
+    DM_HISTORY_PAGE_BODY_BYTES,
+    FRAME_EXTENSION_BYTES,
+    MessageType::DmHistoryPage
+);
+canonical!(
+    DmHistoryMessage,
+    "dm-history-message-v1",
+    DM_HISTORY_MESSAGE_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+canonical!(
+    DmHistoryEdit,
+    "dm-history-edit-v1",
+    DM_HISTORY_EDIT_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+canonical!(
+    DmHistoryDelete,
+    "dm-history-delete-v1",
+    DM_HISTORY_DELETE_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+canonical!(
+    DmHistoryClear,
+    "dm-history-clear-v1",
+    DM_HISTORY_THROUGH_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+canonical!(
+    DmHistoryRead,
+    "dm-history-read-v1",
+    DM_HISTORY_THROUGH_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DmHistoryShapeError {
+    #[error("DM history log id is zero")]
+    InvalidLogId,
+    #[error("DM history want asks for no entries or more than a page")]
+    InvalidMaxEntries,
+    #[error("DM history entry names no sequence, conversation, delivery or time")]
+    InvalidEntry,
+    #[error("DM history page entries are not in strictly ascending sequence")]
+    EntriesNotAscending,
+    #[error("DM history page cursor is behind its entries or ahead of its head")]
+    InvalidCursor,
+}

@@ -1,23 +1,24 @@
 /*
- * Night Transit (`night-dark`) colour tokens: the 147 names of the colour contract
+ * Night Transit (`night-dark`) colour tokens: the 148 names of the colour contract
  * (design-system 3.3) with the values of design-system 3.4.3. Imported into
  * hub.tokens by styles/imports/p1a.css; tokenParity.test.ts and
  * tokenContrast.test.ts read this file.
  */
 .hub-look-night-dark {
   color-scheme: dark;
+  --hub-panel-opacity: 90%;
   --hub-bg-window: #03050b;
-  --hub-surface-chrome: linear-gradient(180deg, rgba(3, 5, 11, 0.78), rgba(3, 5, 11, 0.42));
+  --hub-surface-chrome: color-mix(in srgb, var(--hub-surface-chrome-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-chrome-solid: #05070f;
-  --hub-surface-nav: linear-gradient(180deg, rgba(9, 14, 30, 0.76) 0%, rgba(6, 10, 22, 0.9) 38%, rgba(6, 9, 20, 0.94) 100%);
+  --hub-surface-nav: color-mix(in srgb, var(--hub-surface-nav-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-nav-solid: #080c19;
-  --hub-surface-reading: rgba(6, 9, 18, 0.9);
+  --hub-surface-reading: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-reading-solid: #070b16;
-  --hub-surface-aside: linear-gradient(180deg, rgba(9, 14, 30, 0.76) 0%, rgba(6, 10, 22, 0.9) 38%, rgba(6, 9, 20, 0.94) 100%);
+  --hub-surface-aside: color-mix(in srgb, var(--hub-surface-aside-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-aside-solid: #080c19;
   --hub-surface-raised: #111a2e;
   --hub-surface-sunken: #0b1122;
-  --hub-surface-overlay: #111a2e;
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
   --hub-surface-overlay-solid: #111a2e;
   --hub-surface-scrim: rgba(3, 5, 11, 0.72);
   --hub-surface-hover: rgba(150, 180, 255, 0.055);
@@ -28,7 +29,7 @@
   --hub-text-primary: #eef3ff;
   --hub-text-body: #c6cfe7;
   --hub-text-secondary: #98a4c3;
-  --hub-text-tertiary: #8593b3;
+  --hub-text-tertiary: #8b99b9;
   --hub-text-disabled: #66718c;
   --hub-text-placeholder: #8593b3;
   --hub-text-on-accent: #041018;
@@ -152,4 +153,15 @@
   --hub-match-fg: #eef3ff;
   --hub-skeleton: rgba(150, 180, 255, 0.08);
   --hub-caret: #45e3ff;
+
+  /* Shared bird: approved palette, no per-component raw colors. */
+  --hub-logo-body: #639cff;
+  --hub-logo-beak: var(--hub-attention);
+  --hub-logo-gradient-start: var(--hub-accent);
+  --hub-logo-gradient-mid: #639cff;
+  --hub-logo-gradient-end: #7b61ff;
+  --hub-logo-stroke: #639cff;
+  --hub-logo-shade: #639cff;
+  --hub-logo-highlight: var(--hub-danger-fill-fg);
+  --hub-logo-rim: #639cff;
 }

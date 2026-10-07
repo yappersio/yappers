@@ -61,7 +61,7 @@
 //!    for a pull nudge, and what they ask for nudges nobody in turn (see
 //!    [`gossip`]'s "Pulled operations"). A topic this side lacks more than
 //!    [`SCOPED_SYNC_PULL_UNKNOWN_HEADS`] heads of since its last digest is
-//!    pulled instead (step 11), and the heads of a topic under pull wait
+//!    pulled instead (step 12), and the heads of a topic under pull wait
 //!    for the pull's end.
 //! 3. **On an incoming `WantOps`:** resolve every requested id with one
 //!    point read against the *same* visible-scope set this side would send
@@ -109,7 +109,7 @@
 //!    per-scope heads for the topic and, unless the digest was itself a
 //!    request, its own digest with `request` set, which the other side
 //!    answers with its per-scope heads; steps 2-4 then converge both. A
-//!    receiver that holds nothing of the topic pulls it instead (step 11),
+//!    receiver that holds nothing of the topic pulls it instead (step 12),
 //!    whether or not it can judge that its peer may read it. A digest for a
 //!    topic the receiver does not know, or judges its peer may not read,
 //!    gets no answer, so it never shows that the topic exists. Each side
@@ -159,30 +159,46 @@
 //!    digest (step 5) raise the local account's delivery watermarks, which
 //!    turn its messages' ticks from sent to delivered -- only when the peer
 //!    is another account. See [`delivery`]'s module doc.
-//! 9. **Online presence and typing (plan slices S44e and S45b, ADR 0055
-//!    owner decisions 77 to 83):** every session also registers with its
-//!    Space's presence book ([`space_presence::SessionPresence`]) before
-//!    its loop reads a frame and greets its peer once the peer reads the
-//!    Space topic -- right after the voice requests of step 7, or once the
-//!    peer's topics grow to it, as they do for the first session of a
-//!    device joining the Space -- with this device's current presence state
-//!    and, when the book was cold as the session started, a
-//!    `PresenceRequest`. A `PresenceState` goes to the book,
-//!    which validates each state before holding or forwarding it; a
-//!    `PresenceRequest` is answered at most once a minute per peer; a
-//!    `Typing` signal goes to the typing book (`super::typing`), which
-//!    validates it before showing or forwarding it. All three travel on the
-//!    droppable live class, never the gossip control class (see
-//!    `space_presence`'s module doc).
-//! 10. **Member names (plan slice S47b, ADR 0039):** every session also
-//!     greets its peer, once the peer reads the Space topic, with this
-//!     device's signed member profile card and, when it misses cards, a
-//!     `MemberProfilesRequest` ([`member_profiles::SessionMemberProfiles`]). A
-//!     `MemberProfiles` card is verified and stored before it is forwarded;
-//!     a request is answered once per session. Both travel on the droppable
-//!     live class (see `member_profiles`'s module doc).
-//! 11. **Topic pulls (ADR 0055 plan slice S46g, the S46 design's section
+//! 9. **Online presence, viewing and typing (plan slices S44e and S45b, ADR
+//!    0055 owner decisions 77 to 83, P-PRESENCE-SCALE D1 and D2):** every
+//!    session also registers with its Space's presence book
+//!    ([`space_presence::SessionPresence`]) and viewing book
+//!    ([`viewing::SessionViewing`]) before its loop reads a frame and greets
+//!    its peer once the peer reads the Space topic -- right after the voice
+//!    requests of step 7, or once the peer's topics grow to it, as they do
+//!    for the first session of a device joining the Space -- with this
+//!    device's current presence state and, when the book was cold as the
+//!    session started, a paged `PresenceRequest`, and tells it the channel
+//!    this device views. A `PresenceState` or `PresencePush` goes to the
+//!    book, which validates each state before holding it and passing it on
+//!    along the Space's presence gossip tree, whose `PresenceIHave`,
+//!    `PresenceGraft` and `PresencePrune` go to the book too; a
+//!    `PresenceRequest` is answered page by page, its first page at most
+//!    once a minute per peer, and a `PresenceQuery` from the book. A
+//!    `Viewing` notice, `ViewersQuery` and `Viewers` answer go to the
+//!    viewing book; a `Typing` signal goes to the typing book
+//!    (`super::typing`), which validates it before showing it or passing it
+//!    to the viewers of its channel. All travel on the droppable ephemeral
+//!    class, never the gossip control class (see `space_presence`'s and
+//!    `viewing`'s module docs).
+//! 10. **Member names (plan slice S47b, ADR 0039, P-PRESENCE-SCALE section
+//!     3):** every session also greets its peer, once the peer reads the
+//!     Space topic, with this device's signed member profile card
+//!     ([`member_profiles::SessionMemberProfiles`]). A `MemberProfiles` card
+//!     is verified and stored before it is forwarded; a `MemberCardsRequest`
+//!     is answered with the newer cards held. Both travel on the repair
+//!     class (see `member_profiles`'s module doc).
+//! 11. **Mention notices (P-PRESENCE-SCALE D4):** a `MentionNotice` the peer
+//!     may send on a channel it reads has this device fetch the message by
+//!     id when it does not hold it ([`mention_notice::received`]); the
+//!     notices waiting for the peer go out as the session starts.
+//! 12. **Topic pulls (ADR 0055 plan slice S46g, the S46 design's section
 //!     6.1):** see "Topic pulls" below.
+//! 13. **Holder notices (P-ATTACHMENT-SWARM):** an `ObjectHave` the peer
+//!     may send on a channel it reads is kept, for a few minutes and this
+//!     session only, as the attachments the peer holds
+//!     ([`attachment_holders::SessionHolders`]); a fetch asks such peers
+//!     first.
 //!
 //! ## Topic pulls
 //!
@@ -264,9 +280,13 @@
 //! [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`]; and a total, bounded by
 //! the much larger [`SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS`]; both start afresh
 //! with each [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`]. Past either bound the
-//! session stops chasing until the next interval, whose digests and pulls
-//! repair what the chase would have (SYNC-ROBUST: it used to end the
-//! session, and under load that turned a slow peer into a dial storm). The
+//! session's own chase stops until the next interval (SYNC-ROBUST: it used
+//! to end the session, and under load that turned a slow peer into a dial
+//! storm). What it would have asked still goes to the room's repairs at once
+//! ([`want_missing`], [`InboundOpsPushOutcome::parked_references`]): a
+//! parked operation never waits for the next digest round for a reference
+//! a peer can bring, and the repairs' single flight per operation and their
+//! in-flight bounds per session pace it. The
 //! split matters: a cold peer's very first sync
 //! legitimately walks a whole causal chain (Space genesis, invite,
 //! acceptance, channel creation, every channel-access grant, a writer
@@ -539,15 +559,15 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
     ids::{
-        AccountId, ChainRef, ChannelObjectCommitmentDigest, DeviceId, IrohEndpointId, RoomId,
-        RoomOperationId, RoomScopeId,
+        AccountId, ChainRef, ChannelObjectCommitmentDigest, DeviceId, IrohEndpointId,
+        RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES,
         ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -555,14 +575,16 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
+        OpsPushExt, RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
-        RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage, RoomScopedCloseCode,
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsDigest,
-        RoomScopedHeadsList, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
-        RoomScopedSessionRole, RoomScopedTopicPull, RoomScopedTopicPullPart,
-        RoomScopedTopicPullTip, RoomScopedTopicPullTips, RoomScopedWantOpsList,
-        derive_room_scoped_gossip_topic, derive_room_scoped_heads_digest,
+        RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage,
+        RoomScopedCheckpointAttestations, RoomScopedCloseCode, RoomScopedFrame,
+        RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedHeadsList,
+        RoomScopedKeyBundlePartBytes, RoomScopedNotHeld, RoomScopedNotHeldChains,
+        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
+        RoomScopedTopicPull, RoomScopedTopicPullPart, RoomScopedTopicPullTip,
+        RoomScopedTopicPullTips, RoomScopedWantOpsList, derive_room_scoped_gossip_topic,
+        derive_room_scoped_heads_digest,
     },
     space_blob_get::SpaceBlobChunkRanges,
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
@@ -572,7 +594,7 @@ use hub_net::{
     GenericFrameIoError, ScopedLink, ScopedLinkClosed, ScopedLinkError, ScopedRecvStream,
     ScopedSendStream,
 };
-use hub_room::AcceptedRoomAccountAuthority;
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState};
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedAdmissionObject, RoomScopedIndexTable, Store,
     gov_positions_key, lane_chain_key,
@@ -583,10 +605,10 @@ use tokio_util::sync::CancellationToken;
 use crate::HubApp;
 
 use super::{
-    EstablishedScopedSession, ScopedRoomError, admission, authoring, delivery, gossip, governance,
-    index, member_profiles, objects, registry,
+    EstablishedScopedSession, ScopedRoomError, admission, attachment_holders, authoring, delivery,
+    gossip, governance, index, member_profiles, mention_notice, objects, registry,
     repair::{PullClaim, RepairSession},
-    space_presence, voice_presence,
+    space_presence, viewing, voice_presence,
     writer::{SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES, WriterCut},
 };
 
@@ -1526,10 +1548,19 @@ async fn run_scoped_sync_loop(
                 &gossip,
                 device,
             )?;
-            Ok((gossip, voice, presence, profiles))
+            let viewing =
+                viewing::SessionViewing::join(app, room_id, peer_account_id, &gossip, &queue)?;
+            let holders = attachment_holders::SessionHolders::join(
+                app,
+                room_id,
+                peer_account_id,
+                &gossip,
+                &queue,
+            );
+            Ok((gossip, voice, presence, profiles, viewing, holders))
         });
     let (registrations, result) = match joined {
-        Ok((gossip, voice, presence, profiles)) => {
+        Ok((gossip, voice, presence, profiles, viewing, holders)) => {
             let result = run_scoped_sync_loop_body(
                 app,
                 room_id,
@@ -1545,9 +1576,14 @@ async fn run_scoped_sync_loop(
                 &voice,
                 &presence,
                 &profiles,
+                &viewing,
+                &holders,
             )
             .await;
-            (Some((gossip, voice, presence, profiles)), result)
+            (
+                Some((gossip, voice, presence, profiles, viewing, holders)),
+                result,
+            )
         }
         Err(error) => (None, Err(error)),
     };
@@ -1565,7 +1601,8 @@ async fn run_scoped_sync_loop(
     // just enqueued, if any.
     drop(queue);
     // Unregisters this session from its room's gossip driver, voice
-    // presence and online presence, if it registered at all.
+    // presence, online presence, viewing and holder books, if it registered
+    // at all.
     drop(registrations);
     // Past the bound, dropping `writer_task` aborts the writer.
     let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, &mut writer_task.0).await;
@@ -1589,6 +1626,8 @@ async fn run_scoped_sync_loop_body(
     voice: &voice_presence::SessionVoice,
     presence: &space_presence::SessionPresence,
     profiles: &member_profiles::SessionMemberProfiles,
+    viewing: &viewing::SessionViewing,
+    holders: &attachment_holders::SessionHolders,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1635,9 +1674,12 @@ async fn run_scoped_sync_loop_body(
     // Plan slice S44e: this device's presence state, and a request for the
     // peer's while the Space's book is cold.
     presence.start(queue);
-    // Plan slice S47b: this device's member profile card, and a request for
-    // the cards it misses.
+    // Plan slice S47b: this device's member profile card.
     profiles.start(queue);
+    // P-PRESENCE-SCALE D2 and D4: the channel this device views, and the
+    // mention notices waiting for this peer.
+    viewing.tell(queue);
+    mention_notice::session_started(app, room_id, peer_account_id, queue)?;
     // ADR 0055 plan slice S46g: the channel objects this device reads and
     // does not hold, which its history's widening leaves it without.
     want_objects(app, room_id, peer_account_id, &mut peer)?;
@@ -1760,9 +1802,11 @@ async fn run_scoped_sync_loop_body(
                 want_objects(app, room_id, peer_account_id, &mut peer)?;
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
-                // SYNC-ROBUST: a greeting or an answer of member profile
-                // cards the writer refused goes out again.
-                profiles.retry(queue)?;
+                // SYNC-ROBUST: a member profile greeting the writer refused
+                // goes out again.
+                profiles.retry(queue);
+                // P-PRESENCE-SCALE D2: the viewing notice, renewed.
+                viewing.tell(queue);
             }
             LoopStep::Frame(next) => {
                 let frame = next.ok_or(ScopedSyncError::Protocol(
@@ -1787,6 +1831,8 @@ async fn run_scoped_sync_loop_body(
                     voice,
                     presence,
                     profiles,
+                    viewing,
+                    holders,
                 )
                 .await?;
                 match outcome {
@@ -1848,6 +1894,7 @@ async fn run_scoped_sync_loop_body(
                 voice.topics_gained(&gained, queue)?;
                 presence.topics_gained(&gained, queue);
                 profiles.topics_gained(&gained, queue);
+                viewing.tell(queue);
                 // ADR 0055 plan slice S46g: the peer's newly readable topics
                 // are compared by digest, or pulled whole while this device
                 // holds nothing of them.
@@ -1879,6 +1926,8 @@ async fn handle_inbound_frame(
     voice: &voice_presence::SessionVoice,
     presence: &space_presence::SessionPresence,
     profiles: &member_profiles::SessionMemberProfiles,
+    viewing: &viewing::SessionViewing,
+    holders: &attachment_holders::SessionHolders,
 ) -> Result<LoopControl, ScopedSyncError> {
     #[cfg(test)]
     repair.note_frame(&frame);
@@ -1913,7 +1962,16 @@ async fn handle_inbound_frame(
             .await?;
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::OpsPush { ops, objects } => {
+        RoomScopedFrameKind::OpsPush { ops, objects, ext } => {
+            // P-RANGED-HISTORY D3: what the peer holds only from a floor goes
+            // to another peer.
+            if let Some(chains) = &ext.not_held_below {
+                repair.not_held(chains.as_slice());
+            }
+            // An answer naming only what the peer does not hold.
+            if ops.as_slice().is_empty() {
+                return Ok(LoopControl::Continue);
+            }
             handle_ops_push(
                 app,
                 room_id,
@@ -2133,12 +2191,60 @@ async fn handle_inbound_frame(
         RoomScopedFrameKind::PresenceRequest {
             topic,
             with_last_seen,
+            after,
         } => {
-            presence.requested(topic, with_last_seen, queue)?;
+            presence.requested(topic, with_last_seen, after, queue)?;
             Ok(LoopControl::Continue)
         }
+        RoomScopedFrameKind::PresenceRequestEnd { topic, next } => {
+            presence.request_ended(topic, next, queue)?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PresencePush { topic, entries } => {
+            presence.pushed(topic, entries.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PresenceIHave {
+            topic,
+            announcements,
+        } => {
+            presence.announced(topic, announcements.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PresenceGraft {
+            topic,
+            state_id,
+            round,
+        } => {
+            presence.grafted(topic, state_id, round);
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PresencePrune { topic } => {
+            presence.pruned(topic);
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PresenceQuery { topic, accounts } => {
+            presence.queried(topic, accounts.into_inner(), queue)?;
+            Ok(LoopControl::Continue)
+        }
+        // Nothing on this device asks a `PresenceQuery` yet: the phone side
+        // does (P-PRESENCE-SCALE D1).
+        RoomScopedFrameKind::PresenceQueryAnswer { .. } => Ok(LoopControl::Continue),
         RoomScopedFrameKind::Typing { topic, signal } => {
             presence.typing(topic, signal);
+            Ok(LoopControl::Continue)
+        }
+        // P-PRESENCE-SCALE D2: viewing notices (see the module doc's step 9).
+        RoomScopedFrameKind::Viewing { topic, channel } => {
+            viewing.received(topic, channel);
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::ViewersQuery { topic } => {
+            viewing.queried(topic, queue)?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::Viewers { topic, viewers } => {
+            viewing.answered(topic, viewers.into_inner());
             Ok(LoopControl::Continue)
         }
         // Plan slice S47b: member names (see the module doc's step 10).
@@ -2146,8 +2252,51 @@ async fn handle_inbound_frame(
             profiles.received(topic, cards.into_inner());
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::MemberProfilesRequest { topic } => {
-            profiles.requested(topic, queue)?;
+        RoomScopedFrameKind::MemberCardsRequest { topic, wanted } => {
+            profiles.cards_requested(topic, wanted.into_inner(), queue)?;
+            Ok(LoopControl::Continue)
+        }
+        // P-PRESENCE-SCALE D4: a mention notice (see the module doc's step
+        // 11).
+        RoomScopedFrameKind::MentionNotice {
+            topic,
+            operation_id,
+        } => {
+            mention_notice::received(
+                app,
+                room_id,
+                peer_account_id,
+                &gossip.readers(),
+                topic,
+                operation_id,
+                queue,
+            )?;
+            Ok(LoopControl::Continue)
+        }
+        // P-ATTACHMENT-SWARM: a holder notice (see the module doc's step
+        // 13).
+        RoomScopedFrameKind::ObjectHave { topic, objects } => {
+            holders.received(topic, objects.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        // P-KEY-BUNDLE: the parts this device holds of a bundle, as its
+        // sealer or a custodian; a part not held is not sent.
+        RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {
+            serve_key_bundle_parts(app, queue, hash, parts.as_slice())?;
+            Ok(LoopControl::Continue)
+        }
+        // P-KEY-BUNDLE: this device asks for no part until a rotation seals
+        // by bundle (after P-KEY-BUNDLE KB2), so an unasked part is dropped.
+        RoomScopedFrameKind::KeyBundlePart { .. } => Ok(LoopControl::Continue),
+        // P-SPACE-CHECKPOINTS SC4: a peer's checkpoint attestations, each
+        // kept once it holds (`super::checkpoint`).
+        RoomScopedFrameKind::CheckpointAttestations { attestations, .. } => {
+            let rooms = app.scoped_rooms();
+            for attestation in attestations.as_slice() {
+                if let Err(error) = rooms.keep_attestation(room_id, attestation) {
+                    tracing::debug!(room = ?room_id, ?error, "scoped sync: an attestation failed");
+                }
+            }
             Ok(LoopControl::Continue)
         }
         // ADR 0055 plan slice S46g: topic pulls (see the module doc's "Topic
@@ -2208,6 +2357,29 @@ async fn handle_inbound_frame(
         | RoomScopedFrameKind::JoinAlreadyMember => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
+        // P-FORWARD-COMPAT D6: a frame this build does not know is answered
+        // `Unsupported`, as HTTP answers 501, and the session goes on. The
+        // reader cannot tell a request from a notice it does not know, so a
+        // notice is answered too, and its sender drops the answer.
+        RoomScopedFrameKind::Unknown { tag } => {
+            let answer = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unsupported { kind: tag },
+            };
+            let _queued = queue.enqueue_required(answer)?;
+            Ok(LoopControl::Continue)
+        }
+        // No request this build sends goes unanswered by a build that knows
+        // fewer kinds, so an answer here names a notice it sent, or a request
+        // a later build adds and marks unavailable for the peer: dropped.
+        RoomScopedFrameKind::Unsupported { kind } => {
+            tracing::debug!(
+                room = ?room_id,
+                kind,
+                "scoped sync: the peer does not know a frame kind this device sent"
+            );
+            Ok(LoopControl::Continue)
+        }
     }
 }
 
@@ -2760,7 +2932,7 @@ fn system_now_ms() -> Result<u64, ScopedSyncError> {
 /// Empty when the peer is not (per local state) a current Space member at
 /// all, which a kick, ban or leave ends (ADR 0055 plan slice S31b). A
 /// channel the peer holds current access to shows with every writer lane
-/// [`authoring::channel_writer_scopes`] names, a removed member's included:
+/// this device stores of it, a removed member's included:
 /// what that member wrote at or below its lane's cutoff is still the
 /// channel's history, which a member that has not caught up on it yet must
 /// still be able to fetch. A deleted channel shows with its authority scope
@@ -2771,49 +2943,71 @@ fn system_now_ms() -> Result<u64, ScopedSyncError> {
 /// Every path that sends a peer anything of a channel -- heads rounds,
 /// `WantOps` answers, attachment permits, and the gossip driver's topics,
 /// pushes, announcements, graft answers and pull nudges -- decides by this
-/// filter, read at the moment it sends (ADR 0055 plan slice S34e). The room's
-/// registry of known scopes is read once per call, whatever the number of
-/// channels.
+/// filter, read at the moment it sends (ADR 0055 plan slice S34e). P2.1:
+/// the channels come from the Space's state and each visible channel's lanes
+/// from the content index's lane rows, never from the room's registry of
+/// known scopes; a `WantOps` answer reads only the lanes it is asked of.
 pub(super) fn visible_scopes_for_peer(
     app: &HubApp,
     room_id: RoomId,
     peer_account_id: AccountId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    let space_scope = authoring::space_scope(room_id);
     let state = governance::state(app, room_id)?;
-    if !state.is_member(peer_account_id) {
-        return Ok(Vec::new());
+    let mut scopes = visible_governance_scopes(&state, room_id, peer_account_id);
+    for (channel_id, _) in state.channels() {
+        if !lanes_visible(&state, channel_id, peer_account_id) {
+            continue;
+        }
+        for (account_id, membership) in index::channel_lanes(app.store(), room_id, channel_id)? {
+            scopes.push(authoring::writer_scope(
+                room_id, channel_id, account_id, membership,
+            ));
+        }
     }
+    Ok(scopes)
+}
+
+/// The governance scopes of [`visible_scopes_for_peer`] alone, by `state`:
+/// the Space scope and the authority scope of each channel the peer reads,
+/// none of a writer lane.
+fn visible_governance_scopes(
+    state: &GovernanceState,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> Vec<RoomScopeIdBody> {
+    if !state.is_member(peer_account_id) {
+        return Vec::new();
+    }
+    let space_scope = authoring::space_scope(room_id);
     // ADR 0055 plan slice S41c, owner decision 72: a deleted Space serves its
     // Space scope alone, which carries the deletion itself.
     if state.is_archived() {
-        return Ok(vec![space_scope]);
+        return vec![space_scope];
     }
-
-    let known = app.store().room_scoped_known_scopes(room_id)?;
-    let channel_ids = known
-        .iter()
-        .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
-        .filter_map(|scope| scope.channel_id);
     let mut scopes = vec![space_scope];
-    for channel_id in channel_ids {
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        if state
-            .channel_lane_basis(channel_id, peer_account_id)
-            .is_none()
-        {
-            continue;
-        }
-        scopes.push(channel_scope);
-        // ADR 0055 plan slice S41c, owner decision 71: a deleted channel
-        // serves its authority scope alone, so the deletion still spreads,
-        // and none of its content.
-        if state.is_channel_archived(channel_id) {
-            continue;
-        }
-        scopes.extend(authoring::channel_writer_scopes_in(&known, channel_id));
-    }
-    Ok(scopes)
+    scopes.extend(
+        state
+            .channels()
+            .filter(|(channel_id, _)| {
+                state
+                    .channel_lane_basis(*channel_id, peer_account_id)
+                    .is_some()
+            })
+            .map(|(channel_id, _)| authoring::channel_scope(room_id, channel_id)),
+    );
+    scopes
+}
+
+/// Whether the writer lanes of `channel_id` are among what `peer_account_id`
+/// may see by `state` ([`visible_scopes_for_peer`]): a member's of a Space
+/// not deleted, reading a channel not deleted. ADR 0055 plan slice S41c,
+/// owner decision 71: a deleted channel serves its authority scope alone, so
+/// the deletion still spreads, and none of its content.
+fn lanes_visible(state: &GovernanceState, channel_id: RoomChannelId, peer: AccountId) -> bool {
+    state.is_member(peer)
+        && !state.is_archived()
+        && state.channel_lane_basis(channel_id, peer).is_some()
+        && !state.is_channel_archived(channel_id)
 }
 
 /// Sends one full heads round (module doc step 1) for every scope the peer
@@ -2869,7 +3063,42 @@ async fn send_opening(
         .into_iter()
         .filter(|scope| scope.kind != RoomScopeKind::WRITER_LANE)
         .collect();
+    let space = authoring::space_scope(room_id);
+    if governance.contains(&space) {
+        send_attestations(app, room_id, space, queue)?;
+    }
     send_heads_for_scopes(app.store(), &governance, queue).await
+}
+
+/// P-SPACE-CHECKPOINTS SC4: the attestations this device keeps of the
+/// Space's newest checkpoint, to a peer that reads the Space scope
+/// (`super::checkpoint`). A notice: one the class drops waits for the next
+/// session.
+fn send_attestations(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    space: RoomScopeIdBody,
+    queue: &WriterQueue,
+) -> Result<(), ScopedSyncError> {
+    let attestations = app.scoped_rooms().newest_attestations(room_id)?;
+    let Some(topic) = derive_room_scoped_gossip_topic(&space)? else {
+        return Ok(());
+    };
+    if attestations.is_empty() {
+        return Ok(());
+    }
+    let Ok(attestations) = RoomScopedCheckpointAttestations::new(attestations) else {
+        return Ok(());
+    };
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::CheckpointAttestations {
+            topic,
+            attestations,
+        },
+    };
+    let _queued = queue.enqueue_live(frame)?;
+    Ok(())
 }
 
 /// ADR 0055 plan slice S46g: opens each of `gained`, topics the peer came to
@@ -3091,9 +3320,10 @@ pub(super) fn topic_heads_digest(
 
 /// The scopes of `topic` this device knows in `room_id`: the Space's
 /// governance scope for the Space's topic, or a channel's authority scope
-/// with every writer lane known in the channel; none for a topic it does not
-/// know. Hashes the Space scope and the channel authority scopes only, never
-/// a writer lane.
+/// with every writer lane the content index holds in the channel; none for a
+/// topic it does not know. P2.1: a channel topic is its authority scope's id,
+/// so one point read of the registry finds it, and one range read its lanes
+/// -- never a read of the room's whole registry.
 fn known_topic_scopes(
     store: &Store,
     room_id: RoomId,
@@ -3103,22 +3333,23 @@ fn known_topic_scopes(
     if derive_room_scope_id(&space_scope)? == topic {
         return Ok(vec![space_scope]);
     }
-    let known = store
-        .room_scoped_known_scopes(room_id)
-        .map_err(ScopedRoomError::from)?;
-    let channel_ids = known
-        .iter()
+    let Some(channel_scope) = store
+        .room_scoped_known_scope(room_id, topic)
+        .map_err(ScopedRoomError::from)?
         .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
-        .filter_map(|scope| scope.channel_id);
-    for channel_id in channel_ids {
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        if derive_room_scope_id(&channel_scope)? == topic {
-            let mut scopes = vec![channel_scope];
-            scopes.extend(authoring::channel_writer_scopes_in(&known, channel_id));
-            return Ok(scopes);
-        }
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(channel_id) = channel_scope.channel_id else {
+        return Ok(Vec::new());
+    };
+    let mut scopes = vec![channel_scope];
+    for (account_id, membership) in index::channel_lanes(store, room_id, channel_id)? {
+        scopes.push(authoring::writer_scope(
+            room_id, channel_id, account_id, membership,
+        ));
     }
-    Ok(Vec::new())
+    Ok(scopes)
 }
 
 /// Sends one [`RoomScopedFrameKind::Heads`] round for exactly `scopes`,
@@ -3922,6 +4153,37 @@ fn want_objects(
     Ok(())
 }
 
+/// P-KEY-BUNDLE: answers a `KeyBundleFetch` with every asked part of the
+/// bundle `hash` names that this device holds as its sealer or a custodian,
+/// each as a bulk frame of its own; a part not held is not sent, and the
+/// asker tries its next holder. Every part is ciphertext to its devices.
+fn serve_key_bundle_parts(
+    app: &Arc<HubApp>,
+    queue: &WriterQueue,
+    hash: [u8; 32],
+    parts: &[u16],
+) -> Result<(), ScopedSyncError> {
+    for &index in parts {
+        let Some(bytes) = app
+            .store()
+            .room_scoped_key_bundle_part(&hash, index)
+            .map_err(ScopedRoomError::from)?
+        else {
+            continue;
+        };
+        let Ok(bytes) = RoomScopedKeyBundlePartBytes::new(bytes) else {
+            continue;
+        };
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::KeyBundlePart { hash, index, bytes },
+        };
+        // A refused part leaves the asker to its next holder.
+        let _queued = queue.enqueue_bulk(frame)?;
+    }
+    Ok(())
+}
+
 /// ADR 0055 plan slice S46g: serves one `TopicPull` of the peer's (see the
 /// module doc's "Topic pulls"). A fresh pull of a topic replaces any pull of
 /// it this side served and takes its tips page by page; once its last page
@@ -4668,29 +4930,46 @@ async fn serve_want_ops(
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
-    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
-    let mut governance = Vec::new();
+    // P2.1: the governance scopes the peer may see, from the Space's state,
+    // and of the lanes only those the asked operations lie in.
+    let state = governance::state(app, room_id)?;
+    let governance = visible_governance_scopes(&state, room_id, peer_account_id)
+        .into_iter()
+        .map(|scope| Ok((derive_room_scope_id(&scope)?, scope)))
+        .collect::<Result<Vec<_>, ScopedSyncError>>()?;
     let mut lanes: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
-    for scope in visible {
-        let scope_id = derive_room_scope_id(&scope)?;
-        if scope.kind == RoomScopeKind::WRITER_LANE {
-            lanes.insert(scope_id, scope);
-        } else {
-            governance.push((scope_id, scope));
-        }
-    }
 
     // The requested operations: lane ones by chain, governance ones by the
     // scope that holds them.
     let mut asked: BTreeMap<_, Vec<(index::ContentPlace, RoomOperationId)>> = BTreeMap::new();
     let mut seeds: BTreeMap<RoomScopeId, Vec<SignedRoomScopedOperation>> = BTreeMap::new();
+    #[cfg(feature = "scale-lab")]
+    let mut lab_held = BTreeSet::new();
     let mut seen: BTreeSet<RoomOperationId> = BTreeSet::new();
     for operation_id in operation_ids {
         if !seen.insert(*operation_id) {
             continue;
         }
         if let Some(place) = index::content_place(store, *operation_id)? {
-            if lanes.contains_key(&place.lane_scope) {
+            if lanes_visible(&state, place.channel_id, peer_account_id) {
+                lanes.insert(
+                    place.lane_scope,
+                    authoring::writer_scope(
+                        room_id,
+                        place.channel_id,
+                        place.account_id,
+                        place.membership,
+                    ),
+                );
+                #[cfg(feature = "scale-lab")]
+                if store
+                    .room_scoped_durable_operation(place.lane_scope, *operation_id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    lab_held.insert(*operation_id);
+                }
                 asked
                     .entry(place.chain_key())
                     .or_default()
@@ -4703,6 +4982,8 @@ async fn serve_want_ops(
                 .room_scoped_durable_operation(*scope_id, *operation_id)
                 .map_err(ScopedRoomError::from)?
             {
+                #[cfg(feature = "scale-lab")]
+                lab_held.insert(*operation_id);
                 seeds.entry(*scope_id).or_default().push(operation);
                 break;
             }
@@ -4794,7 +5075,8 @@ async fn serve_want_ops(
         );
     }
     let room = SCOPED_SYNC_WANT_ANSWER_OPERATIONS.saturating_sub(answer.len());
-    let lanes_answer = lane_answer(store, peer, wanted, room)?;
+    let mut lanes_answer = lane_answer(store, peer, wanted, room)?;
+    let not_held = std::mem::take(&mut lanes_answer.not_held);
     unfinished.extend(
         lanes_answer
             .unfinished
@@ -4803,7 +5085,30 @@ async fn serve_want_ops(
     );
     answer.extend(lanes_answer.operations);
 
-    if answer.is_empty() {
+    #[cfg(feature = "scale-lab")]
+    let mut lab_not_held = 0_u32;
+    #[cfg(feature = "scale-lab")]
+    let mut lab_sent = BTreeSet::new();
+    #[cfg(feature = "scale-lab")]
+    let lab_record = |sent: &BTreeSet<RoomOperationId>, not_held: u32| {
+        if let Ok(Some(identity)) = store.local_identity() {
+            crate::lab_support::record(crate::lab_support::LabCounterEvent::RepairServed {
+                device: identity.account_id(),
+                asker: peer_account_id,
+                asked: operation_ids
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                held: lab_held.iter().copied().collect(),
+                sent: sent.iter().copied().collect(),
+                not_held,
+                at: tokio::time::Instant::now().into_std(),
+            });
+        }
+    };
+    if answer.is_empty() && not_held.is_empty() {
         // SR-A1 (M1): nothing to send is never silence: the heads of what was
         // asked for show the peer where this side stands.
         for (lane_scope, scope) in asked_lanes {
@@ -4814,12 +5119,15 @@ async fn serve_want_ops(
                 unfinished.push(scope);
             }
         }
+        #[cfg(feature = "scale-lab")]
+        lab_record(&lab_sent, lab_not_held);
         return send_heads_for_scopes(store, &unfinished, queue).await;
     }
     let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
-    let frames = ops_push_frames_for(store, answer, |operation| {
+    let mut frames = ops_push_frames_for(store, answer, |operation| {
         Ok(entitlement.sends(app, room_id, operation)?)
     })?;
+    name_not_held(&mut frames, not_held)?;
     // SR-A1 (B1): only what the writer queued counts as sent; a frame it
     // refused ends the answer there, and the peer, missing the rest, asks
     // again.
@@ -4828,11 +5136,28 @@ async fn serve_want_ops(
             RoomScopedFrameKind::OpsPush { ops, .. } => ops.as_slice().to_vec(),
             _ => Vec::new(),
         };
+        #[cfg(feature = "scale-lab")]
+        let named_not_held = match &frame.kind {
+            RoomScopedFrameKind::OpsPush { ext, .. } => ext
+                .not_held_below
+                .as_ref()
+                .map_or(0, |chains| chains.as_slice().len() as u32),
+            _ => 0,
+        };
         if !queue.enqueue_required(frame)? {
+            #[cfg(feature = "scale-lab")]
+            lab_record(&lab_sent, lab_not_held);
             return Ok(());
+        }
+        #[cfg(feature = "scale-lab")]
+        {
+            lab_sent.extend(sent.iter().map(|op| op.unsigned.operation_id));
+            lab_not_held += named_not_held;
         }
         note_answer_sent(peer, &sent)?;
     }
+    #[cfg(feature = "scale-lab")]
+    lab_record(&lab_sent, lab_not_held);
     // More of these scopes remains: their heads have the peer ask again.
     send_heads_for_scopes(store, &unfinished, queue).await
 }
@@ -4918,6 +5243,10 @@ fn want_chain(
 struct LaneAnswer {
     operations: Vec<SignedRoomScopedOperation>,
     unfinished: BTreeSet<RoomScopeId>,
+    /// P-RANGED-HISTORY D3: the asked chains this side holds only from a
+    /// floor above the asked position, ascending, at most
+    /// [`ROOM_SCOPED_SESSION_NOT_HELD_CHAINS`].
+    not_held: Vec<RoomScopedNotHeld>,
 }
 
 /// ADR 0055 plan slice S46g: one chain of a [`lane_answer`]: the positions
@@ -4959,8 +5288,34 @@ fn lane_answer(
         return Ok(LaneAnswer {
             operations: Vec::new(),
             unfinished: wanted.values().map(|want| want.lane_scope).collect(),
+            not_held: Vec::new(),
         });
     }
+    // P-RANGED-HISTORY D3: a chain asked for below the floor this side holds
+    // it from is not answered at all -- what lies above the floor would only
+    // wait at the peer for what lies below it -- but named, so the peer asks
+    // another.
+    let mut not_held = Vec::new();
+    wanted.retain(|_, want| {
+        let floor = store
+            .room_scoped_lane_floor(want.lane_scope, want.device_id, want.device_generation)
+            .ok()
+            .flatten();
+        match floor {
+            Some(floor) if want.lowest < floor.seq => {
+                if not_held.len() < ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+                    not_held.push(RoomScopedNotHeld {
+                        lane_scope: want.lane_scope,
+                        device_id: want.device_id,
+                        device_generation: want.device_generation,
+                        held_from: floor.seq,
+                    });
+                }
+                false
+            }
+            _ => true,
+        }
+    });
     let mut chains: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], AnswerChain> = BTreeMap::new();
     let mut fronts = BinaryHeap::new();
     let mut work: Vec<[u8; LANE_CHAIN_KEY_BYTES]> = wanted.keys().copied().collect();
@@ -5070,6 +5425,7 @@ fn lane_answer(
     Ok(LaneAnswer {
         operations,
         unfinished,
+        not_held,
     })
 }
 
@@ -5514,6 +5870,8 @@ async fn handle_ops_push(
     gossip: &gossip::SessionGossip,
     repair: &RepairSession,
 ) -> Result<(), ScopedSyncError> {
+    #[cfg(feature = "scale-lab")]
+    repair.lab_received(&ops);
     peer.note_held(ops.iter().map(|operation| operation.unsigned.operation_id));
     for operation in &ops {
         if operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE {
@@ -5568,8 +5926,16 @@ async fn handle_ops_push(
     // pending or rejected here goes no further.
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
-    if answers_nudge && !outcome.missing.is_empty() {
-        gossip.note_nudge_pulls(&outcome.missing);
+    if answers_nudge {
+        let asked: Vec<RoomOperationId> = outcome
+            .missing
+            .iter()
+            .chain(&outcome.parked_references)
+            .copied()
+            .collect();
+        if !asked.is_empty() {
+            gossip.note_nudge_pulls(&asked);
+        }
     }
     want_missing(app, gossip, repair, &outcome)?;
     repair.arrived(&received);
@@ -5662,7 +6028,9 @@ async fn handle_gossip_push(
             .iter()
             .map(|entry| (entry.operation.unsigned.operation_id, entry.round))
             .collect();
-        let ops = fresh.into_iter().map(|entry| entry.operation).collect();
+        let ops: Vec<_> = fresh.into_iter().map(|entry| entry.operation).collect();
+        #[cfg(feature = "scale-lab")]
+        repair.lab_received(&ops);
         let arrival = admission::ScopedArrival::Pushed {
             from: peer_account_id,
             rounds,
@@ -5709,7 +6077,14 @@ fn want_missing(
     repair: &RepairSession,
     outcome: &InboundOpsPushOutcome,
 ) -> Result<(), ScopedSyncError> {
-    let missing: BTreeSet<RoomOperationId> = outcome.missing.iter().copied().collect();
+    // The chase's own, and every parked reference its bounds left out: a
+    // parked operation never waits for the next digest round.
+    let missing: BTreeSet<RoomOperationId> = outcome
+        .missing
+        .iter()
+        .chain(&outcome.parked_references)
+        .copied()
+        .collect();
     // SR-A1 (m3): every chain gap goes to repair, whether or not this
     // session's chase budget let it ask -- bar one whose missing position
     // waits in the pending buffer itself, whose own gap lies lower.
@@ -6469,6 +6844,10 @@ impl PeerKnowledge {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct InboundOpsPushOutcome {
     pub(super) missing: Vec<RoomOperationId>,
+    /// Every reference a pending operation waits for that this session's
+    /// peer may bring -- the chase's and those its bounds left out -- which
+    /// the room's repairs ask for at once ([`want_missing`]).
+    pub(super) parked_references: BTreeSet<RoomOperationId>,
     pub(super) unknown_author_authorities: BTreeSet<AccountId>,
     pub(super) report: admission::ScopedAdmissionReport,
 }
@@ -6853,6 +7232,8 @@ fn inbound_outcome(
         .admitted
         .iter()
         .any(|operation_id| !foreign.contains(operation_id));
+    let parked_references: BTreeSet<RoomOperationId> =
+        missing_ids.union(&earlier_missing_ids).copied().collect();
     if !missing_ids.is_empty() && !chase_budget.record_round(progressed) {
         missing_ids.clear();
         earlier_missing_ids.clear();
@@ -6892,6 +7273,7 @@ fn inbound_outcome(
 
     Ok(InboundOpsPushOutcome {
         missing: wanted.into_iter().collect(),
+        parked_references,
         unknown_author_authorities,
         report,
     })
@@ -7035,16 +7417,57 @@ fn ops_push_frame(
         kind: RoomScopedFrameKind::OpsPush {
             ops: RoomScopedOpsList::new(std::mem::take(ops))?,
             objects: RoomScopedObjectBatch::new(std::mem::take(objects))?,
+            ext: OpsPushExt::default(),
         },
     })
 }
 
+/// P-RANGED-HISTORY D3: names `not_held`, the asked chains this side holds
+/// only from a floor, in the last of `frames`, the answer to one `WantOps`
+/// -- or in an `OpsPush` of its own when the answer carries nothing else.
+fn name_not_held(
+    frames: &mut Vec<RoomScopedFrame>,
+    not_held: Vec<RoomScopedNotHeld>,
+) -> Result<(), ScopedSyncError> {
+    if not_held.is_empty() {
+        return Ok(());
+    }
+    let chains = RoomScopedNotHeldChains::new(not_held)?;
+    if frames.is_empty() {
+        frames.push(ops_push_frame(&mut Vec::new(), &mut Vec::new())?);
+    }
+    if let Some(RoomScopedFrame {
+        kind: RoomScopedFrameKind::OpsPush { ext, .. },
+        ..
+    }) = frames.last_mut()
+    {
+        ext.not_held_below = Some(chains);
+    }
+    Ok(())
+}
+
+/// Reads one frame within `deadline`. A frame whose kind or critical field
+/// this build does not know (P-FORWARD-COMPAT D6) reads as
+/// [`RoomScopedFrameKind::Unknown`] with its tag, which the loop answers;
+/// anything else that does not decode is malformed.
 async fn read_next_frame(
     recv: &mut ScopedRecvStream,
     deadline: Duration,
 ) -> Result<RoomScopedFrame, ScopedSyncError> {
     let frame = hub_net::read_frame_generic(recv, &[MessageType::RoomScoped], deadline).await?;
-    Ok(decode_canonical_body(frame.body())?)
+    match decode_canonical_body(frame.body()) {
+        Ok(decoded) => Ok(decoded),
+        Err(CanonicalWireError::Unknown(_)) => {
+            // The frame's version, then its kind's tag, each a varint.
+            let ((_, tag), _) = postcard::take_from_bytes::<(u16, u16)>(frame.body())
+                .map_err(|_| ScopedSyncError::Protocol("an unknown frame's tag does not read"))?;
+            Ok(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unknown { tag },
+            })
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn write_frame(

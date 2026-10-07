@@ -20,7 +20,7 @@ describe("appearance targets", () => {
       focusedPanelId: "panel-a",
       appearance: {
         ...document.messages.defaults.appearance,
-        material: "soft-glass",
+        frameTint: "accent",
       },
       root: { type: "panel", instanceId: "panel-a" },
       panels: {
@@ -39,7 +39,7 @@ describe("appearance targets", () => {
     };
     expect(readAppearanceLayer(document, target)).toEqual({ panelRadius: 8 });
     expect(resolveAppearanceTarget(document, target)).toMatchObject({
-      material: "soft-glass",
+      frameTint: "accent",
       panelRadius: 8,
     });
   });
@@ -65,9 +65,7 @@ describe("appearance targets", () => {
       panelRadius: defaults.panelRadius,
       frameTint: defaults.frameTint,
       frameStrength: defaults.frameStrength,
-      surfaceOpacity: defaults.surfaceOpacity,
       background: { kind: "none" as const },
-      material: defaults.material,
     };
 
     expect(sameAppearanceLayer(defaults, reordered)).toBe(true);
@@ -83,6 +81,6 @@ describe("appearance targets", () => {
         { background: { token: "canvas", kind: "safe-color" } },
       ),
     ).toBe(true);
-    expect(sameAppearanceLayer({}, { material: "solid" })).toBe(false);
+    expect(sameAppearanceLayer({}, { frameTint: "neutral" })).toBe(false);
   });
 });

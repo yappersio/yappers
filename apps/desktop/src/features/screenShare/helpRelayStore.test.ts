@@ -14,7 +14,7 @@ function setup(
   return { help, read, write, state: () => help.store.getState() };
 }
 
-describe("Help relay streams", () => {
+describe("Help relay calls and streams", () => {
   it("is unknown until the backend answers, and then shows its setting", async () => {
     const { help, state } = setup({ read: () => Promise.resolve(false) });
     expect(state().value).toBeNull();

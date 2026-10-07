@@ -209,7 +209,7 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
             && record.observation.provider_detail.is_some_and(|detail| {
                 detail.content_id_prefix == Some(reseed_content_prefix)
                     && detail.ciphertext_hash_prefix == reseed_hash_prefix
-                    && detail.authorized_peer_account_id.is_none()
+                    && detail.authorized_peer_account_id == Some(account_id)
             })
     }));
 

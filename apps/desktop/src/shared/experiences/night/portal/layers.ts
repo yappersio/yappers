@@ -19,6 +19,7 @@
 
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import type { AmbientMode } from "../../../ui/motion/ambientPolicy";
+import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { mulberry32 } from "../../../ui/art/seed";
 import { portalStore } from "../../../ui/portal/portalStore";
@@ -26,13 +27,9 @@ import { textureKey, textures } from "../../../ui/portal/textureCache";
 import { currentWorldTarget, worldDpr } from "../../../ui/portal/worldBakeQueue";
 import { releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import {
-  ARTWORK_LIFE,
   LIFE_COLORS,
-  MASTER,
-  paintArtworkRegion,
+  paintCatalogRegion,
   paintDrawnRegion,
-  paintLightsMaster,
-  paintLiteMaster,
   placeBox,
   type Framing,
   type PlaceLife,
@@ -131,24 +128,10 @@ function schedule(): void {
         .finally(() => {
           running = false;
           if (queue.length > 0) schedule();
-          else window.requestIdleCallback(releaseMastersWhenDrained);
         });
     },
     { timeout: IDLE_TIMEOUT_MS },
   );
-}
-
-/**
- * The artworks' masters (37.6 MB at 2048 px) serve only while pictures are
- * being painted: once the queue has stayed drained for an idle callback (the
- * waiters' follow-up pieces are queued by then) they go, and the next new
- * size repaints them at idle.
- */
-function releaseMastersWhenDrained(): void {
-  if (queue.length > 0 || scheduled || running) return;
-  for (const id of ["tokyo", "istanbul"] as const) {
-    for (const kind of ["lite", "lights"] as const) textures.release(masterKey(id, kind));
-  }
 }
 
 /**
@@ -182,14 +165,6 @@ function requestTexture(
   });
 }
 
-function masterKey(id: "tokyo" | "istanbul", kind: "lite" | "lights"): string {
-  return textureKey({ look: LOOK, kind: `night-master-${kind}`, placeKey: `artwork:${id}`, width: MASTER.w, height: MASTER.h, dpr: 1 });
-}
-
-function master(id: "tokyo" | "istanbul", kind: "lite" | "lights", soon: boolean): Promise<string | null> {
-  return requestTexture(masterKey(id, kind), () => (kind === "lite" ? paintLiteMaster(id) : paintLightsMaster(id)), soon);
-}
-
 /** What a place picture is: a world (the art canvas that drifts) or a box cropped to its visible region. */
 export type PictureKind = "world" | "box";
 
@@ -213,9 +188,9 @@ export interface PlaceRequest {
  */
 export function paintDpr(request: PlaceRequest): number {
   const dpr = request.kind === "world" ? worldDpr(request.dpr) : request.dpr;
-  if (request.place.kind !== "artwork") return dpr;
+  if (request.place.kind !== "catalog") return dpr;
   const art = placeBox(request.w, request.h, request.framing);
-  return Math.min(dpr, MASTER.w / art.width);
+  return Math.min(dpr, CATALOG_SIZE.w / art.width);
 }
 
 /** The region a request paints: a world's whole art canvas, or a box with the art placed in it. */
@@ -248,10 +223,7 @@ async function paintRequest(request: PlaceRequest): Promise<ImageBitmap | null> 
     if (place.kind === "generated") {
       canvas = await paintDrawnRegion(derivePlace(place), request.lite, region);
     } else {
-      const lite = textures.get(masterKey(place.id, "lite"));
-      const lights = request.lite ? null : textures.get(masterKey(place.id, "lights"));
-      if (lite === null || (!request.lite && lights === null)) return null;
-      canvas = paintArtworkRegion(place.id, { lite, lights }, region);
+      canvas=await paintCatalogRegion(place.id,region);
     }
     return await createImageBitmap(canvas);
   } finally {
@@ -282,10 +254,6 @@ export async function requestPlace(request: PlaceRequest, soon = false): Promise
   if (textures.get(key) !== null) return key;
   const { place } = request;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (place.kind === "artwork") {
-      const needs = [master(place.id, "lite", soon), ...(request.lite ? [] : [master(place.id, "lights", soon)])];
-      if ((await Promise.all(needs)).includes(null)) return null;
-    }
     const painted = await requestTexture(key, () => paintRequest(request), soon, worldGroupFor(request), () => requestCurrent(request));
     if (painted !== null) return painted;
   }
@@ -462,8 +430,8 @@ export interface PlaceView {
   readonly ready: Promise<boolean>;
 }
 
-function lifeOf(place: PlaceRef): PlaceLife | null {
-  return place.kind === "artwork" ? ARTWORK_LIFE[place.id] : null;
+function lifeOf(_place: PlaceRef): PlaceLife | null {
+  return null; // Retired-image landmark lights are not valid for the new catalog.
 }
 
 function quad(trail: Trail, t: number, w: number, h: number): { x: number; y: number } {

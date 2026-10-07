@@ -6,13 +6,13 @@ extern crate self as hub_store;
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
+mod account_blocks;
+mod account_evidence;
+mod account_verified_signatures;
 mod account_view;
-mod activity_publication;
-mod activity_retention;
 mod audio_session;
 mod authority_commit;
 mod content_gc;
-mod content_meta;
 mod content_provider_store;
 mod content_resource_policy;
 mod content_staging;
@@ -28,6 +28,7 @@ mod hub_card;
 mod identity_init;
 mod inbox;
 mod local_diagnostics;
+mod local_packet_activity;
 mod mailbox_receipt_obligation;
 mod mailbox_terminal;
 mod manifest;
@@ -43,10 +44,10 @@ mod peer_governance_refresh;
 mod room_scoped_admission;
 pub use room_scoped_admission::{
     MAX_ROOM_SCOPED_ADMISSION_OBJECTS, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS,
-    MAX_ROOM_SCOPED_KNOWN_ROOMS, ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS, RelayedFlushWaker,
-    RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionItem,
-    RoomScopedAdmissionObject, RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads,
-    RoomScopedAuthorChain, RoomScopedAuthorChainTip,
+    ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS, RelayedFlushWaker, RoomScopedAdmissionBatch,
+    RoomScopedAdmissionError, RoomScopedAdmissionItem, RoomScopedAdmissionObject,
+    RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads, RoomScopedAuthorChain,
+    RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
 pub use room_scoped_delivery::{
@@ -55,61 +56,59 @@ pub use room_scoped_delivery::{
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+mod room_scoped_held_from;
 mod room_scoped_index;
 pub use room_scoped_index::{
     ATTACHMENT_REFS_KEY_BYTES, CHAIN_POSITIONS_KEY_BYTES, CHAIN_TOUCHES_KEY_BYTES,
     CHAINS_KEY_BYTES, CONTENT_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
-    EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, GOV_CHAINS_KEY_BYTES,
-    GOV_DEPENDENTS_KEY_BYTES, GOV_FRONTIERS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES,
-    GOV_RECORDS_KEY_BYTES, GOV_SUBJECTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES, INDEX_META_KEY_BYTES,
-    KEY_GRANTS_KEY_BYTES, LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES, LATE_UNREAD_KEY_BYTES,
-    LOSS_SNAPSHOTS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES, MESSAGE_PAYLOAD_REFS_KEY_BYTES,
-    MESSAGES_KEY_BYTES, OBJECTLESS_KEY_BYTES, REACTION_CACHE_KEY_BYTES, REACTION_CHIPS_KEY_BYTES,
+    EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, GOV_ATTESTATIONS_KEY_BYTES,
+    GOV_CHAINS_KEY_BYTES, GOV_CHECKPOINTS_KEY_BYTES, GOV_DEPENDENTS_KEY_BYTES,
+    GOV_FRONTIERS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES, GOV_RECORDS_KEY_BYTES, GOV_STUBS_KEY_BYTES,
+    GOV_SUBJECTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES, INDEX_META_KEY_BYTES, KEY_GRANTS_KEY_BYTES,
+    LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES, LATE_UNREAD_KEY_BYTES, LOSS_SNAPSHOTS_KEY_BYTES,
+    MENTIONS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES, MESSAGE_PAYLOAD_REFS_KEY_BYTES, MESSAGES_KEY_BYTES,
+    OBJECTLESS_KEY_BYTES, REACTION_CACHE_KEY_BYTES, REACTION_CHIPS_KEY_BYTES,
     REACTION_WINNERS_KEY_BYTES, REFUSALS_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable,
     SCOPE_REVISION_KEY_BYTES, SEAL_RECIPIENTS_KEY_BYTES, TIMELINE_KEY_BYTES, TOUCHES_KEY_BYTES,
-    attachment_refs_key, chain_positions_key, chain_touches_key, chains_key, content_key,
-    decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key, gov_chains_key,
-    gov_dependents_key, gov_frontiers_key, gov_positions_key, gov_records_key, gov_subjects_key,
+    UNREAD_COUNTERS_KEY_BYTES, attachment_refs_key, chain_positions_key, chain_touches_key,
+    chains_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key,
+    gov_attestations_key, gov_chains_key, gov_checkpoints_key, gov_dependents_key,
+    gov_frontiers_key, gov_positions_key, gov_records_key, gov_stubs_key, gov_subjects_key,
     held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
-    late_unread_range, loss_snapshots_key, message_ids_key, message_payload_refs_key, messages_key,
-    objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key, refusals_key,
-    scope_revision_key, seal_recipients_key, timeline_key, touches_key,
+    late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key,
+    messages_key, objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key,
+    refusals_key, scope_revision_key, seal_recipients_key, timeline_key, touches_key,
+    unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
     RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
 };
+mod room_scoped_key_bundle;
+pub use room_scoped_key_bundle::{
+    HELD_BUNDLES_PER_LINE, RoomScopedKeyBundleError, RoomScopedKeyPart,
+};
 mod room_scoped_last_seen;
 pub use room_scoped_last_seen::{
-    MAX_ROOM_SCOPED_LAST_SEEN, MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen,
+    MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, ROOM_SCOPED_LAST_SEEN_CACHE_ROWS, RoomScopedLastSeen,
     RoomScopedLastSeenError,
-};
-mod room_scoped_mailbox_fanout;
-pub use room_scoped_mailbox_fanout::{
-    MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES_PER_ROOM,
-    MAX_ROOM_SCOPED_MAILBOX_CANCEL_MAILBOXES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS,
-    MAX_ROOM_SCOPED_MAILBOX_CANCELS_PENDING, MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES,
-    MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES_PER_ROOM, MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE,
-    MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE_PER_ROOM, ROOM_SCOPED_MAILBOX_CANCEL_WINDOW_MS,
-    RoomScopedMailboxCancelLane, RoomScopedMailboxCancelLoss, RoomScopedMailboxCancelPending,
-    RoomScopedMailboxCancelRecipient, RoomScopedMailboxCancelSubmitted,
-    RoomScopedMailboxFanoutBuilt, RoomScopedMailboxFanoutEnqueue, RoomScopedMailboxFanoutError,
-    RoomScopedMailboxFanoutLane, RoomScopedMailboxFanoutQueued,
-};
-mod room_scoped_mailbox_intake;
-pub use room_scoped_mailbox_intake::{
-    MAX_ROOM_SCOPED_MAILBOX_INTAKE, MAX_ROOM_SCOPED_MAILBOX_INTAKE_PER_ROOM,
-    RoomScopedMailboxIntake, RoomScopedMailboxIntakeError,
 };
 mod room_scoped_member_profile;
 pub use room_scoped_member_profile::{
-    MAX_ROOM_SCOPED_MEMBER_PROFILES, RoomScopedMemberProfileError, RoomScopedMemberProfilePut,
+    ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS, RoomScopedMemberName, RoomScopedMemberProfileError,
+    RoomScopedMemberProfilePut,
 };
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
 };
+mod parked_unknown;
+pub use parked_unknown::{
+    MAX_PARKED_UNKNOWN_PER_PEER, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey,
+};
+mod room_scoped_lane_floor;
+pub use room_scoped_lane_floor::RoomScopedLaneFloor;
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
@@ -147,6 +146,7 @@ mod room_authority_guard;
 mod schema;
 mod schema_init;
 mod source_log;
+mod store_health;
 mod stream_resume;
 mod stream_resume_ticket;
 mod stream_session;
@@ -165,26 +165,19 @@ pub use authority_commit::{
     GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
-pub use content_meta::{
-    ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
-    ContentTransferRecord, ContentTransferRepository, ContentTransferState,
-    ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL, MAX_CONTENT_TRANSFER_RECORDS,
-};
 pub use content_provider_store::{
     ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookPage,
     ContentProviderBookSnapshot, ContentProviderKey, ContentProviderRecord,
     ContentProviderRepository, ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
     MAX_CONTENT_PROVIDER_BOOK_PAGE, MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES,
-    MAX_CONTENT_PROVIDER_BOOK_RECORDS, MAX_CONTENT_PROVIDER_CANDIDATES,
-    MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
+    MAX_CONTENT_PROVIDER_CANDIDATES, MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
 };
 pub use content_resource_policy::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
+    MAX_CONTENT_RESOURCE_COPY_COUNT, MAX_CONTENT_RESOURCE_DISK_BYTES,
 };
-pub use content_staging::{
-    ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
-};
+pub use content_staging::{ContentSourceFile, ContentStagingError};
 pub use data_dir::{DataDir, DataDirNotice, DataDirResolution, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use device_route::{
@@ -197,16 +190,16 @@ pub use document_recovery::{
     DocumentRecoveryCursor, DocumentRecoveryRepository, DocumentRecoveryStoreError,
 };
 pub use documents::{
-    ActivityRetentionGcReport, CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry,
-    DocumentCatalogPage, DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit,
-    DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
+    CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry, DocumentCatalogPage,
+    DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit, DocumentPeerLoad,
+    DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
     MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS,
     MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, MAX_PEER_SYNC_STATE_BYTES,
     MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateSnapshot,
     PeerSyncStateUpdate, RelationshipDocumentDescriptor, RelationshipDocumentPeerCommit,
     RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
 };
-pub use error::{StoreError, StoreResult};
+pub use error::{StoreError, StoreFailureKind, StoreResult};
 pub use governance::{
     GovernanceDeltaApplyError, GovernanceDeltaApplyOutcome, GovernanceDeltaPrepareError,
     GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
@@ -251,9 +244,10 @@ pub use manifest_adoption::{
     SameAccountRouteOutcome,
 };
 pub use message_archive::{
-    ArchivedMessage, ArchivedMessageBody, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
-    MAX_MESSAGE_ARCHIVE_RECORDS, MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_CONTENT_TYPE,
-    MESSAGE_ARCHIVE_RETENTION_MS, MessageArchiveInsertOutcome, MessageArchivePage,
+    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
+    ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
+    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
+    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
@@ -273,7 +267,7 @@ pub use pairing_catch_up::{
 };
 pub use peer_destination::{
     PeerDestinationRepository, PeerDestinationStoreError, PeerDialSelection,
-    PreparedPeerDestinationAuthority,
+    PreparedPeerDestinationAuthority, PreparedPeerRefreshAuthority,
 };
 pub use peer_governance::{
     ArtifactAuthorityIngressPrepareError, PeerGovernanceDeltaApplyError,
@@ -283,25 +277,24 @@ pub use peer_governance::{
     PreparedPeerGovernanceOperation,
 };
 pub use peer_governance_refresh::{
-    PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
-    PeerGovernanceRefreshStoreError,
+    PeerGovernanceLeftoverCleanup, PeerGovernanceRefresh, PeerGovernanceRefreshRepository,
+    PeerGovernanceRefreshState, PeerGovernanceRefreshStoreError,
 };
 pub use physical_blobs::{
-    MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
-    MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
-    PhysicalBlobApply, PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput,
-    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-    PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass,
-    PhysicalBlobStoreError, PhysicalBlobTag,
+    MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
+    MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
+    PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput, PhysicalBlobLeaseKind,
+    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass, PhysicalBlobStoreError,
+    PhysicalBlobTag,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
     ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
-    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
-    MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT,
-    MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_RECORDS_TOTAL, MAX_CONTENT_PIN_REFERENCES,
+    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_LEASE_RECORDS,
+    MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,
@@ -322,9 +315,10 @@ pub use relationship::{
     MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
     MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
     PublishedRelationshipPublication, PublishedRelationshipRecovery, RelationshipAppendOutcome,
-    RelationshipHubCardReceiveError, RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot,
-    RelationshipPublicationPage, RelationshipPublicationPageRecord, RelationshipQuarantineOutcome,
-    RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
+    RelationshipHubCardReceiveError, RelationshipHubCardReceiveOutcome,
+    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipPublicationPage,
+    RelationshipPublicationPageRecord, RelationshipQuarantineOutcome, RelationshipRepository,
+    RelationshipSelectorQuarantineSnapshot, RelationshipStagingDisposition, RelationshipStoreError,
     RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
@@ -334,7 +328,11 @@ pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
-    SourceSelector, SourceStoreError, SourceUsageSnapshot,
+    SourcePruneProgress, SourceSelector, SourceStoreError, SourceUsageSnapshot,
+};
+pub use store_health::{
+    CONTENT_STORAGE_FREE_RESERVE_BYTES, DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus,
+    StoreHealthReport, StoreTableHealth, StoreTableState,
 };
 pub use stream_resume::{
     MAX_STREAM_RESUME_BYTES_TOTAL, MAX_STREAM_RESUME_LEASE_MS, MAX_STREAM_RESUME_PAGE,
@@ -368,19 +366,9 @@ pub use account_view::{
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedActivityRetentionAdmission, PreparedRevokeAccountEvidence,
-    UntrustedAccountViewEvidence,
+    PreparedRevokeAccountEvidence, UntrustedAccountViewEvidence,
 };
-pub use activity_publication::{
-    ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
-    ActivityPublicationPayload, ActivityPublicationRecord, ActivityPublicationRepository,
-    ActivityPublicationSelector, ActivityPublicationStoreError,
-    MAX_ACTIVITY_PUBLICATION_BYTES_PER_SELECTOR, MAX_ACTIVITY_PUBLICATION_RECORD_BYTES,
-    MAX_ACTIVITY_PUBLICATIONS_PER_SELECTOR,
-};
-pub use activity_retention::{
-    ActivityRetentionReady, ActivityRetentionRepository, ActivityRetentionStoreError,
-};
+
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,
     AudioSessionRepository, AudioSessionRole, AudioSessionState, AudioSessionStop,
@@ -392,4 +380,8 @@ pub use local_diagnostics::{
     LocalDiagnosticRecord, LocalDiagnosticRepository, LocalDiagnosticRoomSyncFailure,
     LocalDiagnosticStoreError, LocalDiagnosticStreamDetail, LocalDiagnosticStreamTransportPath,
     MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, MAX_RECENT_LOCAL_DIAGNOSTICS,
+};
+pub use local_packet_activity::{
+    MAX_PACKET_ACTIVITY_PAGE, MAX_PACKET_ACTIVITY_ROWS, PacketActivityCursor, PacketActivityPage,
+    PacketActivityRecord, PacketActivityRepository, PacketActivityStoreError,
 };

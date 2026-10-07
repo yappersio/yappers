@@ -43,7 +43,9 @@ fn voice_state_matches_independent_openssl_vectors() {
         verify_voice_state_signature(public_key, &state).unwrap();
 
         // Ed25519 is deterministic: the device signs exactly the vector.
-        let resigned = participant.sign_voice_state(state.unsigned).unwrap();
+        let resigned = participant
+            .sign_voice_state(state.unsigned.clone())
+            .unwrap();
         assert_eq!(
             encode_canonical_body(&resigned).unwrap(),
             signed_bytes,

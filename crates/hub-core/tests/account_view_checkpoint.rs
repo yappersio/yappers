@@ -18,7 +18,7 @@ use hub_core::{
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,
-    view::{ActivityRetentionView, ContactView, RelationshipEventProvenance},
+    view::{ContactView, RelationshipEventProvenance},
     wire::{ContactState, DocumentKind, WireVersion},
 };
 
@@ -50,8 +50,6 @@ fn checkpoint_fixture() -> AccountViewCheckpoint {
         profile: None,
         contacts: ContactViews::new(Vec::new()).unwrap(),
         space_directory: BoundedVec::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     AccountViewCheckpoint {
         version: WireVersion::new(),
@@ -74,29 +72,6 @@ fn checkpoint_fixture() -> AccountViewCheckpoint {
 }
 
 #[test]
-fn account_view_checkpoint_binds_and_validates_activity_retention() {
-    let mut checkpoint = checkpoint_fixture();
-    let original_view_id = checkpoint.snapshot.view_id;
-    checkpoint.snapshot.id_body.activity_retention = Some(ActivityRetentionView {
-        checkpoint_operation_id: hub_core::ids::OperationId::from_bytes([8; 32]),
-        minimum_partition: 202_607,
-        minimum_generation: 3,
-    });
-    checkpoint.snapshot.view_id = derive_account_view_id(&checkpoint.snapshot.id_body).unwrap();
-    assert_ne!(checkpoint.snapshot.view_id, original_view_id);
-    assert!(encode_canonical_body(&checkpoint.snapshot).is_ok());
-
-    checkpoint
-        .snapshot
-        .id_body
-        .activity_retention
-        .as_mut()
-        .unwrap()
-        .minimum_partition = 199_912;
-    assert!(encode_canonical_body(&checkpoint.snapshot).is_err());
-}
-
-#[test]
 fn account_view_checkpoint_round_trips_and_has_stable_view_id() {
     let checkpoint = checkpoint_fixture();
     let bytes = encode_canonical_body(&checkpoint).unwrap();
@@ -107,9 +82,9 @@ fn account_view_checkpoint_round_trips_and_has_stable_view_id() {
     assert_eq!(
         checkpoint.snapshot.view_id,
         AccountViewCheckpointId::from_bytes([
-            0x41, 0xf7, 0xd8, 0x21, 0xc2, 0xeb, 0x58, 0xb2, 0xec, 0xb9, 0x50, 0xe8, 0xc6, 0xab,
-            0x97, 0x81, 0x14, 0x97, 0xb8, 0xcf, 0xf9, 0x06, 0xdb, 0xf8, 0xeb, 0x45, 0xc3, 0xe3,
-            0x8b, 0x37, 0x7d, 0xd6,
+            0x3f, 0xa5, 0x8e, 0x8e, 0xae, 0xbd, 0x7c, 0x61, 0xb9, 0x8d, 0x57, 0x52, 0xa8, 0xcc,
+            0x3e, 0x9d, 0xce, 0xe4, 0x11, 0x89, 0x0e, 0x47, 0x1f, 0xdc, 0xb6, 0x11, 0x8b, 0x62,
+            0x44, 0x82, 0x20, 0xc1,
         ])
     );
 }

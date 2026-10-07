@@ -9,12 +9,14 @@ import {
 } from "../../bridge/shortCodesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
+import { NetworkLoader } from "../../shared/network/NetworkLoader";
+import { showsNetworkLoader, waitsForNetwork } from "../../shared/network/networkPhase";
+import { currentNetworkPhase, useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
-import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCopyAction } from "../shortCodes/ShortCodeCard";
 
 import { expiryTimerDelay, remainingTime } from "./inviteShare";
@@ -44,6 +46,8 @@ export function pickJoinCode(
 
 type CodeState =
   | { phase: "loading" }
+  /** No code is shared yet: one is made once the network runs. */
+  | { phase: "missing"; spaceId: string }
   | { phase: "ready"; code: SpaceShortCode }
   | { phase: "failed"; errorCode: string }
   | { phase: "revoked" }
@@ -213,7 +217,9 @@ export function InviteCodeView({
  * opens the long join link, made only when asked for and kept after. Revoke code (confirmed) stops
  * sharing the code, with New code after; a code that ran out while the dialog stayed open says so
  * and offers a new one. A code this device already shares is reused; one is made only when there
- * is none. Answers for an earlier Space never land.
+ * is none, once the network runs: until then, and while the code is made, the look's
+ * `NetworkLoader` stands in (C27), and only a real failure shows its error with Try again. Answers
+ * for an earlier Space never land.
  */
 export function SpaceInviteCode({
   spaceId,
@@ -233,6 +239,7 @@ export function SpaceInviteCode({
   const [linkOpen, setLinkOpen] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const copy = useCopyAction(text.copied);
+  const network = useNetworkPhase();
   const generationRef = useRef(0);
   const linkPromise = useRef<Promise<string | null> | null>(null);
 
@@ -243,9 +250,14 @@ export function SpaceInviteCode({
       const code = await createSpaceShortCode(spaceId);
       if (generationRef.current === generation) setState({ phase: "ready", code });
     } catch (error) {
-      if (generationRef.current === generation) {
-        setState({ phase: "failed", errorCode: commandErrorCode(error) });
-      }
+      if (generationRef.current !== generation) return;
+      const errorCode = commandErrorCode(error);
+      // The network stopped running under the request: make the code again once it runs.
+      setState(
+        waitsForNetwork(errorCode) && currentNetworkPhase() === "connecting"
+          ? { phase: "missing", spaceId }
+          : { phase: "failed", errorCode },
+      );
     }
   }, [spaceId]);
 
@@ -261,7 +273,7 @@ export function SpaceInviteCode({
       (codes) => {
         if (generationRef.current !== generation) return;
         const shared = pickJoinCode(codes, Date.now());
-        if (shared === null) void create();
+        if (shared === null) setState({ phase: "missing", spaceId });
         else setState({ phase: "ready", code: shared });
       },
       (error: unknown) => {
@@ -269,7 +281,14 @@ export function SpaceInviteCode({
         setState({ phase: "failed", errorCode: commandErrorCode(error) });
       },
     );
-  }, [create, spaceId]);
+  }, [spaceId]);
+
+  // A Space without a shared code gets one once the network runs.
+  useEffect(() => {
+    if (state.phase === "missing" && state.spaceId === spaceId && network !== "connecting") {
+      void create();
+    }
+  }, [create, network, spaceId, state]);
 
   // The code runs out while the dialog is open: say so and offer a new one.
   const shownCode = state.phase === "ready" ? state.code : null;
@@ -307,12 +326,20 @@ export function SpaceInviteCode({
     return promise;
   }, [spaceId]);
 
-  if (state.phase === "loading") {
+  if (
+    state.phase === "loading" ||
+    state.phase === "missing" ||
+    (state.phase === "failed" && showsNetworkLoader(network, state))
+  ) {
+    const connecting = network === "connecting";
     return (
-      <div data-scope="invite-code" data-part="loading" role="status" aria-label={text.preparing}
+      <div data-scope="invite-code" data-part="loading"
         className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-loading"
       >
-        <HubSkeleton shape="rect" />
+        <NetworkLoader
+          label={connecting ? messages.shortCodes.connecting : text.preparing}
+          caption={connecting ? messages.shortCodes.connecting : null}
+        />
       </div>
     );
   }

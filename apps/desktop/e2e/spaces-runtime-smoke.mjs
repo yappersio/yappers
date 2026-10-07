@@ -376,7 +376,7 @@ async function scopedListSpaces(page) {
 }
 
 async function scopedSpaceMembers(page, spaceId) {
-  return invoke(page, "scoped_space_members", { spaceId });
+  return invoke(page, "scoped_space_members_page", { spaceId, after: null, limit: 500 });
 }
 
 async function scopedSendMessage(page, spaceId, channelId, text) {

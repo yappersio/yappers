@@ -169,12 +169,14 @@ describe("member row controls", () => {
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member())).toEqual([
       "kick",
       "ban",
+      "cutUse",
       "appointAdmin",
       "transferOwnership",
     ]);
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isAdmin: true }))).toEqual([
       "kick",
       "ban",
+      "cutUse",
       "removeAdmin",
       "transferOwnership",
     ]);
@@ -182,8 +184,9 @@ describe("member row controls", () => {
       scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member({ isAdmin: true })),
     ).toEqual([]);
     expect(scopedMemberMenuActions(ROLE_MANAGER, { canKick: true, canBan: false }, member())).toEqual(
-      ["kick"],
+      ["kick", "cutUse"],
     );
+    expect(scopedMemberMenuActions(MEMBER, FULL_MODERATION, member())).toEqual(["kick", "ban"]);
     expect(scopedMemberMenuActions(OWNER, null, member())).toEqual([]);
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isLocal: true }))).toEqual([]);
   });

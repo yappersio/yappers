@@ -50,7 +50,15 @@ export interface MentionSuggest {
     "aria-activedescendant"?: string;
   };
   open: boolean;
+  /**
+   * The people picked from the list whose "@name" `text` still holds, at most `MAX_PICKED_MENTIONS`
+   * of them (P-PRESENCE-SCALE D4: each is told of the message). Picks start over with each context.
+   */
+  picked(text: string): string[];
 }
+
+/** The most picked people one message tells (`MENTION_NOTICE_ACCOUNTS`). */
+export const MAX_PICKED_MENTIONS = 8;
 
 type SuggestionKey = Pick<KeyboardEvent<HTMLTextAreaElement>,
   "key" | "keyCode" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "nativeEvent" | "preventDefault">;
@@ -110,7 +118,8 @@ export function useMentionSuggest({
   const latest = useRef({ enabled, contextKey });
   latest.current = { enabled, contextKey };
   const tone = useEmojiTone();
-  useEffect(() => () => { lifetime.current.cancel(); pending.current = null; }, [contextKey]);
+  const picks = useRef(new Map<string, string>());
+  useEffect(() => () => { lifetime.current.cancel(); pending.current = null; picks.current.clear(); }, [contextKey]);
 
   // The list stands above the composer's bar, which exists once the input does.
   useLayoutEffect(() => {
@@ -171,6 +180,7 @@ export function useMentionSuggest({
       if (result === null) return;
       lifetime.current.cancel(); pending.current = null;
       if ("char" in candidate) writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), candidate.char));
+      else picks.current.set(candidate.accountId, candidate.name);
       setCaret(result.caret);
       // The name written stays a match for itself: the list must not open again on it.
       const after = findMentionToken(result.value, result.caret);
@@ -271,7 +281,17 @@ export function useMentionSuggest({
     />
   );
 
+  const picked = useCallback(
+    (text: string) =>
+      [...picks.current]
+        .filter(([, name]) => text.includes(`@${name}`))
+        .map(([accountId]) => accountId)
+        .slice(0, MAX_PICKED_MENTIONS),
+    [],
+  );
+
   return {
+    picked,
     list,
     follow,
     onKeyDown,

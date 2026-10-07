@@ -12,11 +12,12 @@
 //!   authored, DM files it sent -- are always served while online, whatever
 //!   the settings say. A DM file this device received is never served: only
 //!   its sender serves it.
-//! - **Keeping.** [`enforce_content_custody`] releases copies -- of others'
-//!   Space attachments and avatars, and DM files this device received -- the
-//!   least recently used first, until they fit `max_disk_bytes` and
-//!   `max_content_count`, and releases every copy unused for `retention_ms`.
-//!   The user's own uploads are never released and do not count against the
+//! - **Keeping.** [`enforce_content_custody`] releases copies of others'
+//!   Space attachments and avatars, the least recently used first, until
+//!   they fit `max_disk_bytes` and `max_content_count`, and releases every
+//!   copy unused for `retention_ms`. The user's own uploads and every DM
+//!   file, received ones included (their sender may be gone, so they could
+//!   not be fetched again), are never released and do not count against the
 //!   limits.
 //!
 //! A value of 0 means never: no copy kept, no upload, no concurrent

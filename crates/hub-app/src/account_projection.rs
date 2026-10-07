@@ -34,6 +34,8 @@ pub struct AccountProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub has_avatar: bool,
+    /// C25: the built-in backdrop key the profile names as its banner.
+    pub banner: Option<String>,
     pub revision: u64,
 }
 
@@ -43,6 +45,8 @@ pub struct AccountPeerProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub has_avatar: bool,
+    /// C25: the built-in backdrop key the contact's signed card names as its banner.
+    pub banner: Option<String>,
     pub revision: Option<u64>,
 }
 
@@ -122,6 +126,21 @@ impl HubApp {
     /// many readers ask) and the source read again. A view that cannot be
     /// rebuilt, as before the account's first one, leaves the source as it
     /// was.
+    /// C25: the banner of the profile the view selected (`HubApp::profile_banner`). It projects
+    /// as the default while it cannot be read, as a view that cannot be rebuilt projects as it was.
+    fn projected_banner(&self, account_id: AccountId, profile: &ProfileView) -> Option<String> {
+        match self.profile_banner(account_id, profile.operation_id) {
+            Ok(banner) => banner.flatten().map(|key| key.as_str().to_owned()),
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "account projection: the profile banner is unavailable"
+                );
+                None
+            }
+        }
+    }
+
     fn current_projection_source(
         &self,
         account_id: AccountId,
@@ -165,13 +184,21 @@ impl HubApp {
             });
         };
 
-        let profile = checkpoint
-            .snapshot
-            .id_body
-            .profile
-            .as_ref()
-            .map(account_profile);
-        let contacts = checkpoint
+        let profile = checkpoint.snapshot.id_body.profile.as_ref().map(|profile| {
+            let has_avatar = profile.small_avatar.is_some()
+                || self
+                    .profile_avatar_reference_for_operation(account_id, profile.operation_id)
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .is_some();
+            account_profile(
+                profile,
+                self.projected_banner(account_id, profile),
+                has_avatar,
+            )
+        });
+        let mut contacts = checkpoint
             .snapshot
             .id_body
             .contacts
@@ -199,6 +226,26 @@ impl HubApp {
                 })
             })
             .collect::<Result<Vec<_>, AccountProjectionError>>()?;
+        // P-NO-CAPS D2: an account blocked with nothing else between the two holds no contact
+        // entry, only its row of the block index; it is listed blocked, with no request and
+        // no profile.
+        for peer_account in self.store().account_blocks(account_id)?.into_keys() {
+            if contacts
+                .iter()
+                .all(|contact| contact.account_id != peer_account)
+            {
+                contacts.push(AccountContact {
+                    account_id: peer_account,
+                    state: AccountContactState::Blocked,
+                    request_id: None,
+                    profile: None,
+                    can_accept: false,
+                    can_ignore: false,
+                    can_block: false,
+                });
+            }
+        }
+        contacts.sort_by_key(|contact| contact.account_id);
 
         Ok(AccountProjection {
             manifest_id: Some(checkpoint.snapshot.id_body.manifest.manifest_id),
@@ -236,7 +283,11 @@ fn contact_action_eligibility(
     }
 }
 
-fn account_profile(profile: &ProfileView) -> AccountProfile {
+fn account_profile(
+    profile: &ProfileView,
+    banner: Option<String>,
+    has_avatar: bool,
+) -> AccountProfile {
     AccountProfile {
         display_name: profile.display_name.as_str().to_owned(),
         about: profile
@@ -247,7 +298,8 @@ fn account_profile(profile: &ProfileView) -> AccountProfile {
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        has_avatar: profile.small_avatar.is_some(),
+        has_avatar,
+        banner,
         revision: profile.revision,
     }
 }
@@ -264,7 +316,12 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        has_avatar: profile.small_avatar.is_some(),
+        has_avatar: profile.small_avatar.is_some() || profile.ext.small_avatar_ref.is_some(),
+        banner: profile
+            .ext
+            .banner
+            .as_ref()
+            .map(|key| key.as_str().to_owned()),
         revision: Some(profile.profile_revision),
     }
 }
@@ -305,6 +362,7 @@ fn request_profile(
         status: None,
         // Presence is signed, but the avatar bytes are not durable yet.
         has_avatar: false,
+        banner: None,
         revision: None,
     }))
 }

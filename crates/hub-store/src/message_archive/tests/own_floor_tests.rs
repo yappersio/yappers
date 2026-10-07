@@ -57,6 +57,10 @@ fn own_query_floor_reads_exact_prefix_without_writing_an_old_reader_invalid_outg
         None,
         "no new cursor row/format is written"
     );
+    let own_cursor = super::super::MessageArchiveCursor {
+        created_at_ms: own.created_at_ms,
+        archive_seq: 2,
+    };
     assert_eq!(
         store
             .message_archive()
@@ -69,7 +73,7 @@ fn own_query_floor_reads_exact_prefix_without_writing_an_old_reader_invalid_outg
     assert_eq!(
         store
             .message_archive()
-            .page(account, peer, Some(2), 10)
+            .page(account, peer, Some(own_cursor), 10)
             .unwrap()
             .read_through_seq,
         Some(2),
@@ -242,8 +246,11 @@ fn a_backdated_foreign_arrival_after_own_archive_sequence_stays_unread_and_clear
         .page(account, peer, None, 10)
         .unwrap();
     assert_eq!(page.read_through_seq, Some(1));
-    assert_eq!(page.messages[0].archive_seq(), 2);
-    assert!(page.messages[0].created_at_ms() < page.messages[1].created_at_ms());
+    // The page follows creation time: the backdated arrival sits below the own message,
+    // while its later archive sequence keeps it unread.
+    assert_eq!(page.messages[0].archive_seq(), 1);
+    assert_eq!(page.messages[1].archive_seq(), 2);
+    assert!(page.messages[1].created_at_ms() < page.messages[0].created_at_ms());
     assert_eq!(
         store
             .message_archive()

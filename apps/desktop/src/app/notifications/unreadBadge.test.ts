@@ -85,7 +85,7 @@ describe("unreadBadgeCount", () => {
       {
         spaces: [
           spaceSummary({ spaceId: SPACE, isMember: false }),
-          spaceSummary({ spaceId: OTHER_SPACE, archived: true }),
+          spaceSummary({ spaceId: OTHER_SPACE, archived: true, updateRequired: false }),
         ],
       },
       [

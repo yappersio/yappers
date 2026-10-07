@@ -16,11 +16,12 @@
 //! a second. It rotates the link's key every 60 seconds, granting the new
 //! one on the control stream before sealing with it.
 //!
-//! The share's sound has a lane of its own in the same queue: at most 200 ms
-//! of it waits, the oldest giving way, and it goes out ahead of any video.
-//! Neither a pause nor a skip to a keyframe touches it -- a hidden stage
-//! still plays the sound -- and no keyframe resets a sound frame's stream;
-//! one still going after half a second is reset, its moment gone.
+//! The share's sound has a lane of its own in the same queue: at most 500 ms
+//! of it waits, the oldest giving way, and it goes out ahead of any video,
+//! on streams the link writes ahead of the video's. Neither a pause nor a
+//! skip to a keyframe touches it -- a hidden stage still plays the sound --
+//! and no keyframe resets a sound frame's stream; one still going after half
+//! a second is reset, its moment gone.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -42,7 +43,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    carrier::StreamCarrier,
+    carrier::{FrameLane, StreamCarrier},
     frame::ShareFrame,
     keys::{KEY_SWITCH_DELAY, VideoSealer},
 };
@@ -51,15 +52,17 @@ use crate::audio_runtime::runtime_time_ms;
 /// Video frames of one link in flight at once, well inside the peer's
 /// stream limit.
 const MAX_IN_FLIGHT: usize = 16;
-/// Sound frames of one link in flight at once; with the video's, still
-/// inside the peer's stream limit.
-const MAX_SOUND_IN_FLIGHT: usize = 8;
+/// Sound frames of one link in flight at once: more than the 25 a stream's
+/// half-second age allows, so only that age ever gives one up. With the
+/// video's, well inside the peer's stream limit.
+const MAX_SOUND_IN_FLIGHT: usize = 32;
 /// A frame's stream still going after this long is reset.
 const FRAME_STREAM_MAX_AGE: Duration = Duration::from_secs(1);
 /// A sound frame's stream still going after this long is reset.
 const SOUND_STREAM_MAX_AGE: Duration = Duration::from_millis(500);
-/// Sound frames of one link waiting, at most: 200 ms.
-const SOUND_QUEUE_FRAMES: usize = 10;
+/// Sound frames of one link waiting, at most: 500 ms, as long as a stalled
+/// path's stream credit takes to come back.
+const SOUND_QUEUE_FRAMES: usize = 25;
 /// How often the link's video key rotates.
 const KEY_ROTATION: Duration = Duration::from_secs(60);
 
@@ -573,10 +576,15 @@ async fn send_one(
 ) -> FlightDone {
     let bytes = u64::try_from(VIDEO_FRAME_HEADER_BYTES.saturating_add(frame.ciphertext.len()))
         .unwrap_or(u64::MAX);
+    let lane = if identity.sound {
+        FrameLane::Sound
+    } else {
+        FrameLane::Video
+    };
     let opened = tokio::select! {
         biased;
         () = cancel.cancelled() => return FlightDone { identity, outcome: WriteOutcome::Cancelled },
-        opened = carrier.open_frame_stream() => opened,
+        opened = carrier.open_frame_stream(lane) => opened,
     };
     let Ok(mut stream) = opened else {
         return FlightDone {

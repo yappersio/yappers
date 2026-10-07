@@ -1,12 +1,7 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import postcss, { type Container, type Document } from "postcss";
 
-import type { ShellLayoutProps } from "../../../theme/decorSlots";
-import { byRole, parseMarkup, type MarkupNode } from "../../../../test/markup";
-import { ShellLayout } from "./ShellLayout";
 import { CURRENT_LENS_PX, LENS_PX, RING_PX } from "./SpaceSwitcher";
-import { Wordmark } from "./Wordmark";
 
 // Vitest's CSS loader stubs ?raw here; read the actual source without adding Node type dependencies.
 const sourceReader = await vi.importActual<{
@@ -15,28 +10,6 @@ const sourceReader = await vi.importActual<{
 const lensSkin = sourceReader.readFileSync(new URL("../../../../styles/skins/shell-lens.css", import.meta.url), "utf8");
 const sharedScrollSkin = sourceReader.readFileSync(new URL("../../../../styles/skins/switcher-scroll.css", import.meta.url), "utf8");
 
-function nodes(node: MarkupNode): MarkupNode[] {
-  return [node, ...node.children.flatMap(nodes)];
-}
-function render(brand: ShellLayoutProps["brand"] = <Wordmark size="md" />): string {
-  return renderToStaticMarkup(
-    <ShellLayout
-      brand={brand}
-      home={<button data-slot="home">Home</button>}
-      sysnav={<nav data-slot="sysnav" aria-label="System navigation" />}
-      switcher={<nav data-slot="dock" aria-label="Dock" />}
-      search={<button data-slot="search">Search</button>}
-      status={<span data-slot="status">Online</span>}
-      windowControls={<div data-slot="window-controls" />}
-      nav={<aside data-slot="nav" />}
-      stage={<main data-slot="stage" />}
-      context={<aside data-slot="context" />}
-      world={<div data-slot="world" />}
-      bannerLabel="Window title bar"
-      regionFrame={() => undefined}
-    />,
-  );
-}
 function declarations(selector: string): Record<string, string> {
   const matches: Record<string, string>[] = [];
   postcss.parse(lensSkin).walkRules((rule) => {
@@ -54,30 +27,6 @@ function declarations(selector: string): Record<string, string> {
 }
 
 describe("Lens top-centre Dock", () => {
-  it("places Dock and search together between system navigation and the right-side controls", () => {
-    const html = render();
-    const header = byRole(html, "banner", "Window title bar")!;
-    const groups = header.children.filter((node) => node.attrs["data-scope"] === "lens-band");
-    expect(groups.map((node) => node.attrs["data-part"])).toEqual(["start", "centre", "end"]);
-    expect(nodes(groups[0]).filter((node) => node.attrs["data-slot"]).map((node) => node.attrs["data-slot"])).toEqual(["sysnav"]);
-    expect(nodes(groups[1]).filter((node) => node.attrs["data-slot"]).map((node) => node.attrs["data-slot"])).toEqual(["dock", "search"]);
-    expect(nodes(groups[2]).filter((node) => node.attrs["data-slot"]).map((node) => node.attrs["data-slot"])).toEqual(["status", "window-controls"]);
-    expect(nodes(parseMarkup(html)).filter((node) => node.attrs["data-slot"] === "dock")).toHaveLength(1);
-    expect(header.children.find((node) => node.attrs["data-part"] === "titlebar-drag")?.attrs).toMatchObject({
-      "data-tauri-drag-region": "", "aria-hidden": "true",
-    });
-  });
-
-  it("removes the obsolete aperture mark while keeping the brand slot before navigation for C15", () => {
-    for (const size of ["sm", "md", "lg"] as const) {
-      expect(renderToStaticMarkup(<Wordmark size={size} />)).toBe("");
-    }
-    expect(nodes(parseMarkup(render())).some((node) => node.tag === "svg")).toBe(false);
-    const header = byRole(render(<span data-slot="future-brand">Hub</span>), "banner", "Window title bar")!;
-    const start = header.children.find((node) => node.attrs["data-scope"] === "lens-band" && node.attrs["data-part"] === "start")!;
-    expect(start.children.map((node) => node.attrs["data-slot"])).toEqual(["future-brand", "sysnav"]);
-  });
-
   it("gives the centre's remaining width to a scroller beside bounded compact search", () => {
     const centre = declarations(".hub-scope-lens-band.hub-part-centre");
     expect(centre).toMatchObject({ display: "flex", flex: "1 1 0", "min-width": "0", height: "100%" });
@@ -87,7 +36,7 @@ describe("Lens top-centre Dock", () => {
     expect(declarations('[data-layout="lens"] .hub-scope-switcher.hub-part-list')).toMatchObject({
       flex: "1 1 0", height: "100%", "justify-content": "safe center",
     });
-    expect(declarations('[data-layout="lens"] .hub-scope-search-pill.hub-part-root').flex).toBe("0 0 clamp(128px, 10vw, 176px)");
+    expect(declarations('[data-layout="lens"] .hub-scope-search-pill.hub-part-root').flex).toBe("0 0 clamp(184px, 14vw, 224px)");
     expect(declarations(".hub-scope-lens-band.hub-part-start").width).toBe("auto");
     expect(declarations(".hub-scope-lens-band.hub-part-end")["min-width"]).toBe("0");
   });

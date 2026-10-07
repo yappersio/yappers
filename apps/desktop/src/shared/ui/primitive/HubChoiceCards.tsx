@@ -6,6 +6,8 @@ import { HubSpinner } from "./HubSpinner";
 
 export interface HubChoiceCardOption {
   value: string;
+  /** Optional section label; all sections keep one native radio name. */
+  group?: string;
   label: ReactNode;
   description?: ReactNode;
   /** Art or a static miniature (the experience picker's live preview). */
@@ -37,6 +39,8 @@ export interface HubChoiceCardsProps {
   options: readonly HubChoiceCardOption[];
   value: string | null;
   onValueChange(value: string): void;
+  /** Synchronous draft intent for Save; heavy onValueChange stays debounced. */
+  onValueIntent?(value:string):void;
   /** Heavy previews (art, a portal) apply after this debounce, so arrowing across cards never restyles every one of them (design-system 6.19). Default 150ms. */
   debounceMs?: number;
   message?: ReactNode;
@@ -70,6 +74,7 @@ export function HubChoiceCards({
   options,
   value,
   onValueChange,
+  onValueIntent,
   debounceMs = DEFAULT_DEBOUNCE_MS,
   message,
   disabled = false,
@@ -92,6 +97,7 @@ export function HubChoiceCards({
 
   const commit = (next: string) => {
     setPendingValue(next);
+    onValueIntent?.(next);
     if (debounceHandle.current !== null) clearTimeout(debounceHandle.current);
     debounceHandle.current = setTimeout(() => {
       debounceHandle.current = null;
@@ -128,8 +134,7 @@ export function HubChoiceCards({
         </legend>
       )}
       <div data-scope="choice-cards" data-part="items" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-items">
-        {options.map((option) => (
-          <ChoiceCard
+        {choiceSections(options).map((section,index)=>section.label===null?section.options.map((option)=><ChoiceCard
             key={option.value}
             option={option}
             name={name}
@@ -140,7 +145,22 @@ export function HubChoiceCards({
             tagInName={tagInName}
             onChecked={() => commit(option.value)}
             onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
-          />
+          />): (
+          <div key={`${section.label}:${index}`} role="group" aria-labelledby={`${name}-section-${index}`} data-scope="choice-cards" data-part="group" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-group">
+            <div id={`${name}-section-${index}`} data-scope="choice-cards" data-part="group-label" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-group-label">{section.label}</div>
+            {section.options.map((option)=><ChoiceCard
+            key={option.value}
+            option={option}
+            name={name}
+            frameId={frameId}
+            checked={displayValue === option.value}
+            disabled={disabled}
+            messageId={message !== undefined ? messageId : undefined}
+            tagInName={tagInName}
+            onChecked={() => commit(option.value)}
+            onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
+          />)}
+          </div>
         ))}
       </div>
       {message !== undefined && (
@@ -288,4 +308,11 @@ function useDelayedCardBusy(busy: boolean): boolean {
 /** A minimal `CSS.escape` fallback (attribute-selector safe values only; option values are ids/enum-like). */
 function cssEscape(value: string): string {
   return typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
+}
+
+/** Contiguous groups preserve caller order and one keyboard/radio sequence. */
+export function choiceSections(options:readonly HubChoiceCardOption[]):Array<{label:string|null;options:HubChoiceCardOption[]}> {
+  const sections:Array<{label:string|null;options:HubChoiceCardOption[]}>=[];
+  for(const option of options){const label=option.group??null;const last=sections.at(-1);if(last?.label===label)last.options.push(option);else sections.push({label,options:[option]});}
+  return sections;
 }

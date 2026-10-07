@@ -8,8 +8,8 @@ use crate::{
 
 use super::{
     pairing::{
-        PairingBootstrapService, account_governance_exchange_timeout, handle_pairing_from_first,
-        pairing_exchange_timeout, read_pairing_body,
+        PairingBootstrapService, accept_pairing_stream, account_governance_exchange_timeout,
+        handle_pairing_from_first, pairing_exchange_timeout, read_pairing_body,
     },
     pairing_recovery::{PairingRecoveryService, handle_recovery_from_first},
 };
@@ -133,8 +133,7 @@ where
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
-            let mut stream = connection
-                .accept_bi()
+            let mut stream = accept_pairing_stream(&connection, peer, &self.pairing_service)
                 .await
                 .map_err(AcceptError::from_err)?;
             let first = read_pairing_body(&mut stream, self.limits)

@@ -7,16 +7,14 @@ use super::{
     GC_CLAIMS, LEASES, OWNERS, RECORDS,
     codec::{
         claim_key, decode_lease, decode_lease_key, decode_owner, decode_owner_key, decode_record,
-        decode_record_key, encode_lease, encode_owner, encode_record, lease_key, owner_key,
-        owner_locator, record_key,
+        encode_lease, encode_owner, encode_record, lease_key, owner_key, owner_locator, record_key,
     },
     model::{
-        MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
-        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
-        PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobCustody, PhysicalBlobKey,
-        PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
-        PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass,
-        PhysicalBlobStoreError,
+        MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
+        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, PHYSICAL_BLOB_GC_GRACE_MS,
+        PhysicalBlobApply, PhysicalBlobCustody, PhysicalBlobKey, PhysicalBlobLease,
+        PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+        PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass, PhysicalBlobStoreError,
     },
 };
 use crate::StoreError;
@@ -109,9 +107,7 @@ pub(crate) fn touch_in_write(
 
 pub(crate) fn content_owner_bindings_in_read(
     read: &redb::ReadTransaction,
-    limit: usize,
 ) -> Result<Vec<(ContentId, PhysicalBlobKey, u64)>, PhysicalBlobStoreError> {
-    validate_owner_list_limit(limit)?;
     let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
     let records = read.open_table(RECORDS).map_err(StoreError::from)?;
     let mut bindings = Vec::new();
@@ -123,9 +119,6 @@ pub(crate) fn content_owner_bindings_in_read(
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
         if let PhysicalBlobOwnerKind::Content(content_id) = owner.kind {
-            if bindings.len() >= limit {
-                return Err(PhysicalBlobStoreError::OwnerQuota);
-            }
             let record =
                 read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
             bindings.push((content_id, key, record.exact_bytes));
@@ -225,14 +218,6 @@ pub(crate) fn add_owner_in_write(
             return Err(PhysicalBlobStoreError::OwnerConflict);
         }
     }
-    if owners.len().map_err(StoreError::from)?
-        >= u64::try_from(MAX_PHYSICAL_BLOB_OWNERS).unwrap_or(u64::MAX)
-    {
-        return Err(PhysicalBlobStoreError::OwnerQuota);
-    }
-    if current.is_none() {
-        preflight_new_record(&records, exact_bytes)?;
-    }
     let existed = current.is_some();
     drop(owners);
     drop(claims);
@@ -285,9 +270,7 @@ fn owner_state(
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
         if existing_key == key && excluding != Some(stored_key.value()) {
-            count = count
-                .checked_add(1)
-                .ok_or(PhysicalBlobStoreError::OwnerQuota)?;
+            count += 1;
             let existing_class = owner_serve_class(&existing);
             if class.is_some() && existing_class.is_some() && class != existing_class {
                 return Err(PhysicalBlobStoreError::InvalidRecord);
@@ -358,8 +341,6 @@ pub(crate) fn admit_unowned_in_write(
     if let Some(record) = current.as_ref() {
         require_record_binding(record, exact_bytes)?;
         require_monotonic(record, now_ms)?;
-    } else {
-        preflight_new_record(&records, exact_bytes)?;
     }
     if write
         .open_table(GC_CLAIMS)
@@ -490,8 +471,6 @@ pub(crate) fn acquire_lease_in_write(
     if let Some(record) = current.as_ref() {
         require_record_binding(record, exact_bytes)?;
         require_monotonic(record, now_ms)?;
-    } else {
-        preflight_new_record(&records, exact_bytes)?;
     }
     let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
     validate_owner_state(&owners, key, current.as_ref())?;
@@ -821,28 +800,6 @@ pub(super) fn all_lease_tokens(
         }
     }
     Ok(tokens)
-}
-fn preflight_new_record(
-    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    requested: u64,
-) -> Result<(), PhysicalBlobStoreError> {
-    if table.len().map_err(StoreError::from)?
-        >= u64::try_from(MAX_PHYSICAL_BLOB_RECORDS).unwrap_or(u64::MAX)
-    {
-        return Err(PhysicalBlobStoreError::RecordQuota);
-    };
-    let mut total = requested;
-    for row in table.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
-        let record = decode_record(decode_record_key(k.value())?, v.value())?;
-        total = total
-            .checked_add(record.exact_bytes)
-            .ok_or(PhysicalBlobStoreError::ByteQuota)?;
-        if total > MAX_PHYSICAL_BLOB_BYTES_TOTAL {
-            return Err(PhysicalBlobStoreError::ByteQuota);
-        }
-    }
-    Ok(())
 }
 pub(super) fn validate_binding(
     key: PhysicalBlobKey,

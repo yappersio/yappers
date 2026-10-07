@@ -13,7 +13,7 @@ use hub_app::{
     ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageReview,
     ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
     ScopedReplyState, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedSyncingState, UnlockedLocalDevice,
+    ScopedSyncingState, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -49,6 +49,7 @@ pub(crate) enum ScopedErrorKind {
     NoChannelAccess,
     NotFound,
     Rejected,
+    SpaceFull,
     NetworkUnavailable,
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
@@ -70,6 +71,20 @@ pub(crate) enum ScopedErrorKind {
     /// The Space's word filter blocks the text about to be sent (test round
     /// 1, T34): `scoped_check_outgoing_text` names the entries.
     WordFilterBlocked,
+    /// A role or member change would need more records than one batch
+    /// commits (P-SPACE-AUTHZ decision D5); it becomes possible with a later
+    /// update.
+    ChangeTooLarge,
+    /// A voice call refused this device as one participant too many
+    /// (P-VOICE-FORWARDERS section 3.10): its 75 places are taken, its
+    /// members' connections carry no more, or a member's build takes no
+    /// forwarded audio.
+    VoiceCallFull,
+    VoiceCallFullCapacity,
+    VoiceCallNeedsUpdate,
+    /// The Space holds governance this build cannot apply, so it refuses
+    /// every management write until an update (P-FORWARD-COMPAT slice 4).
+    UpdateRequired,
     Internal,
 }
 
@@ -81,6 +96,7 @@ impl ScopedErrorKind {
             Self::NoChannelAccess => "scoped_no_channel_access",
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
+            Self::SpaceFull => "scoped_space_full",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
@@ -93,6 +109,11 @@ impl ScopedErrorKind {
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
+            Self::ChangeTooLarge => "scoped_change_too_large",
+            Self::VoiceCallFull => "scoped_voice_call_full",
+            Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
+            Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
+            Self::UpdateRequired => "scoped_update_required",
             Self::Internal => "scoped_internal",
         }
     }
@@ -201,12 +222,6 @@ pub struct ScopedMarkChannelReadResponse {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScopedSpaceMembersResponse {
-    members: Vec<ScopedSpaceMemberDto>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ScopedInviteLinkResponse {
     pub(super) link_text: String,
     pub(super) invite_operation_id: String,
@@ -244,7 +259,9 @@ pub struct ScopedPinnedMessagesResponse {
 /// ascending name order, never the raw mask (ADR 0055 plan slice S36b; see
 /// `scoped_roles.rs`'s own doc). `name` is the Space's current name and
 /// `archived` whether its owner deleted it (ADR 0055 plan slice S41d): the
-/// owner's own deleted Space is never listed.
+/// owner's own deleted Space is never listed. `update_required` says that
+/// the Space holds governance this build cannot apply, so it offers no
+/// management there (P-FORWARD-COMPAT slice 4).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceSummaryDto {
@@ -258,6 +275,7 @@ struct ScopedSpaceSummaryDto {
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
     archived: bool,
+    update_required: bool,
 }
 
 /// `available` says whether this device already holds the avatar's
@@ -326,10 +344,10 @@ struct ScopedCategorySummaryDto {
 /// (test round 1, T9) state the member's profile photo without reading it:
 /// whether the card this device holds of it carries one, and that card's
 /// profile revision (`null` while no card is held). The photo itself is one
-/// `profile_avatar` read, which a view keys by the revision.
+/// `scoped_member_photo` read, which a view keys by the revision.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ScopedSpaceMemberDto {
+pub(super) struct ScopedSpaceMemberDto {
     account_id: String,
     is_owner: bool,
     is_local: bool,
@@ -503,6 +521,7 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
             available: avatar.available,
         }),
         archived: summary.archived,
+        update_required: summary.update_required,
     }
 }
 
@@ -541,7 +560,7 @@ fn scoped_category_summary_dto(summary: ScopedCategorySummary) -> ScopedCategory
     }
 }
 
-fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
+pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
     ScopedSpaceMemberDto {
         account_id: encode_id(member.account_id.as_bytes()),
         is_owner: member.is_owner,
@@ -826,6 +845,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Signature(_)
         | E::GovernanceDraft(_)
         | E::ClockUnavailable => ScopedErrorKind::Internal,
+        E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,
         E::Pending { .. }
         | E::Rejected(_)
         | E::NoVoiceStanding { .. }
@@ -843,6 +863,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Durable(_)
         | E::ReadMarker(_)
         | E::Delivery(_)
+        | E::MemberProfile(_)
         | E::Governance(_)
         | E::RoomAccountAuthority(_)
         | E::BlobStore(_)
@@ -854,6 +875,12 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
+        E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
+        E::KeyBundle(_) => ScopedErrorKind::Internal,
+        // The Space holds a record this build cannot apply; the summary carries
+        // `updateRequired` for the banner, and authoring is refused meanwhile.
+        E::UpdateRequired { .. } => ScopedErrorKind::UpdateRequired,
+        E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)
@@ -862,6 +889,15 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentExportDestinationInvalid { .. }
         | E::SpaceAvatarImage(_)
         | E::WordFilterEntriesExceeded { .. } => ScopedErrorKind::InvalidInput,
+    }
+}
+
+/// The error kind of a voice call that refused this device for `reason`.
+const fn voice_call_full_kind(reason: ScopedVoiceCallFull) -> ScopedErrorKind {
+    match reason {
+        ScopedVoiceCallFull::Participants => ScopedErrorKind::VoiceCallFull,
+        ScopedVoiceCallFull::Capacity => ScopedErrorKind::VoiceCallFullCapacity,
+        ScopedVoiceCallFull::NeedsUpdate => ScopedErrorKind::VoiceCallNeedsUpdate,
     }
 }
 
@@ -1241,12 +1277,15 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().messages(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            ScopedMessagePageRequest { before, limit },
-        );
+        // R-DESK-1: a page reads and decrypts channel history on the store.
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().messages(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest { before, limit },
+            )
+        });
         device.lock();
         let page = result.map_err(map_scoped_projection_error)?;
         if let Some(newest) = page.messages.first() {
@@ -1281,13 +1320,15 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().messages_around(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            create_operation_id,
-            limit,
-        );
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().messages_around(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                limit,
+            )
+        });
         device.lock();
         let around = result
             .map_err(map_scoped_projection_error)?
@@ -1306,13 +1347,14 @@ impl DesktopState {
 
     /// Ensures the writer lane first (ADR 0055 plan slice S7b1a), and ends
     /// this device's typing in the channel once sent (plan slice S45c).
+    #[cfg(test)]
     pub async fn scoped_send_message(
         &self,
         space_id: String,
         channel_id: String,
         text: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, None)
+        self.scoped_send_text(space_id, channel_id, text, None, Vec::new())
             .await
     }
 
@@ -1320,6 +1362,7 @@ impl DesktopState {
     /// operation `reply_to` creates in the same channel (test round 1, T20):
     /// `scoped_reply_target_outside_channel` for a target this device holds
     /// in another channel.
+    #[cfg(test)]
     pub async fn scoped_send_reply(
         &self,
         space_id: String,
@@ -1327,16 +1370,21 @@ impl DesktopState {
         text: String,
         reply_to: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, Some(reply_to))
+        self.scoped_send_text(space_id, channel_id, text, Some(reply_to), Vec::new())
             .await
     }
 
-    async fn scoped_send_text(
+    /// [`Self::scoped_send_message`], a reply when `reply_to` names one, whose
+    /// `mentions` -- the accounts the mention picker picked -- are each told
+    /// of the message, best effort (P-PRESENCE-SCALE D4,
+    /// `ScopedRoomUseCases::notify_mentions`).
+    pub async fn scoped_send_text(
         &self,
         space_id: String,
         channel_id: String,
         text: String,
         reply_to: Option<String>,
+        mentions: Vec<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("send_message");
         let room_id = parse_scoped_room_id(&space_id)?;
@@ -1345,6 +1393,10 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
+        let mentions = mentions
+            .iter()
+            .map(|account_id| parse_scoped_account_id(account_id))
+            .collect::<Result<Vec<AccountId>, _>>()?;
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -1374,6 +1426,16 @@ impl DesktopState {
             .app
             .scoped_rooms()
             .set_typing(room_id, channel_id, false);
+        if !mentions.is_empty()
+            && let Err(error) = self.app.scoped_rooms().notify_mentions(
+                room_id,
+                channel_id,
+                sent.operation_id,
+                &mentions,
+            )
+        {
+            tracing::debug!(?error, "scoped send: the mention notices did not go out");
+        }
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),
@@ -1472,26 +1534,6 @@ impl DesktopState {
         Ok(ScopedMarkChannelReadResponse {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
-        })
-    }
-
-    /// ADR 0055 plan slice S7b1a.
-    pub async fn scoped_space_members(
-        &self,
-        space_id: String,
-    ) -> Result<ScopedSpaceMembersResponse, DesktopStateError> {
-        let mut trace = CommandTrace::start("space_members");
-        let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
-        trace.locked();
-        self.ready_account()?;
-        let members = self
-            .app
-            .scoped_rooms()
-            .space_members(room_id)
-            .map_err(map_scoped_projection_error)?;
-        Ok(ScopedSpaceMembersResponse {
-            members: members.into_iter().map(scoped_space_member_dto).collect(),
         })
     }
 
@@ -1609,12 +1651,22 @@ impl DesktopState {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
-        let mut network = self.network.lock().await;
-        let room_id = network
-            .redeem_scoped_invite(Arc::clone(&self.app), ticket)
+        // R-DESK-2: the `network` lock is held only to take the session handle;
+        // the dial and the join exchange run without it.
+        let sessions = self
+            .network
+            .lock()
+            .await
+            .scoped_sessions(
+                Arc::clone(&self.app),
+                DesktopScopedInviteRedemptionNetworkError::Unconfigured,
+            )
             .await
             .map_err(map_scoped_invite_redemption_network_error)?;
-        drop(network);
+        let room_id = sessions
+            .redeem_invite(ticket)
+            .await
+            .map_err(|error| map_scoped_invite_redemption_network_error(error.into()))?;
         Ok(ScopedRedeemInviteLinkResponse {
             space_id: encode_id(room_id.as_bytes()),
         })
@@ -1808,6 +1860,48 @@ mod tests {
         (directory, state)
     }
 
+    /// P-VOICE-FORWARDERS: a full voice call says why, each reason with its
+    /// own code.
+    #[test]
+    fn a_full_voice_call_names_its_reason() {
+        for (reason, code) in [
+            (ScopedVoiceCallFull::Participants, "scoped_voice_call_full"),
+            (
+                ScopedVoiceCallFull::Capacity,
+                "scoped_voice_call_full_capacity",
+            ),
+            (
+                ScopedVoiceCallFull::NeedsUpdate,
+                "scoped_voice_call_needs_update",
+            ),
+        ] {
+            let error = ScopedRoomError::VoiceCallFull {
+                room_id: RoomId::from_bytes([1; 32]),
+                channel_id: RoomChannelId::from_bytes([2; 32]),
+                reason,
+            };
+            assert_eq!(scoped_room_error_kind(&error).code(), code);
+        }
+    }
+
+    #[test]
+    fn a_full_space_has_its_own_error_code() {
+        assert_eq!(
+            scoped_room_error_kind(&ScopedRoomError::Rejected(
+                hub_app::ScopedRejectReason::SpaceFull,
+            ))
+            .code(),
+            "scoped_space_full"
+        );
+        assert_eq!(
+            scoped_room_error_kind(&ScopedRoomError::Rejected(
+                hub_app::ScopedRejectReason::InvitePermissionDenied,
+            ))
+            .code(),
+            "scoped_rejected"
+        );
+    }
+
     #[tokio::test]
     async fn space_channel_and_message_lifecycle() {
         let (_directory, state) = ready_state().await;
@@ -1893,12 +1987,9 @@ mod tests {
 
         let channels_after_send = state.scoped_space_channels(space_id.clone()).await.unwrap();
         let channels_after_send = serde_json::to_value(channels_after_send).unwrap();
-        assert!(
-            channels_after_send["channels"][0]["unreadCount"]
-                .as_u64()
-                .unwrap()
-                > 0,
-            "an unmarked-read message must count as unread"
+        assert_eq!(
+            channels_after_send["channels"][0]["unreadCount"], 0,
+            "the local account's own message must not add unread"
         );
 
         let mark_read = state
@@ -1954,7 +2045,10 @@ mod tests {
         let page = serde_json::to_value(page).unwrap();
         assert_eq!(page["messages"][0]["content"]["kind"], "deleted");
 
-        let members = state.scoped_space_members(space_id).await.unwrap();
+        let members = state
+            .scoped_space_members_page(space_id, None, 500)
+            .await
+            .unwrap();
         let members = serde_json::to_value(members).unwrap();
         let member_list = members["members"].as_array().unwrap();
         assert_eq!(member_list.len(), 1);
@@ -2211,6 +2305,7 @@ mod tests {
                 "ownerAccountId",
                 "permissions",
                 "spaceId",
+                "updateRequired",
             ]
         );
         let message = first_message(&state, &space_id, &channel_id).await;
@@ -2934,7 +3029,9 @@ mod tests {
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
         assert!(matches!(
-            state.scoped_space_members("short".to_owned()).await,
+            state
+                .scoped_space_members_page("short".to_owned(), None, 500)
+                .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
 

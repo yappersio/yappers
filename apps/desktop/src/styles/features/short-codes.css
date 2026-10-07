@@ -50,6 +50,13 @@
   gap: var(--hub-space-2);
 }
 
+/* Side by side while they fit; a button that wraps fills its line with the rest, so the rows stay
+   aligned instead of leaving one button alone at the start. */
+.hub-scope-short-code.hub-part-actions > :not(.hub-scope-icon-button) {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 
 .hub-scope-short-code.hub-part-message {
   min-block-size: 1lh;
@@ -86,6 +93,7 @@
 
 .hub-scope-short-code.hub-part-loading {
   justify-content: center;
+  align-items: center;
 }
 
 .hub-scope-short-code.hub-part-qr-dialog {

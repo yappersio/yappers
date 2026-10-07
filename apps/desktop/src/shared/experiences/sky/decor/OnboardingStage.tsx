@@ -50,14 +50,14 @@ export function useWorldCanvas(
     const element = canvas.current;
     if (element === null || key === null || box === null) return;
     drawWorldCover(element, key, textures, { width: box.width * dpr, height: box.height * dpr }, {
-      dusk: look === "sky-dark" && place.kind === "artwork",
+      dusk: false,
       focus: { x: focusX, y: focusY },
     });
   }, [box, canvas, dpr, focusX, focusY, key, look, place.kind]);
 }
 
 /** The artwork's focal point (design-system 4.1.1). */
-const FOCUS = { x: 0.62, y: 0.48 } as const;
+const FOCUS = { x: 0.5, y: 0.5 } as const;
 
 export function OnboardingStage({ step, place, children }: OnboardingStageProps) {
   const canvas = useRef<HTMLCanvasElement>(null);

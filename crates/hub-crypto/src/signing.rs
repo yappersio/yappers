@@ -2,6 +2,9 @@
 
 mod channel_epoch_key_grant;
 mod channel_object_grant;
+mod checkpoint_attestation;
+pub(crate) use checkpoint_attestation::sign_checkpoint_attestation;
+pub use checkpoint_attestation::verify_checkpoint_attestation_signature;
 mod media_admission;
 mod media_key_grant;
 pub(crate) use channel_epoch_key_grant::sign_channel_epoch_key_grant;
@@ -9,7 +12,6 @@ pub use channel_epoch_key_grant::verify_channel_epoch_key_grant_signature;
 pub(crate) use channel_object_grant::sign_channel_object_key_grant;
 pub use channel_object_grant::verify_channel_object_key_grant_signature;
 mod room_target_join;
-mod space_mailbox_request;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
 pub(crate) use media_key_grant::sign_media_key_grant;
 pub use media_key_grant::verify_media_key_grant_signature;
@@ -21,18 +23,15 @@ pub(crate) use room_member_profile_card::sign_room_member_profile_card;
 pub use room_member_profile_card::verify_room_member_profile_card;
 pub(crate) use room_target_join::sign_room_target_join_request;
 pub use room_target_join::verify_room_target_join_request_signature;
-pub(crate) use space_mailbox_request::{
-    sign_space_mailbox_cancel_request, sign_space_mailbox_submit_request,
-};
-pub use space_mailbox_request::{
-    verify_space_mailbox_cancel_request_signature, verify_space_mailbox_submit_request_signature,
-};
 mod typing_signal;
 pub(crate) use typing_signal::sign_typing_signal;
 pub use typing_signal::verify_typing_signal_signature;
 mod video_frame;
 pub(crate) use video_frame::sign_video_frame;
 pub use video_frame::verify_video_frame_signature;
+mod voice_frame;
+pub(crate) use voice_frame::sign_voice_frame;
+pub use voice_frame::verify_voice_frame_signature;
 mod voice_link;
 pub(crate) use voice_link::sign_voice_link_device_proof;
 pub use voice_link::verify_voice_link_device_proof_signature;

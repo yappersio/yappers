@@ -54,6 +54,7 @@ const joinedState = {
   outputDeviceId: "speakers",
   aiNoiseSuppression: true,
   inputSensitivity: 0,
+  call: { forwarded: false, relayingFor: 0, notice: null },
 };
 
 const idleState = {
@@ -67,6 +68,7 @@ const idleState = {
   outputDeviceId: null,
   aiNoiseSuppression: false,
   inputSensitivity: 35,
+  call: { forwarded: false, relayingFor: 0, notice: null },
 };
 
 beforeEach(() => {

@@ -15,6 +15,7 @@ export const focusOrigins = [
   "canvas-actions-trigger",
   "canvas-delete-trigger",
   "people-row-actions-trigger",
+  "person-profile-trigger",
   "dock-folder-actions-trigger",
   "messages-appearance-trigger",
   "command-shortcut",
@@ -113,6 +114,11 @@ export type ModalDescriptor =
       origin: "people-row-actions-trigger";
     }
   | {
+      kind: "person-profile";
+      target: { accountId: string; peerAccountId: string };
+      origin: "person-profile-trigger";
+    }
+  | {
       kind: "canvas-create";
       target: { accountId: string };
       origin: "canvas-create-trigger";
@@ -184,6 +190,11 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["people-row-actions-trigger"],
     targetIsValid: isConversationTarget,
     focusTarget: (target) => `person:${target.peerAccountId}`,
+  },
+  "person-profile": {
+    origins: ["person-profile-trigger"],
+    targetIsValid: isConversationTarget,
+    focusTarget: () => null,
   },
   "canvas-create": {
     origins: ["canvas-create-trigger"],
@@ -793,6 +804,10 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "block-contact":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "person-profile":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

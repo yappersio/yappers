@@ -17,6 +17,16 @@
 //! stops its media and the devices shut down. Push-to-talk is the voice
 //! channels' own gate, so it works in a call the same way.
 //!
+//! ## Speaking and volume
+//!
+//! Who speaks in the call -- this device and the friend -- is read from the
+//! call's media (`LiveAudioMediaHandle::speaking`) as a voice channel's is:
+//! each for a moment after their last voiced frame, this device never while
+//! muted. A follower task per media wakes only when someone starts speaking
+//! or the first speaker stops counting, and never polls. The friend's volume
+//! here is their voice volume (`scoped_voice/media_hub.rs`): kept per
+//! account, it applies to the call's media as to a voice channel's.
+//!
 //! ## The one-call rule
 //!
 //! Hub-app's `DmCallUseCases` holds this device's one call slot: starting or
@@ -32,7 +42,8 @@
 //!
 //! The call's own changes follow [`DesktopState::subscribe_dm_call`]; its
 //! media's (attached, detached, flags) move
-//! [`DesktopState::subscribe_dm_call_media`]; every log entry goes out on
+//! [`DesktopState::subscribe_dm_call_media`]; who speaks moves
+//! [`DesktopState::subscribe_dm_call_speaking`]; every log entry goes out on
 //! [`DesktopState::subscribe_dm_call_ended`]. `dm_call_commands.rs` turns
 //! them into the desktop's DM call events.
 
@@ -46,11 +57,15 @@ use std::{
 
 use hub_app::{
     DmCallDirection, DmCallEndReason, DmCallError, DmCallId, DmCallOutcome, DmCallOwner,
-    DmCallPhase, DmCallRecord, DmCallView, HubApp, LiveAudioMediaHandle, live_audio_media_channel,
+    DmCallPhase, DmCallRecord, DmCallView, HubApp, LiveAudioMediaHandle, MediaSpeaking,
+    live_audio_media_channel,
 };
 use hub_core::ids::AudioSessionId;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
+use tokio::{
+    sync::{Mutex as AsyncMutex, broadcast, watch},
+    time::Instant,
+};
 
 use crate::voice_audio::VoiceDeviceSelection;
 
@@ -125,6 +140,9 @@ pub(super) struct DesktopDmCalls {
     attachments: AtomicU64,
     /// Moves at every change of the call's media.
     changes: watch::Sender<u64>,
+    /// Who speaks in the newest media (see the module doc's "Speaking and
+    /// volume").
+    speaking: watch::Sender<CallSpeaking>,
     #[cfg(test)]
     device_selection_gate: Mutex<Option<super::NetworkOperationTestGate>>,
 }
@@ -156,6 +174,7 @@ impl DesktopDmCalls {
             media: AsyncMutex::new(None),
             attachments: AtomicU64::new(0),
             changes: watch::Sender::new(0),
+            speaking: watch::Sender::new(CallSpeaking::default()),
             #[cfg(test)]
             device_selection_gate: Mutex::new(None),
         })
@@ -164,6 +183,23 @@ impl DesktopDmCalls {
     fn changed(&self) {
         self.changes
             .send_modify(|changes| *changes = changes.wrapping_add(1));
+    }
+
+    /// Follows who speaks in `handle`, the media attached as `id` for call
+    /// `call_id`, until it stops; then nobody speaks in it.
+    async fn follow_speaking(&self, id: u64, call_id: DmCallId, handle: &LiveAudioMediaHandle) {
+        loop {
+            let speaking = handle.speaking();
+            publish_speaking(&self.speaking, CallSpeaking::of(id, call_id, speaking));
+            tokio::select! {
+                biased;
+                () = handle.stopped() => break,
+                () = handle.speaking_changed() => {}
+                () = until(speaking.stops_at) => {}
+            }
+        }
+        let nobody = MediaSpeaking::default();
+        publish_speaking(&self.speaking, CallSpeaking::of(id, call_id, nobody));
     }
 
     /// The media attached as `id` stopped -- its call ended: its devices
@@ -178,6 +214,47 @@ impl DesktopDmCalls {
         }
         drop(media);
         self.changed();
+    }
+}
+
+/// Who speaks in one call's media, as its follower last read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CallSpeaking {
+    /// The media attached as this id; `0` before any.
+    media: u64,
+    call_id: Option<DmCallId>,
+    local: bool,
+    remote: bool,
+}
+
+impl CallSpeaking {
+    const fn of(media: u64, call_id: DmCallId, speaking: MediaSpeaking) -> Self {
+        Self {
+            media,
+            call_id: Some(call_id),
+            local: speaking.local,
+            remote: speaking.remote,
+        }
+    }
+}
+
+/// Shows `next`, unless it is already shown or a later media's speaking is:
+/// the follower of a replaced media never overwrites its successor's.
+fn publish_speaking(speaking: &watch::Sender<CallSpeaking>, next: CallSpeaking) {
+    speaking.send_if_modified(|current| {
+        if current.media > next.media || *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    });
+}
+
+/// Resolves at `deadline`, or never without one.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -422,6 +499,49 @@ pub struct DmCallLogResponse {
     entries: Vec<DmCallLogEntry>,
 }
 
+/// Who speaks in this device's call, this device included: the
+/// `dm_call_speakers` command's answer and the `dm-call-speaking` event's
+/// payload, shaped as a voice channel's speaking set. `callId` is `None`, and
+/// nobody speaks, outside a call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmCallSpeakersResponse {
+    call_id: Option<String>,
+    speakers: Vec<DmCallSpeakerDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DmCallSpeakerDto {
+    account_id: String,
+}
+
+/// Who of `view`'s call speaks, as `speaking` last read its media: this
+/// device's account first, then the friend.
+fn speakers_response(view: Option<DmCallView>, speaking: CallSpeaking) -> DmCallSpeakersResponse {
+    let Some(view) = view else {
+        return DmCallSpeakersResponse {
+            call_id: None,
+            speakers: Vec::new(),
+        };
+    };
+    let current = speaking.call_id == Some(view.call_id);
+    let speakers = [
+        (current && speaking.local, view.owner.account_id),
+        (current && speaking.remote, view.peer_account_id),
+    ]
+    .into_iter()
+    .filter(|(speaks, _)| *speaks)
+    .map(|(_, account_id)| DmCallSpeakerDto {
+        account_id: encode_id(account_id.as_bytes()),
+    })
+    .collect();
+    DmCallSpeakersResponse {
+        call_id: Some(encode_id(view.call_id.as_bytes())),
+        speakers,
+    }
+}
+
 /// The `dm-call-incoming` event's payload: a ring started here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -633,6 +753,15 @@ impl DesktopState {
         Ok(self.dm_call_state_response(media.as_ref()))
     }
 
+    /// Who speaks in the current call now.
+    #[must_use]
+    pub fn dm_call_speakers(&self) -> DmCallSpeakersResponse {
+        speakers_response(
+            self.app.dm_calls().current(),
+            *self.dm_calls.speaking.borrow(),
+        )
+    }
+
     /// This device's calls with `peer_account_id`, oldest first.
     pub fn dm_call_log(
         &self,
@@ -657,6 +786,12 @@ impl DesktopState {
     #[must_use]
     pub(crate) fn subscribe_dm_call_media(&self) -> watch::Receiver<u64> {
         self.dm_calls.changes.subscribe()
+    }
+
+    /// Follows who speaks in the current call's media.
+    #[must_use]
+    pub(crate) fn subscribe_dm_call_speaking(&self) -> watch::Receiver<CallSpeaking> {
+        self.dm_calls.speaking.subscribe()
     }
 
     /// Every call's log entry as it ends.
@@ -802,8 +937,8 @@ impl DesktopState {
     }
 
     /// Opens `devices` on `handle`, call `call_id`'s media, replacing any
-    /// earlier call's media still here, and shuts them down once the media
-    /// stops.
+    /// earlier call's media still here, follows who speaks in it, and shuts
+    /// the devices down once the media stops.
     async fn dm_call_open_media(
         &self,
         media: &mut Option<CallMedia>,
@@ -832,8 +967,9 @@ impl DesktopState {
             devices: Some(devices),
         });
         let calls = Arc::clone(&self.dm_calls);
+        let call_id = view.call_id;
         tokio::spawn(async move {
-            handle.stopped().await;
+            calls.follow_speaking(id, call_id, &handle).await;
             calls.media_stopped(id).await;
         });
         self.dm_calls.changed();
@@ -1198,6 +1334,98 @@ mod tests {
         );
     }
 
+    #[test]
+    fn who_speaks_crosses_the_bridge_for_the_current_call_only() {
+        let view = DmCallView {
+            owner: test_owner(),
+            call_id: AudioSessionId::from_bytes([10; 16]),
+            peer_account_id: AccountId::from_bytes([11; 32]),
+            direction: DmCallDirection::Incoming,
+            phase: DmCallPhase::InCall,
+            started_at_ms: 1_000,
+            connected_at_ms: Some(2_000),
+            peer_ringing: false,
+        };
+        let both = MediaSpeaking {
+            local: true,
+            remote: true,
+            stops_at: None,
+        };
+        assert_eq!(
+            serde_json::to_value(speakers_response(
+                Some(view),
+                CallSpeaking::of(1, view.call_id, both)
+            ))
+            .unwrap(),
+            serde_json::json!({
+                "callId": "0a".repeat(16),
+                "speakers": [{ "accountId": "01".repeat(32) }, { "accountId": "0b".repeat(32) }],
+            })
+        );
+        let friend = MediaSpeaking {
+            local: false,
+            ..both
+        };
+        assert_eq!(
+            serde_json::to_value(speakers_response(
+                Some(view),
+                CallSpeaking::of(1, view.call_id, friend)
+            ))
+            .unwrap()["speakers"],
+            serde_json::json!([{ "accountId": "0b".repeat(32) }])
+        );
+        let earlier_call = CallSpeaking::of(1, AudioSessionId::from_bytes([9; 16]), both);
+        assert_eq!(
+            serde_json::to_value(speakers_response(Some(view), earlier_call)).unwrap(),
+            serde_json::json!({ "callId": "0a".repeat(16), "speakers": [] }),
+            "an earlier call's media speaks for no one in this one"
+        );
+        assert_eq!(
+            speakers_response(None, CallSpeaking::of(1, view.call_id, both)),
+            DmCallSpeakersResponse {
+                call_id: None,
+                speakers: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_replaced_medias_speaking_never_overwrites_its_successors() {
+        let speaking = watch::Sender::new(CallSpeaking::default());
+        let mut follower = speaking.subscribe();
+        let call = AudioSessionId::from_bytes([10; 16]);
+        let talking = MediaSpeaking {
+            local: false,
+            remote: true,
+            stops_at: None,
+        };
+        publish_speaking(&speaking, CallSpeaking::of(2, call, talking));
+        assert!(follower.has_changed().unwrap());
+        follower.mark_unchanged();
+
+        publish_speaking(&speaking, CallSpeaking::of(2, call, talking));
+        assert!(
+            !follower.has_changed().unwrap(),
+            "the same set moves nothing"
+        );
+        publish_speaking(
+            &speaking,
+            CallSpeaking::of(1, call, MediaSpeaking::default()),
+        );
+        assert!(!follower.has_changed().unwrap());
+        assert_eq!(*speaking.borrow(), CallSpeaking::of(2, call, talking));
+
+        publish_speaking(
+            &speaking,
+            CallSpeaking::of(2, call, MediaSpeaking::default()),
+        );
+        assert!(follower.has_changed().unwrap());
+        assert!(
+            !speaking.borrow().remote,
+            "a stopped media speaks for no one"
+        );
+    }
+
     #[tokio::test]
     async fn dm_call_commands_refuse_bad_input_and_a_call_without_the_network() {
         let directory = tempfile::tempdir().unwrap();
@@ -1249,6 +1477,10 @@ mod tests {
                 "muted": false,
                 "deafened": false,
             })
+        );
+        assert_eq!(
+            serde_json::to_value(state.dm_call_speakers()).unwrap(),
+            serde_json::json!({ "callId": null, "speakers": [] })
         );
         assert!(
             state

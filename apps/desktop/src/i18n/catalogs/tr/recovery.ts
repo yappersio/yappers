@@ -4,6 +4,33 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupSchemaTitle: "Bu sürüm verilerini açamıyor",
   startupStoreTitle: "Yerel veriler okunamadı",
   startupBackendTitle: "Hub'ın hizmeti yanıt vermiyor",
+  startupIoTitle: "Hub veri klasörüne ulaşamıyor",
+  startupIoDetail:
+    "Diskte boş yer olduğunu ve klasörü antivirüs gibi başka bir programın engellemediğini kontrol et.",
+  startupCorruptTitle: "Yerel verilerin bozuk",
+  startupCorruptDetail:
+    "Yeniden dene. Sorun sürerse sıfırdan başla ve hesabını kurtarma kelimelerinle geri yükle.",
+  startupPairingTitle: "Cihaz eşleştirmesi sürdürülemedi",
+  startupPairingDetail:
+    "Yarım kalan bir cihaz eşleştirmesi okunamadı. Yeniden dene ya da günlükleri kaydet.",
+  startupOpenTitle: "Hub verilerini açamadı",
+  startupOpenDetail:
+    "Yeniden dene. Sorun sürerse sıfırdan başla ve hesabını kurtarma kelimelerinle geri yükle.",
+  freshStart: "Verileri kenara taşı ve sıfırdan başla",
+  freshStartTitle: "Veriler kenara taşınsın mı?",
+  freshStartDetail:
+    "Hub veri klasörünü yeni bir adla saklar ve boş olarak yeniden başlar. Sonra hesabını kurtarma kelimelerinle geri yükle ya da bu cihazı yeniden eşleştir.",
+  freshStartConfirm: "Taşı ve yeniden başlat",
+  freshStartWord: "sıfırdan başla",
+  freshStartTypePrompt: (word: string) => `Devam etmek için ${word} yaz.`,
+  freshStartFailed: (code: string): string => {
+    switch (code) {
+      case "startup_fresh_start_failed":
+        return "Veri klasörü taşınamadı. Onu kullanan programları kapatıp yeniden dene.";
+      default:
+        return "Sıfırdan başlamak şu anda kullanılamıyor.";
+    }
+  },
   accountRequired: "Bu cihazın kurtarılması gerekiyor",
   accountDetail: "Hub, bu cihazın geçerli durumundan normal hesap işlemlerini yetkilendiremiyor.",
   normalActionsBlocked:

@@ -1,5 +1,5 @@
 use super::{
-    GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_RECORDS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS,
+    GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS,
     PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey,
     PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
     PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc,
@@ -59,16 +59,16 @@ fn active_leases(
 }
 
 #[test]
-fn claim_listing_accepts_the_full_physical_record_bound() {
+fn claim_listing_accepts_the_full_claim_page() {
     let (_directory, database) = setup();
     let read = database.begin_read().unwrap();
     assert!(
-        transaction::claims_in_read(&read, MAX_PHYSICAL_BLOB_RECORDS)
+        transaction::claims_in_read(&read, MAX_PHYSICAL_BLOB_CLAIMS_PAGE)
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        transaction::claims_in_read(&read, MAX_PHYSICAL_BLOB_RECORDS + 1),
+        transaction::claims_in_read(&read, MAX_PHYSICAL_BLOB_CLAIMS_PAGE + 1),
         Err(super::PhysicalBlobStoreError::InvalidLimit)
     ));
 }

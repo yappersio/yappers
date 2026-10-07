@@ -178,6 +178,9 @@ impl fmt::Debug for JoinerPairingSnapshot {
 pub(crate) enum PairingFailureSnapshot {
     TimedOut,
     SourceUnavailable,
+    /// P-DEVICE-CAP: the account already has its most devices; the approver
+    /// refused, and the attempt was discarded once, in `hub_app`.
+    DeviceLimit,
     Interrupted,
     Failed,
 }

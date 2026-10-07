@@ -108,16 +108,12 @@ export const messagesMessages = {
   appearanceGroupSurface: "Surface",
   appearanceGroupMessages: "Messages",
   appearanceGroupBackground: "Background",
-  appearanceMaterial: "Material",
-  appearanceSolid: "Solid",
-  appearanceSoftGlass: "Soft glass",
   appearanceBackground: "Background",
   appearanceBackgroundNone: "None",
   appearanceBackgroundCanvas: "Window",
   appearanceBackgroundMuted: "Muted",
   appearanceBackgroundAccent: "Accent",
   appearanceManagedImage: "Your image",
-  appearanceSurfaceOpacity: "Surface opacity",
   appearanceFrameStrength: "Frame strength",
   appearanceFrameTint: "Frame tint",
   appearanceFrameNeutral: "Neutral",
@@ -229,6 +225,7 @@ export const messagesMessages = {
   today: "Today",
   yesterday: "Yesterday",
   newMessagesDivider: "New messages",
+  needsNewerVersion: "This message needs a newer version of Yappers",
   jumpToNew: (count: number) =>
     count === 0
       ? "Jump to the newest"
@@ -242,6 +239,30 @@ export const messagesMessages = {
   copyText: "Copy text",
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",
+  // Edit and delete of the reader's own DMs (P-MULTI-DEVICE-DM, D4).
+  editMessage: "Edit message",
+  deleteMessage: "Delete message",
+  editedMarker: "(edited)",
+  saveEdit: "Save",
+  cancelEdit: "Cancel",
+  editFailed: "Couldn't save the edit",
+  deleteMessageTitle: "Delete this message?",
+  deleteMessageDetail:
+    "It's removed for everyone as their devices receive the deletion. A modified app could keep a copy.",
+  changeError: (code: string) => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
+    switch (code) {
+      case "direct_message_change_unavailable":
+        return "Only your own messages can be changed.";
+      case "direct_message_edit_empty":
+        return "A message can't be empty.";
+      case "packet_payload_too_large":
+        return "Message is too large.";
+      default:
+        return "Try again in a moment.";
+    }
+  },
 
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,
@@ -253,7 +274,6 @@ export const messagesMessages = {
   e2eeAbbreviation: "E2EE",
   composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
   composerE2eeBandDetail: "stored on your devices first",
-  composerE2eeFooterDetail: "Kept on your devices",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
   draftTooLarge: "This message is over 16,384 bytes. Shorten it to send.",
   send: "Send",
@@ -313,8 +333,8 @@ export const messagesMessages = {
         return "The delivery state could not be fully refreshed.";
     }
   },
-  deliveryRefreshFailed:
-    "Messages without a confirmed receipt show no tick until it works.",
+  deliveryRefreshFailed: (time: string) => `Delivery ticks couldn't refresh · tried ${time}`,
+  deliveryRefreshRetrying: "Refreshing delivery ticks…",
   retryDeliveryFacts: "Try again",
   retryDelivery: "Retry delivery",
   retryRequested: "Retry requested.",
@@ -342,7 +362,6 @@ export const messagesMessages = {
   profileAbout: "About",
   profileAccountId: "Account ID",
   profileRelationship: "Relationship",
-  profileNotProvided: "Not provided",
   localControls: "On this device",
   localControlsDetail:
     "History and read state are kept separately on each of your devices.",

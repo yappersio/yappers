@@ -88,14 +88,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Bound,
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
 
 use crate::{
-    Store, StoreError, room_scoped_durable,
-    room_scoped_index::{RoomScopedIndexDelta, apply_index_delta_in_write},
-    schema,
+    Store, StoreError, room_scoped_durable, room_scoped_held_from,
+    room_scoped_index::{
+        RoomScopedIndexDelta, RoomScopedIndexTable, apply_index_delta_in_write, gov_stubs_key,
+    },
+    room_scoped_lane_floor, schema,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -108,7 +111,7 @@ use hub_core::{
         RoomScopeGenerationId, RoomScopeId,
     },
     limits::{DOCUMENT_SYNC_HEADS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
-    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_room::{MAX_SCOPED_LOG_ACTIONS, VerifiedRoomScopedOperation};
@@ -203,13 +206,6 @@ pub const MAX_ROOM_SCOPED_ADMISSION_OBJECTS: usize = MAX_ROOM_SCOPED_ADMISSION_O
 /// `SCOPE_LOG` document rows already enforce on their head list, as this
 /// table's per-(scope, generation) head-set ceiling.
 const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
-/// Bounds [`Store::room_scoped_known_rooms`]'s result: the number of
-/// distinct rooms one store's `ROOM_SCOPED_ADMISSION_SCOPES` registry may
-/// hold before a read refuses rather than silently truncating. Nothing in
-/// this slice's data model caps how many rooms one device can locally know
-/// about, so this is a fresh, deliberately generous MVP ceiling rather than
-/// a reused, unrelated bound.
-pub const MAX_ROOM_SCOPED_KNOWN_ROOMS: usize = 4_096;
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP.
 /// Bounds the exact largest ciphertext
 /// [`hub_crypto::channel_object::encrypt_channel_object`] can ever produce:
@@ -562,6 +558,21 @@ fn take_commit_durabilities() -> Vec<ScopedCommitDurability> {
     COMMIT_DURABILITIES.take()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many `ROOM_SCOPED_ADMISSION_SCOPES` rows
+    /// [`Store::room_scoped_known_rooms`] read on this thread since the last
+    /// [`take_known_rooms_rows_read`].
+    static KNOWN_ROOMS_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: what [`KNOWN_ROOMS_ROWS_READ`] counted on this thread, starting
+/// the count afresh.
+#[cfg(test)]
+fn take_known_rooms_rows_read() -> usize {
+    KNOWN_ROOMS_ROWS_READ.take()
+}
+
 pub(crate) fn configure_durable_write(
     write: &mut redb::WriteTransaction,
 ) -> Result<(), RoomScopedAdmissionError> {
@@ -814,6 +825,19 @@ impl RoomScopedClosureCache {
             self.total_operations -= old.len();
         }
     }
+
+    /// Forgets every generation of `scope_id`.
+    fn evict_scope(&mut self, scope_id: RoomScopeId) {
+        let keys: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|(scope, _)| *scope == scope_id)
+            .copied()
+            .collect();
+        for key in keys {
+            self.evict(key);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -861,7 +885,9 @@ impl RoomScopedClosureCache {
 /// Returns
 /// [`room_scoped_durable::RoomScopedDurableStoreError::MissingOperation`] if
 /// some operation this walk needs -- one of `new_heads` itself, or one of
-/// their ancestors not already in `cached` -- has no durable row.
+/// their ancestors not already in `cached` -- has no durable row and is not
+/// absent by design ([`room_scoped_held_from`]: such an operation is a leaf
+/// the walk does not continue past, and is not part of the result).
 /// [`Store::room_scoped_admission_operations`] treats that as proof
 /// `cached` no longer describes a valid prefix of this scope's history
 /// (this protocol's own G6/no-pruning invariant means that should never
@@ -895,6 +921,9 @@ fn room_scoped_closure_delta(
         }
         let key = operation_key(scope_id, operation_id);
         let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
+                continue;
+            }
             return Err(
                 room_scoped_durable::RoomScopedDurableStoreError::MissingOperation { operation_id },
             );
@@ -910,6 +939,25 @@ fn room_scoped_closure_delta(
     }
 
     Ok(delta)
+}
+
+fn prune_in_write(
+    write: &redb::WriteTransaction,
+    scope_id: RoomScopeId,
+    operation_ids: &[RoomOperationId],
+    index: &RoomScopedIndexDelta,
+) -> Result<(), RoomScopedAdmissionError> {
+    {
+        let mut table = write
+            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
+            .map_err(StoreError::from)?;
+        for &operation_id in operation_ids {
+            table
+                .remove(operation_key(scope_id, operation_id).as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
+    apply_index_delta_in_write(write, index)
 }
 
 impl Store {
@@ -1138,6 +1186,42 @@ impl Store {
             .is_some())
     }
 
+    /// Prunes `operation_ids` of `scope_id` (P-SPACE-CHECKPOINTS SC4b):
+    /// deletes their durable rows and applies `index` in one immediately
+    /// durable write, then forgets every cached closure of the scope, which
+    /// may still hold them. `index` must put each one's `GOV_STUBS` row, so
+    /// every walk that meets it stops there ([`room_scoped_held_from`])
+    /// instead of failing; an operation without one is refused before
+    /// anything is written. The caller prunes only operations a retained
+    /// one may name, never a head. A repeated prune deletes nothing new.
+    pub fn prune_room_scoped_operations(
+        &self,
+        scope_id: RoomScopeId,
+        operation_ids: &[RoomOperationId],
+        index: &RoomScopedIndexDelta,
+    ) -> Result<(), RoomScopedAdmissionError> {
+        if let Some(&operation_id) = operation_ids.iter().find(|&&operation_id| {
+            let key = gov_stubs_key(scope_id, operation_id);
+            !matches!(
+                index.written(RoomScopedIndexTable::GovStubs, &key),
+                Some(Some(_))
+            )
+        }) {
+            return Err(RoomScopedAdmissionError::PruneWithoutStub { operation_id });
+        }
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        match prune_in_write(&write, scope_id, operation_ids, index) {
+            Ok(()) => commit_durable_write(self, write)?,
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                return Err(error);
+            }
+        }
+        self.lock_closure_cache().evict_scope(scope_id);
+        Ok(())
+    }
+
     /// Locks this store's scoped-closure cache, recovering from poisoning
     /// the same way every other guard this store hands out does (a panic
     /// while holding it must not wedge every later caller).
@@ -1173,8 +1257,9 @@ impl Store {
     ///
     /// If the delta walk finds that some operation this scope's cache
     /// assumed durable is no longer there -- only reachable if the store
-    /// were rewritten out from under the cache, since this protocol itself
-    /// never removes an admitted operation -- the stale entry is dropped
+    /// were rewritten out from under the cache, since a prune
+    /// ([`Self::prune_room_scoped_operations`]) forgets the scope's cached
+    /// closures and leaves a stub the walk stops at -- the stale entry is dropped
     /// and [`Self::room_scoped_durable_closure`] recomputes the closure
     /// fresh, exactly the call this method made before this cache existed.
     pub fn room_scoped_admission_operations(
@@ -1220,29 +1305,55 @@ impl Store {
     /// here as soon as [`Store::commit_room_scoped_admission`] has admitted
     /// an operation or channel object naming any single scope for it --
     /// typically its own genesis first -- and stays here for as long
-    /// as this store exists; the registry is never pruned. Bounded by
-    /// [`MAX_ROOM_SCOPED_KNOWN_ROOMS`].
+    /// as this store exists; the registry is never pruned.
+    ///
+    /// Plan P-SPACE-SCALE R-SPACE-5: the registry holds one row per scope of
+    /// every room, so this skip-scans it instead of reading every row. Its
+    /// keys are `room_id ++ scope_id`, so after reading a room's first row the
+    /// next seek starts past `room_id ++ [0xff; 32]`, the room's last possible
+    /// key: one seek per room, whatever its scope count. Unbounded: a list of
+    /// 32-byte ids needs no failure mode.
     pub fn room_scoped_known_rooms(&self) -> Result<Vec<RoomId>, RoomScopedAdmissionError> {
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let table = read
             .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
             .map_err(StoreError::from)?;
-        let mut rooms = BTreeSet::new();
-        for entry in table.iter().map_err(StoreError::from)? {
-            let (key, _value) = entry.map_err(StoreError::from)?;
-            let bytes = key.value();
-            if bytes.len() != 64 {
-                return Err(corrupt().into());
-            }
-            let room_id_bytes: [u8; 32] = bytes[..32].try_into().map_err(|_| corrupt())?;
-            rooms.insert(RoomId::from_bytes(room_id_bytes));
-            if rooms.len() > MAX_ROOM_SCOPED_KNOWN_ROOMS {
-                return Err(RoomScopedAdmissionError::KnownRoomsLimit {
-                    limit: MAX_ROOM_SCOPED_KNOWN_ROOMS,
-                });
-            }
+        let mut rooms = Vec::new();
+        let mut past: Option<[u8; 64]> = None;
+        loop {
+            let next_room = {
+                let lower = match &past {
+                    Some(last_key) => Bound::Excluded(last_key.as_slice()),
+                    None => Bound::Unbounded,
+                };
+                let mut range = table
+                    .range::<&[u8]>((lower, Bound::Unbounded))
+                    .map_err(StoreError::from)?;
+                match range.next() {
+                    None => None,
+                    Some(entry) => {
+                        let (key, _value) = entry.map_err(StoreError::from)?;
+                        #[cfg(test)]
+                        KNOWN_ROOMS_ROWS_READ.with(|rows| rows.set(rows.get() + 1));
+                        let bytes = key.value();
+                        if bytes.len() != 64 {
+                            return Err(corrupt().into());
+                        }
+                        let room_id_bytes: [u8; 32] =
+                            bytes[..32].try_into().map_err(|_| corrupt())?;
+                        Some(room_id_bytes)
+                    }
+                }
+            };
+            let Some(room_id_bytes) = next_room else {
+                break;
+            };
+            rooms.push(RoomId::from_bytes(room_id_bytes));
+            let mut last_key = [u8::MAX; 64];
+            last_key[..32].copy_from_slice(&room_id_bytes);
+            past = Some(last_key);
         }
-        Ok(rooms.into_iter().collect())
+        Ok(rooms)
     }
 
     /// Every scope this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
@@ -1277,6 +1388,30 @@ impl Store {
             scopes.push(scope);
         }
         Ok(scopes)
+    }
+
+    /// The scope `scope_id` of `room_id`, when this store's registry has
+    /// recorded it: one point read (P2.1).
+    pub fn room_scoped_known_scope(
+        &self,
+        room_id: RoomId,
+        scope_id: RoomScopeId,
+    ) -> Result<Option<RoomScopeIdBody>, RoomScopedAdmissionError> {
+        let mut key = [0_u8; 64];
+        key[..32].copy_from_slice(room_id.as_bytes());
+        key[32..].copy_from_slice(scope_id.as_bytes());
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .map_err(StoreError::from)?;
+        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Ok(None);
+        };
+        let scope: RoomScopeIdBody = decode_canonical_body(value.value()).map_err(|_| corrupt())?;
+        if scope.room_id != room_id {
+            return Err(corrupt().into());
+        }
+        Ok(Some(scope))
     }
 
     /// A bounded, exclusive page of the existing room-scope registry. This
@@ -1464,10 +1599,17 @@ fn commit_batch_in_transaction(
                 return Err(RoomScopedAdmissionError::StableReadMismatch);
             }
 
-            heads_cache
-                .get_mut(&(scope_id, generation_id))
-                .expect("entry just ensured")
-                .insert(operation_id);
+            // P-RANGED-HISTORY part 1: the operation a floor's operation
+            // names as its previous lowers that floor, and is no head: its
+            // successor is held.
+            let extends_floor = body.scope.kind == RoomScopeKind::WRITER_LANE
+                && room_scoped_lane_floor::extend_floor_in_write(write, scope_id, operation)?;
+            if !extends_floor {
+                heads_cache
+                    .get_mut(&(scope_id, generation_id))
+                    .expect("entry just ensured")
+                    .insert(operation_id);
+            }
             batch_dependencies.push((
                 scope_id,
                 generation_id,
@@ -1688,14 +1830,14 @@ pub enum RoomScopedAdmissionError {
         "room scoped admission promoted operation row does not stably re-read back as the bytes just written"
     )]
     StableReadMismatch,
-    #[error("room scoped admission has more distinct known rooms than the read bound of {limit}")]
-    KnownRoomsLimit { limit: usize },
+    #[error("room scoped prune of {operation_id:?} puts no stub to stand in for it")]
+    PruneWithoutStub { operation_id: RoomOperationId },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room_scoped_index::{RoomScopedIndexTable, content_key};
+    use crate::room_scoped_index::content_key;
     use hub_core::{
         bounded::BoundedVec,
         governance::{GovernanceRefs, RootGovernanceEnvelope},
@@ -1934,9 +2076,9 @@ mod tests {
 
     /// ADR 0055 plan slices P1 and PB-B: a relayed commit leaves the disk
     /// for later -- every later read still sees it at once -- and leaves the
-    /// store dirty, however many there are; an ordinary commit and one of
-    /// this device's own authored operations are always immediately durable,
-    /// and each clears the store.
+    /// store dirty, however many there are; an ordinary commit, which is how
+    /// this device admits its own authored operations, is always immediately
+    /// durable and clears the store.
     #[test]
     fn relayed_commits_defer_durability_while_authored_ones_are_immediate() {
         let dir = tempfile::tempdir().unwrap();
@@ -1979,12 +2121,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.relayed_dirty_since(), None);
         store
-            .commit_room_scoped_authored_admission(
-                &batch_of(&account, ROOM, vec![authored]),
-                64,
-                &[],
-                0,
-            )
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, vec![authored]), 64)
             .unwrap();
         assert_eq!(
             take_commit_durabilities(),
@@ -2285,6 +2422,114 @@ mod tests {
         );
     }
 
+    /// A delta putting a stub for each of `operations` (P-SPACE-CHECKPOINTS
+    /// SC4b).
+    fn stubs_for(scope_id: RoomScopeId, operations: &[RoomOperationId]) -> RoomScopedIndexDelta {
+        let mut index = RoomScopedIndexDelta::default();
+        for &operation_id in operations {
+            index.put(
+                RoomScopedIndexTable::GovStubs,
+                &gov_stubs_key(scope_id, operation_id),
+                b"stub",
+            );
+        }
+        index
+    }
+
+    /// P-SPACE-CHECKPOINTS SC4b: a pruned operation's stub stops both closure
+    /// walks, the cached one forgets what it held, and a prune without a
+    /// stub writes nothing.
+    #[test]
+    fn closure_walks_stop_at_a_pruned_operations_stub() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let mut ids = Vec::new();
+        for seq in 1..=4_u64 {
+            let operation = commit_message(&store, &account, seq, ids.last().copied(), seq as u8);
+            ids.push(operation.unsigned.operation_id);
+        }
+        assert_eq!(
+            store
+                .room_scoped_admission_operations(scope_id, generation_id, 64)
+                .unwrap()
+                .len(),
+            4
+        );
+
+        let error = store
+            .prune_room_scoped_operations(scope_id, &ids[..2], &stubs_for(scope_id, &ids[..1]))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RoomScopedAdmissionError::PruneWithoutStub { operation_id } if operation_id == ids[1]
+        ));
+        assert!(
+            store
+                .room_scoped_durable_operation(scope_id, ids[0])
+                .unwrap()
+                .is_some()
+        );
+
+        store
+            .prune_room_scoped_operations(scope_id, &ids[..2], &stubs_for(scope_id, &ids[..2]))
+            .unwrap();
+        assert!(
+            store
+                .room_scoped_durable_operation(scope_id, ids[0])
+                .unwrap()
+                .is_none()
+        );
+        let kept: Vec<RoomOperationId> = store
+            .room_scoped_admission_operations(scope_id, generation_id, 64)
+            .unwrap()
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        let mut expected = ids[2..].to_vec();
+        expected.sort_unstable();
+        assert_eq!(kept, expected);
+        let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
+        let uncached: Vec<RoomOperationId> = store
+            .room_scoped_durable_closure(scope_id, &heads, &[], 64)
+            .unwrap()
+            .into_keys()
+            .collect();
+        assert_eq!(uncached, expected);
+    }
+
+    /// A missing operation with no stub is still a broken store, not a
+    /// boundary.
+    #[test]
+    fn a_missing_operation_without_a_stub_still_fails_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let first = commit_message(&store, &account, 1, None, 1);
+        commit_message(&store, &account, 2, Some(first.unsigned.operation_id), 2);
+        let write = store.database().begin_write().unwrap();
+        prune_in_write(
+            &write,
+            scope_id,
+            &[first.unsigned.operation_id],
+            &RoomScopedIndexDelta::default(),
+        )
+        .unwrap();
+        write.commit().unwrap();
+
+        let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
+        assert!(matches!(
+            store.room_scoped_durable_closure(scope_id, &heads, &[], 64),
+            Err(room_scoped_durable::RoomScopedDurableStoreError::MissingOperation {
+                operation_id
+            }) if operation_id == first.unsigned.operation_id
+        ));
+    }
+
     /// `ROOM`'s scope-log heads in `store`.
     fn scope_log_heads(store: &Store) -> Vec<RoomOperationId> {
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
@@ -2465,9 +2710,9 @@ mod tests {
     }
 
     /// ADR 0055 plan slice P3: an author chain's tip follows every admission
-    /// commit -- ordinary, relayed and authored -- whatever order a batch
-    /// lists the chain in; re-admitting an older operation leaves it alone,
-    /// and it survives a reopen.
+    /// commit -- ordinary and relayed -- whatever order a batch lists the
+    /// chain in; re-admitting an older operation leaves it alone, and it
+    /// survives a reopen.
     #[test]
     fn author_chain_tip_follows_every_commit_path_and_survives_reopen() {
         let (dir, store, account) = heads_fixture();
@@ -2498,11 +2743,9 @@ mod tests {
         );
 
         store
-            .commit_room_scoped_authored_admission(
+            .commit_room_scoped_admission(
                 &batch_of(&account, ROOM, vec![operations[2].clone()]),
                 64,
-                &[],
-                1,
             )
             .unwrap();
         assert_eq!(
@@ -2651,6 +2894,133 @@ mod tests {
         assert_eq!(scopes.len(), total);
     }
 
+    /// Writes one raw `ROOM_SCOPED_ADMISSION_SCOPES` row per `(room, scope)`
+    /// pair. [`Store::room_scoped_known_rooms`] reads only keys, so the value
+    /// is a placeholder.
+    fn seed_scope_registry_rows(store: &Store, rows: &[(RoomId, [u8; 32])]) {
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+                .unwrap();
+            for (room_id, scope_bytes) in rows {
+                let key = scope_registry_key(*room_id, RoomScopeId::from_bytes(*scope_bytes));
+                table.insert(key.as_slice(), [1_u8].as_slice()).unwrap();
+            }
+        }
+        write.commit().unwrap();
+    }
+
+    /// The pre-R-SPACE-5 read: every registry row, deduplicated by room.
+    fn known_rooms_by_full_scan(store: &Store) -> Vec<RoomId> {
+        let read = store.database().begin_read().unwrap();
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .unwrap();
+        let mut rooms = BTreeSet::new();
+        for entry in table.iter().unwrap() {
+            let (key, _value) = entry.unwrap();
+            let room_id_bytes: [u8; 32] = key.value()[..32].try_into().unwrap();
+            rooms.insert(RoomId::from_bytes(room_id_bytes));
+        }
+        rooms.into_iter().collect()
+    }
+
+    fn scope_bytes(marker: u32) -> [u8; 32] {
+        let mut bytes = [0x5a_u8; 32];
+        bytes[..4].copy_from_slice(&marker.to_be_bytes());
+        bytes
+    }
+
+    /// Plan P-SPACE-SCALE R-SPACE-5: the skip-scan lists exactly what the old
+    /// full scan listed -- rooms with one and with many scopes, rooms and
+    /// scopes at both key-space edges, and rooms a device has left, which
+    /// keep their rows -- while reading one row per room.
+    #[test]
+    fn known_rooms_skip_scan_lists_each_room_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(store.room_scoped_known_rooms().unwrap(), Vec::new());
+
+        let lowest = RoomId::from_bytes([0x00; 32]);
+        let highest = RoomId::from_bytes([0xff; 32]);
+        let single = RoomId::from_bytes([0x10; 32]);
+        let busy = RoomId::from_bytes([0x80; 32]);
+        let left = RoomId::from_bytes([0x81; 32]);
+        let mut rows = vec![
+            (lowest, [0x00; 32]),
+            (lowest, [0xff; 32]),
+            (highest, [0x00; 32]),
+            (highest, [0xff; 32]),
+            (single, scope_bytes(7)),
+        ];
+        for marker in 0..300 {
+            rows.push((busy, scope_bytes(marker)));
+            rows.push((left, scope_bytes(marker)));
+        }
+        rows.push((busy, [0xff; 32]));
+        seed_scope_registry_rows(&store, &rows);
+
+        take_known_rooms_rows_read();
+        let rooms = store.room_scoped_known_rooms().unwrap();
+        assert_eq!(take_known_rooms_rows_read(), 5, "one row per room");
+        assert_eq!(rooms, vec![lowest, single, busy, left, highest]);
+        assert_eq!(rooms, known_rooms_by_full_scan(&store));
+    }
+
+    /// Plan P-SPACE-SCALE R-SPACE-5: rows read per call follow the room count;
+    /// a hundredfold more scopes per room reads not one row more.
+    #[test]
+    fn known_rooms_rows_read_grow_with_rooms_not_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let rooms: Vec<RoomId> = (1..=3_u8)
+            .map(|byte| RoomId::from_bytes([byte; 32]))
+            .collect();
+        let first_scopes: Vec<(RoomId, [u8; 32])> = rooms
+            .iter()
+            .map(|room_id| (*room_id, scope_bytes(0)))
+            .collect();
+        seed_scope_registry_rows(&store, &first_scopes);
+
+        take_known_rooms_rows_read();
+        assert_eq!(store.room_scoped_known_rooms().unwrap(), rooms);
+        let rows_with_one_scope = take_known_rooms_rows_read();
+
+        let more_scopes: Vec<(RoomId, [u8; 32])> = rooms
+            .iter()
+            .flat_map(|room_id| (1..100).map(move |marker| (*room_id, scope_bytes(marker))))
+            .collect();
+        seed_scope_registry_rows(&store, &more_scopes);
+        assert_eq!(store.room_scoped_known_rooms().unwrap(), rooms);
+        assert_eq!(take_known_rooms_rows_read(), rows_with_one_scope);
+        assert_eq!(rows_with_one_scope, rooms.len());
+
+        let fourth = RoomId::from_bytes([4; 32]);
+        seed_scope_registry_rows(&store, &[(fourth, scope_bytes(0))]);
+        assert_eq!(store.room_scoped_known_rooms().unwrap().len(), 4);
+        assert_eq!(take_known_rooms_rows_read(), rows_with_one_scope + 1);
+    }
+
+    /// Plan P-SPACE-SCALE R-SPACE-5: the old 4,096-room read bound is gone.
+    #[test]
+    fn known_rooms_has_no_upper_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let rows: Vec<(RoomId, [u8; 32])> = (0..5_000_u32)
+            .map(|index| {
+                let mut room_bytes = [0_u8; 32];
+                room_bytes[..4].copy_from_slice(&index.to_be_bytes());
+                (RoomId::from_bytes(room_bytes), scope_bytes(index))
+            })
+            .collect();
+        seed_scope_registry_rows(&store, &rows);
+
+        let rooms = store.room_scoped_known_rooms().unwrap();
+        assert_eq!(rooms.len(), 5_000);
+        assert_eq!(rooms, known_rooms_by_full_scan(&store));
+    }
+
     /// ADR 0055 plan slice S46d (design doc section 4.1 "one signature check
     /// per operation"): committing a [`hub_room::VerifiedRoomScopedOperation`]
     /// writes exactly the canonical bytes of the operation the token carries,
@@ -2790,5 +3160,89 @@ mod tests {
             content_row_of(&store, &operation),
             Some(b"content".to_vec())
         );
+    }
+
+    /// Every byte-keyed table's rows, by table name.
+    fn byte_table_rows(path: &std::path::Path) -> Vec<(String, Vec<(Vec<u8>, Vec<u8>)>)> {
+        use redb::TableHandle;
+
+        let database = redb::Database::open(path).unwrap();
+        let read = database.begin_read().unwrap();
+        let mut tables = Vec::new();
+        for handle in read.list_tables().unwrap() {
+            let Ok(table) =
+                read.open_table(redb::TableDefinition::<&[u8], &[u8]>::new(handle.name()))
+            else {
+                continue;
+            };
+            let rows = table
+                .iter()
+                .unwrap()
+                .map(|row| {
+                    let (key, value) = row.unwrap();
+                    (key.value().to_vec(), value.value().to_vec())
+                })
+                .collect();
+            tables.push((handle.name().to_owned(), rows));
+        }
+        tables.sort();
+        tables
+    }
+
+    /// P2.3 (ADR 0057 D1): schema 82 drops the seven Space mailbox tables,
+    /// whatever they held, and every other row stays as it was.
+    #[test]
+    fn store_migration_drops_space_mailbox_tables_and_keeps_everything_else() {
+        const DROPPED: [&str; 7] = [
+            "room_scoped_mailbox_intake",
+            "room_scoped_mailbox_fanout_queue",
+            "room_scoped_mailbox_fanout_lanes",
+            "room_scoped_mailbox_fanout_handle_key",
+            "room_scoped_mailbox_cancel_lanes",
+            "room_scoped_mailbox_cancel_recipients",
+            "room_scoped_mailbox_cancel_pending",
+        ];
+        let (dir, store, account) = heads_fixture();
+        let operations = message_chain(&account, 3);
+        store
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, operations.clone()), 64)
+            .unwrap();
+        let path = store.database_path();
+        drop(store);
+        drop(Store::open(Some(dir.path())).unwrap());
+        let before = byte_table_rows(&path);
+
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 81);
+        for name in DROPPED {
+            write
+                .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+                .insert([7_u8; 8].as_slice(), [9_u8; 4].as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        drop(database);
+
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::schema_init::CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            store
+                .room_scoped_author_chain_tip(&scope_log_chain(&account))
+                .unwrap(),
+            Some(tip_of(&operations[2]))
+        );
+        drop(store);
+        let after = byte_table_rows(&path);
+        assert!(
+            after
+                .iter()
+                .all(|(name, _)| !DROPPED.contains(&name.as_str()))
+        );
+        assert_eq!(after, before);
     }
 }

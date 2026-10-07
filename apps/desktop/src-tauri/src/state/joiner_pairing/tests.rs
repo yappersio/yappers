@@ -386,3 +386,17 @@ async fn conflicting_material_is_not_reclassified_and_active_identity_is_preserv
         .await
         .unwrap();
 }
+
+/// P-DEVICE-CAP: a joiner the approver refused for the device limit fails
+/// with its own reason, not the generic one, and is no cancellation: the
+/// attempt was already discarded once, in `hub_app`, and the desktop
+/// discards nothing more.
+#[test]
+fn a_device_limit_refusal_fails_with_its_own_reason() {
+    let error = JoinerPairingAttemptError::Fresh(hub_app::DevicePairingError::DeviceLimitReached);
+    assert!(!error.is_cancelled());
+    assert_eq!(
+        serde_json::to_value(error.failure()).unwrap(),
+        serde_json::json!("device_limit")
+    );
+}

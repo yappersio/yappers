@@ -6,11 +6,11 @@ use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
     ContentResourcePreviewResponse, ContentResourceSettingsResponse, ConversationAroundResponse,
-    ConversationPageResponse, CurrentDeviceRevocationResponse, DeliveryActionResponse,
-    DesktopState, DesktopStateError, DeviceRevokeResponse, DiscardSpaceAttachmentSelectionResponse,
-    FriendControlResponse, JoinerPairingAction, JoinerPairingAttemptError,
-    MarkConversationReadResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    RecentActivityResponse, StartedJoinerPairing,
+    ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
+    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
+    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse, JoinerPairingAction,
+    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -75,6 +75,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
             DesktopStateError::PairingStart => "pairing_start_failed",
@@ -103,6 +104,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReplyOutsideConversation => {
                 "direct_message_reply_outside_conversation"
             }
+            DesktopStateError::DirectMessageChangeUnavailable => {
+                "direct_message_change_unavailable"
+            }
+            DesktopStateError::DirectMessageEditEmpty => "direct_message_edit_empty",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
@@ -123,7 +128,6 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendDecision => "friend_decision_failed",
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ContactNotFriend => "contact_not_friend",
-            DesktopStateError::ContactCapacity => "contact_capacity",
             DesktopStateError::CodeMalformed => "code_malformed",
             DesktopStateError::CodeNotFound => "code_not_found",
             DesktopStateError::CodeExpired => "code_expired",
@@ -137,6 +141,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
             DesktopStateError::ProfileAvatarInvalid(error) => profile_avatar_code(error),
             DesktopStateError::ProfileAvatarUnavailable => "profile_avatar_unavailable",
+            DesktopStateError::ProfileBannerInvalid => "profile_banner_invalid",
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
@@ -222,8 +227,12 @@ pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
         Some(state) => state.snapshot().map_err(Into::into),
         None => Err(CommandError {
             code: app
-                .try_state::<crate::state::DesktopStartupFailure>()
-                .map_or("store_unavailable", |failure| failure.code()),
+                .try_state::<crate::startup_recovery::DesktopStartup>()
+                .and_then(|startup| startup.failure())
+                .map_or(
+                    "store_unavailable",
+                    crate::state::DesktopStartupFailure::code,
+                ),
             entry: None,
             retry_at_ms: None,
         }),
@@ -559,7 +568,9 @@ pub struct AccountSyncDiagnosticReport {
     manifest_refresh_failures: u32,
     runtime_task_failures: u32,
     attempt_timeout_failures: u32,
+    skipped_contacts: u32,
     last_catalog_failure: Option<&'static str>,
+    last_peer_governance_failure: Option<&'static str>,
     last_device_sync_failure: Option<&'static str>,
 }
 
@@ -608,7 +619,9 @@ pub async fn get_account_sync_diagnostic(
             manifest_refresh_failures: report.manifest_refresh_failures,
             runtime_task_failures: report.runtime_task_failures,
             attempt_timeout_failures: report.attempt_timeout_failures,
+            skipped_contacts: report.skipped_contacts,
             last_catalog_failure: report.last_catalog_failure,
+            last_peer_governance_failure: report.last_peer_governance_failure,
             last_device_sync_failure: report.last_device_sync_failure.map(
                 |failure| match failure {
                     hub_app::AccountDeviceSyncFailure::Connect => "connect",
@@ -654,6 +667,13 @@ pub async fn get_account_sync_diagnostic(
         },
         device_sync,
     }))
+}
+
+#[tauri::command]
+pub async fn get_dm_history_sync_status(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::DmHistorySyncStatusResponse, CommandError> {
+    state.get_dm_history_sync_status().await.map_err(Into::into)
 }
 
 fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnostic {
@@ -958,18 +978,21 @@ pub async fn remove_friend(
 /// photo: absent keeps it, `{ kind: "remove" }` removes it and
 /// `{ kind: "set", avatarBase64 }` sets a cropped, compressed PNG, WebP or
 /// JPEG. A photo that is no small avatar is refused with a
-/// `profile_avatar_*` code (`profile_avatar_code`).
+/// `profile_avatar_*` code (`profile_avatar_code`). C25: `banner` does the
+/// same to its banner, `{ kind: "set", key }` naming a built-in backdrop; a
+/// key of no banner key's shape is refused with `profile_banner_invalid`.
 #[tauri::command]
 pub async fn update_profile(
     display_name: String,
     about: String,
     status: String,
     avatar: Option<crate::state::ProfileAvatarInput>,
+    banner: Option<crate::state::ProfileBannerInput>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state
-        .update_profile(display_name, about, status, avatar)
+        .update_profile(display_name, about, status, avatar, banner)
         .await;
     emit_snapshot_result(&app, &state, result)
 }
@@ -1155,6 +1178,19 @@ pub async fn get_conversation_page(
         .map_err(Into::into)
 }
 
+/// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
+/// which the timeline shows as rows needing a newer version.
+#[tauri::command]
+pub async fn get_conversation_placeholders(
+    peer_account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<ConversationPlaceholderSnapshot>, CommandError> {
+    state
+        .conversation_placeholders(peer_account_id)
+        .await
+        .map_err(Into::into)
+}
+
 /// Test round 1, T20: the page of a conversation that holds one DM, for
 /// jumping to a replied-to DM that is not loaded yet.
 #[tauri::command]
@@ -1181,6 +1217,55 @@ pub async fn send_direct_message(
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .send_direct_message(peer_account_id, text, reply_to)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// P-MULTI-DEVICE-DM, D4: edits one of the local account's own DMs to say
+/// `text`; emits the new revision as `send_packet` does.
+#[tauri::command]
+pub async fn edit_direct_message(
+    peer_account_id: String,
+    delivery_id: String,
+    text: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .edit_direct_message(peer_account_id, delivery_id, text)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// P-MULTI-DEVICE-DM, D4: deletes one of the local account's own DMs for
+/// everyone; emits the new revision as `send_packet` does.
+#[tauri::command]
+pub async fn delete_direct_message(
+    peer_account_id: String,
+    delivery_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .delete_direct_message(peer_account_id, delivery_id)
         .await;
     match result {
         Ok(response) => {
@@ -1688,6 +1773,14 @@ mod tests {
                 DesktopStateError::DirectMessageReplyOutsideConversation,
                 "direct_message_reply_outside_conversation",
             ),
+            (
+                DesktopStateError::DirectMessageChangeUnavailable,
+                "direct_message_change_unavailable",
+            ),
+            (
+                DesktopStateError::DirectMessageEditEmpty,
+                "direct_message_edit_empty",
+            ),
         ];
         for (error, code) in cases {
             assert_eq!(
@@ -1716,6 +1809,11 @@ mod tests {
             ScopedErrorKind::AttachmentPreviewTooLarge.code(),
             ScopedErrorKind::ReplyTargetOutsideChannel.code(),
             ScopedErrorKind::WordFilterBlocked.code(),
+            ScopedErrorKind::ChangeTooLarge.code(),
+            ScopedErrorKind::VoiceCallFull.code(),
+            ScopedErrorKind::VoiceCallFullCapacity.code(),
+            ScopedErrorKind::VoiceCallNeedsUpdate.code(),
+            ScopedErrorKind::UpdateRequired.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

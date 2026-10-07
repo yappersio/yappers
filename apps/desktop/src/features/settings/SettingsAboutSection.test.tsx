@@ -23,7 +23,7 @@ describe("About copy", () => {
     expect(textContent(header)).toContain(locale === "en" ? "This device" : "Bu cihaz");
     expect(byRole(html, "heading", locale === "en" ? "About & diagnostics" : "Hakkında")).not.toBeNull();
     expect(parts(parseMarkup(html), "settings-page", "diagnostics")).toHaveLength(1);
-    expect(html).toContain(locale === "en" ? "Schema version" : "Şema sürümü");
+    expect(html).toContain(locale === "en" ? "Data format version" : "Veri biçimi sürümü");
     expect(html).toContain("Monda");
     expect(html).toContain("Fira Code");
     expect(html).toContain("CC BY 3.0");

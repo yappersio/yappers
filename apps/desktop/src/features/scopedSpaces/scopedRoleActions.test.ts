@@ -12,7 +12,7 @@ import {
   scopedUpdateRole,
 } from "../../bridge/scopedRolesBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
-import { scopedListSpaces, scopedSpaceMembers } from "../../bridge/scopedSpacesBridge";
+import { scopedListSpaces, scopedSpaceMembersPage } from "../../bridge/scopedSpacesBridge";
 
 import {
   appointScopedAdminAction,
@@ -50,7 +50,7 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedCreateSpace: vi.fn(),
   scopedSpaceChannels: vi.fn(),
   scopedCreateChannel: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -92,9 +92,9 @@ beforeEach(() => {
   vi.mocked(scopedTransferOwnership).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedListSpaces).mockReset();
-  vi.mocked(scopedSpaceMembers).mockReset();
+  vi.mocked(scopedSpaceMembersPage).mockReset();
   vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS] });
-  vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [MEMBER] });
+  vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [MEMBER], next: null, total: 1 });
   vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
 });
 
@@ -112,7 +112,7 @@ describe("defineScopedRoleAction", () => {
       status: "ready",
       roles: [MODERATORS],
     });
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(scopedListSpaces).not.toHaveBeenCalled();
   });
 
@@ -161,7 +161,7 @@ describe("updateScopedRoleAction/deleteScopedRoleAction", () => {
     );
     expect(scopedSpaceRoles).toHaveBeenCalledWith(SPACE_ID);
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
   });
 
   it("sends the whole look it is given, and a cleared colour and badge as null", async () => {
@@ -239,7 +239,7 @@ describe("setScopedMemberRoleAction", () => {
     const result = await setScopedMemberRoleAction(store, SPACE_ID, ROLE_ID, ACCOUNT_ID, true);
 
     expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(store.getState().entries).toEqual({});
   });
 });
@@ -259,7 +259,7 @@ describe("appointScopedAdminAction/removeScopedAdminAction", () => {
 
     expect(scopedAppointAdmin).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
     expect(scopedRemoveAdmin).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
-    expect(scopedSpaceMembers).toHaveBeenCalledTimes(2);
+    expect(scopedSpaceMembersPage).toHaveBeenCalledTimes(2);
     expect(scopedSpaceRoles).not.toHaveBeenCalled();
   });
 
@@ -289,7 +289,7 @@ describe("transferScopedOwnershipAction", () => {
     await expect(transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({ ok: true });
 
     expect(scopedTransferOwnership).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
-    expect(scopedSpaceMembers).toHaveBeenCalledWith(SPACE_ID);
+    expect(scopedSpaceMembersPage).toHaveBeenCalledWith(SPACE_ID, null, 500);
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
     expect(scopedSpaceModeration).toHaveBeenCalledWith(SPACE_ID);
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({ kind: "members" });
@@ -314,6 +314,7 @@ describe("transferScopedOwnershipAction", () => {
       channelCount: 1,
       avatar: null,
       archived: false,
+      updateRequired: false,
     };
     const store = createScopedSpaceQueryStore();
     store.getState().replace(SCOPED_SPACE_LIST_KEY, {
@@ -347,7 +348,7 @@ describe("transferScopedOwnershipAction", () => {
       ok: false,
       errorCode: "scoped_not_member",
     });
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(scopedListSpaces).not.toHaveBeenCalled();
     expect(store.getState().entries).toEqual({});
   });

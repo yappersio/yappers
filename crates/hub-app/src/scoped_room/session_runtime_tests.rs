@@ -246,7 +246,7 @@ async fn one_streamless_endpoint_cannot_stop_another_member_establishing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn eight_unknown_endpoints_cannot_use_the_known_member_reserve() {
+async fn relayed_unknown_endpoints_cannot_use_the_known_member_reserve() {
     let owner = TestAccount::create("batch-a3-reserve-owner").await;
     let member = TestAccount::create("batch-a3-reserve-member").await;
     let (room_id, _) = join_space(&owner, &member, test_now_ms());
@@ -254,7 +254,7 @@ async fn eight_unknown_endpoints_cannot_use_the_known_member_reserve() {
     let runtime = start_inbound_runtime(&owner, &network);
     settle().await;
     let mut held = Vec::new();
-    for marker in 0..session_runtime::MAX_UNKNOWN_INBOUND_ACCEPTS {
+    for marker in 0..session_runtime::MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS {
         held.push(
             dial_streamless(
                 &network,
@@ -267,14 +267,14 @@ async fn eight_unknown_endpoints_cannot_use_the_known_member_reserve() {
     let refused = dial_streamless(&network, &owner, IrohEndpointId::from_bytes([0xbf; 32])).await;
     let close = tokio::time::timeout(Duration::from_millis(100), refused.closed())
         .await
-        .expect("a ninth unknown endpoint closes promptly");
+        .expect("one relayed unknown endpoint past the relayed share closes promptly");
     assert_eq!(close.code, u32::from(RoomScopedCloseCode::BUSY.code()));
     let handle = tokio::time::timeout(
         Duration::from_secs(2),
         establish_inbound_member(&owner, &member, &network, &runtime, room_id),
     )
     .await
-    .expect("the genuine member uses the reserve while all eight unknowns remain pending");
+    .expect("the genuine member uses the reserve while every relayed unknown remains pending");
     for link in &held {
         assert_streamless_open(link).await;
     }
@@ -329,7 +329,7 @@ async fn kicked_blocked_and_revoked_member_endpoints_lose_the_pending_member_res
         let runtime = start_inbound_runtime(&owner, &network);
         settle().await;
         let mut held = Vec::new();
-        for marker in 0..session_runtime::MAX_UNKNOWN_INBOUND_ACCEPTS {
+        for marker in 0..session_runtime::MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS {
             held.push(
                 dial_streamless(
                     &network,
@@ -470,7 +470,7 @@ async fn peer_authority_committed_without_a_scoped_event_immediately_loses_membe
     let runtime = start_inbound_runtime(&owner, &network);
     settle().await;
     let mut held = Vec::new();
-    for marker in 0..session_runtime::MAX_UNKNOWN_INBOUND_ACCEPTS {
+    for marker in 0..session_runtime::MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS {
         held.push(
             dial_streamless(
                 &network,
@@ -638,7 +638,7 @@ async fn public_hub_card_import_notifies_once_and_adds_a_new_endpoint_to_member_
     let runtime = start_inbound_runtime(&owner, &network);
     settle().await;
     let mut held = Vec::new();
-    for marker in 0..session_runtime::MAX_UNKNOWN_INBOUND_ACCEPTS {
+    for marker in 0..session_runtime::MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS {
         held.push(
             dial_streamless(
                 &network,

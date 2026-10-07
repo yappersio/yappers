@@ -100,8 +100,14 @@ pub struct AccountSyncRuntimeReport {
     pub manifest_refresh_failures: u32,
     pub runtime_task_failures: u32,
     pub attempt_timeout_failures: u32,
+    /// Contacts skipped in converged passes because their sibling catalog artifact could not
+    /// be adopted.
+    pub skipped_contacts: u32,
     pub last_local_state_failure: Option<&'static str>,
     pub last_catalog_failure: Option<&'static str>,
+    /// The exact peer-governance variant of the last failed pass, or the last per-contact
+    /// skip of a converged one.
+    pub last_peer_governance_failure: Option<&'static str>,
     pub last_device_sync_failure: Option<AccountDeviceSyncFailure>,
 }
 
@@ -133,7 +139,7 @@ pub enum AccountDeviceSyncFailure {
     ConnectionTimeout,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum AccountSyncFailureClass {
     LocalState,
     RouteUnavailable,
@@ -144,6 +150,22 @@ pub(super) enum AccountSyncFailureClass {
     ManifestRefresh,
     RuntimeTask,
     AttemptTimeout,
+}
+
+impl AccountSyncFailureClass {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::LocalState => "local_state",
+            Self::RouteUnavailable => "route_unavailable",
+            Self::PeerAuthority => "peer_authority",
+            Self::Catalog => "catalog",
+            Self::PeerGovernance => "peer_governance",
+            Self::DeviceSync => "device_sync",
+            Self::ManifestRefresh => "manifest_refresh",
+            Self::RuntimeTask => "runtime_task",
+            Self::AttemptTimeout => "attempt_timeout",
+        }
+    }
 }
 
 impl AccountSyncRuntimeReport {
@@ -187,6 +209,7 @@ pub struct AccountSyncRuntime {
     commands: mpsc::Sender<RuntimeCommand>,
     snapshots: watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
     join: Option<JoinHandle<()>>,
+    observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 }
 
 impl AccountSyncRuntime {
@@ -202,6 +225,13 @@ impl AccountSyncRuntime {
         let state_rx = app.subscribe_state_invalidations();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
+        let observation_actor = Arc::new(app.device_connection_observations.activate(
+            crate::device_connection_observations::ObservationOwner {
+                account_id: identity.account_id(),
+                local_device_id: identity.device_id(),
+                local_device_generation: identity.device_generation(),
+            },
+        ));
         let join = scheduler::spawn_runtime(
             app,
             endpoint,
@@ -212,11 +242,13 @@ impl AccountSyncRuntime {
             state_rx,
             command_rx,
             snapshot_tx,
+            Arc::clone(&observation_actor),
         )?;
         Ok(Self {
             commands,
             snapshots,
             join: Some(join),
+            observation_actor,
         })
     }
 
@@ -262,6 +294,7 @@ impl AccountSyncRuntime {
     }
 
     pub async fn shutdown(mut self) -> Result<(), AccountSyncRuntimeError> {
+        self.observation_actor.retire();
         let (reply, response) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Shutdown { reply })
@@ -280,6 +313,7 @@ impl AccountSyncRuntime {
 
 impl Drop for AccountSyncRuntime {
     fn drop(&mut self) {
+        self.observation_actor.retire();
         if let Some(join) = self.join.take() {
             join.abort();
         }

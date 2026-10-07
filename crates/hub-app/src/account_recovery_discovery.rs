@@ -177,18 +177,22 @@ impl AccountRecoveryDiscoveryRuntime {
     }
 }
 
+/// The first port of the pool this device can bind and broadcast from. Any
+/// port's error only moves on to the next one: a port the OS reserved or
+/// denies (Windows answers such a port with an access error, not
+/// `AddrInUse`) says nothing about the others.
 fn bind_socket() -> Result<tokio::net::UdpSocket, io::Error> {
     let mut last_error = None;
     for offset in 0..DISCOVERY_PORT_COUNT {
         let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT_START + offset);
-        match UdpSocket::bind(address) {
-            Ok(socket) => {
-                socket.set_nonblocking(true)?;
-                socket.set_broadcast(true)?;
-                return tokio::net::UdpSocket::from_std(socket);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => last_error = Some(error),
-            Err(error) => return Err(error),
+        let bound = UdpSocket::bind(address).and_then(|socket| {
+            socket.set_nonblocking(true)?;
+            socket.set_broadcast(true)?;
+            tokio::net::UdpSocket::from_std(socket)
+        });
+        match bound {
+            Ok(socket) => return Ok(socket),
+            Err(error) => last_error = Some(error),
         }
     }
     Err(last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "no recovery port")))

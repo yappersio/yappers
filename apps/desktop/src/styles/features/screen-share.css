@@ -331,6 +331,20 @@
   color: var(--hub-danger-ink);
 }
 
+.hub-scope-go-live.hub-part-denied {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-go-live.hub-part-denied-text {
+  flex: 1 1 14rem;
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
 /* ------------------------------------------------------------------------
  * The panel: Share screen, the live section, the stream being watched.
  */
@@ -399,6 +413,10 @@
   grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
   align-items: center;
   gap: var(--hub-space-2);
+}
+
+.hub-scope-share-live.hub-part-body[data-preview="none"] {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .hub-scope-share-live.hub-part-preview {
@@ -826,11 +844,13 @@
   inline-size: 100%;
 }
 
-/* No row gives the DM view's stream a height: the frame takes the picture's shape at full width. */
+/* No row gives the DM view's stream a height: the frame takes the picture's shape at full width,
+ * capped so the conversation under the call (about 32rem of chrome, call controls, a few lines and
+ * the composer) always keeps its room, whatever the window's or the picture's size. */
 .hub-scope-dm-call.hub-part-stream .hub-scope-stream-frame.hub-part-root {
   inline-size: 100%;
   aspect-ratio: var(--stream-ratio, 1.7778);
-  max-block-size: min(50vh, 28rem);
+  max-block-size: clamp(6rem, calc(100dvh - 32rem), min(50vh, 28rem));
 }
 
 .hub-scope-peer-stream.hub-part-root {

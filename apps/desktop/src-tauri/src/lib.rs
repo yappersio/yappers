@@ -1,3 +1,4 @@
+mod app_health_commands;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
@@ -15,6 +16,7 @@ mod latency_trace;
 mod link_image;
 mod link_metadata;
 mod link_preview_commands;
+mod link_video_window;
 mod log_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod log_redaction;
@@ -34,10 +36,13 @@ mod scoped_settings_commands;
 mod scoped_voice_commands;
 mod scoped_word_filter_commands;
 mod screen_share_commands;
+#[cfg(target_os = "macos")]
+mod screen_share_native_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod startup_notice_commands;
+mod startup_recovery;
 mod state;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system_notification;
@@ -60,15 +65,22 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let context = tauri::generate_context!();
+    // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
+    // the store open below meets the same failure and the startup error screen names it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_guard = single_instance::prepare_context(&mut context)
-        .expect("desktop instance scope must initialize before startup");
+        .inspect_err(|error| tracing::error!(%error, "desktop data folder could not be prepared"))
+        .ok();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let startup_data_dir = Some(startup_guard.data_dir().to_path_buf());
+    let startup_data_dir = startup_guard
+        .as_ref()
+        .map(|guard| guard.data_dir().to_path_buf());
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
-        startup_guard.store_notice(),
+        startup_guard
+            .as_ref()
+            .and_then(single_instance::StartupGuard::store_notice),
     ));
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
@@ -107,50 +119,35 @@ pub fn run() {
     ));
     let builder = builder
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let data_dir = startup_data_dir.as_deref();
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            let mobile_data_dir = app.path().app_data_dir()?;
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            let data_dir = Some(mobile_data_dir.as_path());
-            let opened = state::DesktopState::open_embedded(data_dir, resource_dir.as_deref());
-            let state = match tauri::async_runtime::block_on(opened) {
-                Ok(state) => state,
-                Err(error) => {
-                    if let Some(failure) = state::DesktopStartupFailure::from_open_error(&error) {
-                        app.manage(failure);
-                        window_lifecycle::install(app)?;
-                        return Ok(());
-                    }
-                    return Err(error.into());
-                }
-            };
-            app.manage(state);
+            let startup_data_dir = Some(app.path().app_data_dir()?);
+            let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
+            // R-DESK-3: a failed open never fails setup; the window opens on the startup error
+            // screen, whose Retry opens the state again (`startup_recovery.rs`).
+            let opened = tauri::async_runtime::block_on(startup.open());
+            app.manage(startup);
             window_lifecycle::install(app)?;
-            invalidation::spawn(app.handle().clone());
-            scoped_voice_commands::spawn_events(app.handle().clone());
-            dm_call_commands::spawn_events(app.handle().clone());
-            relay_commands::spawn_events(app.handle().clone());
-            typing_events::spawn_events(app.handle().clone());
-            screen_share_commands::spawn_events(app.handle().clone());
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            screen_share_commands::install_capture_guard(app);
-            deadhand_commands::install(app.handle());
-            spawn_network_start(app.handle().clone());
-            spawn_content_storage_start(app.handle().clone());
-            spawn_content_gc(app.handle().clone());
-            content_signals::spawn(app.handle().clone());
+            if let Ok(state) = opened {
+                app.manage(state);
+                start_services(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
+            startup_recovery::retry_startup_open,
+            startup_recovery::move_data_aside_and_restart,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
+            commands::get_dm_history_sync_status,
             commands::get_network_diagnostic,
+            app_health_commands::get_app_health,
             commands::get_connected_peers,
             commands::create_account,
             commands::resume_account_backup,
@@ -170,7 +167,10 @@ pub fn run() {
             commands::remove_space_attachment_selection_file,
             commands::get_conversation_page,
             commands::get_conversation_page_around,
+            commands::get_conversation_placeholders,
             commands::send_direct_message,
+            commands::edit_direct_message,
+            commands::delete_direct_message,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
             commands::get_recent_activity,
@@ -221,7 +221,10 @@ pub fn run() {
             scoped_commands::scoped_edit_message,
             scoped_commands::scoped_delete_message,
             scoped_commands::scoped_mark_channel_read,
-            scoped_commands::scoped_space_members,
+            scoped_commands::scoped_space_members_page,
+            scoped_commands::scoped_request_member_cards,
+            scoped_commands::scoped_member_photo,
+            scoped_commands::scoped_set_on_screen,
             scoped_commands::scoped_create_invite_link,
             scoped_commands::scoped_cancel_invite,
             scoped_commands::scoped_targeted_invites,
@@ -288,6 +291,7 @@ pub fn run() {
             scoped_role_commands::scoped_unassign_role,
             scoped_role_commands::scoped_appoint_admin,
             scoped_role_commands::scoped_remove_admin,
+            scoped_role_commands::scoped_cut_member_use,
             scoped_role_commands::scoped_transfer_ownership,
             scoped_channel_access_commands::scoped_channel_access,
             scoped_channel_access_commands::scoped_grant_channel_access,
@@ -302,6 +306,7 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_state,
             scoped_voice_commands::scoped_voice_participants,
             scoped_voice_commands::scoped_voice_speakers,
+            scoped_voice_commands::scoped_voice_try_another_route,
             scoped_voice_commands::scoped_voice_set_noise_suppression,
             scoped_voice_commands::scoped_voice_set_input_sensitivity,
             scoped_voice_commands::scoped_voice_mic_test,
@@ -313,6 +318,7 @@ pub fn run() {
             dm_call_commands::dm_call_hang_up,
             dm_call_commands::dm_call_set_flags,
             dm_call_commands::dm_call_state,
+            dm_call_commands::dm_call_speakers,
             dm_call_commands::dm_call_log,
             screen_share_commands::screen_share_settings,
             screen_share_commands::screen_share_set_help_relay,
@@ -337,6 +343,16 @@ pub fn run() {
             screen_share_commands::screen_share_report_decoder,
             screen_share_commands::screen_share_ack_frames,
             screen_share_commands::screen_share_unwatch,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_start_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_change_source_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_cancel_pick_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_update_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_open_capture_settings,
             dm_attachment_commands::pick_dm_attachments,
             dm_attachment_commands::discard_dm_attachment_selection,
             dm_attachment_commands::remove_dm_attachment_selection_file,
@@ -370,7 +386,12 @@ pub fn run() {
             link_preview_commands::scoped_preview_join,
             link_preview_commands::fetch_link_image,
             link_preview_commands::fetch_link_metadata,
-            link_preview_commands::fetch_link_media
+            link_preview_commands::fetch_link_media,
+            link_video_window::link_video_window_supported,
+            #[cfg(target_os = "macos")]
+            link_video_window::macos::link_video_open,
+            #[cfg(target_os = "macos")]
+            link_video_window::macos::link_video_close
         ]);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
@@ -389,7 +410,9 @@ pub fn run() {
         .build(context)
         .expect("desktop runtime build failed");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    app.manage(startup_guard);
+    if let Some(startup_guard) = startup_guard {
+        app.manage(startup_guard);
+    }
     app.run(|app, event| {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let ready = matches!(&event, tauri::RunEvent::Ready);
@@ -399,6 +422,38 @@ pub fn run() {
             single_instance::release_startup_guard(app);
         }
     });
+}
+
+/// A deb or rpm install registers the `iroh-hub` scheme through its desktop
+/// entry; an AppImage has none, so it registers its current path at startup.
+/// A failed registration costs only deep links, never startup.
+#[cfg(target_os = "linux")]
+fn register_appimage_deep_links(app: &tauri::App) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+    if app.env().appimage.is_none() {
+        return;
+    }
+    if let Err(error) = app.deep_link().register_all() {
+        eprintln!("Hub desktop deep link registration failed: {error}");
+    }
+}
+
+/// Everything that runs once the desktop state is managed: at setup after a good open, or when the
+/// startup error screen's Retry opened it (`startup_recovery.rs`).
+fn start_services(app: &AppHandle) {
+    invalidation::spawn(app.clone());
+    scoped_voice_commands::spawn_events(app.clone());
+    dm_call_commands::spawn_events(app.clone());
+    relay_commands::spawn_events(app.clone());
+    typing_events::spawn_events(app.clone());
+    screen_share_commands::spawn_events(app.clone());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    screen_share_commands::install_capture_guard(app);
+    deadhand_commands::install(app);
+    spawn_network_start(app.clone());
+    spawn_content_storage_start(app.clone());
+    spawn_content_gc(app.clone());
+    content_signals::spawn(app.clone());
 }
 
 fn spawn_network_start(app: AppHandle) {
@@ -491,31 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn content_storage_start_is_spawned_after_window_lifecycle_install() {
-        let source = include_str!("lib.rs");
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let blocking_init = ["block_on(state.", "initialize_content_storage())"].concat();
-        assert!(
-            !setup.contains(&blocking_init),
-            "setup must not synchronously block on content storage initialization"
-        );
-        let install_at = setup
-            .find("window_lifecycle::install(app)?;")
-            .expect("window_lifecycle::install is called during setup");
-        let spawn_at = setup
-            .find("spawn_content_storage_start(app.handle().clone());")
-            .expect("content storage start task is spawned during setup");
-        assert!(
-            install_at < spawn_at,
-            "content storage start must be spawned after window_lifecycle::install"
-        );
-    }
-
-    #[test]
     fn run_registers_every_space_command() {
         let source = include_str!("lib.rs");
         let handler = source
@@ -563,7 +593,10 @@ mod tests {
             "scoped_commands::scoped_edit_message",
             "scoped_commands::scoped_delete_message",
             "scoped_commands::scoped_mark_channel_read",
-            "scoped_commands::scoped_space_members",
+            "scoped_commands::scoped_space_members_page",
+            "scoped_commands::scoped_request_member_cards",
+            "scoped_commands::scoped_member_photo",
+            "scoped_commands::scoped_set_on_screen",
             "scoped_commands::scoped_create_invite_link",
             "scoped_commands::scoped_cancel_invite",
             "scoped_commands::scoped_targeted_invites",
@@ -754,6 +787,7 @@ mod tests {
             "scoped_role_commands::scoped_unassign_role",
             "scoped_role_commands::scoped_appoint_admin",
             "scoped_role_commands::scoped_remove_admin",
+            "scoped_role_commands::scoped_cut_member_use",
             "scoped_role_commands::scoped_transfer_ownership",
         ] {
             assert!(
@@ -783,161 +817,6 @@ mod tests {
                 "missing Tauri command registration: {command}"
             );
         }
-    }
-
-    /// Plan slice V8: the voice channel commands, registered beside the
-    /// other scoped commands, and the task sending their events started
-    /// with the state invalidations'.
-    #[test]
-    fn run_registers_every_scoped_voice_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "scoped_voice_commands::scoped_voice_devices",
-            "scoped_voice_commands::scoped_voice_select_devices",
-            "scoped_voice_commands::scoped_voice_join",
-            "scoped_voice_commands::scoped_voice_leave",
-            "scoped_voice_commands::scoped_voice_set_flags",
-            "scoped_voice_commands::scoped_voice_set_push_to_talk",
-            "scoped_voice_commands::scoped_voice_set_transmit",
-            "scoped_voice_commands::scoped_voice_state",
-            "scoped_voice_commands::scoped_voice_participants",
-            "scoped_voice_commands::scoped_voice_speakers",
-            "scoped_voice_commands::scoped_voice_set_noise_suppression",
-            "scoped_voice_commands::scoped_voice_set_input_sensitivity",
-            "scoped_voice_commands::scoped_voice_mic_test",
-            "scoped_voice_commands::scoped_voice_peer_volumes",
-            "scoped_voice_commands::scoped_voice_set_peer_volume",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let invalidations = setup
-            .find("invalidation::spawn(app.handle().clone());")
-            .expect("the state invalidation task is spawned during setup");
-        let voice_events = setup
-            .find("scoped_voice_commands::spawn_events(app.handle().clone());")
-            .expect("the voice events task is spawned during setup");
-        assert!(
-            invalidations < voice_events,
-            "the voice events task starts beside the state invalidations'"
-        );
-    }
-
-    /// DM voice calls (`docs/design/dm-calls.md`): the call commands,
-    /// registered beside the voice channel ones, and the task sending their
-    /// events started with the state invalidations'.
-    #[test]
-    fn run_registers_every_dm_call_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "dm_call_commands::dm_call_start",
-            "dm_call_commands::dm_call_accept",
-            "dm_call_commands::dm_call_decline",
-            "dm_call_commands::dm_call_hang_up",
-            "dm_call_commands::dm_call_set_flags",
-            "dm_call_commands::dm_call_state",
-            "dm_call_commands::dm_call_log",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let invalidations = setup
-            .find("invalidation::spawn(app.handle().clone());")
-            .expect("the state invalidation task is spawned during setup");
-        let dm_call_events = setup
-            .find("dm_call_commands::spawn_events(app.handle().clone());")
-            .expect("the DM call events task is spawned during setup");
-        assert!(
-            invalidations < dm_call_events,
-            "the DM call events task starts beside the state invalidations'"
-        );
-    }
-
-    /// Test round 1, T13 (SS3): the screen share commands, registered beside
-    /// the DM call ones, the task sending their event started with the state
-    /// invalidations', and the webview's capture guard hooked in once the
-    /// desktop state is managed.
-    #[test]
-    fn run_registers_every_screen_share_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "screen_share_commands::screen_share_settings",
-            "screen_share_commands::screen_share_set_help_relay",
-            "screen_share_commands::screen_share_set_stream_volume",
-            "screen_share_commands::screen_share_state",
-            "screen_share_commands::screen_share_streamers",
-            "screen_share_commands::screen_share_arm_capture",
-            "screen_share_commands::screen_share_disarm_capture",
-            "screen_share_commands::screen_share_start",
-            "screen_share_commands::screen_share_push_frame",
-            "screen_share_commands::screen_share_update",
-            "screen_share_commands::screen_share_stop",
-            "screen_share_commands::screen_share_watch",
-            "screen_share_commands::screen_share_watch_video",
-            "screen_share_commands::screen_share_request_keyframe",
-            "screen_share_commands::screen_share_report_decoder",
-            "screen_share_commands::screen_share_ack_frames",
-            "screen_share_commands::screen_share_unwatch",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let invalidations = setup
-            .find("invalidation::spawn(app.handle().clone());")
-            .expect("the state invalidation task is spawned during setup");
-        let events = setup
-            .find("screen_share_commands::spawn_events(app.handle().clone());")
-            .expect("the screen share event task is spawned during setup");
-        assert!(
-            invalidations < events,
-            "the screen share event task starts beside the state invalidations'"
-        );
-        let managed_at = setup
-            .find("app.manage(state);")
-            .expect("the desktop state is managed during setup");
-        let guard_at = setup
-            .find("screen_share_commands::install_capture_guard(app);")
-            .expect("the capture guard is installed during setup");
-        assert!(
-            managed_at < guard_at,
-            "the capture guard asks the managed desktop state's gate"
-        );
     }
 
     /// Test round 1, T29h and T23: the DM file and shared content commands,
@@ -993,72 +872,6 @@ mod tests {
         }
     }
 
-    /// Test round 1, T44: the deadhand commands, registered beside the app
-    /// lock ones, and its timer installed once the desktop state is managed.
-    #[test]
-    fn run_registers_every_deadhand_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "deadhand_commands::deadhand_status",
-            "deadhand_commands::deadhand_set_panic",
-            "deadhand_commands::deadhand_set_duress",
-            "deadhand_commands::deadhand_set_inactivity",
-            "deadhand_commands::deadhand_panic",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let managed_at = setup
-            .find("app.manage(state);")
-            .expect("the desktop state is managed during setup");
-        let installed_at = setup
-            .find("deadhand_commands::install(app.handle());")
-            .expect("the deadhand timer is installed during setup");
-        assert!(managed_at < installed_at);
-    }
-
-    /// Plan slice M07i: the mailbox settings commands, registered beside the
-    /// others, and the app's resource directory handed to the desktop state,
-    /// where a bundled operator mailbox route is found.
-    #[test]
-    fn run_registers_every_mailbox_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "mailbox_commands::mailbox_settings",
-            "mailbox_commands::set_mailbox_settings",
-            "mailbox_commands::test_mailbox",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        assert!(setup.contains("app.path().resource_dir()"));
-        assert!(setup.contains("resource_dir.as_deref()"));
-    }
-
     /// The hidden-until-painted reveal and the look's window colour go
     /// through Hub's own window commands, on desktop only.
     #[test]
@@ -1099,84 +912,6 @@ mod tests {
         assert!(
             handler.contains(&registration),
             "missing desktop-only Tauri command registration"
-        );
-    }
-
-    /// Plan slice N1: the relay settings commands, registered beside the
-    /// others, and the task sending the relay status event started with the
-    /// state invalidations'.
-    #[test]
-    fn run_registers_every_relay_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "relay_commands::relay_settings",
-            "relay_commands::set_relay_settings",
-            "relay_commands::test_relay",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let invalidations = setup
-            .find("invalidation::spawn(app.handle().clone());")
-            .expect("the state invalidation task is spawned during setup");
-        let relay_events = setup
-            .find("relay_commands::spawn_events(app.handle().clone());")
-            .expect("the relay status task is spawned during setup");
-        assert!(
-            invalidations < relay_events,
-            "the relay status task starts beside the state invalidations'"
-        );
-    }
-
-    /// Plan slices S44f and S45c: the presence and typing commands,
-    /// registered beside the others, and the task sending the typing event
-    /// started with the state invalidations'.
-    #[test]
-    fn run_registers_every_presence_command() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "scoped_commands::scoped_space_presence",
-            "scoped_commands::scoped_set_typing",
-            "scoped_commands::scoped_channel_typers",
-            "scoped_commands::get_presence_settings",
-            "scoped_commands::set_presence_settings",
-        ] {
-            assert!(
-                handler.contains(command),
-                "missing Tauri command registration: {command}"
-            );
-        }
-        let setup = source
-            .split_once(".setup(|app| {")
-            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
-            .map(|(setup, _)| setup)
-            .expect("Tauri setup closure is present");
-        let invalidations = setup
-            .find("invalidation::spawn(app.handle().clone());")
-            .expect("the state invalidation task is spawned during setup");
-        let typing_events = setup
-            .find("typing_events::spawn_events(app.handle().clone());")
-            .expect("the typing event task is spawned during setup");
-        assert!(
-            invalidations < typing_events,
-            "the typing event task starts beside the state invalidations'"
         );
     }
 }

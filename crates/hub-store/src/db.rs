@@ -40,6 +40,14 @@ pub struct Store {
     /// the disk yet, and who flushes them (see
     /// [`Self::flush_relayed_admissions`]).
     pub(crate) relayed_durability: RelayedDurability,
+    /// What the checks after open found, and the storage budget's test
+    /// override (see [`crate::store_health`]).
+    pub(crate) store_health: crate::store_health::StoreHealth,
+    /// The account-view evidence revision's test oracle: per account, the revision of its last
+    /// published checkpoint and the full evidence token then (see `account_view`).
+    #[cfg(test)]
+    pub(crate) account_evidence_oracle:
+        Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
     _lock: InstanceLock,
 }
@@ -52,6 +60,10 @@ impl Store {
         Self::finish_open(data_dir, database, instance_lock)
     }
 
+    /// Fails only on identity and key material (R-STORE-3). Every other table
+    /// is checked by [`crate::store_health`]: bounded checks and recoveries
+    /// here, reported and never fatal, the rest by
+    /// [`Self::run_deferred_audits`] after the open.
     fn finish_open(
         data_dir: DataDir,
         database: redb::Database,
@@ -67,90 +79,20 @@ impl Store {
             #[cfg(test)]
             room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64::new(0),
             relayed_durability: RelayedDurability::default(),
+            store_health: crate::store_health::StoreHealth::default(),
+            #[cfg(test)]
+            account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
             _lock: instance_lock,
         };
+        // Identity and key material: without them the account cannot exist, so these stay fatal.
         crate::identity_init::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
-        crate::device_route::bootstrap_device_route_state(&store.database)?;
-        crate::manifest::audit_trusted(&store.database)?;
-        crate::manifest::audit_candidates(&store.database)?;
         crate::pairing_bootstrap::state::audit(&store.database)?;
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database)?;
-        crate::pairing_catch_up::audit_pairing_catch_up(&store.database)?;
-        crate::relationship::audit(&store.database)?;
-        crate::account_view::audit(&store.database)?;
-        crate::activity_retention::audit(&store.database)?;
-        crate::local_diagnostics::audit(&store.database)
-            .map_err(|_| StoreError::Corrupt("local diagnostic audit failed"))?;
-        crate::profile_cache::audit(&store)?;
-        crate::peer_governance::audit(&store.database)?;
-        crate::peer_governance_refresh::audit(&store.database)?;
-        crate::governance::audit(&store.database)?;
-        crate::room_support_staging::audit(&store.database)?;
-        crate::documents::audit_documents(&store.database)?;
-        crate::document_recovery::audit(&store.database)?;
-        crate::outbox::audit_packet_evidence(&store.database)?;
-        crate::outbox::audit_delivery_history(&store.database)
-            .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
-        crate::inbox::audit_inbox(&store.database)?;
-        crate::mailbox_terminal::audit(&store.database)?;
-        crate::mailbox_receipt_obligation::audit(&store.database)?;
-        crate::hub_card::audit_hub_cards(&store.database)?;
-        crate::device_route::audit_device_routes(&store.database)?;
-        crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
-        crate::hub_card::local_route::audit(&store.database)?;
-        crate::content_meta::audit(&store.database)
-            .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
-        crate::pins::persistence::recover_process_leases(&store.database, unix_now_ms())
-            .map_err(|_| StoreError::Corrupt("content lease recovery failed"))?;
-        crate::pins::persistence::audit(&store.database)
-            .map_err(|_| StoreError::Corrupt("content pin audit failed"))?;
-        crate::physical_blobs::gc::recover_process_leases(&store.database, unix_now_ms())
-            .map_err(|_| StoreError::Corrupt("physical blob lease recovery failed"))?;
-        crate::physical_blobs::gc::audit(&store.database)
-            .map_err(|_| StoreError::Corrupt("physical blob audit failed"))?;
-        crate::content_resource_policy::audit(&store.database)
-            .map_err(|_| StoreError::Corrupt("content resource policy audit failed"))?;
-        match crate::content_provider_store::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::ContentProviderStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("content provider audit failed")),
-        }
-        match crate::stream_session::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::StreamSessionStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("stream session audit failed")),
-        }
-        match crate::audio_session::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::AudioSessionStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("audio session audit failed")),
-        }
-        match crate::stream_resume::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::StreamResumeStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("stream resume audit failed")),
-        }
-        match crate::stream_resume_ticket::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::StreamResumeTicketStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("stream resume ticket audit failed")),
-        }
-        crate::message_archive::audit(&store.database)?;
-        crate::room_scoped_read_marker::audit(&store.database)?;
-        crate::room_scoped_last_seen::audit(&store.database)?;
-        crate::room_scoped_room_origin::audit(&store.database)?;
-        // Cached cards an older version stored in a shape this one no longer reads are dropped
-        // before the audit, so an update never keeps the store from opening.
-        crate::room_scoped_member_profile::drop_undecodable(&store.database)?;
-        crate::room_scoped_member_profile::audit(&store.database)?;
-        crate::profile_card_publication::audit(&store.database)?;
-        crate::room_scoped_delivery::audit(&store.database)?;
-        crate::room_scoped_join_request::audit(&store.database)?;
-        crate::room_scoped_mailbox_intake::audit(&store.database)?;
-        crate::room_scoped_mailbox_fanout::recover(&store.database)?;
+        store.run_open_checks();
+        store.recover_process_leases();
         Ok(store)
     }
 
@@ -254,13 +196,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn activity_publications(&self) -> crate::ActivityPublicationRepository<'_> {
-        crate::ActivityPublicationRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn activity_retention(&self) -> crate::ActivityRetentionRepository<'_> {
-        crate::ActivityRetentionRepository::new(self)
+    pub fn packet_activity(&self) -> crate::PacketActivityRepository<'_> {
+        crate::PacketActivityRepository::new(self)
     }
 
     #[must_use]
@@ -296,11 +233,6 @@ impl Store {
     #[must_use]
     pub fn pairing_catch_up(&self) -> crate::PairingCatchUpRepository<'_> {
         crate::PairingCatchUpRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn content_transfers(&self) -> crate::ContentTransferRepository<'_> {
-        crate::ContentTransferRepository::new(self)
     }
 
     #[must_use]
@@ -347,6 +279,34 @@ impl Store {
         &self.database
     }
 
+    /// The leases are the previous process's, so all go. A lease row that
+    /// does not decode is dropped with them and reported repaired; a failure
+    /// is reported degraded, never fatal.
+    fn recover_process_leases(&self) {
+        let now_ms = unix_now_ms();
+        let content = crate::pins::persistence::recover_process_leases(&self.database, now_ms)
+            .map_err(|error| error.to_string());
+        let physical = crate::physical_blobs::gc::recover_process_leases(&self.database, now_ms)
+            .map_err(|error| error.to_string());
+        let recoveries = [
+            ("content_leases", content),
+            ("physical_blob_leases", physical),
+        ];
+        for (table, recovered) in recoveries {
+            match recovered {
+                Ok(0) => {}
+                Ok(dropped) => self.note_table_health(
+                    table,
+                    crate::StoreTableState::Repaired,
+                    format!("dropped {dropped} unreadable leases"),
+                ),
+                Err(reason) => {
+                    self.note_table_health(table, crate::StoreTableState::Degraded, reason);
+                }
+            }
+        }
+    }
+
     pub(crate) fn content_lease_now_ms(&self) -> u64 {
         u64::try_from(self.content_lease_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -363,7 +323,7 @@ fn open_database(data_dir: &DataDir) -> StoreResult<redb::Database> {
     Ok(database)
 }
 
-fn unix_now_ms() -> u64 {
+pub(crate) fn unix_now_ms() -> u64 {
     u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

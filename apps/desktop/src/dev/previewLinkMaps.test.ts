@@ -9,7 +9,7 @@ import {
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
 import { scopedSpacePresence } from "../bridge/scopedPresenceBridge";
-import { scopedListSpaces, scopedSpaceMembers } from "../bridge/scopedSpacesBridge";
+import { scopedListSpaces, scopedSpaceMembersPage } from "../bridge/scopedSpacesBridge";
 import { scopedVoiceParticipants } from "../bridge/scopedVoiceBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -73,7 +73,7 @@ describe("the link-map preview worlds", () => {
     installScenario("link-map-crowd");
     const { spaces } = await scopedListSpaces();
     expect(spaces.map((space) => space.name)).toContain("Fifty Friends");
-    const roster = await scopedSpaceMembers(FIFTY);
+    const roster = await scopedSpaceMembersPage(FIFTY, null, 500);
     expect(roster.members).toHaveLength(50);
     const { members } = await scopedSpacePresence(FIFTY);
     expect(members).toHaveLength(50);

@@ -263,6 +263,7 @@ fn receipt_requires_target_manifest_device() {
         receipt_seq: 1,
         status: ReceiptStatus::RECEIVED,
         received_at_ms: 1_000,
+        ext: Default::default(),
     };
     let receipt = device.sign_receipt(unsigned).unwrap();
     let verified = verify_receipt_for_manifest(&receipt, &manifest).unwrap();

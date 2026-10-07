@@ -18,7 +18,6 @@ export const settingsMessages = {
   sectionVoice: "Voice & audio",
   scopeAccount: "Account",
   scopeDevice: "This device",
-  scopeContribution: "Contribution policy",
   languageSectionTitle: "Language & region",
   languageDescription:
     "Language and regional formatting used by this device.",
@@ -30,8 +29,8 @@ export const settingsMessages = {
     tr: "Türkçe",
   },
   profileTitle: "Profile",
-  profileDescription:
-    "Signed account details shown according to the relationship privacy boundary.",
+  profileDescription: "Your profile as friends see it.",
+  profileBanner: "Banner",
   profileSaved:
     "Profile saved locally. This does not prove remote peers have observed it.",
   profileRefreshPending:
@@ -41,8 +40,10 @@ export const settingsMessages = {
   profileStale:
     "Profile changed while this draft was open. Reset the draft before saving.",
   resetDraft: "Reset draft",
-  statusNotPresence:
-    "Status is profile text shared with accepted contacts. It is not live presence.",
+  /** The save bar of a section whose draft differs from what is saved. */
+  unsavedChanges: "Unsaved changes",
+  discardChanges: "Discard",
+  statusNotPresence: "Shown to friends, not your online status.",
   appearanceTitle: "Appearance",
   appearanceDescription:
     "System accessibility settings take priority.",
@@ -76,9 +77,6 @@ export const settingsMessages = {
   densityDescription: "Spacing of lists and rows.",
   homePlace: "Home place",
   homePlaceDescription: "The place Home shows. Kept on this device only.",
-  homePlaceIstanbul: "Istanbul",
-  homePlaceTokyo: "Tokyo",
-  homePlaceGenerated: (variant: number): string => `Generated scene ${variant}`,
   autoTunedNote: "Chosen for this device's graphics.",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel preview",
@@ -91,19 +89,20 @@ export const settingsMessages = {
     "This returns every appearance setting on this device to its defaults.",
   resetAppearanceConfirmAction: "Reset",
   appearanceSaveError: "Appearance couldn't be saved on this device.",
-  notSet: "Not set",
   privacyTitle: "Identity & privacy",
   privacyDescription:
     "Account public key is identity; display names are not globally unique.",
-  privacyRootTitle: "Root seed",
+  privacyRootTitle: "Recovery words",
   privacyRoot:
-    "Root seed governs the account. Normal device operations use device keys.",
-  privacyRestoreTitle: "Seed restore",
-  privacyRestore:
-    "Seed restore preserves identity, not guaranteed history or backup.",
+    "Your recovery words control the account. Day to day, each device signs with its own keys.",
+  privacyRestoreTitle: "Restoring from words",
+  privacyRestore: "Your recovery words bring back your account, not necessarily its history.",
   privacyRelationshipTitle: "Contacts",
   privacyRelationship:
-    "About and status are accepted-contact data. Pre-acceptance identity stays bounded.",
+    "Only people you accept see your About and status. Others see just your name.",
+  privacyAddressTitle: "Your IP address",
+  privacyAddress:
+    "Connections are direct whenever possible, so the people you talk to, call or share files with can see your IP address. Relays see it too.",
   contributionTitle: "Content contribution",
   contributionDescription:
     "What this device keeps of other members' files, and how it passes them on.",
@@ -121,13 +120,11 @@ export const settingsMessages = {
     "The microphone and speaker Space voice uses, and how you talk. Kept on this device only.",
   voiceKeyboardTitle: "Keyboard",
   aboutTitle: "About & diagnostics",
-  aboutDescription:
-    "Facts about this device's copy of Hub. They are not a release or health claim.",
-  schemaVersion: "Schema version",
-  supportedSchemaVersion: "Supported schema version",
-  storeOpen: "Store open",
-  contentDegraded: "Content storage degraded",
-  coarseNetwork: "Local network service state",
+  schemaVersion: "Data format version",
+  supportedSchemaVersion: "Newest data format this app reads",
+  storeOpen: "Local data open",
+  contentDegraded: "File storage has problems",
+  coarseNetwork: "Network",
   fontsTitle: "Fonts",
   fontLicensesTrigger: "Third-party font licences (Monda, Fira Code)",
   iconsTitle: "Icons",
@@ -169,7 +166,7 @@ export const settingsMessages = {
   /** The native custody preview supplies the estimated release count and bytes. */
   releaseCopiesTitle: "Let go of some copies?",
   contributionStale: "These settings changed. Review the refreshed values and save again.",
-  releaseCopiesEstimate: (count: number, bytes: string) => `These settings are estimated to release ${count} copies (${bytes}). New copies or recent use can change this estimate; disk space may be reclaimed later. Your own uploads stay. Fetching a released file again needs someone who holds it online.`,
+  releaseCopiesEstimate: (count: number, bytes: string) => `These settings are estimated to release ${count} copies (${bytes}). New copies or recent use can change this estimate; disk space may be reclaimed later. Your uploads and DM files stay. Fetching a released file again needs someone who holds it online.`,
   releaseCopiesConfirm: "Save and let go",
   releaseCopiesChanged: "These settings changed while you were deciding.",
   conditions: "Conditions",
@@ -177,7 +174,9 @@ export const settingsMessages = {
   battery: "Battery",
   diskUsage: "Copies of others' files",
   content: "Copies",
-  ownUsage: "Your own uploads",
+  /** `used` and `limit` are formatted amounts of one kind (bytes or a count). */
+  usageOfLimit: (used: string, limit: string): string => `${used} of ${limit}`,
+  ownUsage: "Your uploads and DM files",
   /** `size` is a formatted byte size. */
   ownUsageValue: (size: string, count: number): string =>
     count === 1 ? `${size} in 1 file` : `${size} in ${count} files`,

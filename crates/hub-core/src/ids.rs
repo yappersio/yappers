@@ -100,6 +100,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// BLAKE3 hash of the plaintext image bytes of an immutable profile photo.
+    ProfilePhotoHash,
+    32
+);
+fixed_id!(
     /// Domain-separated digest of one canonical Space Blob GET intent.
     SpaceBlobGetIntentDigest,
     32
@@ -435,22 +440,5 @@ fixed_id!(
 fixed_id!(
     /// Domain-separated identity of one channel epoch key announcement (ADR 0055 decision 20).
     ChannelKeyEpochId,
-    32
-);
-fixed_id!(
-    /// Domain-separated identity of one Space mailbox object: its cleartext
-    /// submission fields, nonces and both ciphertexts.
-    SpaceMailboxObjectId,
-    32
-);
-fixed_id!(
-    /// Random identity of one sender device's monotonic Space mailbox submission lane.
-    SpaceMailboxLaneId,
-    32
-);
-fixed_id!(
-    /// Opaque keyed cancellation handle a mailbox server matches without
-    /// learning the room or channel behind it.
-    SpaceMailboxHandle,
     32
 );

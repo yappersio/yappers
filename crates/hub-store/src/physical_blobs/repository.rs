@@ -5,7 +5,7 @@ use super::{
         MAX_PHYSICAL_BLOB_GC_CANDIDATES, PhysicalBlobApply, PhysicalBlobCustody,
         PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
         PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-        PhysicalBlobRecord, PhysicalBlobStoreError, PhysicalBlobTag,
+        PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobStoreError, PhysicalBlobTag,
     },
     transaction,
 };
@@ -128,6 +128,9 @@ impl<'store> PhysicalBlobRepository<'store> {
             .map_err(StoreError::from)?;
         transaction::claims_in_read(&read, limit)
     }
+    /// Adds `owner` to the blob, then releases copies of other people's files
+    /// the least recently used first while the content storage budget is
+    /// exceeded (R-STORE-2). The new owner is accepted either way.
     pub fn add_owner(
         &self,
         key: PhysicalBlobKey,
@@ -140,7 +143,17 @@ impl<'store> PhysicalBlobRepository<'store> {
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
+        let cache = matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachmentCopy(_));
         let result = transaction::add_owner_in_write(&write, key, bytes, owner, now)?;
+        if result.1 != PhysicalBlobApply::Duplicate {
+            self.store.make_room_in_write(
+                &write,
+                bytes,
+                result.0.last_used_at_ms,
+                Some(key),
+                cache,
+            )?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
@@ -191,8 +204,21 @@ impl<'store> PhysicalBlobRepository<'store> {
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
+        let now_ms = input.now_ms;
+        // Downloading another account's Space attachment is how a copy reaches the disk.
+        let cache = input.kind == PhysicalBlobLeaseKind::Download
+            && matches!(input.scope, PhysicalBlobLeaseScope::ScopedAttachment(_));
         let result =
             transaction::acquire_lease_in_write(&write, input, self.store.content_lease_now_ms())?;
+        if result.1 == PhysicalBlobApply::Inserted {
+            self.store.make_room_in_write(
+                &write,
+                result.0.exact_bytes,
+                now_ms,
+                Some(result.0.key),
+                cache,
+            )?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }

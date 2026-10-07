@@ -1,5 +1,6 @@
 import { Check, RotateCcw } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { useStore } from "zustand";
 
 import {
   commandErrorCode,
@@ -8,23 +9,39 @@ import {
   type ProfileSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
 import {
   analyzeProfileDraft,
+  MAX_DISPLAY_NAME_BYTES,
   MAX_PROFILE_STATUS_GRAPHEMES,
+  MAX_PROFILE_TEXT_BYTES,
 } from "../onboarding/create/profileDraft";
+import { profileBannerChange, profileBannerPickerValue } from "../profile/profileBanner";
 import { ProfilePhotoEditor, type ProfilePhotoOutcome } from "../profile/ProfilePhotoEditor";
+import { ProfileSummary } from "../profile/ProfileSummary";
 import {
   avatarChangeOf,
   photoChangeBlock,
   planProfilePhotoSave,
   type ProfilePhotoChange,
 } from "../profile/profilePhoto";
-import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
+
+/** The refusals a field shows as its own error; the save's result line then says nothing more. */
+const FIELD_ERROR_CODES: ReadonlySet<string> = new Set([
+  "invalid_display_name",
+  "display_name_too_long",
+  "profile_text_too_long",
+  "invalid_profile_status",
+  "profile_status_too_long",
+]);
 
 export function SettingsProfileSection({
   accountId,
@@ -38,13 +55,16 @@ export function SettingsProfileSection({
   onRefresh(): Promise<void>;
 }) {
   const { messages } = useI18n();
+  const copy = messages.onboarding;
   const offline = useNetworkOffline();
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const currentRevision = profile?.revision ?? 0;
   const [baseRevision, setBaseRevision] = useState(currentRevision);
   const [displayName, setDisplayName] = useState(profile?.displayName ?? "");
   const [about, setAbout] = useState(profile?.about ?? "");
   const [status, setStatus] = useState(profile?.status ?? "");
   const [statusDraft, setStatusDraft] = useState(profile?.status ?? "");
+  const [banner, setBanner] = useState(profileBannerPickerValue(profile?.banner));
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{
     tone: "success" | "warning" | "error";
@@ -55,9 +75,15 @@ export function SettingsProfileSection({
   const analysis = analyzeProfileDraft(displayName, about, status);
   const draftAnalysis = analyzeProfileDraft(displayName, about, statusDraft);
   const statusSelectionPending = draftAnalysis.status !== analysis.status;
+  const dirty =
+    draftAnalysis.displayName !== (profile?.displayName ?? "") ||
+    draftAnalysis.about !== (profile?.about ?? "") ||
+    draftAnalysis.status !== (profile?.status ?? "") ||
+    profileBannerChange(profile?.banner, banner).kind !== "keep";
+  const canSave = dirty && !stale && draftAnalysis.canSubmit && !statusSelectionPending;
   const statusIsCustom =
     draftAnalysis.status.length > 0 &&
-    !messages.onboarding.profileStatusTemplates.some(
+    !copy.profileStatusTemplates.some(
       (template) => template === draftAnalysis.status,
     );
   const fieldErrorCode =
@@ -67,19 +93,28 @@ export function SettingsProfileSection({
   const displayNameError =
     fieldErrorCode === "invalid_display_name" ||
     fieldErrorCode === "display_name_too_long"
-      ? messages.onboarding.error(fieldErrorCode)
+      ? copy.error(fieldErrorCode)
       : null;
   const aboutError =
     fieldErrorCode === "profile_text_too_long"
-      ? messages.onboarding.error(fieldErrorCode)
+      ? copy.error(fieldErrorCode)
       : null;
   const statusError =
     statusSelectionPending
-      ? messages.onboarding.error("profile_status_uncommitted")
+      ? copy.error("profile_status_uncommitted")
       : fieldErrorCode === "invalid_profile_status" ||
           fieldErrorCode === "profile_status_too_long"
-        ? messages.onboarding.error(fieldErrorCode)
+        ? copy.error(fieldErrorCode)
         : null;
+  const statusCount = copy.profileStatusCount(
+    draftAnalysis.statusGraphemes,
+    MAX_PROFILE_STATUS_GRAPHEMES,
+  );
+  const statusHelp = !statusIsCustom
+    ? messages.settings.statusNotPresence
+    : statusSelectionPending
+      ? `${statusCount} \u00b7 ${copy.profileStatusChooseCustom}`
+      : statusCount;
 
   useEffect(() => {
     setBaseRevision(currentRevision);
@@ -87,6 +122,7 @@ export function SettingsProfileSection({
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
     setStatusDraft(profile?.status ?? "");
+    setBanner(profileBannerPickerValue(profile?.banner));
     setResult(null);
   }, [accountId]);
 
@@ -96,24 +132,14 @@ export function SettingsProfileSection({
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
     setStatusDraft(profile?.status ?? "");
+    setBanner(profileBannerPickerValue(profile?.banner));
     setResult(null);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || stale) return;
-    if (!draftAnalysis.canSubmit || statusSelectionPending) {
-      setResult({
-        tone: "error",
-        message: messages.onboarding.error(
-          statusSelectionPending
-            ? "profile_status_uncommitted"
-            : (draftAnalysis.errorCode ?? "invalid_display_name"),
-        ),
-        code: null,
-      });
-      return;
-    }
+    // A refused draft already shows its field's error; Save is disabled for it.
+    if (busy || !canSave) return;
     setBusy(true);
     setResult(null);
     try {
@@ -121,6 +147,8 @@ export function SettingsProfileSection({
         analysis.displayName,
         analysis.about,
         analysis.status,
+        { kind: "keep" },
+        profileBannerChange(profile?.banner, banner),
       );
       onSnapshot(snapshot);
       setBaseRevision(
@@ -180,7 +208,7 @@ export function SettingsProfileSection({
       return { ok: false, message: block === "busy" ? messages.photos.profileBusy : messages.photos.profileChangedElsewhere };
     }
     const plan = planProfilePhotoSave(profile, draftAnalysis);
-    if (plan.kind === "refuse") return { ok: false, message: messages.onboarding.error(plan.code) };
+    if (plan.kind === "refuse") return { ok: false, message: copy.error(plan.code) };
     setBusy(true);
     try {
       const { displayName: name, about: aboutText, status: statusText } = plan.text;
@@ -223,32 +251,19 @@ export function SettingsProfileSection({
           <div data-scope="settings-profile" data-part="preview" aria-label={messages.profile.editProfile}
             className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-preview"
           >
-            <HubAvatar
-              seed={accountId}
-              name={displayName.trim() || messages.common.unknownPeer}
-              size="2xl"
-            />
-            <strong data-type="body">{displayName.trim() || messages.common.unknownPeer}</strong>
-            <p data-scope="settings-profile" data-part="preview-about" data-type="caption"
-              className={
-                "hub-has-scope " +
-                "hub-scope-settings-profile " +
-                "hub-has-part " +
-                "hub-part-preview-about"
-              }
+            <section data-scope="person-card" data-part="root"
+              className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
             >
-              {about.trim() || messages.settings.notSet}
-            </p>
-            <small data-scope="settings-profile" data-part="preview-status" data-type="caption"
-              className={
-                "hub-has-scope " +
-                "hub-scope-settings-profile " +
-                "hub-has-part " +
-                "hub-part-preview-status"
-              }
-            >
-              {statusDraft.trim() || messages.settings.notSet}
-            </small>
+              <ProfileSummary
+                scope="person-card"
+                accountId={accountId}
+                name={displayName.trim() || messages.common.unknownPeer}
+                status={statusDraft}
+                about={about}
+                aboutLabel={messages.people.aboutLabel}
+                banner={banner}
+              />
+            </section>
           </div>
           <SettingsGroup>
             <HubFieldGroup>
@@ -261,23 +276,47 @@ export function SettingsProfileSection({
                 hint={messages.photos.profileHint}
                 onChange={changePhoto}
               />
-              <HubField label={messages.profile.displayName} error={displayNameError}>
-                <input
+              <HubField
+                label={messages.profile.displayName}
+                description={copy.displayNameHelp}
+                error={displayNameError}
+                counter={copy.displayNameCount(
+                  draftAnalysis.displayNameBytes,
+                  MAX_DISPLAY_NAME_BYTES,
+                )}
+              >
+                <HubTextField
                   autoComplete="name"
                   value={displayName}
-                  onChange={(event) => setDisplayName(event.target.value)}
+                  placeholder={copy.displayNamePlaceholder}
+                  maxLength={MAX_DISPLAY_NAME_BYTES}
+                  onChange={(event) => {
+                    setDisplayName(event.target.value);
+                    setResult(null);
+                  }}
                 />
               </HubField>
-              <HubField label={messages.profile.about} error={aboutError}>
-                <textarea value={about} onChange={(event) => setAbout(event.target.value)} />
-              </HubField>
               <HubField
-                label={messages.profile.status}
-                hint={messages.settings.statusNotPresence}
-                error={statusError}
+                label={messages.profile.about}
+                description={copy.aboutHelp}
+                error={aboutError}
+                counter={copy.displayNameCount(draftAnalysis.aboutBytes, MAX_PROFILE_TEXT_BYTES)}
               >
+                <HubTextArea
+                  value={about}
+                  placeholder={copy.aboutPlaceholder}
+                  rowsMin={3}
+                  maxLength={MAX_PROFILE_TEXT_BYTES}
+                  onChange={(event) => {
+                    setAbout(event.target.value);
+                    setResult(null);
+                  }}
+                />
+              </HubField>
+              <HubField label={messages.profile.status} description={statusHelp} error={statusError}>
                 <HubCombobox
                   value={status}
+                  placeholder={copy.profileStatusPlaceholder}
                   onDraftChange={(value, reason) => {
                     setStatusDraft(value);
                     if (reason !== "restore") setResult(null);
@@ -287,39 +326,28 @@ export function SettingsProfileSection({
                     setStatusDraft(value);
                     setResult(null);
                   }}
-                  options={messages.onboarding.profileStatusTemplates}
-                  triggerLabel={messages.onboarding.profileStatusOptions}
-                  suggestedLabel={messages.onboarding.profileStatusSuggested}
-                  customLabel={messages.onboarding.profileStatusCustom}
-                  clearValueLabel={messages.onboarding.profileStatusClear}
-                  useCustomLabel={messages.onboarding.profileStatusUseCustom}
-                  optionCountLabel={messages.onboarding.profileStatusOptionCount}
+                  options={copy.profileStatusTemplates}
+                  triggerLabel={copy.profileStatusOptions}
+                  suggestedLabel={copy.profileStatusSuggested}
+                  customLabel={copy.profileStatusCustom}
+                  clearValueLabel={copy.profileStatusClear}
+                  useCustomLabel={copy.profileStatusUseCustom}
+                  optionCountLabel={copy.profileStatusOptionCount}
                   aria-invalid={
                     draftAnalysis.errorCode === "invalid_profile_status" ||
                     draftAnalysis.errorCode === "profile_status_too_long"
                   }
                 />
               </HubField>
-              {statusIsCustom && (
-                <p data-scope="settings-profile" data-part="status-count" data-type="caption"
-                  className={
-                    "hub-has-scope " +
-                    "hub-scope-settings-profile " +
-                    "hub-has-part " +
-                    "hub-part-status-count"
-                  }
-                >
-                  {messages.onboarding.profileStatusCount(
-                    draftAnalysis.statusGraphemes,
-                    MAX_PROFILE_STATUS_GRAPHEMES,
-                  )}
-                  {statusSelectionPending &&
-                    ` · ${messages.onboarding.profileStatusChooseCustom}`}
-                </p>
-              )}
             </HubFieldGroup>
           </SettingsGroup>
         </div>
+        <SettingsGroup>
+          <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look}
+            legend={messages.settings.profileBanner} value={banner}
+            onValueIntent={setBanner} onValueChange={setBanner}
+          />
+        </SettingsGroup>
         {stale && (
           <SettingsResult tone="warning">
             <span>{messages.settings.profileStale}</span>
@@ -329,25 +357,20 @@ export function SettingsProfileSection({
             </HubButton>
           </SettingsResult>
         )}
-        {result !== null && (
+        {result !== null && !(result.code !== null && FIELD_ERROR_CODES.has(result.code)) && (
           <SettingsResult tone={result.tone}>
             <span>{result.message}</span>
             {result.code !== null && <code>{messages.feedback.diagnosticCode(result.code)}</code>}
           </SettingsResult>
         )}
-        <footer data-scope="settings-page" data-part="actions"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
-        >
-          <HubButton
-            type="submit"
-            variant="primary"
-            busy={busy}
-            disabled={stale || !draftAnalysis.canSubmit || statusSelectionPending}
-            icon={<Check aria-hidden="true" size={16} />}
-          >
-            {messages.common.save}
-          </HubButton>
-        </footer>
+        <SettingsSaveBar
+          dirty={dirty}
+          canSave={canSave}
+          busy={busy}
+          label={messages.common.save}
+          icon={<Check aria-hidden="true" size={16} />}
+          onDiscard={resetDraft}
+        />
       </form>
     </SettingsPage>
   );

@@ -35,6 +35,18 @@ fn engine() -> VoiceEngine {
     VoiceEngine::new(plain_processing(), VoiceBitrate::default()).unwrap()
 }
 
+fn account(marker: u8) -> AccountId {
+    AccountId::from_bytes([marker; 32])
+}
+
+/// The device `marker` of account `marker`.
+fn speaker(marker: u8) -> VoiceSpeaker {
+    VoiceSpeaker {
+        account_id: account(marker),
+        device_id: DeviceId::from_bytes([marker; 32]),
+    }
+}
+
 fn binding(marker: u8) -> MediaBinding {
     MediaBinding {
         session_id: [marker; 16],
@@ -127,6 +139,7 @@ fn context(marker: u8) -> AudioSessionContext {
 struct SealedLink {
     link: VoiceLinkId,
     binding: MediaBinding,
+    speaker: VoiceSpeaker,
     session_id: AudioSessionId,
     local: AudioMediaCipher,
     peer: AudioMediaCipher,
@@ -169,6 +182,7 @@ fn sealed_links(count: u8) -> BTreeMap<VoiceLinkId, SealedLink> {
                 SealedLink {
                     link,
                     binding: binding(marker),
+                    speaker: speaker(marker),
                     session_id: context.session_id,
                     local,
                     peer,
@@ -185,7 +199,12 @@ fn engine_with(
     let mut engine = VoiceEngine::new(processing, VoiceBitrate::default()).unwrap();
     for sealed in links.values() {
         engine
-            .add_link(sealed.link, VoiceLinkKind::Peer, sealed.binding)
+            .add_link(
+                sealed.link,
+                VoiceLinkKind::Peer,
+                sealed.binding,
+                sealed.speaker,
+            )
             .unwrap();
     }
     engine
@@ -243,7 +262,7 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
     for (index, link) in links.iter().enumerate() {
         let marker = index as u8 + 1;
         engine
-            .add_link(*link, VoiceLinkKind::Peer, binding(marker))
+            .add_link(*link, VoiceLinkKind::Peer, binding(marker), speaker(marker))
             .unwrap();
         remotes.push(Remote::new(marker));
     }
@@ -295,7 +314,7 @@ fn mute_sends_nothing_and_keeps_playing_then_marks_the_pause() {
     let link = VoiceLinkId::new(1);
     let mut engine = engine();
     engine
-        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .add_link(link, VoiceLinkKind::Peer, binding(1), speaker(1))
         .unwrap();
     let mut remote = Remote::new(1);
     let speech = tone(440);
@@ -329,7 +348,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
     let link = VoiceLinkId::new(1);
     let mut engine = engine();
     engine
-        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .add_link(link, VoiceLinkKind::Peer, binding(1), speaker(1))
         .unwrap();
     let mut remote = Remote::new(1);
     let speech = tone(440);
@@ -372,7 +391,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
 }
 
 #[test]
-fn session_holds_99_peer_links_and_one_gateway() {
+fn session_holds_74_peer_links_and_one_gateway() {
     let mut engine = engine();
     for index in 0..MAX_VOICE_PEER_LINKS as u8 {
         engine
@@ -380,11 +399,17 @@ fn session_holds_99_peer_links_and_one_gateway() {
                 VoiceLinkId::new(u64::from(index)),
                 VoiceLinkKind::Peer,
                 binding(index + 1),
+                speaker(index + 1),
             )
             .unwrap();
     }
     assert!(matches!(
-        engine.add_link(VoiceLinkId::new(1_000), VoiceLinkKind::Peer, binding(201)),
+        engine.add_link(
+            VoiceLinkId::new(1_000),
+            VoiceLinkKind::Peer,
+            binding(201),
+            speaker(201)
+        ),
         Err(LiveAudioTransportError::VoiceLinkCapacity)
     ));
     engine
@@ -392,20 +417,27 @@ fn session_holds_99_peer_links_and_one_gateway() {
             VoiceLinkId::new(2_000),
             VoiceLinkKind::Gateway,
             binding(202),
+            speaker(202),
         )
         .unwrap();
     assert!(matches!(
         engine.add_link(
             VoiceLinkId::new(2_001),
             VoiceLinkKind::Gateway,
-            binding(203)
+            binding(203),
+            speaker(203)
         ),
         Err(LiveAudioTransportError::VoiceLinkCapacity)
     ));
 
     engine.remove_link(VoiceLinkId::new(0)).unwrap().unwrap();
     engine
-        .add_link(VoiceLinkId::new(1_000), VoiceLinkKind::Peer, binding(201))
+        .add_link(
+            VoiceLinkId::new(1_000),
+            VoiceLinkKind::Peer,
+            binding(201),
+            speaker(201),
+        )
         .unwrap();
 }
 
@@ -447,14 +479,14 @@ fn only_a_packet_continuing_the_one_before_is_voiced() {
 }
 
 #[test]
-fn one_encode_is_sealed_once_for_each_of_99_links() {
-    let mut links = sealed_links(99);
+fn one_encode_is_sealed_once_for_each_of_74_links() {
+    let mut links = sealed_links(74);
     let mut engine = engine_with(&links, plain_processing());
 
     let outgoing = engine
         .encode_capture(&tone(440), timestamp(0), false)
         .unwrap();
-    assert_eq!(outgoing.len(), 99);
+    assert_eq!(outgoing.len(), 74);
     let payload = &outgoing[0].1.payload;
     for (link, frame) in &outgoing {
         assert_eq!(frame.sequence, 1);
@@ -486,18 +518,18 @@ fn tone_amplitude(pcm: &[i16], frequency_hz: u32) -> f64 {
 /// Two remote senders of steady tones (350 and 400 Hz) heard through an
 /// engine for a second: the mean amplitude of each in the mix once playout
 /// runs, after `tune` set the volumes.
-fn heard_amplitudes(tune: impl FnOnce(&mut VoiceEngine, [VoiceLinkId; 2])) -> (f64, f64) {
+fn heard_amplitudes(tune: impl FnOnce(&mut VoiceEngine, [AccountId; 2])) -> (f64, f64) {
     let links = [1, 2].map(VoiceLinkId::new);
     let mut engine = engine();
     let mut remotes = Vec::new();
     for (index, link) in links.iter().enumerate() {
         let marker = index as u8 + 1;
         engine
-            .add_link(*link, VoiceLinkKind::Peer, binding(marker))
+            .add_link(*link, VoiceLinkKind::Peer, binding(marker), speaker(marker))
             .unwrap();
         remotes.push(Remote::new(marker));
     }
-    tune(&mut engine, links);
+    tune(&mut engine, [account(1), account(2)]);
     let (mut first, mut second, mut counted) = (0.0, 0.0, 0.0);
     for tick in 0..50_u64 {
         for (link, remote) in links.iter().zip(&mut remotes) {
@@ -516,20 +548,20 @@ fn heard_amplitudes(tune: impl FnOnce(&mut VoiceEngine, [VoiceLinkId; 2])) -> (f
 }
 
 #[test]
-fn a_links_sender_plays_at_the_volume_set_for_it_and_only_that_one() {
+fn a_speaker_plays_at_the_volume_set_for_its_account_and_only_that_one() {
     let (first, second) = heard_amplitudes(|_, _| {});
     assert!(first > 1_000.0 && second > 1_000.0, "{first} {second}");
 
-    let (muted, boosted) = heard_amplitudes(|engine, links| {
-        engine.set_link_volume(
-            links[0],
+    let (muted, boosted) = heard_amplitudes(|engine, accounts| {
+        engine.set_account_volume(
+            accounts[0],
             PeerVolume {
                 gain_percent: 100,
                 muted: true,
             },
         );
-        engine.set_link_volume(
-            links[1],
+        engine.set_account_volume(
+            accounts[1],
             PeerVolume {
                 gain_percent: 200,
                 muted: false,
@@ -545,9 +577,9 @@ fn a_links_sender_plays_at_the_volume_set_for_it_and_only_that_one() {
         "the other plays twice as loud: {boosted} against {second}"
     );
 
-    let (halved, _) = heard_amplitudes(|engine, links| {
-        engine.set_link_volume(
-            links[0],
+    let (halved, _) = heard_amplitudes(|engine, accounts| {
+        engine.set_account_volume(
+            accounts[0],
             PeerVolume {
                 gain_percent: 50,
                 muted: false,
@@ -561,16 +593,16 @@ fn a_links_sender_plays_at_the_volume_set_for_it_and_only_that_one() {
 }
 
 #[test]
-fn a_volume_for_a_link_that_left_or_never_was_is_dropped() {
+fn a_volume_for_a_speaker_that_left_or_never_was_is_dropped() {
     let link = VoiceLinkId::new(1);
     let mut engine = engine();
     let muted = PeerVolume {
         gain_percent: 100,
         muted: true,
     };
-    engine.set_link_volume(link, muted);
+    engine.set_account_volume(account(1), muted);
     engine
-        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .add_link(link, VoiceLinkKind::Peer, binding(1), speaker(1))
         .unwrap();
     let mut remote = Remote::new(1);
     let mut heard = 0.0;
@@ -587,10 +619,10 @@ fn a_volume_for_a_link_that_left_or_never_was_is_dropped() {
         "a volume set before the link was there is not kept: {heard}"
     );
 
-    engine.set_link_volume(link, muted);
+    engine.set_account_volume(account(1), muted);
     engine.remove_link(link).unwrap().unwrap();
     engine
-        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .add_link(link, VoiceLinkKind::Peer, binding(1), speaker(1))
         .unwrap();
     let mut remote = Remote::new(1);
     let mut heard = 0.0;
@@ -664,13 +696,13 @@ fn a_retune_reaches_the_capture_chain_once_and_holds_back_what_is_too_quiet() {
     assert!(engine.last_capture().unwrap().open);
 }
 
-/// Run with `cargo test -p hub-app --release fan_out_to_99_links -- --ignored --nocapture`.
+/// Run with `cargo test -p hub-app --release fan_out_to_74_links -- --ignored --nocapture`.
 #[test]
 #[ignore = "benchmark: measures and prints the per-frame fan-out cost"]
-fn fan_out_to_99_links_fits_the_frame_budget() {
+fn fan_out_to_74_links_fits_the_frame_budget() {
     const FRAMES: u32 = 500;
     let budget = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
-    let mut links = sealed_links(99);
+    let mut links = sealed_links(74);
     let mut engine = engine_with(&links, VoiceProcessingConfig::default());
     let speech = tone(440);
 
@@ -696,11 +728,11 @@ fn fan_out_to_99_links_fits_the_frame_budget() {
 
     let average = total / FRAMES;
     println!(
-        "fan-out to 99 links: {encoded_frames} frames encoded once and sealed {sealed_frames} \
+        "fan-out to 74 links: {encoded_frames} frames encoded once and sealed {sealed_frames} \
          times, average {average:?} and worst {worst:?} per 20 ms frame"
     );
     assert!(encoded_frames > 0);
-    assert_eq!(sealed_frames, 99 * encoded_frames);
+    assert_eq!(sealed_frames, 74 * encoded_frames);
     assert!(
         average < budget,
         "fan-out average {average:?} exceeds the {budget:?} frame budget"
@@ -731,4 +763,195 @@ fn a_watched_streams_sound_plays_at_its_own_volume_and_deafen_silences_it() {
     // Deafened, nothing plays, the stream's sound neither.
     engine.set_deafened(true);
     assert_eq!(engine.playout(Some(&sound)).unwrap(), None);
+}
+
+/// P-VOICE-FORWARDERS: one speaker heard over two links, as while a call
+/// switches between mesh and forwarders, plays once; its home link leaving
+/// moves it to the other without a gap.
+#[test]
+fn receivers_are_keyed_by_speaker_across_a_mesh_link_and_a_forwarder_link() {
+    let (mesh, forwarder) = (VoiceLinkId::new(1), VoiceLinkId::new(2));
+    let mut engine = engine();
+    engine
+        .add_link(mesh, VoiceLinkKind::Peer, binding(1), speaker(1))
+        .unwrap();
+    engine
+        .add_link(forwarder, VoiceLinkKind::Peer, binding(2), speaker(1))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let mut heard = 0;
+    for tick in 0..60_u64 {
+        let frame = remote.frame(tick);
+        if tick < 30 {
+            engine.ingest(mesh, frame.clone(), timestamp(tick)).unwrap();
+        }
+        let copy = MediaDatagram {
+            binding: binding(2),
+            ..frame
+        };
+        engine.ingest(forwarder, copy, timestamp(tick)).unwrap();
+        if tick == 30 {
+            // The mesh link, the speaker's home, leaves.
+            let metrics = engine.remove_link(mesh).unwrap().unwrap();
+            assert_eq!(metrics.playout_frames, 28, "one frame per tick, never two");
+            assert_eq!(metrics.packet_frames, 28);
+            assert_eq!(metrics.lost_frames, 0);
+        }
+        if let Some(mix) = engine.playout(None).unwrap() {
+            heard += 1;
+            assert!(
+                tick < 10 || tone_amplitude(&mix, 350) > 1_000.0,
+                "tick {tick}"
+            );
+        }
+    }
+    assert_eq!(heard, 58, "the speaker plays on over the other link");
+
+    // Its reports now go back on the link that still names it.
+    let reports = engine.take_receiver_reports();
+    assert!(reports.iter().all(|(link, _)| *link == forwarder));
+    assert!(engine.remove_link(forwarder).unwrap().is_some());
+    assert!(engine.take_receiver_reports().is_empty());
+}
+
+#[test]
+fn a_duplicate_sequence_from_the_other_path_is_dropped() {
+    let (first, second) = (VoiceLinkId::new(1), VoiceLinkId::new(2));
+    let mut engine = engine();
+    engine
+        .add_link(first, VoiceLinkKind::Peer, binding(1), speaker(1))
+        .unwrap();
+    engine
+        .add_link(second, VoiceLinkKind::Peer, binding(2), speaker(1))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    for tick in 0..40_u64 {
+        let frame = remote.frame(tick);
+        let copy = MediaDatagram {
+            binding: binding(2),
+            ..frame.clone()
+        };
+        engine.ingest(first, frame, timestamp(tick)).unwrap();
+        engine.ingest(second, copy, timestamp(tick)).unwrap();
+        engine.playout(None).unwrap();
+    }
+    let reports = engine.take_receiver_reports();
+    assert_eq!(reports.len(), 1, "one speaker, one report");
+    assert_eq!(reports[0].0, first, "on its home link");
+    let metrics = engine.remove_link(second).unwrap().unwrap();
+    assert_eq!(metrics.playout_frames, 38);
+    assert_eq!(metrics.packet_frames, 38);
+    assert_eq!(metrics.lost_frames, 0);
+}
+
+#[test]
+fn per_person_volume_follows_the_speaker_not_the_link() {
+    // One person on two devices, each its own speaker, and another person.
+    let links = [1, 2, 3].map(VoiceLinkId::new);
+    let speakers = [
+        speaker(1),
+        VoiceSpeaker {
+            account_id: account(1),
+            device_id: DeviceId::from_bytes([2; 32]),
+        },
+        speaker(3),
+    ];
+    let mut engine = engine();
+    let mut remotes = Vec::new();
+    for ((link, speaker), marker) in links.iter().zip(speakers).zip(1_u8..) {
+        engine
+            .add_link(*link, VoiceLinkKind::Peer, binding(marker), speaker)
+            .unwrap();
+        remotes.push(Remote::new(marker));
+    }
+    engine.set_account_volume(
+        account(1),
+        PeerVolume {
+            gain_percent: 100,
+            muted: true,
+        },
+    );
+    let mut amplitudes = [0.0; 3];
+    for tick in 0..40_u64 {
+        for (link, remote) in links.iter().zip(&mut remotes) {
+            engine
+                .ingest(*link, remote.frame(tick), timestamp(tick))
+                .unwrap();
+        }
+        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+            for (amplitude, marker) in amplitudes.iter_mut().zip(1_u32..) {
+                *amplitude += tone_amplitude(&mix, 300 + marker * 50);
+            }
+        }
+    }
+    assert!(
+        amplitudes[2] > 10_000.0,
+        "the other person plays: {}",
+        amplitudes[2]
+    );
+    for muted in &amplitudes[..2] {
+        assert!(
+            *muted < amplitudes[2] / 20.0,
+            "both devices of the muted person are silent: {muted}"
+        );
+    }
+}
+
+/// P-VOICE-FORWARDERS: a speaker that only a forwarder's link carries plays
+/// from it, and leaves once nothing of it came for ten seconds; the
+/// forwarder, the link's own peer, stays with its link.
+#[test]
+fn a_forwarded_speaker_plays_from_its_forwarder_and_leaves_when_idle() {
+    let forwarder = VoiceLinkId::new(1);
+    let mut engine = engine();
+    engine
+        .add_link(forwarder, VoiceLinkKind::Peer, binding(9), speaker(9))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let mut heard = 0.0;
+    for tick in 0..30_u64 {
+        engine
+            .ingest_forwarded(forwarder, speaker(1), remote.frame(tick), timestamp(tick))
+            .unwrap();
+        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+            heard += tone_amplitude(&mix, 350);
+        }
+    }
+    assert!(heard > 10_000.0, "the forwarded speaker plays: {heard}");
+    assert!(engine.has_speaker(speaker(1)));
+    for _ in 0..FORWARDED_IDLE_TICKS {
+        engine.playout(None).unwrap();
+    }
+    assert!(!engine.has_speaker(speaker(1)), "idle, it left");
+    assert!(engine.has_speaker(speaker(9)), "the link's own peer stays");
+
+    // One forgotten on purpose leaves at once; a link's peer never does.
+    engine
+        .ingest_forwarded(forwarder, speaker(2), remote.frame(30), timestamp(30))
+        .unwrap();
+    engine.forget_forwarded(speaker(2));
+    engine.forget_forwarded(speaker(9));
+    assert!(!engine.has_speaker(speaker(2)));
+    assert!(engine.has_speaker(speaker(9)));
+}
+
+#[test]
+fn the_last_encoded_frame_is_kept_for_signing_and_cleared_when_none_was() {
+    let mut engine = engine();
+    engine
+        .encode_capture(&tone(440), timestamp(0), false)
+        .unwrap();
+    let first = engine.last_encoded().cloned().expect("a tone encodes");
+    assert_eq!(first.sequence, 1);
+    assert!(!first.voiced);
+    assert!(first.level < 20, "a loud tone: {}", first.level);
+    engine
+        .encode_capture(&tone(440), timestamp(1), false)
+        .unwrap();
+    assert!(engine.last_encoded().is_some_and(|own| own.voiced));
+    engine.set_muted(true);
+    engine
+        .encode_capture(&tone(440), timestamp(2), false)
+        .unwrap();
+    assert_eq!(engine.last_encoded(), None);
 }

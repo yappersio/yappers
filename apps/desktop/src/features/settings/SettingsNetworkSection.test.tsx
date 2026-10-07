@@ -58,6 +58,7 @@ function render({
         settings={settings}
         status={status === undefined ? (settings?.status ?? null) : status}
         draft={draft ?? toRelayDraft(settings ?? DEFAULT_SETTINGS)}
+        dirty={false}
         loading={loading}
         loadError={loadError}
         applying={applying}
@@ -69,6 +70,7 @@ function render({
         onRemove={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onDiscard={() => {}}
       />
     </I18nProvider>,
   );
@@ -115,13 +117,13 @@ describe("NetworkSettingsView", () => {
     expect(html).toContain("Using the default relays.");
   });
 
-  it("says the default relays are Hub's own first, then iroh's", () => {
+  it("says the default relays are Hub's own first, then n0's", () => {
     const html = render();
     expect(option(html, "default")).toContain(
-      "Hub&#x27;s own relay first, then the ones run by the makers of iroh",
+      "Hub&#x27;s relay (relay.example.net) first, then n0&#x27;s public relays",
     );
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Önce Hub&#x27;ın kendi aktarma sunucusu",
+      "Önce Hub&#x27;ın sunucusu (relay.example.net)",
     );
   });
 
@@ -219,7 +221,7 @@ describe("NetworkSettingsView", () => {
 
   it("speaks Turkish, status lines included", () => {
     const html = render({ locale: "tr", settings: CUSTOM_SETTINGS });
-    expect(html).toContain("Ağ");
+    expect(html).toContain("Aktarma sunucuları");
     expect(html).toContain("Kendi aktarma sunucuların");
     expect(html).toContain("Kendi sunucun kullanılıyor (relay.example.org).");
     expect(render({ locale: "tr" })).toContain("Varsayılan aktarma sunucuları kullanılıyor.");

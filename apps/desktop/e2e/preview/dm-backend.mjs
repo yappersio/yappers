@@ -1,7 +1,7 @@
 // Per-friend direct messages for the preview. The shared mock
 // (`installTauriMock`) keeps one conversation for every peer, which is what
 // its harnesses need; the preview gives each friend a history of its own, so
-// it answers the four conversation commands itself before the mock sees them.
+// it answers the conversation commands itself before the mock sees them.
 //
 // A sent message's delivery tick is not read back from
 // `get_conversation_page`: `ConversationMessageSnapshot` (backend.ts) carries
@@ -49,6 +49,8 @@ export function createDirectMessageBackend(world, host, mock) {
         messages: history.messages.map(([direction, minutes, text, files, replyTo], index) => ({
           direction: direction === "out" ? "outgoing" : "incoming",
           createdAtMs: minutesAgo(minutes),
+          // P-MULTI-DEVICE-DM, D4: a DM the world says its author edited, a minute after writing it.
+          editedAtMs: world.dmEdited?.[peerAccountId]?.includes(index) ? minutesAgo(minutes - 1) : null,
           text,
           seq: index + 1,
           // The files the DM carries (test round 1, T29h): records `dm-files-backend.mjs` reads and changes.
@@ -73,6 +75,36 @@ export function createDirectMessageBackend(world, host, mock) {
     }
     return found;
   }
+
+  /** The reader's own DM `deliveryId` of the conversation, else the backend's refusal. */
+  function ownMessage(peerAccountId, deliveryId) {
+    const message = conversation(peerAccountId).messages.find(
+      (candidate) => deliveryIdFor(peerAccountId, candidate.seq) === deliveryId,
+    );
+    if (message === undefined || message.direction !== "outgoing") {
+      throw { code: "direct_message_change_unavailable" };
+    }
+    return message;
+  }
+
+  /** The delivery an edit or delete of `deliveryId` goes out as: handed to the peer at once. */
+  function changeResponse(peerAccountId, deliveryId) {
+    changes += 1;
+    return {
+      revision: host.revision(),
+      snapshot: null,
+      accountId: host.accountId(),
+      peerAccountId,
+      deliveryId: hexId(`change:${deliveryId}:${changes}`).slice(0, 32),
+      packetId: hexId(`change-packet:${deliveryId}:${changes}`),
+      deliveryPath: "direct_receipt",
+      receiptVerified: false,
+      outboxPending: false,
+      deliveryStateDegraded: false,
+      snapshotRefreshFailed: false,
+    };
+  }
+  let changes = 0;
 
   /** What a send that answers the DM `deliveryId` names stores: its index in the archive, or "missing" (test round 1, T20). */
   function replyIndex(peerAccountId, deliveryId) {
@@ -114,7 +146,9 @@ export function createDirectMessageBackend(world, host, mock) {
       createdAtMs: message.createdAtMs,
       admittedAtMs: message.createdAtMs + 400,
       archiveSeq: String(message.seq),
+      pageCursor: String(message.seq),
       text: message.text,
+      editedAtMs: message.editedAtMs ?? null,
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
     };
@@ -232,6 +266,31 @@ export function createDirectMessageBackend(world, host, mock) {
         readThroughSeq: readThroughSeq > 0 ? String(readThroughSeq) : null,
         hasNewer: end < messages.length,
       };
+    },
+    // The DMs a newer Yappers wrote that this build parked (P-FORWARD-COMPAT), oldest first.
+    get_conversation_placeholders(args) {
+      const parked = world.dmPlaceholders?.[args.peerAccountId] ?? [];
+      return parked.map(([minutes, contentType], index) => ({
+        deliveryId: hexId(`parked:${args.peerAccountId}:${index}`).slice(0, 32),
+        packetId: hexId(`parked-packet:${args.peerAccountId}:${index}`),
+        contentType,
+        createdAtMs: minutesAgo(minutes),
+      }));
+    },
+    // P-MULTI-DEVICE-DM, D4: an own DM edited or deleted for everyone; anything else is refused
+    // as the backend refuses it.
+    edit_direct_message(args) {
+      const message = ownMessage(args.peerAccountId, args.deliveryId);
+      if (args.text.trim().length === 0) throw { code: "direct_message_edit_empty" };
+      message.text = args.text;
+      message.editedAtMs = Date.now();
+      return changeResponse(args.peerAccountId, args.deliveryId);
+    },
+    delete_direct_message(args) {
+      const message = ownMessage(args.peerAccountId, args.deliveryId);
+      const target = conversation(args.peerAccountId);
+      target.messages = target.messages.filter((candidate) => candidate !== message);
+      return changeResponse(args.peerAccountId, args.deliveryId);
     },
     mark_conversation_read(args) {
       const target = conversation(args.peerAccountId);

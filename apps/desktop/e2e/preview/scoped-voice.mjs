@@ -130,6 +130,7 @@ export function voiceBackend(context) {
       outputDeviceId: voice.outputDeviceId,
       aiNoiseSuppression: voice.aiNoiseSuppression ?? true,
       inputSensitivity: voice.inputSensitivity ?? 0,
+      call: { forwarded: false, relayingFor: 0, notice: null, ...voice.call },
     };
   }
 
@@ -340,6 +341,9 @@ export function voiceBackend(context) {
     },
     scoped_voice_speakers() {
       return structuredClone(speaking);
+    },
+    scoped_voice_try_another_route() {
+      return state.voice.channel !== null && state.voice.call?.forwarded === true;
     },
   };
 

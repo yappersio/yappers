@@ -185,15 +185,26 @@ fn activity_partition_is_canonical_yyyymm() {
     assert_eq!(rotated_note.id_body.partition, u32::MAX);
     assert_eq!(rotated_note.id_body.generation, u32::MAX);
 
+    // Activity documents stay storable: their retired operations still link device chains.
     let persisted = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 1).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    assert!(matches!(
+    store
+        .documents()
+        .compare_and_replace(&persisted, None, &[], b"activity")
+        .unwrap();
+    // Device sync no longer carries them (P-ACCOUNT-LOG AL5).
+    assert!(
         store
             .documents()
-            .compare_and_replace(&persisted, None, &[], b"activity"),
-        Err(DocumentStoreError::ActivityRetentionUnavailable)
-    ));
+            .catalog_entries(account_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.documents().activity_descriptors(account_id).unwrap(),
+        vec![persisted.id_body]
+    );
 }
 
 #[test]
@@ -387,7 +398,13 @@ fn startup_audit_rejects_malformed_document_key() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -417,7 +434,13 @@ fn startup_audit_rejects_unsorted_stored_heads() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -439,7 +462,13 @@ fn startup_audit_rejects_total_quota_before_decoding_values() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -465,7 +494,13 @@ fn startup_audit_rejects_per_account_document_quota() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -520,6 +555,12 @@ fn startup_audit_rejects_orphan_and_stale_checkpoints() {
         write.commit().unwrap();
         drop(database);
 
-        assert!(Store::open(Some(temp.path())).is_err());
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+        );
     }
 }

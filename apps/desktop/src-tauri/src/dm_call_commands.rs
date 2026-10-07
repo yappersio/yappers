@@ -12,20 +12,30 @@
 //! - `dm-call-changed` with the whole DM call state
 //!   ([`DmCallStateResponse`]) at every change of the call or its media;
 //! - `dm-call-ended` with the call's captured owner, unchanged log entry and
-//!   optional local authority explanation. Only the entry is persisted.
+//!   optional local authority explanation. Only the entry is persisted;
+//! - `dm-call-speaking` with who speaks in the call
+//!   ([`DmCallSpeakersResponse`]) whenever that or the call changes, held to
+//!   at most one per [`VOICE_EVENT_INTERVAL`] as a voice channel's speaking
+//!   event is (`scoped_voice_commands.rs`).
+//!
+//! The friend's volume here is their voice volume, set and read with the
+//! voice channel's `scoped_voice_set_peer_volume` and
+//! `scoped_voice_peer_volumes`: it applies to the call's media as well.
 
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
 use crate::commands::CommandError;
+use crate::scoped_voice_commands::{EventThrottle, VOICE_EVENT_INTERVAL, until};
 use crate::state::{
-    DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallStartResponse, DmCallStateResponse,
-    incoming_ring,
+    DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
+    DmCallStateResponse, incoming_ring,
 };
 
 pub(crate) const DM_CALL_INCOMING_EVENT: &str = "dm-call-incoming";
 pub(crate) const DM_CALL_CHANGED_EVENT: &str = "dm-call-changed";
 pub(crate) const DM_CALL_ENDED_EVENT: &str = "dm-call-ended";
+pub(crate) const DM_CALL_SPEAKING_EVENT: &str = "dm-call-speaking";
 
 #[tauri::command]
 pub async fn dm_call_start(
@@ -97,6 +107,11 @@ pub async fn dm_call_state(
 }
 
 #[tauri::command]
+pub fn dm_call_speakers(state: State<'_, DesktopState>) -> DmCallSpeakersResponse {
+    state.dm_call_speakers()
+}
+
+#[tauri::command]
 pub fn dm_call_log(
     peer_account_id: String,
     state: State<'_, DesktopState>,
@@ -107,16 +122,18 @@ pub fn dm_call_log(
 /// Starts the task that turns DM call changes into the desktop's DM call
 /// events (see the module doc); it ends once a subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut calls, mut media, mut ended) = {
+    let (mut calls, mut media, mut speaking, mut ended) = {
         let state = app.state::<DesktopState>();
         (
             state.subscribe_dm_call(),
             state.subscribe_dm_call_media(),
+            state.subscribe_dm_call_speaking(),
             state.subscribe_dm_call_ended(),
         )
     };
     tauri::async_runtime::spawn(async move {
         let mut announced = None;
+        let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         loop {
             tokio::select! {
                 changed = calls.changed() => {
@@ -129,12 +146,28 @@ pub(crate) fn spawn_events(app: AppHandle) {
                         announced = Some(ring);
                     }
                     emit_state(&app).await;
+                    if speakers_throttle.change(Instant::now()) {
+                        emit_speakers(&app);
+                    }
                 }
                 changed = media.changed() => {
                     if changed.is_err() {
                         return;
                     }
                     emit_state(&app).await;
+                }
+                changed = speaking.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    if speakers_throttle.change(Instant::now()) {
+                        emit_speakers(&app);
+                    }
+                }
+                () = until(speakers_throttle.due()) => {
+                    if speakers_throttle.fire(Instant::now()) {
+                        emit_speakers(&app);
+                    }
                 }
                 entry = ended.recv() => match entry {
                     Ok(entry) => {
@@ -158,6 +191,12 @@ async fn emit_state(app: &AppHandle) {
     }
 }
 
+/// Sends who speaks in the call as it is now.
+fn emit_speakers(app: &AppHandle) {
+    let speakers = app.state::<DesktopState>().dm_call_speakers();
+    let _ = app.emit(DM_CALL_SPEAKING_EVENT, speakers);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +206,6 @@ mod tests {
         assert_eq!(DM_CALL_INCOMING_EVENT, "dm-call-incoming");
         assert_eq!(DM_CALL_CHANGED_EVENT, "dm-call-changed");
         assert_eq!(DM_CALL_ENDED_EVENT, "dm-call-ended");
+        assert_eq!(DM_CALL_SPEAKING_EVENT, "dm-call-speaking");
     }
 }

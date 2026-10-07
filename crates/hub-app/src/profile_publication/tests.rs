@@ -153,6 +153,7 @@ fn set_profile(account: &LocalAccount, name: &str, avatar: ProfileAvatarUpdate, 
                 about: None,
                 status: None,
                 avatar,
+                banner: crate::ProfileBannerUpdate::Keep,
             },
             at_ms,
         )
@@ -299,12 +300,90 @@ async fn a_profile_change_reaches_the_friend() {
     );
 }
 
-/// Test round 1, T9: a profile photo rides the profile card to the friend,
+/// Test round 1, T9: a profile card names the photo its friend fetches,
 /// who reads it (`HubApp::profile_avatar`) as the owner does its own; a new
 /// photo replaces it, and a removal leaves the friend none.
 #[tokio::test]
 async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
     let Friends { alice, bob } = friends().await;
+    // Match the runtime's optional blob protocol on the fixture's actual authorized endpoints.
+    let alice_endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[20; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let bob_endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[50; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let alice_router = hub_net::HubRouterBuilder::new(alice_endpoint.clone())
+        .accept_handler(
+            hub_net::HubProtocol::ProfilePhoto,
+            crate::profile_photo::ProfilePhotoHandler::new(
+                Arc::clone(&alice.app),
+                alice.account_id,
+                alice
+                    .app
+                    .store()
+                    .local_identity()
+                    .unwrap()
+                    .unwrap()
+                    .iroh_endpoint_id(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    // The old fixture's synthetic cards deliberately carry no mutable route hints. A real
+    // authenticated request gives Iroh the peer's direct address without copying any photo.
+    let connection = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        hub_net::HubDialer::new(hub_net::HubProtocol::ProfilePhoto)
+            .connect(&bob_endpoint, alice_endpoint.addr()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    let request = hub_core::profile_photo::ProfilePhotoRequest {
+        version: WireVersion::new(),
+        owner_account: alice.account_id,
+        requester_account: bob.account_id,
+        photo: hub_core::profile_avatar::ProfileAvatarBlobRef {
+            hash: hub_core::ids::ProfilePhotoHash::from_bytes([0x7b; 32]),
+            bytes: 1,
+        },
+        ext: Default::default(),
+    };
+    hub_net::write_wire_body(
+        stream.send_mut(),
+        &request,
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+    let response: hub_core::profile_photo::ProfilePhotoResponse =
+        hub_net::read_wire_body(stream.recv_mut(), std::time::Duration::from_secs(3))
+            .await
+            .unwrap();
+    stream
+        .require_response_end(std::time::Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(response.photo, None);
+    let photo_recovery = crate::profile_photo::ProfilePhotoRuntime::spawn(
+        Arc::clone(&bob.app),
+        bob_endpoint.clone(),
+        bob.account_id,
+        Arc::clone(&bob.device),
+        None,
+    );
     let first = publish(&alice, 2_000);
     deliver(&alice, &bob, &first[0]);
     assert_eq!(bob.app.profile_avatar(alice.account_id).unwrap(), None);
@@ -324,6 +403,16 @@ async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
         let pictured = publish(&alice, at_ms + 100);
         assert_eq!(pictured.len(), 1);
         deliver(&alice, &bob, &pictured[0]);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if bob.app.profile_avatar(alice.account_id).ok().flatten() == Some(photo(marker)) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the recipient recovers the photo its signed friend card names");
         assert_eq!(
             bob.app.profile_avatar(alice.account_id).unwrap(),
             Some(photo(marker))
@@ -341,6 +430,9 @@ async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
         contact_name(&bob, alice.account_id).as_deref(),
         Some("Alice")
     );
+    photo_recovery.shutdown().await.unwrap();
+    alice_router.shutdown().await.unwrap();
+    bob_endpoint.close().await;
 }
 
 /// Plan slice S47a: a blocked contact is sent no card of a new profile, its
@@ -390,10 +482,10 @@ async fn a_blocked_contact_receives_no_more_cards() {
     );
 }
 
-/// Plan slice S47: a Space session's handshake stores the peer's governance,
-/// which leaves the stored account view stale; the account projection still
-/// shows the account's own profile and its accepted contacts, rebuilding the
-/// view instead of projecting nothing.
+/// Plan slice S47, R-SYNC-5: a Space session's handshake stores the peer's
+/// governance, which is no account-view evidence: the stored view stays current
+/// and the account projection still shows the account's own profile and its
+/// accepted contacts.
 #[tokio::test]
 async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() {
     let Friends { alice, bob } = friends().await;
@@ -412,8 +504,8 @@ async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() 
             .account_views()
             .load_current_checkpoint(alice.account_id)
             .unwrap()
-            .is_none(),
-        "the stored view stays current, so this test proves nothing"
+            .is_some(),
+        "a Space peer's governance left the stored view stale"
     );
 
     let projection = alice.app.project_account(alice.account_id, 9_000).unwrap();
@@ -439,14 +531,12 @@ async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() 
     );
 }
 
-/// Plan slice S47: readers racing for a view a Space peer's stored
-/// governance left stale share one rebuild, and every one of them sees the
-/// account's own profile.
+/// Plan slice S47: readers racing for a stale view share one rebuild, and
+/// every one of them sees the account's own profile.
 #[tokio::test]
 async fn concurrent_readers_of_a_stale_view_share_one_rebuild() {
     let Friends { alice, .. } = friends().await;
-    let carol = local_account(CAROL_WORDS, "s47-carol-readers", 73).await;
-    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+    invalidate_account_view(&alice.app, alice.account_id);
     let before = alice.app.account_view_refreshes_for_test();
 
     std::thread::scope(|scope| {
@@ -485,6 +575,47 @@ fn finalized_authority(
         .unwrap();
     sequence.accept_eof().unwrap();
     sequence.finalize().unwrap()
+}
+
+/// Leaves `account_id`'s stored view stale: its account core is written again, unchanged, which
+/// drops the checkpoint as any account-core write does.
+fn invalidate_account_view(app: &HubApp, account_id: AccountId) {
+    let entry = app
+        .store()
+        .documents()
+        .catalog_entries(account_id)
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.descriptor.account.as_ref().is_some_and(|body| {
+                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            })
+        })
+        .unwrap();
+    let descriptor =
+        hub_store::DocumentDescriptor::new(account_id, entry.descriptor.account.unwrap()).unwrap();
+    let snapshot = app
+        .store()
+        .documents()
+        .get(account_id, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    app.store()
+        .documents()
+        .compare_and_replace(
+            &descriptor,
+            Some(snapshot.revision),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .unwrap();
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn trust_peer_authority(

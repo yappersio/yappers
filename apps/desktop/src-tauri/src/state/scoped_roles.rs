@@ -359,6 +359,25 @@ impl DesktopState {
             .map(scoped_operations_response)
     }
 
+    /// P-SPACE-AUTHZ section 4: cuts the member's use of the latest role or
+    /// permission change that took something of it, with one record in
+    /// every channel where it writes; no operation when there is nothing to
+    /// cut. Shown to `manage_roles` holders.
+    pub async fn scoped_cut_member_use(
+        &self,
+        space_id: String,
+        account_id: String,
+    ) -> Result<ScopedOperationsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.cut_member_use(device, room_id, account_id, now)
+        })
+        .await
+        .map(scoped_operations_response)
+    }
+
     /// Owner-only; hands the Space to another current member, which the
     /// local account then stays a member beside (ADR 0055 plan slice S38).
     pub async fn scoped_transfer_ownership(
@@ -580,7 +599,7 @@ mod tests {
 
     async fn member_row(state: &DesktopState, space_id: &str, account_id: &str) -> Value {
         let members = state
-            .scoped_space_members(space_id.to_owned())
+            .scoped_space_members_page(space_id.to_owned(), None, 500)
             .await
             .unwrap();
         let members = serde_json::to_value(members).unwrap();

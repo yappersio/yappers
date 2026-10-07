@@ -39,6 +39,7 @@ pub(crate) fn saved_attachment_path(
 
 /// A stable origin for Hub's peer-to-peer attachments. No contact identity,
 /// message id, content hash or fabricated web address is disclosed to the OS.
+#[cfg(target_os = "windows")]
 const RECEIVED_SOURCE: &str = "hub://received-attachment";
 
 pub(crate) fn protect_received_file(staging: &Path, destination: &Path) -> io::Result<()> {

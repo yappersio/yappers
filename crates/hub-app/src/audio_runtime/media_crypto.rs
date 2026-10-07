@@ -351,6 +351,18 @@ impl AudioMediaCipher {
         plaintext: &[u8],
         now_ms: u64,
     ) -> Result<EncryptedMediaDatagram, AudioMediaCipherError> {
+        self.seal_frame_as(plaintext, self.codec, now_ms)
+    }
+
+    /// [`Self::seal_frame`] for a frame of `codec`, which its AAD binds: a
+    /// Space voice link carries a large call's voice bundles
+    /// (P-VOICE-FORWARDERS) beside its own frames, in one sequence.
+    pub(super) fn seal_frame_as(
+        &mut self,
+        plaintext: &[u8],
+        codec: AudioCodecProfile,
+        now_ms: u64,
+    ) -> Result<EncryptedMediaDatagram, AudioMediaCipherError> {
         self.activate_due_rotation(now_ms);
         let aad = MediaFrameAad {
             version: WireVersion::new(),
@@ -361,7 +373,7 @@ impl AudioMediaCipher {
             receiver_device_id: self.peer.device_id,
             key_epoch: self.sealer.epoch(),
             sequence: self.next_send_sequence,
-            codec: self.codec,
+            codec,
         };
         let (sequence, ciphertext) = self.sealer.seal(&aad, plaintext)?;
         self.next_send_sequence = sequence
@@ -372,7 +384,7 @@ impl AudioMediaCipher {
             receiver_device_id: self.peer.device_id,
             key_epoch: aad.key_epoch,
             sequence,
-            codec: self.codec,
+            codec,
             ciphertext,
         })
     }

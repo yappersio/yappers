@@ -3,31 +3,27 @@ use hub_core::{
     codec::{CanonicalBody, WireBody, encode_canonical_body, encode_wire_frame},
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
-        AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
-        ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
-        SpaceDirectoryJoined, SpaceDirectoryLeft,
+        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
+        ContactRequested, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
         derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
-    ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     manifest::derive_manifest_id,
     packet::derive_packet_id,
     view::SpaceDirectoryView,
     wire::{
-        AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
-        WireVersion, derive_capability_id, derive_encryption_key_id,
+        AccountOperationKind, SpaceDirectoryLeftReason, WireVersion, derive_capability_id,
+        derive_encryption_key_id,
     },
 };
 
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(91);
+    let mut vectors = Vec::with_capacity(87);
 
     account_domain_vectors(&mut vectors);
 
@@ -272,7 +268,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 91, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 87, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -298,6 +294,8 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         small_avatar: Some(
             BoundedBytes::new(vec![35, 36, 37]).expect("fixture small avatar must fit"),
         ),
+        banner: None,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -312,6 +310,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         request_id,
         peer_account,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -327,6 +326,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         requested_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -342,6 +342,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         requested_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -356,6 +357,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         peer_account,
         request_id: Some(request_id),
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -370,6 +372,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         version,
         peer_account,
         blocked_operation_id: decision_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -385,6 +388,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         requested_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -401,6 +405,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         peer_account,
         requested_operation_id,
         ignored_operation_id: Some(decision_operation_id),
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -416,6 +421,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         request_id,
         peer_account,
         accepted_operation_id: decision_operation_id,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -426,40 +432,6 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         &removed,
     );
 
-    let activity = PacketActivity {
-        version,
-        direction: ActivityDirection::RECEIVED,
-        peer_account,
-        delivery_id: DeliveryId::from_bytes([38; 16]),
-        packet_id: PacketId::from_bytes([39; 32]),
-        delivery_revision: 2,
-        packet_kind: PacketKind::GENERIC,
-        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-        byte_count: 512,
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_PACKET_ACTIVITY",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_PACKET_ACTIVITY",
-        AccountOperationKind::ACTIVITY_PACKET,
-        empty_operation_parents(),
-        &activity,
-    );
-
-    let retention_checkpoint = ActivityRetentionCheckpoint {
-        version,
-        minimum_partition: 202607,
-        minimum_generation: 2,
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_ACTIVITY_RETENTION_CHECKPOINT",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_ACTIVITY_RETENTION_CHECKPOINT",
-        AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT,
-        empty_operation_parents(),
-        &retention_checkpoint,
-    );
-
     let hint_endpoint = IrohEndpointId::from_bytes([43; 32]);
     let hint = (AccountId::from_bytes([42; 32]), hint_endpoint);
     let joined = SpaceDirectoryJoined {
@@ -467,6 +439,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         room_id: RoomId::from_bytes([40; 32]),
         membership_operation_id: RoomOperationId::from_bytes([41; 32]),
         bootstrap: BoundedVec::new(vec![hint]).expect("fixture bootstrap hints must fit"),
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,
@@ -492,6 +465,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         room_id: RoomId::from_bytes([44; 32]),
         membership_operation_id: RoomOperationId::from_bytes([45; 32]),
         reason: SpaceDirectoryLeftReason::REMOVED,
+        ext: Default::default(),
     };
     domain_body_and_payload(
         vectors,

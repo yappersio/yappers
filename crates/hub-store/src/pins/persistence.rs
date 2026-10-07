@@ -5,6 +5,24 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 
+/// The `content_pin_usage` key of the pin rows' byte total.
+pub(super) const PIN_USAGE_KEY: &str = "metadata_bytes";
+const LEASE_CONTENT_KEY_BYTES: usize = 32 + 16;
+const LEASE_EXPIRY_KEY_BYTES: usize = 8 + 16;
+const LEASE_INDEX_VALUE: &[u8] = &[];
+
+#[cfg(test)]
+thread_local! {
+    /// Pin and lease rows this thread decoded, for the per-operation cost tests.
+    pub(super) static ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one decoded row for the per-operation cost tests; nothing outside tests.
+fn note_row_read() {
+    #[cfg(test)]
+    ROWS_READ.set(ROWS_READ.get() + 1);
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoredPinRecord {
     version: u16,
@@ -74,6 +92,7 @@ pub(crate) fn decode_pin(
     key: ContentId,
     bytes: &[u8],
 ) -> Result<ContentPinRecord, ContentPinStoreError> {
+    note_row_read();
     let stored: StoredPinRecord =
         decode_checked(bytes, PIN_CHECKSUM_CONTEXT, MAX_PIN_RECORD_BYTES)?;
     if stored.version != PIN_VALUE_VERSION || stored.content_id != key {
@@ -125,6 +144,7 @@ pub(crate) fn decode_lease(
     key: ContentLeaseToken,
     bytes: &[u8],
 ) -> Result<ContentLease, ContentPinStoreError> {
+    note_row_read();
     let stored: StoredLease =
         decode_checked(bytes, LEASE_CHECKSUM_CONTEXT, MAX_LEASE_RECORD_BYTES)?;
     if stored.version != LEASE_VALUE_VERSION || stored.token != key {
@@ -367,25 +387,27 @@ pub(crate) fn read_pin_in_write(
         .transpose()
 }
 
+/// Writes the pin row and keeps the rows' byte total, checked against the
+/// metadata quota without reading the other rows.
 pub(crate) fn write_pin(
     write: &redb::WriteTransaction,
     record: &ContentPinRecord,
 ) -> Result<(), ContentPinStoreError> {
     let value = encode_pin(record)?;
     let mut table = write.open_table(schema::CONTENT_PINS)?;
-    let mut total = value.len();
-    for row in table.iter()? {
-        let (key, existing) = row?;
-        if key.value() != record.content_id.as_bytes().as_slice() {
-            total = total
-                .checked_add(existing.value().len())
-                .ok_or(ContentPinStoreError::MetadataQuota)?;
-            if total > MAX_CONTENT_PIN_METADATA_BYTES_TOTAL {
-                return Err(ContentPinStoreError::MetadataQuota);
-            }
-        }
+    let replaced = table
+        .get(record.content_id.as_bytes().as_slice())?
+        .map_or(0, |existing| existing.value().len());
+    let mut usage = write.open_table(schema::CONTENT_PIN_USAGE)?;
+    let total = pin_usage(&usage)?
+        .saturating_sub(replaced as u64)
+        .checked_add(value.len() as u64)
+        .ok_or(ContentPinStoreError::MetadataQuota)?;
+    if total > MAX_CONTENT_PIN_METADATA_BYTES_TOTAL as u64 {
+        return Err(ContentPinStoreError::MetadataQuota);
     }
     table.insert(record.content_id.as_bytes().as_slice(), value.as_slice())?;
+    usage.insert(PIN_USAGE_KEY, total)?;
     Ok(())
 }
 
@@ -394,10 +416,21 @@ pub(crate) fn remove_pin(
     content_id: ContentId,
 ) -> Result<(), ContentPinStoreError> {
     let mut table = write.open_table(schema::CONTENT_PINS)?;
-    table.remove(content_id.as_bytes().as_slice())?;
+    let removed = table
+        .remove(content_id.as_bytes().as_slice())?
+        .map_or(0, |removed| removed.value().len());
     drop(table);
+    if removed != 0 {
+        let mut usage = write.open_table(schema::CONTENT_PIN_USAGE)?;
+        let total = pin_usage(&usage)?.saturating_sub(removed as u64);
+        usage.insert(PIN_USAGE_KEY, total)?;
+    }
     remove_quarantine_marker(write, content_id)?;
     Ok(())
+}
+
+fn pin_usage(usage: &impl ReadableTable<&'static str, u64>) -> Result<u64, ContentPinStoreError> {
+    Ok(usage.get(PIN_USAGE_KEY)?.map_or(0, |total| total.value()))
 }
 
 pub(crate) fn read_quarantine_marker_in_write(
@@ -442,23 +475,136 @@ pub(crate) fn read_lease_in_write(
         .transpose()
 }
 
+fn lease_content_key(
+    content_id: ContentId,
+    token: ContentLeaseToken,
+) -> [u8; LEASE_CONTENT_KEY_BYTES] {
+    let mut key = [0_u8; LEASE_CONTENT_KEY_BYTES];
+    key[..32].copy_from_slice(content_id.as_bytes());
+    key[32..].copy_from_slice(token.as_bytes());
+    key
+}
+
+fn lease_expiry_key(expires_at_ms: u64, token: ContentLeaseToken) -> [u8; LEASE_EXPIRY_KEY_BYTES] {
+    let mut key = [0_u8; LEASE_EXPIRY_KEY_BYTES];
+    key[..8].copy_from_slice(&expires_at_ms.to_be_bytes());
+    key[8..].copy_from_slice(token.as_bytes());
+    key
+}
+
+/// The token at the end of a lease index key.
+fn decode_lease_index_token(key: &[u8]) -> Result<ContentLeaseToken, ContentPinStoreError> {
+    let token_at = key
+        .len()
+        .checked_sub(16)
+        .ok_or(ContentPinStoreError::InvalidRecord)?;
+    decode_lease_key(&key[token_at..])
+}
+
+/// Writes the lease row and its two index rows, replacing the index rows of
+/// the lease it replaces.
 pub(crate) fn write_lease(
     write: &redb::WriteTransaction,
     lease: &ContentLease,
 ) -> Result<(), ContentPinStoreError> {
     let value = encode_lease(lease)?;
     let mut table = write.open_table(schema::CONTENT_LEASES)?;
-    table.insert(lease.token.as_bytes().as_slice(), value.as_slice())?;
+    let replaced = table
+        .insert(lease.token.as_bytes().as_slice(), value.as_slice())?
+        .map(|replaced| decode_lease(lease.token, replaced.value()))
+        .transpose()?;
+    drop(table);
+    if let Some(replaced) = replaced {
+        unindex_lease(write, &replaced)?;
+    }
+    let mut contents = write.open_table(schema::CONTENT_LEASE_CONTENTS)?;
+    contents.insert(
+        lease_content_key(lease.content_id, lease.token).as_slice(),
+        LEASE_INDEX_VALUE,
+    )?;
+    let mut expiries = write.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    expiries.insert(
+        lease_expiry_key(lease.expires_at_ms, lease.token).as_slice(),
+        LEASE_INDEX_VALUE,
+    )?;
     Ok(())
 }
 
+/// Removes the lease row and its index rows; returns the removed lease.
 pub(crate) fn remove_lease(
     write: &redb::WriteTransaction,
     token: ContentLeaseToken,
-) -> Result<(), ContentPinStoreError> {
+) -> Result<Option<ContentLease>, ContentPinStoreError> {
     let mut table = write.open_table(schema::CONTENT_LEASES)?;
-    table.remove(token.as_bytes().as_slice())?;
+    let removed = table
+        .remove(token.as_bytes().as_slice())?
+        .map(|removed| decode_lease(token, removed.value()))
+        .transpose()?;
+    drop(table);
+    if let Some(removed) = removed.as_ref() {
+        unindex_lease(write, removed)?;
+    }
+    Ok(removed)
+}
+
+fn unindex_lease(
+    write: &redb::WriteTransaction,
+    lease: &ContentLease,
+) -> Result<(), ContentPinStoreError> {
+    let mut contents = write.open_table(schema::CONTENT_LEASE_CONTENTS)?;
+    contents.remove(lease_content_key(lease.content_id, lease.token).as_slice())?;
+    let mut expiries = write.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    expiries.remove(lease_expiry_key(lease.expires_at_ms, lease.token).as_slice())?;
     Ok(())
+}
+
+/// Every lease row of one content, expired ones included, read through the
+/// content index.
+pub(crate) fn content_leases(
+    leases: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    contents: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    content_id: ContentId,
+) -> Result<Vec<ContentLease>, ContentPinStoreError> {
+    let start = lease_content_key(content_id, ContentLeaseToken::from_bytes([0; 16]));
+    let end = lease_content_key(content_id, ContentLeaseToken::from_bytes([0xff; 16]));
+    let mut found = Vec::new();
+    for row in contents.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
+        let token = decode_lease_index_token(key.value())?;
+        let value = leases
+            .get(token.as_bytes().as_slice())?
+            .ok_or(ContentPinStoreError::InvalidRecord)?;
+        let lease = decode_lease(token, value.value())?;
+        if lease.content_id != content_id {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+        found.push(lease);
+    }
+    Ok(found)
+}
+
+/// Every lease row that has not expired at `now_ms`, read through the expiry
+/// index: the leases operations in flight hold, never the expired rest.
+pub(crate) fn unexpired_leases(
+    leases: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    expiries: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    now_ms: u64,
+) -> Result<Vec<ContentLease>, ContentPinStoreError> {
+    let Some(first_live_ms) = now_ms.checked_add(1) else {
+        return Ok(Vec::new());
+    };
+    let start = lease_expiry_key(first_live_ms, ContentLeaseToken::from_bytes([0; 16]));
+    let end = [0xff_u8; LEASE_EXPIRY_KEY_BYTES];
+    let mut found = Vec::new();
+    for row in expiries.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
+        let token = decode_lease_index_token(key.value())?;
+        let value = leases
+            .get(token.as_bytes().as_slice())?
+            .ok_or(ContentPinStoreError::InvalidRecord)?;
+        found.push(decode_lease(token, value.value())?);
+    }
+    Ok(found)
 }
 
 pub(crate) fn active_leases_in_write(
@@ -466,19 +612,14 @@ pub(crate) fn active_leases_in_write(
     content_id: ContentId,
     now_ms: u64,
 ) -> Result<Vec<ContentLease>, ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_LEASES)?;
-    let mut leases = Vec::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
-        if lease.content_id == content_id && lease.expires_at_ms > now_ms {
-            leases.push(lease);
-        }
-    }
-    if leases.len() > MAX_CONTENT_LEASES_PER_CONTENT {
+    let leases = write.open_table(schema::CONTENT_LEASES)?;
+    let contents = write.open_table(schema::CONTENT_LEASE_CONTENTS)?;
+    let mut active = content_leases(&leases, &contents, content_id)?;
+    active.retain(|lease| lease.expires_at_ms > now_ms);
+    if active.len() > MAX_CONTENT_LEASES_PER_CONTENT {
         return Err(ContentPinStoreError::LeaseQuota);
     }
-    Ok(leases)
+    Ok(active)
 }
 
 pub(crate) fn active_lease_count_in_write(
@@ -489,25 +630,25 @@ pub(crate) fn active_lease_count_in_write(
     Ok(active_leases_in_write(write, content_id, now_ms)?.len())
 }
 
+/// Removes the leases expired at `now_ms`, read through the expiry index, and
+/// returns the content they held.
 pub(crate) fn prune_expired_leases_in_write(
     write: &redb::WriteTransaction,
     now_ms: u64,
 ) -> Result<BTreeSet<ContentId>, ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_LEASES)?;
+    let expiries = write.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    let start = [0_u8; LEASE_EXPIRY_KEY_BYTES];
+    let end = lease_expiry_key(now_ms, ContentLeaseToken::from_bytes([0xff; 16]));
     let mut expired = Vec::new();
-    let mut affected = BTreeSet::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let token = decode_lease_key(key.value())?;
-        let lease = decode_lease(token, value.value())?;
-        if lease.expires_at_ms <= now_ms {
-            expired.push(token);
-            affected.insert(lease.content_id);
-        }
+    for row in expiries.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
+        expired.push(decode_lease_index_token(key.value())?);
     }
-    drop(table);
+    drop(expiries);
+    let mut affected = BTreeSet::new();
     for token in expired {
-        remove_lease(write, token)?;
+        let lease = remove_lease(write, token)?.ok_or(ContentPinStoreError::InvalidRecord)?;
+        affected.insert(lease.content_id);
     }
     Ok(affected)
 }
@@ -554,61 +695,57 @@ pub(crate) fn rearm_pruned_content_in_write(
     Ok(())
 }
 
+/// Drops every lease the previous process left and arms the content only
+/// those leases held. A lease row that does not decode is dropped too, and
+/// then every unreferenced content not yet armed is armed, since its content
+/// is unknown. Returns how many such rows were dropped.
 pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now_ms: u64,
-) -> Result<(), ContentPinStoreError> {
+) -> Result<usize, ContentPinStoreError> {
     let write = database.begin_write()?;
     let table = write.open_table(schema::CONTENT_LEASES)?;
-    let mut tokens = Vec::new();
+    let mut rows = Vec::new();
     let mut affected = BTreeSet::new();
+    let mut undecodable = 0_usize;
     for row in table.iter()? {
         let (key, value) = row?;
-        let token = decode_lease_key(key.value())?;
-        let lease = decode_lease(token, value.value())?;
-        tokens.push(token);
-        affected.insert(lease.content_id);
+        match decode_lease_key(key.value()).and_then(|token| decode_lease(token, value.value())) {
+            Ok(lease) => {
+                affected.insert(lease.content_id);
+            }
+            Err(_) => undecodable += 1,
+        }
+        rows.push(key.value().to_vec());
     }
     drop(table);
-    for token in tokens {
-        remove_lease(&write, token)?;
+    let mut table = write.open_table(schema::CONTENT_LEASES)?;
+    for row in rows {
+        table.remove(row.as_slice())?;
+    }
+    drop(table);
+    write
+        .open_table(schema::CONTENT_LEASE_CONTENTS)?
+        .retain(|_, _| false)?;
+    write
+        .open_table(schema::CONTENT_LEASE_EXPIRIES)?
+        .retain(|_, _| false)?;
+    if undecodable != 0 {
+        let pins = write.open_table(schema::CONTENT_PINS)?;
+        for row in pins.iter()? {
+            let (key, value) = row?;
+            let content_id = decode_content_key(key.value())?;
+            if decode_pin(content_id, value.value())?
+                .eligible_after_ms
+                .is_none()
+            {
+                affected.insert(content_id);
+            }
+        }
     }
     rearm_pruned_content_in_write(&write, &affected, None, now_ms, 0)?;
     write.commit()?;
-    Ok(())
-}
-
-pub(crate) fn enforce_new_content_count(
-    write: &redb::WriteTransaction,
-) -> Result<(), ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_PINS)?;
-    let quarantines = read_quarantines_in_write(write)?;
-    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count.saturating_sub(quarantines.len()) >= MAX_CONTENT_PIN_RECORDS {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    Ok(())
-}
-
-pub(crate) fn enforce_existing_content_count(
-    write: &redb::WriteTransaction,
-    excluded_content_id: ContentId,
-) -> Result<(), ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_PINS)?;
-    let quarantines = read_quarantines_in_write(write)?;
-    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    let normal_count = count.saturating_sub(quarantines.len());
-    let projected_count = if quarantines.contains_key(&excluded_content_id) {
-        normal_count
-            .checked_add(1)
-            .ok_or(ContentPinStoreError::RecordQuota)?
-    } else {
-        normal_count
-    };
-    if projected_count > MAX_CONTENT_PIN_RECORDS {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    Ok(())
+    Ok(undecodable)
 }
 
 pub(crate) fn enforce_orphan_quarantine_quota(
@@ -617,10 +754,6 @@ pub(crate) fn enforce_orphan_quarantine_quota(
 ) -> Result<(), ContentPinStoreError> {
     let table = write.open_table(schema::CONTENT_PINS)?;
     let quarantines = read_quarantines_in_write(write)?;
-    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count >= MAX_CONTENT_PIN_RECORDS_TOTAL {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
     if quarantines.len() >= CONTENT_QUARANTINE_RECORD_RESERVE {
         return Err(ContentPinStoreError::RecordQuota);
     }
@@ -680,24 +813,15 @@ pub(crate) fn decode_lease_key(key: &[u8]) -> Result<ContentLeaseToken, ContentP
     Ok(token)
 }
 
+/// Checks that the rows agree with each other and with the physical owners.
+/// The number of pins is not capped (R-STORE-2).
 pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreError> {
     let read = database.begin_read()?;
     let pins = read.open_table(schema::CONTENT_PINS)?;
-    let count = usize::try_from(pins.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count > MAX_CONTENT_PIN_RECORDS_TOTAL {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    let mut metadata_total = 0_usize;
     let mut records = BTreeMap::new();
     for row in pins.iter()? {
         let (key, value) = row?;
         let content_id = decode_content_key(key.value())?;
-        metadata_total = metadata_total
-            .checked_add(value.value().len())
-            .ok_or(ContentPinStoreError::MetadataQuota)?;
-        if metadata_total > MAX_CONTENT_PIN_METADATA_BYTES_TOTAL {
-            return Err(ContentPinStoreError::MetadataQuota);
-        }
         let record = decode_pin(content_id, value.value())?;
         records.insert(content_id, record);
     }
@@ -724,15 +848,9 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
         }
         quarantines.insert(content_id);
     }
-    if records.len().saturating_sub(quarantines.len()) > MAX_CONTENT_PIN_RECORDS {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
     let mut physical_owners = BTreeMap::new();
     for (content_id, key, exact_bytes) in
-        crate::physical_blobs::transaction::content_owner_bindings_in_read(
-            &read,
-            crate::MAX_PHYSICAL_BLOB_OWNERS,
-        )?
+        crate::physical_blobs::transaction::content_owner_bindings_in_read(&read)?
     {
         if physical_owners
             .insert(content_id, (key, exact_bytes))
@@ -792,4 +910,94 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
     }
 
     Ok(())
+}
+
+/// Schema 87 and the derived-rows repair: the pin rows' byte total and both
+/// lease indexes, from the rows. The total counts every pin row as stored; a
+/// lease row that does not decode gets no index rows (the open drops it).
+pub(crate) fn fill_derived_rows(write: &redb::WriteTransaction) -> Result<(), StoreError> {
+    let total = stored_pin_bytes(&write.open_table(schema::CONTENT_PINS)?)?;
+    write
+        .open_table(schema::CONTENT_PIN_USAGE)?
+        .insert(PIN_USAGE_KEY, total)?;
+    let leases = write.open_table(schema::CONTENT_LEASES)?;
+    let mut contents = write.open_table(schema::CONTENT_LEASE_CONTENTS)?;
+    let mut expiries = write.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    for row in leases.iter()? {
+        let (key, value) = row?;
+        let Some(lease) = decodable_lease(key.value(), value.value()) else {
+            continue;
+        };
+        contents.insert(
+            lease_content_key(lease.content_id, lease.token).as_slice(),
+            LEASE_INDEX_VALUE,
+        )?;
+        expiries.insert(
+            lease_expiry_key(lease.expires_at_ms, lease.token).as_slice(),
+            LEASE_INDEX_VALUE,
+        )?;
+    }
+    Ok(())
+}
+
+/// Repair of the derived-rows audit: drops the byte total and the lease
+/// indexes and derives them again.
+pub(crate) fn rebuild_derived_rows(store: &Store) -> Result<(), StoreError> {
+    let write = store.database().begin_write()?;
+    write.delete_table(schema::CONTENT_PIN_USAGE)?;
+    write.delete_table(schema::CONTENT_LEASE_CONTENTS)?;
+    write.delete_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    fill_derived_rows(&write)?;
+    write.commit()?;
+    Ok(())
+}
+
+/// Checks the byte total against the pin rows, and that the lease indexes
+/// hold exactly the two rows of every lease row that decodes.
+pub(crate) fn audit_derived_rows(database: &redb::Database) -> Result<(), ContentPinStoreError> {
+    let read = database.begin_read()?;
+    let total = stored_pin_bytes(&read.open_table(schema::CONTENT_PINS)?)?;
+    if pin_usage(&read.open_table(schema::CONTENT_PIN_USAGE)?)? != total {
+        return Err(ContentPinStoreError::InvalidRecord);
+    }
+    let leases = read.open_table(schema::CONTENT_LEASES)?;
+    let contents = read.open_table(schema::CONTENT_LEASE_CONTENTS)?;
+    let expiries = read.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    let mut indexed = 0_u64;
+    for row in leases.iter()? {
+        let (key, value) = row?;
+        let Some(lease) = decodable_lease(key.value(), value.value()) else {
+            continue;
+        };
+        indexed += 1;
+        let content_key = lease_content_key(lease.content_id, lease.token);
+        let expiry_key = lease_expiry_key(lease.expires_at_ms, lease.token);
+        if contents.get(content_key.as_slice())?.is_none()
+            || expiries.get(expiry_key.as_slice())?.is_none()
+        {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+    }
+    if contents.len()? != indexed || expiries.len()? != indexed {
+        return Err(ContentPinStoreError::InvalidRecord);
+    }
+    Ok(())
+}
+
+/// The bytes every pin row takes as stored, decodable or not.
+fn stored_pin_bytes(
+    pins: &impl ReadableTable<&'static [u8], &'static [u8]>,
+) -> Result<u64, redb::StorageError> {
+    let mut total = 0_u64;
+    for row in pins.iter()? {
+        let (_, value) = row?;
+        total = total.saturating_add(value.value().len() as u64);
+    }
+    Ok(total)
+}
+
+fn decodable_lease(key: &[u8], value: &[u8]) -> Option<ContentLease> {
+    decode_lease_key(key)
+        .and_then(|token| decode_lease(token, value))
+        .ok()
 }

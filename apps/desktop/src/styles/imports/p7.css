@@ -6,4 +6,5 @@
  */
 @import url("../features/home.css") layer(hub.features);
 @import url("../features/people.css") layer(hub.features);
+@import url("../features/profile-banner.css") layer(hub.features);
 @import url("../skins/people-home.css") layer(hub.skins);

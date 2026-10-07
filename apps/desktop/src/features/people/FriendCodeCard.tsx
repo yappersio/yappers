@@ -3,12 +3,14 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
+import { NetworkLoader } from "../../shared/network/NetworkLoader";
+import { showsNetworkLoader } from "../../shared/network/networkPhase";
+import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
-import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { ShortCodeCard } from "../shortCodes/ShortCodeCard";
 
 import { useFriendCodeMasked } from "./friendCodeMask";
@@ -41,8 +43,10 @@ export function changeFriendCodeRequest(
  * "Your friend code" (plan slice FF1): the personal code (`XXXXX-XXXXX`)
  * others type into Add person, with Copy code, Show QR (a dialog) and Change
  * code behind its confirmation. Opening People or Home reads it once per
- * account (which also lets Space member cards carry it); a failure says why
- * with Try again. `showTitle` false leaves the title to a surrounding panel
+ * account (which also lets Space member cards carry it) once the network
+ * runs. While the network starts, and while the code is made, the look's
+ * `NetworkLoader` stands in (C27); only a real failure says why, with Try
+ * again. `showTitle` false leaves the title to a surrounding panel
  * (Home); `compact` (People's narrow nav) keeps every action on one line,
  * Show QR and Change code as labelled icon buttons. While this device shares
  * its screen (`useFriendCodeMasked`) the code, its actions and an open QR
@@ -69,9 +73,11 @@ export function FriendCodeCard({
       changeFriendCodeRequest(text, messages.people.error, () => rotateFriendCode(accountId)),
     );
 
+  // The code needs the network: it is asked for once the network runs (again after a failure).
+  const network = useNetworkPhase();
   useEffect(() => {
-    void loadFriendCode(accountId);
-  }, [accountId]);
+    if (network !== "connecting") void loadFriendCode(accountId);
+  }, [accountId, network]);
 
   // A share closes the QR dialog for good: it does not come back by itself when the share ends.
   useEffect(() => {
@@ -87,12 +93,20 @@ export function FriendCodeCard({
         <span className="hub-visually-hidden">{messages.shell.identity.friendCodeHidden}</span>
       </p>
     );
-  } else if (entry === null || entry.phase === "loading") {
+  } else if (
+    entry === null ||
+    entry.phase === "loading" ||
+    (entry.phase === "failed" && showsNetworkLoader(network, entry))
+  ) {
+    const connecting = network === "connecting";
     body = (
-      <div data-scope="short-code" data-part="loading" role="status" aria-label={text.friendCodePreparing}
+      <div data-scope="short-code" data-part="loading"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-loading"
       >
-        <HubSkeleton shape="line" width="medium" />
+        <NetworkLoader
+          label={connecting ? text.connecting : text.friendCodePreparing}
+          caption={connecting ? text.connecting : null}
+        />
       </div>
     );
   } else if (entry.phase === "failed") {

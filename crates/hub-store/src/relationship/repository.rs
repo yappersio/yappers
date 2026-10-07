@@ -21,11 +21,12 @@ use super::{
 
 pub const MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT: u64 = 4_096;
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT: u64 = 4 * 1024 * 1024;
-pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = 512;
+pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = hub_core::limits::MAX_RELATIONSHIP_PEERS as u64;
 pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 4_096;
 pub const MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION: usize =
     hub_core::limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS - 1;
-pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize = 512;
+pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
+    hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
 pub const MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
 pub const MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY: u64 =
@@ -710,11 +711,15 @@ pub(super) fn apply_usage_delta(
     Ok(())
 }
 
+/// Writes the account and directory usage. Every relationship write persists the usage in its
+/// transaction, so this is also where the account's view learns its evidence changed: the
+/// reservations, publications, staging and quarantine it reads move together with the usage.
 pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
     account: &repository_usage::RelationshipUsage,
     directory: &repository_usage::RelationshipDirectoryUsage,
 ) -> Result<(), RelationshipStoreError> {
+    crate::account_evidence::touch_in_write(write, account.local_account)?;
     write
         .open_table(schema::RELATIONSHIP_USAGE)
         .map_err(StoreError::from)?

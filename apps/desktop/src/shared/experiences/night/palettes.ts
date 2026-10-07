@@ -41,18 +41,8 @@ export const NIGHT_PALETTE: PackPalette = {
   people: NIGHT_PEOPLE,
 };
 
-/** The line colours the two artworks ride on in the mockup (Tokyo neon, Istanbul sodium). */
-const ARTWORK_LINE: Readonly<Record<"tokyo" | "istanbul", string>> = {
-  tokyo: NIGHT_LINES[0],
-  istanbul: NIGHT_LINES[1],
-};
-
-/**
- * A Space's line colour: the artwork's own line for the two artwork
- * places, else one of the other lines, stable per Space id.
- */
-export function lineColor(spaceId: string, place: PlaceRef): string {
-  if (place.kind === "artwork") return ARTWORK_LINE[place.id];
+/** A Space keeps its id-derived line colour for catalog and generated images. */
+export function lineColor(spaceId: string, _place: PlaceRef): string {
   const others = NIGHT_LINES.length - 2;
   return NIGHT_LINES[2 + (fnv1a32(`${spaceId}:line`) % others)];
 }

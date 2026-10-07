@@ -914,6 +914,9 @@ impl JoinerPairingAttemptError {
     fn failure(&self) -> PairingFailureSnapshot {
         match self {
             Self::Fresh(DevicePairingError::Timeout) => PairingFailureSnapshot::TimedOut,
+            Self::Fresh(DevicePairingError::DeviceLimitReached) => {
+                PairingFailureSnapshot::DeviceLimit
+            }
             Self::Fresh(DevicePairingError::DeviceCatalog(error))
                 if error.source_is_unavailable() =>
             {

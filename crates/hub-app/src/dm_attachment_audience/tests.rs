@@ -9,10 +9,19 @@ use hub_core::{
     manifest::{DirectAddresses, RelayUrls},
     wire::{ContentType, FriendSubmissionSecret, WireVersion},
 };
+use hub_crypto::LocalMessageDirection;
 use hub_crypto::{
     AccountMnemonic, IrohEndpointSecret, OsEntropy, RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_store::{ContentPinReason, ContentPinReference};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|value| u64::try_from(value.as_millis()).ok())
+}
 
 // Persisted book has only revision plus key/high-water. Its snapshot exposes
 // every sorted provider key and complete signed claim, including tombstones.
@@ -708,8 +717,10 @@ fn active_managed_staging_defers_pin_collection_and_source_change_rejects_whole_
     );
 }
 
+/// R-STORE-1: an archived DM keeps its files' pins however old it gets; only removing the DM
+/// releases them.
 #[test]
-fn expired_archive_source_releases_dm_pin_after_pending_resolves_without_removing_history_codec() {
+fn archived_dm_keeps_its_file_pin_past_the_old_retention() {
     let fixture = Fixture::new();
     fixture
         .local
@@ -718,39 +729,17 @@ fn expired_archive_source_releases_dm_pin_after_pending_resolves_without_removin
         .outbox()
         .cancel(fixture.delivery.envelope.delivery_id, now_ms().unwrap())
         .unwrap();
-    let message = fixture
-        .local
-        .app
-        .store()
-        .message_archive()
-        .message(
-            fixture.local.root.account_id(),
-            fixture.delivery.envelope.delivery_id,
-        )
-        .unwrap()
-        .unwrap();
-    let expiry = message.admitted_at_ms() + hub_store::MESSAGE_ARCHIVE_RETENTION_MS;
+    let two_hundred_days_ms = 200 * 24 * 60 * 60 * 1_000;
     assert_eq!(
         fixture.local.app.reconcile_direct_message_attachment_pins(
             &fixture.local.device,
             fixture.local.root.account_id(),
-            expiry
+            now_ms().unwrap() + two_hundred_days_ms
         ),
-        1
+        0
     );
     assert!(
-        fixture
-            .local
-            .app
-            .store()
-            .message_archive()
-            .message(fixture.local.root.account_id(), message.delivery_id())
-            .unwrap()
-            .is_some(),
-        "existing sealed record/version remains readable; no format deletion as cleanup"
-    );
-    assert!(
-        fixture
+        !fixture
             .local
             .app
             .store()
@@ -761,11 +750,17 @@ fn expired_archive_source_releases_dm_pin_after_pending_resolves_without_removin
             .references
             .is_empty()
     );
+    assert!(
+        fixture
+            .context
+            .authorize(fixture.peer.endpoint, &fixture.record)
+            .is_ok(),
+        "the archived DM still names the peer"
+    );
 }
 
 #[tokio::test]
-async fn retained_legacy_transfer_and_provider_book_survive_startup_without_legacy_network_grants()
-{
+async fn retained_legacy_provider_book_survives_startup_without_legacy_network_grants() {
     let fixture = Fixture::new();
     let local = fixture.local.root.account_id();
     let peer = fixture.peer.root.account_id();
@@ -780,53 +775,6 @@ async fn retained_legacy_transfer_and_provider_book_survive_startup_without_lega
     )
     .unwrap();
     let hash = CiphertextBlobHash::from_bytes(*blake3::hash(ciphertext.get_ref()).as_bytes());
-    let provider_hint = fixture
-        .peer
-        .device
-        .sign_device_route(hub_core::manifest::DeviceRouteUnsigned {
-            version: WireVersion::new(),
-            account_id: peer,
-            device_id: fixture.peer.device.device_id(),
-            device_generation: fixture.peer.device.generation(),
-            route_generation: 1,
-            issued_at_ms: now,
-            expires_at_ms: now + 60_000,
-            hint_mode: hub_core::manifest::DeviceRouteHintMode::ENDPOINT_ONLY,
-            direct_addresses: hub_core::manifest::DeviceRouteDirectAddresses::new(Vec::new())
-                .unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
-    let offer = hub_crypto::seal_content_offer(
-        &encrypted,
-        hub_crypto::ContentOfferParameters {
-            ciphertext_blob_hash: hash,
-            revision: 1,
-            expires_at_ms: None,
-            provider_hints: hub_core::content::ContentProviderHints::new(vec![provider_hint])
-                .unwrap(),
-            file_name: ContentFileName::new("retained.bin".to_owned()).unwrap(),
-            media_type: None,
-        },
-        current.manifest(),
-        &mut OsEntropy,
-    )
-    .unwrap();
-    fixture
-        .local
-        .app
-        .store()
-        .content_transfers()
-        .install_incoming_offer(offer.clone(), peer, now)
-        .unwrap();
-    let transfer = fixture
-        .local
-        .app
-        .store()
-        .content_transfers()
-        .get(encrypted.content_id())
-        .unwrap()
-        .unwrap();
     fixture
         .local
         .app
@@ -994,17 +942,6 @@ async fn retained_legacy_transfer_and_provider_book_survive_startup_without_lega
     .unwrap();
     runtime.wait_startup().await.unwrap();
     runtime.shutdown().await.unwrap();
-    assert_eq!(
-        fixture
-            .local
-            .app
-            .store()
-            .content_transfers()
-            .get(encrypted.content_id())
-            .unwrap()
-            .unwrap(),
-        transfer
-    );
     assert_same_provider_book(
         &fixture
             .local
@@ -1036,15 +973,6 @@ async fn retained_legacy_transfer_and_provider_book_survive_startup_without_lega
     drop(peer);
     drop(other);
     let reopened = HubApp::open(Some(_directory.path())).unwrap();
-    assert_eq!(
-        reopened
-            .store()
-            .content_transfers()
-            .get(encrypted.content_id())
-            .unwrap()
-            .unwrap(),
-        transfer
-    );
     assert_same_provider_book(
         &reopened
             .store()
@@ -1207,7 +1135,7 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
         .load(Ordering::Acquire);
     assert_eq!(
         crate::dm_attachment_maintenance_runtime::settle_startup_result(Err(
-            crate::DmAttachmentMaintenanceRuntimeError::Cleanup
+            crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::Cleanup
         ))
         .unwrap(),
         0
@@ -1237,7 +1165,7 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
     .unwrap();
     assert!(matches!(
         runtime.wait_startup().await,
-        Err(crate::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
+        Err(crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
     ));
     runtime.shutdown().await.unwrap();
     let old = fixture
@@ -1294,7 +1222,7 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
     .unwrap();
     assert!(matches!(
         runtime.wait_startup().await,
-        Err(crate::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
+        Err(crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
     ));
     runtime.shutdown().await.unwrap();
 }

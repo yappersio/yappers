@@ -230,7 +230,7 @@ describe("Horizon world pixels", () => {
 describe("Horizon shared source ownership", () => {
   async function artworkBake(stale: boolean) {
     deps.target.width = 100; deps.target.height = 80; deps.target.dpr = 2;
-    const master = bitmap(2944, 1648);
+    const master = Object.assign(bitmap(2944, 1648),{naturalWidth:2944,naturalHeight:1648});
     deps.source.mockReset().mockResolvedValue(master);
     const entered = deferred<void>(); const snapshot = deferred<ImageBitmap>();
     const crop = vi.fn((image: ImageBitmap, ...args: unknown[]) => {
@@ -245,7 +245,7 @@ describe("Horizon shared source ownership", () => {
     });
     const cache = createTextureCache({ clone: async (source) => bitmap(source.width, source.height) });
     const puts = vi.spyOn(cache, "put");
-    const place = { kind: "artwork", id: stale ? "tokyo" : "istanbul" } as const;
+    const place = { kind: "catalog", id: stale ? "city-copenhagen" : "city-istanbul" } as const;
     const target = { ...deps.target };
     const key = horizonKey("horizon-world", place, target);
     const result = bakeHorizonWorld(place, cache, target);

@@ -512,6 +512,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             presets: BoundedVec::new(presets)?,
             hold_days: rule.hold_days,
+            ext: Default::default(),
         };
         settings.validate_shape()?;
 
@@ -564,6 +565,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 page,
                 entries: BoundedVec::new(wanted.to_vec())?,
+                ext: Default::default(),
             };
             controls.push(RoomScopedControlAction::word_filter_entries_set(&action)?);
         }
@@ -594,7 +596,7 @@ impl ScopedRoomUseCases {
         // The filter masks and holds what every channel shows.
         let mut scopes = vec![StateInvalidationScope::Space { room_id }];
         scopes.extend(
-            projection::known_channel_ids(self.app.store(), room_id)?
+            projection::known_channel_ids(&self.app, room_id)?
                 .into_iter()
                 .map(|channel_id| StateInvalidationScope::SpaceChannel {
                     room_id,
@@ -682,6 +684,7 @@ impl ScopedRoomUseCases {
         let action = RoomMessageApprovedAction {
             version: WireVersion::new(),
             revision_operation_id,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::message_approved(&action)?;
         let approval = governance::sign(

@@ -138,7 +138,6 @@ export function ClearConversationModal({
       <HubField
         label={text.clearConfirmPrompt(text.clearConfirmWord)}
         error={mismatch}
-        messageLines={2}
       >
         <HubTextField
           ref={fieldRef}

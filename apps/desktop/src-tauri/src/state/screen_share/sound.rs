@@ -12,7 +12,9 @@
 //!
 //! A capture belongs to one share and stops when dropped: with its share's
 //! end, a turn of the sound off, the app lock, or when the call it pushes to
-//! is gone. A capture that fails is set up again by `hub-audio-platform`
+//! is gone. A capture that hears nothing while other apps play -- on macOS a
+//! refused "System Audio Recording Only" -- calls the notice it was handed
+//! ([`SoundCapture::start_with_notice`]). A capture that fails is set up again by `hub-audio-platform`
 //! after a pause, and the share goes on without sound meanwhile; an audio
 //! device error never ends the share.
 
@@ -34,6 +36,9 @@ const UNSUPPORTED: u8 = 3;
 /// Finds out whether this platform captures the system's sound; it may take
 /// a moment, and runs off the asking thread.
 pub(super) type SoundProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Told when a capture's sound looks blocked, on the capture's thread.
+pub(super) type SoundNotice = Arc<dyn Fn() + Send + Sync>;
 
 /// Whether this platform captures the system's sound (see the module doc).
 pub(super) struct SoundSupport {
@@ -114,12 +119,21 @@ impl SoundCapture {
         support: &Arc<SoundSupport>,
         app: &Arc<HubApp>,
     ) -> Result<Self, DesktopStateError> {
+        Self::start_with_notice(support, app, Arc::new(|| ())).await
+    }
+
+    /// As [`Self::start`], calling `blocked` when the sound looks blocked.
+    pub(super) async fn start_with_notice(
+        support: &Arc<SoundSupport>,
+        app: &Arc<HubApp>,
+        blocked: SoundNotice,
+    ) -> Result<Self, DesktopStateError> {
         let unavailable = || DesktopStateError::ScreenShare(ScreenShareErrorKind::SoundUnavailable);
         if !support.available() {
             return Err(unavailable());
         }
         let app = Arc::clone(app);
-        let capture = tokio::task::spawn_blocking(move || platform::start(app))
+        let capture = tokio::task::spawn_blocking(move || platform::start(app, blocked))
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
@@ -132,7 +146,9 @@ mod platform {
     use std::sync::Arc;
 
     use hub_app::{HubApp, ScreenShareError, StreamAudioFrame};
-    use hub_audio_platform::{SystemAudioCapture, SystemAudioFrame};
+    use hub_audio_platform::{SystemAudioCapture, SystemAudioFrame, SystemAudioSink};
+
+    use super::SoundNotice;
 
     pub(super) type Capture = SystemAudioCapture;
 
@@ -140,20 +156,34 @@ mod platform {
         SystemAudioCapture::probe()
     }
 
-    /// Captures into `app`'s share until dropped, or until the call the
-    /// share was in is gone.
-    pub(super) fn start(app: Arc<HubApp>) -> Option<Capture> {
-        let sink = move |frame: SystemAudioFrame| {
+    /// Hands each frame to the share, and tells `blocked` when the sound
+    /// looks blocked.
+    struct ShareSound {
+        app: Arc<HubApp>,
+        blocked: SoundNotice,
+    }
+
+    impl SystemAudioSink for ShareSound {
+        fn frame(&mut self, frame: SystemAudioFrame) -> bool {
             let (pcm, capture_timestamp_us) = frame.into_parts();
             let Ok(frame) = StreamAudioFrame::new(pcm, capture_timestamp_us) else {
                 return true;
             };
             !matches!(
-                app.screen_share().push_audio(frame),
+                self.app.screen_share().push_audio(frame),
                 Err(ScreenShareError::NotInCall)
             )
-        };
-        SystemAudioCapture::start(sink).ok()
+        }
+
+        fn sound_blocked(&mut self) {
+            (self.blocked)();
+        }
+    }
+
+    /// Captures into `app`'s share until dropped, or until the call the
+    /// share was in is gone.
+    pub(super) fn start(app: Arc<HubApp>, blocked: SoundNotice) -> Option<Capture> {
+        SystemAudioCapture::start(ShareSound { app, blocked }).ok()
     }
 }
 
@@ -163,6 +193,8 @@ mod platform {
 
     use hub_app::HubApp;
 
+    use super::SoundNotice;
+
     /// No capture exists here.
     #[derive(Debug)]
     pub(super) enum Capture {}
@@ -171,7 +203,7 @@ mod platform {
         false
     }
 
-    pub(super) fn start(_app: Arc<HubApp>) -> Option<Capture> {
+    pub(super) fn start(_app: Arc<HubApp>, _blocked: SoundNotice) -> Option<Capture> {
         None
     }
 }

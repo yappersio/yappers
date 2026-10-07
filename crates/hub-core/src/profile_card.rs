@@ -3,16 +3,27 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, private},
-    domain::{ProfileDisplayName, ProfileSmallAvatar, ProfileText},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, extensions, private},
+    domain::{ProfileBannerKey, ProfileDisplayName, ProfileSmallAvatar, ProfileText},
     ids::{AccountId, DeviceId, ManifestId},
-    limits::PROFILE_CARD_BYTES,
+    limits::{PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES},
+    profile_avatar::ProfileAvatarBlobRef,
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
 /// Plan slice S47a: the friend-packet content type a device sends its
 /// current [`ProfileCard`] to each accepted contact under.
 pub const PROFILE_CARD_CONTENT_TYPE: &str = "application/vnd.hub.profile-card.v1";
+
+extensions! {
+    /// A profile card's extension region (P-FORWARD-COMPAT).
+    pub struct ProfileCardExt {
+        /// The backdrop the profile shows as its banner; `None` shows the default.
+        2 => banner: ProfileBannerKey,
+        /// The immutable profile photo, fetched by authorized siblings and friends.
+        4 => small_avatar_ref: ProfileAvatarBlobRef,
+    }
+}
 
 /// Shareable profile projection. Account Automerge state remains authoritative.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,13 +41,15 @@ pub struct ProfileCardUnsigned {
     pub status: Option<ProfileText>,
     pub small_avatar: Option<ProfileSmallAvatar>,
     pub issued_at_ms: u64,
+    pub ext: ProfileCardExt,
 }
 
+/// A device-signed card. `unsigned` comes last, so its extension region ends the card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileCard {
     pub version: WireVersion,
-    pub unsigned: ProfileCardUnsigned,
     pub device_signature: Ed25519Signature,
+    pub unsigned: ProfileCardUnsigned,
 }
 
 impl ProfileCardUnsigned {
@@ -49,6 +62,16 @@ impl ProfileCardUnsigned {
         }
         if self.issued_at_ms == 0 {
             return Err(ProfileCardShapeError::InvalidIssueTime);
+        }
+        if let Some(banner) = &self.ext.banner {
+            banner
+                .validate_shape()
+                .map_err(|_| ProfileCardShapeError::InvalidBannerKey)?;
+        }
+        if let Some(reference) = &self.ext.small_avatar_ref {
+            reference
+                .validate_shape()
+                .map_err(|_| ProfileCardShapeError::InvalidAvatarReference)?;
         }
         Ok(())
     }
@@ -68,12 +91,21 @@ pub enum ProfileCardShapeError {
     InvalidProfileRevision,
     #[error("profile card issue time must be nonzero")]
     InvalidIssueTime,
+    #[error("profile card banner key is invalid")]
+    InvalidBannerKey,
+    #[error("profile card avatar reference is invalid")]
+    InvalidAvatarReference,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}
 impl CanonicalBody for ProfileCardUnsigned {
     const BODY_NAME: &'static str = "profile-card-unsigned-v1";
     const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+    const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         ProfileCardUnsigned::validate_shape(self)
@@ -85,6 +117,11 @@ impl private::Sealed for ProfileCard {}
 impl CanonicalBody for ProfileCard {
     const BODY_NAME: &'static str = "profile-card-v1";
     const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+    const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.unsigned.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         ProfileCard::validate_shape(self)

@@ -17,7 +17,7 @@ use hub_core::{
     ids::{AccountId, AudioSessionId, IrohEndpointId, MailboxInboxId, PacketId},
     limits::{
         AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MIN_BITRATE_BPS,
-        AUDIO_SAMPLE_RATE_HZ,
+        AUDIO_SAMPLE_RATE_HZ, STREAM_CONNECTION_RECEIVE_WINDOW_BYTES,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -337,9 +337,13 @@ impl AudioSessionInitiatorAuth for TestInitiator {
 async fn authenticated_live_audio_admits_datagram_after_ready() {
     let limits = ProtocolLimits::for_protocol(HubProtocol::LiveAudio);
     assert_eq!(limits.max_connections, 16);
-    assert_eq!(limits.max_streams, 80);
+    assert_eq!(limits.max_streams, 272);
     assert_eq!(limits.max_bi_streams, 1);
-    assert_eq!(limits.max_uni_streams, 32);
+    assert_eq!(limits.max_uni_streams, 128);
+    assert_eq!(
+        limits.receive_window_bytes,
+        Some(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES)
+    );
     let (server, client, fixture) = endpoints_and_fixture().await;
     let commits = Arc::new(AtomicUsize::new(0));
     let (sent, received) = oneshot::channel();

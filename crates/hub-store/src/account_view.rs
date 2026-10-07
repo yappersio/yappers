@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
-    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, PacketId},
+    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, OperationId, PacketId},
     manifest::DeviceManifest,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -21,7 +21,8 @@ use hub_core::{
 };
 use hub_viewbase::{
     AccountDocumentDescriptor, DocumentLimits, ManifestCatalog, ValidatedAccountViewCheckpoint,
-    extract_saved_account_document, reduce_source_generation, validate_complete_governance,
+    VerifiedSignatures, extract_saved_account_document, reduce_account_sources,
+    validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
@@ -36,29 +37,8 @@ use crate::{
 mod prepared_cas;
 pub(crate) use prepared_cas::PreparedAccountEvidenceCas;
 
-#[derive(Clone, Debug)]
-pub struct PreparedActivityRetentionAdmission {
-    account_id: AccountId,
-    selected: Option<hub_core::view::ActivityRetentionView>,
-    account_view_id: hub_core::ids::AccountViewCheckpointId,
-    governance_frontier: Option<Vec<u8>>,
-    source_usage: Option<Vec<u8>>,
-    manifest_state: Option<Vec<u8>>,
-    account_core_documents: Vec<(DocumentId, Vec<u8>)>,
-    digest: [u8; 32],
-}
-
-impl PreparedActivityRetentionAdmission {
-    #[must_use]
-    pub const fn account_id(&self) -> AccountId {
-        self.account_id
-    }
-
-    #[must_use]
-    pub fn selected(&self) -> Option<&hub_core::view::ActivityRetentionView> {
-        self.selected.as_ref()
-    }
-}
+#[cfg(test)]
+mod revision_tests;
 
 /// Opaque proof that one exact account-view evidence snapshot and target
 /// source head were current when a root revoke ceremony was prepared.
@@ -114,6 +94,8 @@ pub(crate) struct PreparedProjectedAcceptedContact {
     evidence: PreparedAccountEvidenceCas,
     evidence_token: [u8; 32],
     checkpoint: AccountViewCheckpoint,
+    /// P-NO-CAPS D2: the checkpoint's block index, installed beside it.
+    blocks: BTreeMap<AccountId, OperationId>,
     projected_peer_frontier: PeerGovernanceFrontier,
     projected_peer_evidence: AccountViewPeerGovernanceEvidence,
     digest: [u8; 32],
@@ -149,8 +131,6 @@ pub enum PreparedAcceptedArtifactIngressError {
     Evidence(#[from] AccountViewEvidenceStoreError),
     #[error(transparent)]
     Checkpoint(#[from] AccountViewCheckpointStoreError),
-    #[error(transparent)]
-    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
     #[error("current account-view checkpoint is unavailable")]
     AccountViewUnavailable,
     #[error("current account-view checkpoint is invalid")]
@@ -214,6 +194,8 @@ pub struct AccountViewRelationshipReservation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UntrustedAccountViewEvidence {
+    /// This candidate's identity: its account, the evidence revision it was read at and what
+    /// it adds to the stored evidence. The checkpoint validated from it carries it.
     evidence_token: [u8; 32],
     prepared_cas: Option<prepared_cas::PreparedAccountEvidenceCas>,
     account_id: AccountId,
@@ -223,7 +205,6 @@ pub struct UntrustedAccountViewEvidence {
     sources: Vec<AccountViewSourceChainEvidence>,
     manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
-    activity_withheld: bool,
     quarantine_frontier: RelationshipQuarantineFrontier,
     lane_quarantine: Vec<StoredRelationshipLaneQuarantine>,
     selector_quarantine: Vec<RelationshipSelectorQuarantine>,
@@ -256,13 +237,6 @@ impl UntrustedAccountViewEvidence {
     pub fn documents(&self) -> &[AccountViewDocumentEvidence] {
         &self.documents
     }
-    /// Activity-retention Ready was missing, so this evidence left out the
-    /// account's activity documents. Every checkpoint publication writes
-    /// Ready, after which a read includes them: a checkpoint built from this
-    /// evidence is stale as soon as it is published.
-    pub fn activity_withheld(&self) -> bool {
-        self.activity_withheld
-    }
     pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontier {
         &self.quarantine_frontier
     }
@@ -294,7 +268,7 @@ impl UntrustedAccountViewEvidence {
         {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
         }
-        match self
+        let index = match self
             .peer_governance
             .binary_search_by_key(&projected.peer_account, |peer| peer.peer_account)
         {
@@ -309,9 +283,13 @@ impl UntrustedAccountViewEvidence {
                     .manifests
                     .dedup_by_key(|manifest| manifest.manifest_id);
                 self.peer_governance[index] = projected;
+                index
             }
-            Err(index) => self.peer_governance.insert(index, projected),
-        }
+            Err(index) => {
+                self.peer_governance.insert(index, projected);
+                index
+            }
+        };
         validate_cross_evidence(
             self.account_id,
             self.publication.as_ref(),
@@ -319,7 +297,8 @@ impl UntrustedAccountViewEvidence {
             &self.peer_governance,
             &self.reservations,
         )?;
-        self.evidence_token = derive_evidence_token(&self)?;
+        self.evidence_token =
+            derive_projected_token(self.evidence_token, &self.peer_governance[index])?;
         Ok(self)
     }
 
@@ -375,6 +354,7 @@ impl UntrustedAccountViewEvidence {
             evidence,
             evidence_token: self.evidence_token,
             checkpoint: checkpoint.clone(),
+            blocks: validated.blocks().clone(),
             projected_peer_frontier,
             projected_peer_evidence,
             digest: [0; 32],
@@ -485,18 +465,19 @@ fn derive_revoke_target_head(
         )
         .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
 
-    let mut operations = Vec::new();
+    // Every chain of the account, so the account's checkpoint links the target over its pruned
+    // activity operations (P-ACCOUNT-LOG AL5).
+    let mut chains = BTreeMap::<(DeviceId, u32), Vec<SignedOp>>::new();
     let mut canonical = HashSet::new();
-    for source in evidence
-        .sources()
-        .iter()
-        .filter(|source| source.selector == selector)
-    {
+    for source in evidence.sources() {
         for operation in &source.operations {
             let bytes = encode_canonical_body(operation)
                 .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
             if canonical.insert(bytes) {
-                operations.push(operation.clone());
+                chains
+                    .entry((source.selector.device_id, source.selector.device_generation))
+                    .or_default()
+                    .push(operation.clone());
             }
         }
     }
@@ -519,27 +500,39 @@ fn derive_revoke_target_head(
         if heads != document.heads {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
         }
-        for operation in extracted.operations.into_iter().filter(|operation| {
-            let body = &operation.unsigned.id_body;
-            body.author_device_id == selector.device_id
-                && body.author_device_generation == selector.device_generation
-        }) {
+        for operation in extracted.operations {
             let bytes = encode_canonical_body(&operation)
                 .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
             if canonical.insert(bytes) {
-                operations.push(operation);
+                let body = &operation.unsigned.id_body;
+                chains
+                    .entry((body.author_device_id, body.author_device_generation))
+                    .or_default()
+                    .push(operation);
             }
         }
     }
-    let reduction = reduce_source_generation(
+    chains
+        .entry((selector.device_id, selector.device_generation))
+        .or_default();
+    let mut reductions = reduce_account_sources(
         selector.account_id,
-        selector.device_id,
-        selector.device_generation,
         &governance,
-        &operations,
+        &chains,
         &manifests,
+        &VerifiedSignatures::default(),
     )
-    .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    .into_parts()
+    .1;
+    let reduction = reductions
+        .remove(&(selector.device_id, selector.device_generation))
+        .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    // A covered head stands for the pruned activity operations up to it.
+    let covered = reduction.covered().map(|head| SourceHead {
+        source_seq: head.source_seq,
+        operation_id: head.operation_id,
+    });
     Ok(reduction
         .accepted()
         .iter()
@@ -550,6 +543,7 @@ fn derive_revoke_target_head(
                 operation_id: operation.unsigned.operation_id,
             }
         })
+        .chain(covered)
         .max_by_key(|head| (head.source_seq, head.operation_id)))
 }
 
@@ -570,7 +564,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let table = read
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
-    let mut checkpoint_hashes = std::collections::BTreeMap::new();
     let mut count = 0_usize;
     for entry in table.iter().map_err(StoreError::from)? {
         let (key, value) = entry.map_err(StoreError::from)?;
@@ -580,69 +573,76 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
             .ok_or(StoreError::Corrupt(
                 "account-view checkpoint count exceeds account bound",
             ))?;
-        let account_id = AccountId::from_bytes(
-            key.value()
-                .try_into()
-                .map_err(|_| StoreError::Corrupt("account-view checkpoint key is invalid"))?,
-        );
-        let checkpoint =
-            decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(value.value())
-                .map_err(|_| StoreError::Corrupt("account-view checkpoint is invalid"))?;
-        checkpoint
-            .validate_integrity()
-            .map_err(|_| StoreError::Corrupt("account-view checkpoint integrity is invalid"))?;
-        if checkpoint.account_id != account_id {
-            return Err(StoreError::Corrupt(
-                "account-view checkpoint key mismatches value",
-            ));
+        if !valid_checkpoint_row(key.value(), value.value()) {
+            return Err(StoreError::Corrupt("account-view checkpoint is invalid"));
         }
-        let checkpoint_bytes = encode_canonical_body(&checkpoint)
-            .map_err(|_| StoreError::Corrupt("account-view checkpoint is invalid"))?;
-        checkpoint_hashes.insert(
-            account_id,
-            blake3::derive_key(
-                "hub.account-view-validated-checkpoint.v1",
-                &checkpoint_bytes,
-            ),
-        );
     }
-
-    let validated = read
-        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+    let revisions = read
+        .open_table(schema::ACCOUNT_EVIDENCE_REVISION)
         .map_err(StoreError::from)?;
-    let mut validated_count = 0_usize;
-    for entry in validated.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
-        validated_count = validated_count
-            .checked_add(1)
-            .filter(|count| *count <= 4_096)
-            .ok_or(StoreError::Corrupt(
-                "validated account-view evidence count exceeds account bound",
-            ))?;
-        let account_id =
-            AccountId::from_bytes(key.value().try_into().map_err(|_| {
-                StoreError::Corrupt("validated account-view evidence key is invalid")
-            })?);
-        let value: [u8; 64] = value
-            .value()
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("validated account-view evidence value is invalid"))?;
-        let expected_hash = checkpoint_hashes
-            .get(&account_id)
-            .ok_or(StoreError::Corrupt(
-                "validated account-view evidence has no checkpoint",
-            ))?;
-        if value[32..] != expected_hash[..] {
+    for entry in revisions.iter().map_err(StoreError::from)? {
+        let (key, _) = entry.map_err(StoreError::from)?;
+        if key.value().len() != AccountId::BYTE_LEN {
             return Err(StoreError::Corrupt(
-                "validated account-view evidence checkpoint hash mismatches",
+                "account evidence revision key is invalid",
             ));
         }
     }
-    if validated_count != checkpoint_hashes.len() {
-        return Err(StoreError::Corrupt(
-            "account-view checkpoint lacks validated evidence",
-        ));
+    Ok(())
+}
+
+/// A checkpoint row that decodes, passes its integrity check and names its key's account.
+fn valid_checkpoint_row(key: &[u8], value: &[u8]) -> bool {
+    <[u8; AccountId::BYTE_LEN]>::try_from(key)
+        .ok()
+        .map(AccountId::from_bytes)
+        .is_some_and(|account_id| {
+            decode_canonical_body::<AccountViewCheckpoint>(value).is_ok_and(|checkpoint| {
+                checkpoint.validate_integrity().is_ok() && checkpoint.account_id == account_id
+            })
+        })
+}
+
+/// The repair after a failed [`audit`] (R-STORE-3): a checkpoint is derived from the account's
+/// sources, so every checkpoint row that fails the audit's row checks is dropped, and the next
+/// read of its view rebuilds it. A revision row whose key names no account is dropped too.
+/// Valid accounts are untouched.
+pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), StoreError> {
+    // Picked and deleted in one write transaction, so a checkpoint published meanwhile is
+    // judged as it is when deleted (R-STORE-9).
+    let write = database.begin_write()?;
+    let mut stale_checkpoints = Vec::new();
+    for entry in write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?.iter()? {
+        let (key, value) = entry?;
+        if !valid_checkpoint_row(key.value(), value.value()) {
+            stale_checkpoints.push(key.value().to_vec());
+        }
     }
+    let mut stale_revisions = Vec::new();
+    for entry in write
+        .open_table(schema::ACCOUNT_EVIDENCE_REVISION)?
+        .iter()?
+    {
+        let (key, _) = entry?;
+        if key.value().len() != AccountId::BYTE_LEN {
+            stale_revisions.push(key.value().to_vec());
+        }
+    }
+    if stale_checkpoints.is_empty() && stale_revisions.is_empty() {
+        write.abort()?;
+        return Ok(());
+    }
+    {
+        let mut checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
+        for key in &stale_checkpoints {
+            checkpoints.remove(key.as_slice())?;
+        }
+        let mut revisions = write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
+        for key in &stale_revisions {
+            revisions.remove(key.as_slice())?;
+        }
+    }
+    write.commit()?;
     Ok(())
 }
 
@@ -705,102 +705,23 @@ impl<'store> AccountViewRepository<'store> {
         load_evidence_in_read(&read, account_id, None)
     }
 
-    pub fn prepare_activity_retention_admission(
+    /// The checkpoint candidate a sibling's relationship document with `peer_account` is
+    /// validated against: [`Self::load_checkpoint_candidate`], plus that peer's stored governance
+    /// when the account holds no reservation for it yet. A sibling's first copy of a new
+    /// relationship is what creates the reservation here, so its peer's authority must count
+    /// before one exists (R-SYNC-4).
+    pub fn load_relationship_sync_candidate(
         &self,
-        candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
-    ) -> Result<PreparedActivityRetentionAdmission, AccountViewCheckpointStoreError> {
-        if candidate.publication.is_some() {
-            return Err(AccountViewCheckpointStoreError::InvalidPublication);
-        }
-        let checkpoint = validated.checkpoint();
-        if checkpoint.account_id != candidate.account_id
-            || checkpoint.frontier.account_id != candidate.account_id
-            || checkpoint.snapshot.id_body.account_id != candidate.account_id
-            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
-            || validated.evidence_token() != candidate.evidence_token
-        {
-            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
-        }
-        checkpoint
-            .validate_integrity()
-            .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
-        validate_checkpoint_candidate_shape(checkpoint, candidate)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        check_prepared_account_evidence_in_read(
-            &read,
-            candidate
-                .prepared_account_cas()
-                .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?,
-        )?;
-        let account_id = candidate.account_id;
-        let governance_frontier =
-            raw_table_value_in_read(&read, schema::GOVERNANCE_FRONTIER, account_id.as_bytes())?;
-        let source_usage =
-            raw_table_value_in_read(&read, schema::LOCAL_SOURCE_USAGE, account_id.as_bytes())?;
-        let manifest_state =
-            raw_table_value_in_read(&read, schema::MANIFEST_STATE, account_id.as_bytes())?;
-        let mut account_core_documents = candidate
-            .documents()
-            .iter()
-            .filter(|document| {
-                document.descriptor.account.as_ref().is_some_and(|body| {
-                    body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
-                })
-            })
-            .map(|document| {
-                let key = account_document_key(account_id, document.document_id);
-                let value = raw_table_value_in_read(&read, schema::DOCUMENTS, &key)?
-                    .ok_or(AccountViewCheckpointStoreError::CandidateChanged)?;
-                Ok((document.document_id, value))
-            })
-            .collect::<Result<Vec<_>, AccountViewCheckpointStoreError>>()?;
-        account_core_documents.sort_by_key(|(document_id, _)| *document_id);
-        if account_core_documents.len() != 1 {
-            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
-        }
-        let mut prepared = PreparedActivityRetentionAdmission {
-            account_id,
-            selected: checkpoint.snapshot.id_body.activity_retention.clone(),
-            account_view_id: checkpoint.snapshot.view_id,
-            governance_frontier,
-            source_usage,
-            manifest_state,
-            account_core_documents,
-            digest: [0; 32],
-        };
-        prepared.digest = activity_admission_digest(&prepared);
-        Ok(prepared)
-    }
-
-    pub fn load_checkpoint_candidate_with_activity_admission(
-        &self,
-        prepared: &PreparedActivityRetentionAdmission,
+        account_id: AccountId,
+        peer_account: AccountId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        check_activity_retention_admission_in_read(&read, prepared)
-            .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
-        load_evidence_in_read_with_activity_admission(&read, prepared.account_id, prepared)
-    }
-
-    pub fn check_activity_retention_admission(
-        &self,
-        prepared: &PreparedActivityRetentionAdmission,
-    ) -> Result<(), AccountViewCheckpointStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        check_activity_retention_admission_in_read(&read, prepared)
+        note_evidence_load();
+        load_evidence_in_read_inner(&read, account_id, None, Some(peer_account))
     }
 
     pub fn prepare_current_accepted_artifact_ingress(
@@ -917,18 +838,13 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != account_id {
             return Err(AccountViewCheckpointStoreError::InvalidCheckpoint);
         }
-        let evidence = load_evidence_in_read(&read, account_id, None)
-            .map_err(map_current_checkpoint_evidence_error)?;
-        let stale = checkpoint.frontier.quarantine != evidence.quarantine_frontier
-            || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
-            || !validated_checkpoint_matches_current_evidence_in_read(
-                &read,
-                account_id,
-                &checkpoint,
-                &evidence,
-            )?;
+        // A stored checkpoint is current while its row exists: every evidence write drops it
+        // (`account_evidence`), so the evidence is neither loaded nor hashed here.
+        #[cfg(test)]
+        check_evidence_oracle(self.store, &read, account_id);
+        let current = checkpoint.frontier.governance_heads.as_slice() == governance.frontier;
         Ok(CurrentAccountProjectionSource {
-            checkpoint: (!stale).then_some(checkpoint),
+            checkpoint: current.then_some(checkpoint),
             governance_frontier: governance.frontier,
             governance_operations: governance.operations,
         })
@@ -1028,15 +944,6 @@ impl<'store> AccountViewRepository<'store> {
             .checked_sub(marker_bytes)
             .ok_or(AccountViewCheckpointStoreError::UsageMismatch)?;
 
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .insert(
-                candidate.account_id.as_bytes().as_slice(),
-                checkpoint_bytes.as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
         let publication_key = keys::publication_key(candidate.account_id, publication.packet_id);
         {
             let mut publications = write
@@ -1051,15 +958,20 @@ impl<'store> AccountViewRepository<'store> {
             }
         }
         crate::relationship::persist_usage(&write, &account_usage, &directory_usage)?;
-        let post_publish_token =
-            derive_post_publish_evidence_token(candidate, &target_reservation, next_quarantine)?;
-        persist_validated_evidence_token_in_write(
-            &write,
-            candidate.account_id,
-            post_publish_token,
-            checkpoint,
-        )?;
+        // The publication's own writes above moved the evidence revision, so every other
+        // candidate of the account is stale; the checkpoint written after them is current.
+        write
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .map_err(StoreError::from)?
+            .insert(
+                candidate.account_id.as_bytes().as_slice(),
+                checkpoint_bytes.as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         write.commit().map_err(StoreError::from)?;
+        #[cfg(test)]
+        record_evidence_oracle(self.store, candidate.account_id);
         Ok(())
     }
 
@@ -1106,14 +1018,10 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
-        persist_validated_evidence_token_in_write(
-            &write,
-            candidate.account_id,
-            candidate.evidence_token,
-            checkpoint,
-        )?;
-        crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
+        crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         write.commit().map_err(StoreError::from)?;
+        #[cfg(test)]
+        record_evidence_oracle(self.store, candidate.account_id);
         Ok(())
     }
 
@@ -1157,6 +1065,7 @@ impl<'store> AccountViewRepository<'store> {
             candidate,
             checkpoint,
             checkpoint_bytes,
+            validated.blocks(),
         )?;
         if crate::pairing_bootstrap::bootstrap_snapshot_in_read(&read, candidate.account_id)
             .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing ready attempt"))?
@@ -1173,66 +1082,15 @@ impl<'store> AccountViewRepository<'store> {
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
         crate::pairing_catch_up::apply_ready_transition_in_write(&write, &prepared)?;
-        persist_validated_evidence_token_in_write(
-            &write,
-            candidate.account_id,
-            candidate.evidence_token,
-            checkpoint,
-        )?;
         write.commit().map_err(StoreError::from)?;
+        #[cfg(test)]
+        record_evidence_oracle(self.store, candidate.account_id);
         Ok(())
     }
 }
 
-fn map_current_checkpoint_evidence_error(
-    error: AccountViewEvidenceStoreError,
-) -> AccountViewCheckpointStoreError {
-    match error {
-        AccountViewEvidenceStoreError::Store(error) => error.into(),
-        AccountViewEvidenceStoreError::Governance(error) => error.into(),
-        AccountViewEvidenceStoreError::Source(error) => error.into(),
-        AccountViewEvidenceStoreError::Manifest(error) => error.into(),
-        AccountViewEvidenceStoreError::Document(error) => error.into(),
-        AccountViewEvidenceStoreError::Relationship(error) => error.into(),
-        AccountViewEvidenceStoreError::InvalidPeerGovernance => {
-            AccountViewCheckpointStoreError::PeerGovernance
-        }
-        AccountViewEvidenceStoreError::MissingPublication
-        | AccountViewEvidenceStoreError::InvalidPublication
-        | AccountViewEvidenceStoreError::InvalidCrossEvidence => {
-            AccountViewCheckpointStoreError::InvalidCheckpoint
-        }
-    }
-}
-
-fn persist_validated_evidence_token_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    evidence_token: [u8; 32],
-    checkpoint: &AccountViewCheckpoint,
-) -> Result<(), AccountViewCheckpointStoreError> {
-    let checkpoint_bytes = encode_canonical_body(checkpoint)
-        .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
-    let checkpoint_hash = blake3::derive_key(
-        "hub.account-view-validated-checkpoint.v1",
-        &checkpoint_bytes,
-    );
-    let mut value = [0_u8; 64];
-    value[..32].copy_from_slice(&evidence_token);
-    value[32..].copy_from_slice(&checkpoint_hash);
-    write
-        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
-        .map_err(StoreError::from)?
-        .insert(account_id.as_bytes().as_slice(), value.as_slice())
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) fn put_trusted_checkpoint_for_test(store: &Store, checkpoint: &AccountViewCheckpoint) {
-    let read = store.database().begin_read().unwrap();
-    let evidence = load_evidence_in_read(&read, checkpoint.account_id, None).unwrap();
-    drop(read);
     let write = store.database().begin_write().unwrap();
     write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
@@ -1242,33 +1100,91 @@ pub(crate) fn put_trusted_checkpoint_for_test(store: &Store, checkpoint: &Accoun
             encode_canonical_body(checkpoint).unwrap().as_slice(),
         )
         .unwrap();
-    persist_validated_evidence_token_in_write(
-        &write,
-        checkpoint.account_id,
-        evidence.evidence_token,
-        checkpoint,
-    )
-    .unwrap();
     write.commit().unwrap();
+    record_evidence_oracle(store, checkpoint.account_id);
 }
 
-fn derive_post_publish_evidence_token(
-    candidate: &UntrustedAccountViewEvidence,
-    target_reservation: &reservation::RelationshipPeerReservation,
-    quarantine_frontier: RelationshipQuarantineFrontier,
-) -> Result<[u8; 32], AccountViewCheckpointStoreError> {
-    let mut evidence = candidate.clone();
-    evidence.publication = None;
-    evidence.quarantine_frontier = quarantine_frontier;
-    let reservation = evidence
-        .reservations
-        .iter_mut()
-        .find(|reservation| reservation.document_id == target_reservation.document_id)
-        .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?;
-    reservation.materialized = target_reservation.is_materialized();
-    reservation.publication_gate_count = target_reservation.publication_gate_count;
-    reservation.hold = target_reservation.hold.clone();
-    derive_evidence_token(&evidence).map_err(|_| AccountViewCheckpointStoreError::CandidateMismatch)
+#[cfg(test)]
+thread_local! {
+    /// The account evidence loads this thread ran for a candidate, for the cost tests.
+    static EVIDENCE_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread loaded an account's evidence for a candidate.
+#[cfg(test)]
+pub(crate) fn evidence_loads_for_test() -> u64 {
+    EVIDENCE_LOADS.get()
+}
+
+/// Counts one evidence load for the cost tests; nothing outside tests.
+fn note_evidence_load() {
+    #[cfg(test)]
+    EVIDENCE_LOADS.set(EVIDENCE_LOADS.get() + 1);
+}
+
+/// The test oracle of the evidence revision (P-ACCOUNT-LOG, Tests): after a checkpoint is
+/// published, the full evidence token at the revision it stands at. A later read that finds the
+/// checkpoint at that revision asserts the token did not move, so a writer that changed the
+/// evidence without [`crate::account_evidence::touch_in_write`] fails the suite.
+#[cfg(test)]
+fn record_evidence_oracle(store: &Store, account_id: AccountId) {
+    let Ok(read) = store.database().begin_read() else {
+        return;
+    };
+    let present = read
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .ok()
+        .and_then(|table| {
+            table
+                .get(account_id.as_bytes().as_slice())
+                .ok()
+                .map(|value| value.is_some())
+        })
+        .unwrap_or(false);
+    let Ok(revision) = crate::account_evidence::revision_in_read(&read, account_id) else {
+        return;
+    };
+    let token = load_evidence_in_read_inner(&read, account_id, None, None)
+        .ok()
+        .and_then(|evidence| derive_evidence_token(&evidence).ok());
+    let mut oracle = store
+        .account_evidence_oracle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match token.filter(|_| present) {
+        Some(token) => {
+            oracle.insert(account_id, (revision, token));
+        }
+        None => {
+            oracle.remove(&account_id);
+        }
+    }
+}
+
+#[cfg(test)]
+fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id: AccountId) {
+    let Some((revision, token)) = store
+        .account_evidence_oracle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&account_id)
+        .copied()
+    else {
+        return;
+    };
+    if crate::account_evidence::revision_in_read(read, account_id).ok() != Some(revision) {
+        return;
+    }
+    let Some(current) = load_evidence_in_read_inner(read, account_id, None, None)
+        .ok()
+        .and_then(|evidence| derive_evidence_token(&evidence).ok())
+    else {
+        return;
+    };
+    assert_eq!(
+        current, token,
+        "account-view evidence changed without an evidence revision bump"
+    );
 }
 
 fn load_evidence_in_read(
@@ -1276,22 +1192,17 @@ fn load_evidence_in_read(
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+    note_evidence_load();
     load_evidence_in_read_inner(read, account_id, publication, None)
 }
 
-fn load_evidence_in_read_with_activity_admission(
-    read: &redb::ReadTransaction,
-    account_id: AccountId,
-    admission: &PreparedActivityRetentionAdmission,
-) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    load_evidence_in_read_inner(read, account_id, None, Some(admission))
-}
-
+/// Loads `account_id`'s complete evidence in one read snapshot, with the revision guard of that
+/// snapshot. The candidate token names the snapshot's revision and what the candidate adds.
 fn load_evidence_in_read_inner(
     read: &redb::ReadTransaction,
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
-    admission: Option<&PreparedActivityRetentionAdmission>,
+    sync_peer: Option<AccountId>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
@@ -1303,14 +1214,7 @@ fn load_evidence_in_read_inner(
         })
         .collect();
     let manifests = manifest::trusted_snapshot_in_read(read, account_id)?;
-    let account_documents = match admission {
-        Some(admission) => documents::account_view_documents_in_read_with_activity_admission(
-            read, account_id, admission,
-        )?,
-        None => documents::account_view_documents_in_read(read, account_id)?,
-    };
-    let documents = account_documents
-        .snapshots
+    let documents = documents::account_view_documents_in_read(read, account_id)?
         .into_iter()
         .map(|document| AccountViewDocumentEvidence {
             document_id: document.document_id,
@@ -1321,16 +1225,6 @@ fn load_evidence_in_read_inner(
         })
         .collect::<Vec<_>>();
     let quarantine = quarantine::account_snapshot_in_read(read, account_id)?;
-    let persisted_peer_governance = peer_governance::account_snapshot_in_read(read, account_id)
-        .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
-        .into_iter()
-        .map(|peer| AccountViewPeerGovernanceEvidence {
-            peer_account: peer.frontier.peer_account,
-            frontier: Some(peer.frontier),
-            operations: peer.operations,
-            manifests: Vec::new(),
-        })
-        .collect::<Vec<_>>();
     let reservations = reservation::account_snapshot_in_read(read, account_id)?
         .into_iter()
         .map(|reservation| AccountViewRelationshipReservation {
@@ -1341,28 +1235,34 @@ fn load_evidence_in_read_inner(
             hold: reservation.hold,
         })
         .collect::<Vec<_>>();
-    let mut persisted_by_peer = persisted_peer_governance
-        .into_iter()
-        .map(|peer| (peer.peer_account, peer))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    // R-SYNC-4: the view rests on its relationship peers' governance only, one pair each.
+    // Space members and every other peer met without a relationship stay out of the evidence,
+    // so neither their number nor their writes reach the account view.
     let mut peer_governance = Vec::with_capacity(reservations.len());
     for reservation in &reservations {
         let peer_account = reservation.descriptor.peer_account;
-        let mut peer =
-            persisted_by_peer
-                .remove(&peer_account)
-                .unwrap_or(AccountViewPeerGovernanceEvidence {
-                    peer_account,
-                    frontier: None,
-                    operations: Vec::new(),
-                    manifests: Vec::new(),
-                });
-        peer.manifests = manifest::trusted_snapshot_in_read(read, peer_account)?;
-        peer_governance.push(peer);
+        let persisted = peer_governance::pair_snapshot_in_read(read, account_id, peer_account)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?;
+        peer_governance.push(relationship_peer_evidence(
+            peer_account,
+            persisted,
+            manifest::trusted_snapshot_in_read(read, peer_account)?,
+        ));
     }
-    for (peer_account, mut peer) in persisted_by_peer {
-        peer.manifests = manifest::trusted_snapshot_in_read(read, peer_account)?;
-        peer_governance.push(peer);
+    if let Some(peer_account) = sync_peer
+        && peer_account != account_id
+        && !peer_governance
+            .iter()
+            .any(|peer| peer.peer_account == peer_account)
+        && let Some(persisted) =
+            peer_governance::pair_snapshot_in_read(read, account_id, peer_account)
+                .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
+    {
+        peer_governance.push(relationship_peer_evidence(
+            peer_account,
+            Some(persisted),
+            manifest::trusted_snapshot_in_read(read, peer_account)?,
+        ));
     }
     peer_governance.sort_by_key(|peer| peer.peer_account);
     validate_cross_evidence(
@@ -1372,9 +1272,16 @@ fn load_evidence_in_read_inner(
         &peer_governance,
         &reservations,
     )?;
-    let mut evidence = UntrustedAccountViewEvidence {
-        evidence_token: [0; 32],
-        prepared_cas: None,
+    let prepared_cas = prepared_cas::prepare_in_read(read, account_id, publication.as_ref())?;
+    let evidence_token = derive_candidate_token(
+        account_id,
+        prepared_cas.revision(),
+        publication.as_ref(),
+        sync_peer,
+    )?;
+    Ok(UntrustedAccountViewEvidence {
+        evidence_token,
+        prepared_cas: Some(prepared_cas),
         account_id,
         publication,
         governance_frontier: governance.frontier,
@@ -1382,115 +1289,33 @@ fn load_evidence_in_read_inner(
         sources,
         manifests,
         documents,
-        activity_withheld: account_documents.activity_withheld,
         quarantine_frontier: quarantine.frontier,
         lane_quarantine: quarantine.lanes,
         selector_quarantine: quarantine.selectors,
         peer_governance,
         reservations,
-    };
-    evidence.evidence_token = derive_evidence_token(&evidence)?;
-    evidence.prepared_cas = Some(prepared_cas::prepare_in_read(read, &evidence)?);
-    Ok(evidence)
+    })
 }
 
-fn load_evidence_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    let governance = governance::snapshot_in_write(write, account_id)?;
-    let sources = source_log::account_snapshot_in_write(write, account_id)?
-        .into_iter()
-        .map(|source| AccountViewSourceChainEvidence {
-            selector: source.selector,
-            head: source.head,
-            operations: source.operations,
-        })
-        .collect();
-    let manifests = manifest::trusted_snapshot_in_write(write, account_id)?;
-    let account_documents = documents::account_view_documents_in_write(write, account_id)?;
-    let documents = account_documents
-        .snapshots
-        .into_iter()
-        .map(|document| AccountViewDocumentEvidence {
-            document_id: document.document_id,
-            descriptor: document.descriptor,
-            revision: document.revision,
-            heads: document.heads,
-            bytes: document.bytes,
-        })
-        .collect::<Vec<_>>();
-    let quarantine = quarantine::account_snapshot_in_write(write, account_id)?;
-    let persisted_peer_governance = peer_governance::account_snapshot_in_write(write, account_id)
-        .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
-        .into_iter()
-        .map(|peer| AccountViewPeerGovernanceEvidence {
-            peer_account: peer.frontier.peer_account,
-            frontier: Some(peer.frontier),
-            operations: peer.operations,
-            manifests: Vec::new(),
-        })
-        .collect::<Vec<_>>();
-    let reservations = reservation::account_snapshot_in_write(write, account_id)?
-        .into_iter()
-        .map(|reservation| AccountViewRelationshipReservation {
-            document_id: reservation.document_id,
-            descriptor: reservation.descriptor,
-            materialized: reservation.materialized,
-            publication_gate_count: reservation.publication_gate_count,
-            hold: reservation.hold,
-        })
-        .collect::<Vec<_>>();
-    let mut persisted_by_peer = persisted_peer_governance
-        .into_iter()
-        .map(|peer| (peer.peer_account, peer))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let mut peer_governance = Vec::with_capacity(reservations.len());
-    for reservation in &reservations {
-        let peer_account = reservation.descriptor.peer_account;
-        let mut peer =
-            persisted_by_peer
-                .remove(&peer_account)
-                .unwrap_or(AccountViewPeerGovernanceEvidence {
-                    peer_account,
-                    frontier: None,
-                    operations: Vec::new(),
-                    manifests: Vec::new(),
-                });
-        peer.manifests = manifest::trusted_snapshot_in_write(write, peer_account)?;
-        peer_governance.push(peer);
+fn relationship_peer_evidence(
+    peer_account: AccountId,
+    persisted: Option<peer_governance::PeerGovernanceReadSnapshot>,
+    manifests: Vec<DeviceManifest>,
+) -> AccountViewPeerGovernanceEvidence {
+    match persisted {
+        Some(persisted) => AccountViewPeerGovernanceEvidence {
+            peer_account,
+            frontier: Some(persisted.frontier),
+            operations: persisted.operations,
+            manifests,
+        },
+        None => AccountViewPeerGovernanceEvidence {
+            peer_account,
+            frontier: None,
+            operations: Vec::new(),
+            manifests,
+        },
     }
-    for (peer_account, mut peer) in persisted_by_peer {
-        peer.manifests = manifest::trusted_snapshot_in_write(write, peer_account)?;
-        peer_governance.push(peer);
-    }
-    peer_governance.sort_by_key(|peer| peer.peer_account);
-    validate_cross_evidence(
-        account_id,
-        None,
-        &documents,
-        &peer_governance,
-        &reservations,
-    )?;
-    let mut evidence = UntrustedAccountViewEvidence {
-        evidence_token: [0; 32],
-        prepared_cas: None,
-        account_id,
-        publication: None,
-        governance_frontier: governance.frontier,
-        governance: governance.operations,
-        sources,
-        manifests,
-        documents,
-        activity_withheld: account_documents.activity_withheld,
-        quarantine_frontier: quarantine.frontier,
-        lane_quarantine: quarantine.lanes,
-        selector_quarantine: quarantine.selectors,
-        peer_governance,
-        reservations,
-    };
-    evidence.evidence_token = derive_evidence_token(&evidence)?;
-    Ok(evidence)
 }
 
 pub(crate) fn check_prepared_account_evidence_in_write(
@@ -1505,210 +1330,6 @@ pub(crate) fn check_prepared_account_evidence_in_read(
     prepared: &PreparedAccountEvidenceCas,
 ) -> Result<(), AccountViewCheckpointStoreError> {
     prepared_cas::check_in_read(read, prepared)
-}
-
-fn account_document_key(account_id: AccountId, document_id: DocumentId) -> [u8; 64] {
-    let mut key = [0_u8; 64];
-    key[..32].copy_from_slice(account_id.as_bytes());
-    key[32..].copy_from_slice(document_id.as_bytes());
-    key
-}
-
-fn raw_table_value_in_read(
-    read: &redb::ReadTransaction,
-    definition: redb::TableDefinition<&[u8], &[u8]>,
-    key: &[u8],
-) -> Result<Option<Vec<u8>>, AccountViewCheckpointStoreError> {
-    Ok(read
-        .open_table(definition)
-        .map_err(StoreError::from)?
-        .get(key)
-        .map_err(StoreError::from)?
-        .map(|value| value.value().to_vec()))
-}
-
-fn raw_table_value_in_write(
-    write: &redb::WriteTransaction,
-    definition: redb::TableDefinition<&[u8], &[u8]>,
-    key: &[u8],
-) -> Result<Option<Vec<u8>>, AccountViewCheckpointStoreError> {
-    Ok(write
-        .open_table(definition)
-        .map_err(StoreError::from)?
-        .get(key)
-        .map_err(StoreError::from)?
-        .map(|value| value.value().to_vec()))
-}
-
-fn activity_admission_digest(prepared: &PreparedActivityRetentionAdmission) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new_derive_key("hub.activity-retention-admission.v1");
-    hasher.update(prepared.account_id.as_bytes());
-    hasher.update(prepared.account_view_id.as_bytes());
-    hasher.update(&[u8::from(prepared.selected.is_some())]);
-    for value in [
-        prepared.governance_frontier.as_deref(),
-        prepared.source_usage.as_deref(),
-        prepared.manifest_state.as_deref(),
-    ] {
-        let length = value.map_or(0, |value| value.len());
-        hasher.update(&u64::try_from(length).unwrap_or(u64::MAX).to_be_bytes());
-        if let Some(value) = value {
-            hasher.update(value);
-        }
-    }
-    for (document_id, value) in &prepared.account_core_documents {
-        hasher.update(document_id.as_bytes());
-        hasher.update(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
-        hasher.update(value);
-    }
-    if let Some(selected) = &prepared.selected {
-        hasher.update(selected.checkpoint_operation_id.as_bytes());
-        hasher.update(&selected.minimum_partition.to_be_bytes());
-        hasher.update(&selected.minimum_generation.to_be_bytes());
-    }
-    *hasher.finalize().as_bytes()
-}
-
-fn check_activity_retention_admission_shape(
-    prepared: &PreparedActivityRetentionAdmission,
-) -> Result<(), AccountViewCheckpointStoreError> {
-    if prepared.digest != activity_admission_digest(prepared)
-        || prepared.account_core_documents.len() != 1
-        || prepared
-            .account_core_documents
-            .windows(2)
-            .any(|pair| pair[0].0 >= pair[1].0)
-        || prepared
-            .selected
-            .as_ref()
-            .is_some_and(|selected| selected.validate_shape().is_err())
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateMismatch);
-    }
-    Ok(())
-}
-
-fn check_activity_retention_admission_in_read(
-    read: &redb::ReadTransaction,
-    prepared: &PreparedActivityRetentionAdmission,
-) -> Result<(), AccountViewCheckpointStoreError> {
-    check_activity_retention_admission_shape(prepared)?;
-    if raw_table_value_in_read(
-        read,
-        schema::GOVERNANCE_FRONTIER,
-        prepared.account_id.as_bytes(),
-    )? != prepared.governance_frontier
-        || raw_table_value_in_read(
-            read,
-            schema::LOCAL_SOURCE_USAGE,
-            prepared.account_id.as_bytes(),
-        )? != prepared.source_usage
-        || raw_table_value_in_read(read, schema::MANIFEST_STATE, prepared.account_id.as_bytes())?
-            != prepared.manifest_state
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    for (document_id, expected) in &prepared.account_core_documents {
-        if raw_table_value_in_read(
-            read,
-            schema::DOCUMENTS,
-            &account_document_key(prepared.account_id, *document_id),
-        )? != Some(expected.clone())
-        {
-            return Err(AccountViewCheckpointStoreError::CandidateChanged);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn check_activity_retention_admission_in_write(
-    write: &redb::WriteTransaction,
-    prepared: &PreparedActivityRetentionAdmission,
-) -> Result<(), AccountViewCheckpointStoreError> {
-    check_activity_retention_admission_shape(prepared)?;
-    if raw_table_value_in_write(
-        write,
-        schema::GOVERNANCE_FRONTIER,
-        prepared.account_id.as_bytes(),
-    )? != prepared.governance_frontier
-        || raw_table_value_in_write(
-            write,
-            schema::LOCAL_SOURCE_USAGE,
-            prepared.account_id.as_bytes(),
-        )? != prepared.source_usage
-        || raw_table_value_in_write(
-            write,
-            schema::MANIFEST_STATE,
-            prepared.account_id.as_bytes(),
-        )? != prepared.manifest_state
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    for (document_id, expected) in &prepared.account_core_documents {
-        if raw_table_value_in_write(
-            write,
-            schema::DOCUMENTS,
-            &account_document_key(prepared.account_id, *document_id),
-        )? != Some(expected.clone())
-        {
-            return Err(AccountViewCheckpointStoreError::CandidateChanged);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn activity_retention_admission_allows(
-    prepared: &PreparedActivityRetentionAdmission,
-    descriptor: &hub_core::governance::DocumentIdBody,
-) -> bool {
-    descriptor.document_kind != hub_core::wire::DocumentKind::ACTIVITY
-        || prepared.selected.as_ref().is_none_or(|floor| {
-            (descriptor.partition, descriptor.generation)
-                >= (floor.minimum_partition, floor.minimum_generation)
-        })
-}
-
-pub(crate) fn current_checkpoint_excludes_documents_in_write(
-    write: &redb::WriteTransaction,
-    ready: &crate::ActivityRetentionReady,
-    removed: &[DocumentId],
-) -> Result<bool, StoreError> {
-    let Some(checkpoint) = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
-        .get(ready.account_id.as_bytes().as_slice())?
-        .map(|value| value.value().to_vec())
-    else {
-        return Ok(false);
-    };
-    let Ok(checkpoint) = decode_canonical_body::<AccountViewCheckpoint>(&checkpoint) else {
-        return Ok(false);
-    };
-    if checkpoint.validate_integrity().is_err()
-        || checkpoint.account_id != ready.account_id
-        || checkpoint.snapshot.view_id != ready.account_view_id
-        || checkpoint.snapshot.id_body.activity_retention != ready.selected
-        || checkpoint
-            .frontier
-            .documents
-            .as_slice()
-            .iter()
-            .any(|document| removed.contains(&document.document_id))
-    {
-        return Ok(false);
-    }
-    let evidence = load_evidence_in_write(write, ready.account_id)
-        .map_err(|_| StoreError::Corrupt("account-view evidence is invalid"))?;
-    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
-        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
-    {
-        return Ok(false);
-    }
-    validated_checkpoint_matches_current_evidence_in_write(
-        write,
-        ready.account_id,
-        &checkpoint,
-        &evidence,
-    )
 }
 
 pub(crate) fn check_prepared_revoke_account_evidence_in_write(
@@ -1770,21 +1391,8 @@ pub(crate) fn prepare_current_accepted_contact_in_read(
     if checkpoint.account_id != local_account {
         return Err(PreparedCurrentAcceptedContactError::InvalidAccountView);
     }
-
-    let evidence = load_evidence_in_read(read, local_account, None)
-        .map_err(map_current_accepted_contact_evidence_error)?;
-    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
-        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
-        || !validated_checkpoint_matches_current_evidence_in_read(
-            read,
-            local_account,
-            &checkpoint,
-            &evidence,
-        )
-        .map_err(PreparedCurrentAcceptedContactError::Store)?
-    {
-        return Err(PreparedCurrentAcceptedContactError::AccountViewUnavailable);
-    }
+    // The stored checkpoint is current while its row exists (`account_evidence`); the guard is
+    // the evidence revision this read holds.
     let accepted = checkpoint
         .snapshot
         .id_body
@@ -1798,10 +1406,7 @@ pub(crate) fn prepare_current_accepted_contact_in_read(
     if !accepted {
         return Err(PreparedCurrentAcceptedContactError::ContactNotAccepted);
     }
-    let evidence = evidence
-        .prepared_account_cas()
-        .cloned()
-        .ok_or(PreparedCurrentAcceptedContactError::InvalidPrepared)?;
+    let evidence = prepared_cas::prepare_in_read(read, local_account, None)?;
     let mut prepared = PreparedCurrentAcceptedContact {
         local_account,
         peer_account,
@@ -1831,55 +1436,6 @@ pub(crate) fn check_prepared_current_accepted_contact_in_write(
         }
         _ => PreparedCurrentAcceptedContactError::InvalidPrepared,
     })
-}
-
-fn validated_checkpoint_matches_current_evidence_in_read(
-    read: &redb::ReadTransaction,
-    account_id: AccountId,
-    checkpoint: &AccountViewCheckpoint,
-    evidence: &UntrustedAccountViewEvidence,
-) -> Result<bool, StoreError> {
-    let table = read.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
-    validated_checkpoint_matches_current_evidence_from_table(
-        &table, account_id, checkpoint, evidence,
-    )
-}
-
-fn validated_checkpoint_matches_current_evidence_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    checkpoint: &AccountViewCheckpoint,
-    evidence: &UntrustedAccountViewEvidence,
-) -> Result<bool, StoreError> {
-    let table = write.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
-    validated_checkpoint_matches_current_evidence_from_table(
-        &table, account_id, checkpoint, evidence,
-    )
-}
-
-fn validated_checkpoint_matches_current_evidence_from_table<T>(
-    table: &T,
-    account_id: AccountId,
-    checkpoint: &AccountViewCheckpoint,
-    evidence: &UntrustedAccountViewEvidence,
-) -> Result<bool, StoreError>
-where
-    T: ReadableTable<&'static [u8], &'static [u8]>,
-{
-    let Some(stored) = table.get(account_id.as_bytes().as_slice())? else {
-        return Ok(false);
-    };
-    let stored: [u8; 64] = stored
-        .value()
-        .try_into()
-        .map_err(|_| StoreError::Corrupt("validated account-view evidence is invalid"))?;
-    let checkpoint_bytes = encode_canonical_body(checkpoint)
-        .map_err(|_| StoreError::Corrupt("validated account-view checkpoint is invalid"))?;
-    let checkpoint_hash = blake3::derive_key(
-        "hub.account-view-validated-checkpoint.v1",
-        &checkpoint_bytes,
-    );
-    Ok(stored[..32] == evidence.evidence_token && stored[32..] == checkpoint_hash)
 }
 
 pub(crate) fn verify_prepared_current_accepted_contact(
@@ -2027,13 +1583,7 @@ pub(crate) fn install_prepared_projected_accepted_contact_in_write(
             checkpoint_bytes.as_slice(),
         )
         .map_err(StoreError::from)?;
-    persist_validated_evidence_token_in_write(
-        write,
-        projected.local_account,
-        projected.evidence_token,
-        &projected.checkpoint,
-    )?;
-    crate::activity_retention::publish_ready_in_write(write, &projected.checkpoint)?;
+    crate::account_blocks::replace_in_write(write, projected.local_account, &projected.blocks)?;
     Ok(())
 }
 
@@ -2050,6 +1600,11 @@ fn derive_prepared_projected_accepted_contact_digest(
     hasher.update(&prepared.evidence.digest());
     hasher.update(&prepared.evidence_token);
     hasher.update(&checkpoint);
+    hasher.update(&(prepared.blocks.len() as u64).to_be_bytes());
+    for (peer_account, block) in &prepared.blocks {
+        hasher.update(peer_account.as_bytes());
+        hasher.update(block.as_bytes());
+    }
     hasher.update(&frontier);
     Ok(*hasher.finalize().as_bytes())
 }
@@ -2093,17 +1648,79 @@ fn map_prepared_current_accepted_contact_error(
     }
 }
 
-fn map_current_accepted_contact_evidence_error(
-    error: AccountViewEvidenceStoreError,
-) -> PreparedCurrentAcceptedContactError {
-    match error {
-        AccountViewEvidenceStoreError::Store(error) => {
-            PreparedCurrentAcceptedContactError::Store(error)
+/// A candidate's identity: its account, the evidence revision it was read at, and what it holds
+/// beyond the stored evidence. A validated checkpoint carries it, so a checkpoint is published
+/// only with the candidate it was validated from.
+fn derive_candidate_token(
+    account_id: AccountId,
+    revision: u64,
+    publication: Option<&RelationshipPublication>,
+    sync_peer: Option<AccountId>,
+) -> Result<[u8; 32], AccountViewEvidenceStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-candidate-token.v1");
+    hasher.update(account_id.as_bytes());
+    hasher.update(&revision.to_be_bytes());
+    match publication {
+        Some(publication) => {
+            hasher.update(&[1]);
+            hash_canonical(&mut hasher, publication)?;
         }
-        _ => PreparedCurrentAcceptedContactError::InvalidAccountView,
+        None => {
+            hasher.update(&[0]);
+        }
     }
+    match sync_peer {
+        Some(peer_account) => {
+            hasher.update(&[1]);
+            hasher.update(peer_account.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    Ok(*hasher.finalize().as_bytes())
 }
 
+/// The token of a candidate that a peer's proposed governance was projected into.
+fn derive_projected_token(
+    candidate_token: [u8; 32],
+    projected: &AccountViewPeerGovernanceEvidence,
+) -> Result<[u8; 32], AccountViewEvidenceStoreError> {
+    let mut hasher =
+        blake3::Hasher::new_derive_key("hub.account-view-projected-candidate-token.v1");
+    hasher.update(&candidate_token);
+    hash_peer_governance(&mut hasher, projected)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn hash_peer_governance(
+    hasher: &mut blake3::Hasher,
+    peer: &AccountViewPeerGovernanceEvidence,
+) -> Result<(), AccountViewEvidenceStoreError> {
+    hasher.update(peer.peer_account.as_bytes());
+    match &peer.frontier {
+        Some(frontier) => {
+            hasher.update(&[1]);
+            hash_canonical(hasher, frontier)?;
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    };
+    hash_len(hasher, peer.operations.len());
+    for operation in &peer.operations {
+        hash_canonical(hasher, operation)?;
+    }
+    hash_len(hasher, peer.manifests.len());
+    for manifest in &peer.manifests {
+        hash_canonical(hasher, manifest)?;
+    }
+    Ok(())
+}
+
+/// The full evidence token, the test oracle of the evidence revision (see
+/// [`record_evidence_oracle`]): a hash of every row the evidence loader read.
+#[cfg(test)]
 fn derive_evidence_token(
     evidence: &UntrustedAccountViewEvidence,
 ) -> Result<[u8; 32], AccountViewEvidenceStoreError> {
@@ -2161,24 +1778,7 @@ fn derive_evidence_token(
     }
     hash_len(&mut hasher, evidence.peer_governance.len());
     for peer in &evidence.peer_governance {
-        hasher.update(peer.peer_account.as_bytes());
-        match &peer.frontier {
-            Some(frontier) => {
-                hasher.update(&[1]);
-                hash_canonical(&mut hasher, frontier)?;
-            }
-            None => {
-                hasher.update(&[0]);
-            }
-        };
-        hash_len(&mut hasher, peer.operations.len());
-        for operation in &peer.operations {
-            hash_canonical(&mut hasher, operation)?;
-        }
-        hash_len(&mut hasher, peer.manifests.len());
-        for manifest in &peer.manifests {
-            hash_canonical(&mut hasher, manifest)?;
-        }
+        hash_peer_governance(&mut hasher, peer)?;
     }
     hash_len(&mut hasher, evidence.reservations.len());
     for reservation in &evidence.reservations {
@@ -2192,23 +1792,6 @@ fn derive_evidence_token(
         } else {
             hasher.update(&[0]);
         }
-    }
-    Ok(*hasher.finalize().as_bytes())
-}
-
-fn derive_account_evidence_semantic_binding(
-    evidence: &UntrustedAccountViewEvidence,
-) -> Result<[u8; 32], AccountViewEvidenceStoreError> {
-    let mut hasher = blake3::Hasher::new_derive_key("hub.account-evidence-cas-semantic-binding.v1");
-    hasher.update(evidence.account_id.as_bytes());
-    hash_len(&mut hasher, evidence.governance_frontier.len());
-    for operation_id in &evidence.governance_frontier {
-        hasher.update(operation_id.as_bytes());
-    }
-    hash_len(&mut hasher, evidence.reservations.len());
-    for reservation in &evidence.reservations {
-        hasher.update(reservation.document_id.as_bytes());
-        hash_canonical(&mut hasher, &reservation.descriptor)?;
     }
     Ok(*hasher.finalize().as_bytes())
 }
@@ -2228,20 +1811,7 @@ fn hash_canonical<T: hub_core::codec::CanonicalBody>(
     Ok(())
 }
 
-pub(crate) fn invalidate_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<(), StoreError> {
-    write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
-        .remove(account_id.as_bytes().as_slice())?;
-    write
-        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?
-        .remove(account_id.as_bytes().as_slice())?;
-    Ok(())
-}
-
-/// Checks the currently materialized relationship view inside the caller's
+// Checks the currently materialized relationship view inside the caller's
 /// write transaction. Missing or invalid checkpoints fail closed.
 pub(crate) fn require_accepted_contact_in_write(
     write: &WriteTransaction,
@@ -2514,194 +2084,6 @@ pub enum AccountViewCheckpointStoreError {
     PeerGovernance,
 }
 
-#[cfg(test)]
-mod activity_admission_tests {
-    use super::*;
-    use crate::{DocumentDescriptor, PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate, Store};
-    use hub_core::{
-        governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
-        ids::{AccountViewCheckpointId, DeviceId, OperationId},
-        view::ActivityRetentionView,
-        wire::{DocumentKind, WireVersion},
-    };
-
-    fn descriptor(account: AccountId, kind: DocumentKind, partition: u32) -> DocumentDescriptor {
-        DocumentDescriptor::new(
-            account,
-            DocumentIdBody {
-                version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
-                document_kind: kind,
-                partition,
-                generation: 1,
-            },
-        )
-        .unwrap()
-    }
-
-    fn fixture() -> (tempfile::TempDir, Store, PreparedActivityRetentionAdmission) {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let account = AccountId::from_bytes([41; 32]);
-        let core = descriptor(account, DocumentKind::ACCOUNT_CORE, 0);
-        store
-            .documents()
-            .compare_and_replace(&core, None, &[], b"core")
-            .unwrap();
-        let read = store.database().begin_read().unwrap();
-        let mut prepared = PreparedActivityRetentionAdmission {
-            account_id: account,
-            selected: Some(ActivityRetentionView {
-                checkpoint_operation_id: OperationId::from_bytes([42; 32]),
-                minimum_partition: 202_607,
-                minimum_generation: 1,
-            }),
-            account_view_id: AccountViewCheckpointId::from_bytes([43; 32]),
-            governance_frontier: raw_table_value_in_read(
-                &read,
-                schema::GOVERNANCE_FRONTIER,
-                account.as_bytes(),
-            )
-            .unwrap(),
-            source_usage: raw_table_value_in_read(
-                &read,
-                schema::LOCAL_SOURCE_USAGE,
-                account.as_bytes(),
-            )
-            .unwrap(),
-            manifest_state: raw_table_value_in_read(
-                &read,
-                schema::MANIFEST_STATE,
-                account.as_bytes(),
-            )
-            .unwrap(),
-            account_core_documents: vec![(
-                core.document_id,
-                raw_table_value_in_read(
-                    &read,
-                    schema::DOCUMENTS,
-                    &account_document_key(account, core.document_id),
-                )
-                .unwrap()
-                .unwrap(),
-            )],
-            digest: [0; 32],
-        };
-        drop(read);
-        prepared.digest = activity_admission_digest(&prepared);
-        (directory, store, prepared)
-    }
-
-    fn admitted_commit(
-        store: &Store,
-        prepared: &PreparedActivityRetentionAdmission,
-        account: AccountId,
-        partition: u32,
-        marker: u8,
-    ) -> Result<(), crate::DocumentStoreError> {
-        let descriptor = descriptor(account, DocumentKind::ACTIVITY, partition);
-        let peer_key = PeerSyncKey::new(
-            account,
-            descriptor.document_id,
-            DeviceId::from_bytes([marker; 32]),
-            1,
-        )?;
-        store
-            .documents()
-            .compare_and_replace_with_peer_state_admitted(
-                &descriptor,
-                None,
-                &PeerCommitAuthority::new(Vec::new())?,
-                &[],
-                &[marker],
-                &PeerSyncStateUpdate {
-                    key: peer_key,
-                    expected_revision: None,
-                    bytes: vec![marker],
-                },
-                prepared,
-            )?;
-        Ok(())
-    }
-
-    #[test]
-    fn admission_is_multi_use_scope_bounded_and_ready_is_stricter() {
-        let (_directory, store, prepared) = fixture();
-        assert!(
-            store
-                .account_views()
-                .check_activity_retention_admission(&prepared)
-                .is_ok()
-        );
-        admitted_commit(&store, &prepared, prepared.account_id, 202_607, 51).unwrap();
-        admitted_commit(&store, &prepared, prepared.account_id, 202_608, 52).unwrap();
-        assert!(admitted_commit(&store, &prepared, prepared.account_id, 202_606, 53).is_err());
-        assert!(
-            admitted_commit(
-                &store,
-                &prepared,
-                AccountId::from_bytes([54; 32]),
-                202_607,
-                55,
-            )
-            .is_err()
-        );
-        crate::activity_retention::put_ready_for_test(
-            &store,
-            &crate::ActivityRetentionReady {
-                account_id: prepared.account_id,
-                selected: Some(ActivityRetentionView {
-                    checkpoint_operation_id: OperationId::from_bytes([56; 32]),
-                    minimum_partition: 202_609,
-                    minimum_generation: 1,
-                }),
-                account_view_id: AccountViewCheckpointId::from_bytes([57; 32]),
-            },
-        );
-        assert!(admitted_commit(&store, &prepared, prepared.account_id, 202_608, 58).is_err());
-    }
-
-    #[test]
-    fn admission_rejects_tamper_and_each_guard_mutation() {
-        for (table, is_document) in [
-            (schema::GOVERNANCE_FRONTIER, false),
-            (schema::LOCAL_SOURCE_USAGE, false),
-            (schema::MANIFEST_STATE, false),
-            (schema::DOCUMENTS, true),
-        ] {
-            let (_directory, store, prepared) = fixture();
-            let mut tampered = prepared.clone();
-            tampered.digest[0] ^= 1;
-            assert!(
-                store
-                    .account_views()
-                    .check_activity_retention_admission(&tampered)
-                    .is_err()
-            );
-            let key = if is_document {
-                account_document_key(prepared.account_id, prepared.account_core_documents[0].0)
-                    .to_vec()
-            } else {
-                prepared.account_id.as_bytes().to_vec()
-            };
-            let write = store.database().begin_write().unwrap();
-            write
-                .open_table(table)
-                .unwrap()
-                .insert(key.as_slice(), b"changed".as_slice())
-                .unwrap();
-            write.commit().unwrap();
-            assert!(
-                store
-                    .account_views()
-                    .check_activity_retention_admission(&prepared)
-                    .is_err()
-            );
-            assert!(admitted_commit(&store, &prepared, prepared.account_id, 202_607, 61).is_err());
-        }
-    }
-}
-
 impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
     fn from(error: crate::PairingCatchUpStoreError) -> Self {
         Self::PairingCatchUp(Box::new(error))
@@ -2784,8 +2166,6 @@ mod audit_tests {
                 profile: None,
                 contacts: BoundedVec::new(Vec::new()).unwrap(),
                 space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
-                activity_retention: None,
-                activity: BoundedVec::new(Vec::new()).unwrap(),
             };
             let checkpoint = AccountViewCheckpoint {
                 version: WireVersion::new(),
@@ -2830,46 +2210,43 @@ mod audit_tests {
     }
 
     #[test]
-    fn account_view_audit_requires_exact_checkpoint_companion_binding() {
-        let missing_temp = tempfile::tempdir().unwrap();
-        let missing = Store::open(Some(missing_temp.path())).unwrap();
-        let missing_fixture = Fixture::install(&missing);
-        let write = missing.database().begin_write().unwrap();
-        write
-            .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
-            .unwrap()
-            .remove(missing_fixture.account.as_bytes().as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        assert!(audit(missing.database()).is_err());
+    fn account_view_audit_rejects_an_invalid_checkpoint_and_the_repair_drops_only_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+        audit(store.database()).unwrap();
 
-        let orphan_temp = tempfile::tempdir().unwrap();
-        let orphan = Store::open(Some(orphan_temp.path())).unwrap();
-        let orphan_fixture = Fixture::install(&orphan);
-        let write = orphan.database().begin_write().unwrap();
+        let other = AccountId::from_bytes([77; 32]);
+        let write = store.database().begin_write().unwrap();
         write
             .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
             .unwrap()
-            .remove(orphan_fixture.account.as_bytes().as_slice())
+            .insert(other.as_bytes().as_slice(), b"invalid".as_slice())
             .unwrap();
-        write.commit().unwrap();
-        assert!(audit(orphan.database()).is_err());
-
-        let hash_temp = tempfile::tempdir().unwrap();
-        let hash = Store::open(Some(hash_temp.path())).unwrap();
-        let hash_fixture = Fixture::install(&hash);
-        let write = hash.database().begin_write().unwrap();
-        let mut invalid = [0_u8; 64];
-        invalid[..32].copy_from_slice(&hash_fixture.checkpoint.account_id.as_bytes()[..]);
         write
-            .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+            .open_table(schema::ACCOUNT_EVIDENCE_REVISION)
             .unwrap()
-            .insert(
-                hash_fixture.account.as_bytes().as_slice(),
-                invalid.as_slice(),
-            )
+            .insert([7_u8; 3].as_slice(), 1)
             .unwrap();
         write.commit().unwrap();
-        assert!(audit(hash.database()).is_err());
+        assert!(audit(store.database()).is_err());
+
+        drop_invalid_checkpoints(store.database()).unwrap();
+        audit(store.database()).unwrap();
+        assert_eq!(
+            store
+                .account_views()
+                .load_current_checkpoint(fixture.account)
+                .unwrap(),
+            Some(fixture.checkpoint)
+        );
+        let read = store.database().begin_read().unwrap();
+        assert!(
+            read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+                .unwrap()
+                .get(other.as_bytes().as_slice())
+                .unwrap()
+                .is_none()
+        );
     }
 }

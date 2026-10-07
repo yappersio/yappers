@@ -13,6 +13,7 @@ export const commandMessages: MessageCatalog["command"] = {
   empty: (query: string) => `"${query}" için eşleşme yok`,
   emptyQuery: "Son kullanılanlar ve öneriler",
   groups: {
+    recents: "Son kullanılanlar",
     actions: "Eylemler",
     spaces: "Space'ler",
     channels: "Kanallar",

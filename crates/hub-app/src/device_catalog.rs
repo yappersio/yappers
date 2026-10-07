@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     bounded::BoundedVec,
@@ -11,7 +11,7 @@ use hub_core::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     hub_card::HubCard,
-    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::ManifestProofBytes,
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
@@ -30,6 +30,11 @@ use hub_store::PairingCatchUpEvidence;
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof, sync::AccountDocumentDescriptor};
+
+mod summary_targets;
+
+use summary_targets::SummaryTarget;
+pub(crate) use summary_targets::SummaryTargetCache;
 
 pub struct DeviceCatalogIngress {
     app: Arc<HubApp>,
@@ -143,7 +148,6 @@ impl DeviceCatalogIngress {
             &self.app,
             unsigned.account_id,
             current_manifest.manifest_id,
-            summaries.as_slice(),
         )?;
         let hub_cards = load_peer_hub_cards(&self.app, summaries.as_slice(), &accepted_contacts)?;
         let catalog_body = CatalogIdBody {
@@ -213,64 +217,69 @@ fn load_peer_hub_cards(
         let Some(card) = selected else {
             continue;
         };
-        canonical_bytes = canonical_bytes
+        // R-SYNC-3: the cards that fit one catalog exchange, in account order; a sibling learns
+        // the rest from the contacts themselves.
+        let Some(bytes) = canonical_bytes
             .checked_add(encode_canonical_body(&card)?.len())
             .filter(|bytes| *bytes <= hub_core::device_catalog::MAX_CATALOG_HUB_CARD_BYTES)
-            .ok_or(DeviceCatalogError::HubCardEvidenceLimit)?;
+        else {
+            break;
+        };
+        canonical_bytes = bytes;
         cards.push(card);
+        if cards.len() == hub_core::device_catalog::MAX_CATALOG_HUB_CARDS {
+            break;
+        }
     }
     cards.sort_by_key(|card| card.unsigned.account_id);
-    if cards.len() > hub_core::device_catalog::MAX_CATALOG_HUB_CARDS {
-        return Err(DeviceCatalogError::InvalidPagination);
-    }
     Ok(cards)
 }
 
+/// The account's own trusted manifests but its current one (R-SYNC-3), in manifest order, as
+/// many as one catalog exchange carries. A catalog ships none of a peer's: the sibling derives
+/// each relationship peer's history from the governance it refreshes
+/// ([`DeviceCatalog::install_historical_manifests`]). The store may hold more of one
+/// account than a catalog carries; the rest stay out rather than failing the catalog.
 fn load_historical_manifests(
     app: &HubApp,
     account_id: AccountId,
     current_manifest_id: ManifestId,
-    summaries: &[PeerGovernanceSummary],
 ) -> Result<Vec<hub_core::manifest::DeviceManifest>, DeviceCatalogError> {
     let mut manifests = Vec::new();
-    let targets = std::iter::once((account_id, current_manifest_id)).chain(
-        summaries.iter().filter_map(|summary| {
-            summary
-                .target_manifest_id
-                .map(|id| (summary.peer_account, id))
-        }),
-    );
-    let mut canonical_bytes = 0_usize;
-    for (target_account, current_id) in targets {
-        let mut cursor = None;
-        loop {
-            let page = app.store().manifests().list_trusted_page(
-                target_account,
-                cursor,
-                hub_store::MAX_MANIFEST_PAGE_RECORDS,
-            )?;
-            for manifest in page
-                .manifests
+    let mut cursor = None;
+    loop {
+        let page = app.store().manifests().list_trusted_page(
+            account_id,
+            cursor,
+            hub_store::MAX_MANIFEST_PAGE_RECORDS,
+        )?;
+        manifests.extend(
+            page.manifests
                 .into_iter()
-                .filter(|manifest| manifest.manifest_id != current_id)
-            {
-                canonical_bytes = canonical_bytes
-                    .checked_add(encode_canonical_body(&manifest)?.len())
-                    .filter(|bytes| *bytes <= hub_core::device_catalog::MAX_CATALOG_MANIFEST_BYTES)
-                    .ok_or(DeviceCatalogError::ManifestEvidenceLimit)?;
-                manifests.push(manifest);
-            }
-            match page.next_manifest_id {
-                Some(next) => cursor = Some(next),
-                None => break,
-            }
+                .filter(|manifest| manifest.manifest_id != current_manifest_id),
+        );
+        match page.next_manifest_id {
+            Some(next) => cursor = Some(next),
+            None => break,
         }
     }
-    manifests.sort_by_key(|manifest| (manifest.id_body.account_id, manifest.manifest_id));
-    if manifests.len() > hub_core::device_catalog::MAX_CATALOG_MANIFESTS {
-        return Err(DeviceCatalogError::InvalidPagination);
+    manifests.sort_by_key(|manifest| manifest.manifest_id);
+    let mut canonical_bytes = 0_usize;
+    let mut carried = Vec::new();
+    for manifest in manifests {
+        let Some(bytes) = canonical_bytes
+            .checked_add(encode_canonical_body(&manifest)?.len())
+            .filter(|bytes| *bytes <= hub_core::device_catalog::MAX_CATALOG_MANIFEST_BYTES)
+        else {
+            break;
+        };
+        canonical_bytes = bytes;
+        carried.push(manifest);
+        if carried.len() == hub_core::device_catalog::MAX_CATALOG_MANIFESTS {
+            break;
+        }
     }
-    Ok(manifests)
+    Ok(carried)
 }
 
 impl std::fmt::Debug for DeviceCatalogIngress {
@@ -457,10 +466,20 @@ impl<'app> DeviceCatalogUseCases<'app> {
             hub_cards.extend(page.unsigned.hub_cards.as_slice().iter().cloned());
         }
         let response_summaries = response_summaries.ok_or(DeviceCatalogError::InvalidPagination)?;
-        let refresh_requirements = plan_refreshes(
-            request.unsigned.peer_governance_summaries.as_slice(),
-            response_summaries.as_slice(),
-        );
+        let refresh_requirements = retain_remote_ahead(
+            plan_refreshes(
+                request.unsigned.peer_governance_summaries.as_slice(),
+                response_summaries.as_slice(),
+            ),
+            |peer_account, targets| {
+                Ok(local_holds_peer_target(
+                    self.app,
+                    account_id,
+                    peer_account,
+                    targets,
+                )?)
+            },
+        )?;
         let catalog_body = CatalogIdBody {
             version: WireVersion::new(),
             account_id: current_manifest.id_body.account_id,
@@ -574,33 +593,26 @@ impl<'app> DeviceCatalogUseCases<'app> {
                 .governance_heads
                 .as_slice(),
         )?;
-        let mut by_account = std::collections::BTreeMap::<AccountId, Vec<_>>::new();
-        for manifest in fetched.manifests() {
-            by_account
-                .entry(manifest.id_body.account_id)
-                .or_default()
-                .push(manifest);
-        }
-        for (account_id, manifests) in by_account {
-            if account_id == fetched.account_id() {
-                install_local_historical_manifests(self.app, local_authority, &manifests)?;
-            } else {
-                let snapshot = self
-                    .app
-                    .store()
-                    .peer_governance()
-                    .snapshot(fetched.account_id(), account_id)?
-                    .filter(|snapshot| !snapshot.frontier.refresh_required)
-                    .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
-                let governance = validate_complete_governance(account_id, &snapshot.operations)?;
-                let current = governance.authority_snapshot()?.manifest().clone();
-                install_historical_manifest_group(
-                    self.app,
-                    &current,
-                    &snapshot.operations,
-                    &manifests,
-                )?;
+        install_local_historical_manifests(self.app, local_authority, fetched.manifests())?;
+        // R-SYNC-3: a catalog ships no peer's manifests. Each relationship peer's earlier
+        // manifests are a pure function of its governance, which this pass refreshed, so they
+        // are derived here and trusted under the current one.
+        for summary in fetched.peer_governance_summaries() {
+            if summary.target_manifest_id.is_none() {
+                continue;
             }
+            let snapshot = self
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(fetched.account_id(), summary.peer_account)?
+                .filter(|snapshot| !snapshot.frontier.refresh_required)
+                .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
+            let governance =
+                validate_complete_governance(summary.peer_account, &snapshot.operations)?;
+            let current = governance.authority_snapshot()?.manifest().clone();
+            let history = hub_viewbase::historical_manifests(&governance, &snapshot.operations);
+            install_historical_manifest_group(self.app, &current, &snapshot.operations, &history)?;
         }
         Ok(())
     }
@@ -609,7 +621,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
 fn install_local_historical_manifests(
     app: &HubApp,
     local_authority: &crate::CurrentManifestAuthority,
-    manifests: &[&hub_core::manifest::DeviceManifest],
+    manifests: &[hub_core::manifest::DeviceManifest],
 ) -> Result<(), DeviceCatalogError> {
     let anchor_manifest_id = local_authority.manifest().manifest_id;
     let mut catalog = local_authority.catalog().clone();
@@ -630,7 +642,7 @@ fn install_historical_manifest_group(
     app: &HubApp,
     current: &hub_core::manifest::DeviceManifest,
     operations: &[hub_core::governance::RootGovernanceEnvelope],
-    manifests: &[&hub_core::manifest::DeviceManifest],
+    manifests: &[hub_core::manifest::DeviceManifest],
 ) -> Result<(), DeviceCatalogError> {
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(current, operations)?;
@@ -947,21 +959,10 @@ fn peer_governance_summary(
     let (target_manifest_id, target_governance_op_ids) = if frontier.refresh_required {
         (None, hub_core::governance::GovernanceRefs::new(Vec::new())?)
     } else {
-        let snapshot = app
-            .store()
-            .peer_governance()
-            .snapshot(frontier.local_account, frontier.peer_account)?
-            .filter(|snapshot| snapshot.frontier == *frontier)
-            .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
-        let authority = hub_viewbase::validate_complete_governance(
-            frontier.peer_account,
-            &snapshot.operations,
-        )?
-        .authority_snapshot()?;
-        (
-            Some(authority.manifest().manifest_id),
-            authority.manifest().id_body.governance_heads.clone(),
-        )
+        let target = app
+            .summary_targets
+            .target(frontier.evidence_set_hash, || summary_target(app, frontier))?;
+        (Some(target.manifest_id), target.governance_heads)
     };
     let summary = PeerGovernanceSummary {
         version: WireVersion::new(),
@@ -974,6 +975,26 @@ fn peer_governance_summary(
     };
     summary.validate_shape()?;
     Ok(summary)
+}
+
+/// What `frontier`'s stored closure reduces to, validated in full; the summary cache keeps it.
+fn summary_target(
+    app: &HubApp,
+    frontier: &hub_core::peer_governance::PeerGovernanceFrontier,
+) -> Result<SummaryTarget, DeviceCatalogError> {
+    let snapshot = app
+        .store()
+        .peer_governance()
+        .snapshot(frontier.local_account, frontier.peer_account)?
+        .filter(|snapshot| snapshot.frontier == *frontier)
+        .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
+    let authority =
+        hub_viewbase::validate_complete_governance(frontier.peer_account, &snapshot.operations)?
+            .authority_snapshot()?;
+    Ok(SummaryTarget {
+        manifest_id: authority.manifest().manifest_id,
+        governance_heads: authority.manifest().id_body.governance_heads.clone(),
+    })
 }
 
 fn ensure_governance_frontier(
@@ -1155,6 +1176,62 @@ fn plan_refreshes(
         .collect()
 }
 
+/// Drops each requirement whose remote target this device already holds. That sibling is
+/// behind for the peer, and fetching its older closure could only fail; it pulls from this
+/// side on its own pass.
+fn retain_remote_ahead(
+    requirements: Vec<PeerGovernanceRefreshRequirement>,
+    mut holds: impl FnMut(AccountId, &[GovernanceOpId]) -> Result<bool, DeviceCatalogError>,
+) -> Result<Vec<PeerGovernanceRefreshRequirement>, DeviceCatalogError> {
+    let mut retained = Vec::with_capacity(requirements.len());
+    for requirement in requirements {
+        if let Some(remote) = requirement.remote.as_ref()
+            && remote.target_manifest_id.is_some()
+            && holds(
+                requirement.peer_account,
+                remote.target_governance_op_ids.as_slice(),
+            )?
+        {
+            continue;
+        }
+        retained.push(requirement);
+    }
+    Ok(retained)
+}
+
+/// Whether this device's settled closure for `peer_account` already holds every target
+/// operation. A closure is complete, so holding the heads means holding their history.
+pub(crate) fn local_holds_peer_target(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    targets: &[GovernanceOpId],
+) -> Result<bool, hub_store::PeerGovernanceStoreError> {
+    let Some(snapshot) = app
+        .store()
+        .peer_governance()
+        .snapshot(local_account, peer_account)?
+    else {
+        return Ok(false);
+    };
+    if snapshot.frontier.refresh_required {
+        return Ok(false);
+    }
+    let held = snapshot
+        .operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    Ok(holds_every_target(&held, targets))
+}
+
+pub(crate) fn holds_every_target(
+    held: &BTreeSet<GovernanceOpId>,
+    targets: &[GovernanceOpId],
+) -> bool {
+    !targets.is_empty() && targets.iter().all(|target| held.contains(target))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceCatalogError {
     #[error(transparent)]
@@ -1209,10 +1286,6 @@ pub enum DeviceCatalogError {
     InvalidPeerGovernanceTarget,
     #[error("canonical account-core descriptor could not be constructed")]
     InvalidAccountCore,
-    #[error("device catalog historical-manifest evidence exceeds its byte limit")]
-    ManifestEvidenceLimit,
-    #[error("device catalog HubCard evidence exceeds its byte limit")]
-    HubCardEvidenceLimit,
     #[error(transparent)]
     HubCardStore(#[from] hub_store::HubCardStoreError),
 }
@@ -1315,8 +1388,11 @@ mod tests {
         .clone()
     }
 
+    /// R-SYNC-4/R-SYNC-5: a peer met without a relationship -- a Space member's closure the
+    /// session handshake persists -- stays out of the account evidence, so the stored
+    /// checkpoint stays current and the catalog summarizes no such peer.
     #[test]
-    fn current_checkpoint_is_reused_until_durable_peer_frontier_invalidates_it() {
+    fn non_relationship_peer_closure_keeps_checkpoint_current() {
         let directory = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(directory.path())).unwrap();
         let password = hub_crypto::VaultPassword::new("device-catalog-checkpoint-test");
@@ -1336,10 +1412,6 @@ mod tests {
             .load_current_checkpoint(account_id)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            current_checkpoint_or_rebuild(&app, account_id).unwrap(),
-            initial
-        );
 
         let peer_root = AccountMnemonic::import(
             "legal winner thank year wave sausage worth useful legal winner thank yellow",
@@ -1362,37 +1434,26 @@ mod tests {
             .merge_verified_closure(account_id, peer_root.account_id(), &[peer_authorization])
             .unwrap();
 
-        assert!(
+        assert_eq!(
             app.store()
                 .account_views()
                 .load_current_checkpoint(account_id)
-                .unwrap()
-                .is_none()
-        );
-        let authority = app.current_manifest_authority(account_id).unwrap();
-        let summaries = initial_peer_governance_summaries(&app, &authority).unwrap();
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries.as_slice()[0].peer_account, peer_root.account_id());
-        assert!(
-            app.store()
-                .account_views()
-                .load_current_checkpoint(account_id)
-                .unwrap()
-                .is_none()
-        );
-        let rebuilt = current_checkpoint_or_rebuild(&app, account_id).unwrap();
-        assert_ne!(
-            rebuilt.frontier.peer_governance,
-            initial.frontier.peer_governance
+                .unwrap(),
+            Some(initial.clone())
         );
         assert_eq!(
             current_checkpoint_or_rebuild(&app, account_id).unwrap(),
-            rebuilt
+            initial
         );
-        let (manifest, summaries) = manifest_and_summaries_from_checkpoint(&app, &rebuilt).unwrap();
-        assert_eq!(manifest, rebuilt.snapshot.id_body.manifest);
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries.as_slice()[0].peer_account, peer_root.account_id());
+        let authority = app.current_manifest_authority(account_id).unwrap();
+        assert!(
+            initial_peer_governance_summaries(&app, &authority)
+                .unwrap()
+                .is_empty()
+        );
+        let (manifest, summaries) = manifest_and_summaries_from_checkpoint(&app, &initial).unwrap();
+        assert_eq!(manifest, initial.snapshot.id_body.manifest);
+        assert!(summaries.is_empty());
     }
 
     #[test]
@@ -1483,6 +1544,58 @@ mod tests {
         assert!(plan[1].local.is_some() && plan[1].remote.is_some());
         assert!(plan[2].local.is_none());
         assert!(plan_refreshes(&local, &local).is_empty());
+    }
+
+    #[test]
+    fn offline_sibling_ahead_side_plans_no_refresh_for_held_targets() {
+        // This device is ahead for peer 1 and behind for peer 2; it alone knows peer 3, and
+        // the sibling's peer-4 closure is mid-refresh.
+        let mut refreshing = summary(4, 40);
+        refreshing.target_manifest_id = None;
+        let local = [summary(1, 11), summary(2, 20), summary(3, 30)];
+        let remote = [summary(1, 10), summary(2, 21), refreshing];
+        let held = std::collections::BTreeMap::from([
+            (
+                AccountId::from_bytes([1; 32]),
+                BTreeSet::from([
+                    GovernanceOpId::from_bytes([10; 32]),
+                    GovernanceOpId::from_bytes([11; 32]),
+                ]),
+            ),
+            (
+                AccountId::from_bytes([2; 32]),
+                BTreeSet::from([GovernanceOpId::from_bytes([20; 32])]),
+            ),
+        ]);
+        let mut asked = Vec::new();
+
+        let plan = retain_remote_ahead(plan_refreshes(&local, &remote), |peer, targets| {
+            asked.push(peer);
+            Ok(held
+                .get(&peer)
+                .is_some_and(|held| holds_every_target(held, targets)))
+        })
+        .unwrap();
+
+        assert_eq!(
+            plan.iter()
+                .map(|requirement| requirement.peer_account)
+                .collect::<Vec<_>>(),
+            vec![
+                AccountId::from_bytes([2; 32]),
+                AccountId::from_bytes([3; 32]),
+                AccountId::from_bytes([4; 32]),
+            ],
+            "the side that is ahead never pulls the older target"
+        );
+        assert_eq!(
+            asked,
+            vec![
+                AccountId::from_bytes([1; 32]),
+                AccountId::from_bytes([2; 32])
+            ]
+        );
+        assert!(!holds_every_target(&BTreeSet::new(), &[]));
     }
 
     #[test]
@@ -1606,6 +1719,9 @@ mod tests {
             summary.target_governance_op_ids,
             manifest.id_body.governance_heads
         );
+        // R-SYNC-3: the same closure validates once; later serves read the cached target.
+        assert_eq!(peer_governance_summary(&app, &frontier).unwrap(), summary);
+        assert_eq!(app.summary_targets.builds(), 1);
 
         let stale = hub_core::peer_governance::PeerGovernanceFrontier {
             refresh_required: true,
@@ -1700,17 +1816,21 @@ mod tests {
     }
 
     #[test]
-    fn manifest_pagination_cursor_keeps_account_boundary() {
+    fn manifest_pagination_cursor_follows_own_manifests() {
         let local = test_manifest(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             60,
         );
-        let peer = test_manifest(
-            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        let earlier = test_manifest(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             70,
         );
-        let mut manifests = vec![local.clone(), peer.clone()];
-        manifests.sort_by_key(|manifest| (manifest.id_body.account_id, manifest.manifest_id));
+        let peer = test_manifest(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            75,
+        );
+        let mut manifests = vec![local.clone(), earlier];
+        manifests.sort_by_key(|manifest| manifest.manifest_id);
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
         let request = device
             .sign_catalog_request(CatalogRequestUnsigned {
@@ -1765,5 +1885,23 @@ mod tests {
         assert_eq!(pages[1].unsigned.next_manifest_cursor, Some(references[0]));
         assert!(pages[2].unsigned.complete);
         assert!(pages.iter().all(|page| encode_canonical_body(page).is_ok()));
+
+        // R-SYNC-3: a peer's manifest no longer fits any page.
+        let mut with_peer = manifests;
+        with_peer.push(peer);
+        with_peer.sort_by_key(|manifest| (manifest.id_body.account_id, manifest.manifest_id));
+        assert!(matches!(
+            build_catalog_pages(
+                &request,
+                &[],
+                &with_peer,
+                &[],
+                &summaries,
+                catalog_id,
+                hub_core::ids::ManifestId::from_bytes([81; 32]),
+                &device,
+            ),
+            Err(DeviceCatalogError::InvalidPagination)
+        ));
     }
 }

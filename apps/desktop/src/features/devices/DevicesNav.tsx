@@ -6,10 +6,12 @@ import type { DeviceTarget } from "./deviceModel";
 
 /** The Devices route's nav column: the device ledger alone (design-system 10.15, N). */
 export function DevicesNav({
+  accountId = null,
   devices,
   selected,
   onSelect,
 }: {
+  accountId?: string | null;
   devices: readonly DeviceSnapshot[];
   selected: DeviceTarget | null;
   onSelect(target: DeviceTarget): void;
@@ -17,7 +19,7 @@ export function DevicesNav({
   const { messages } = useI18n();
   return (
     <NavSlot label={messages.devices.title}>
-      <DeviceLedger devices={devices} selected={selected} onSelect={onSelect} />
+      <DeviceLedger accountId={accountId} devices={devices} selected={selected} onSelect={onSelect} />
     </NavSlot>
   );
 }

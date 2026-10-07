@@ -98,6 +98,13 @@ pub fn chain_positions_key(
     key
 }
 
+/// P-SPACE-AUTHZ (schema 84): each writer lane chain's `ANCHORED`
+/// operations, keyed as [`chain_positions_key`] keys a position: lane
+/// chain(68) ++ seq(8) ++ op(32), its anchor the value. Written when one is
+/// stored; read by its lane chain prefix when the chain's profile is judged.
+pub(crate) const LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_lane_anchors");
+
 pub(crate) const CONTENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_content");
 /// One [`CONTENT`] key's length: the content operation's own id.
@@ -291,6 +298,12 @@ pub fn key_grants_key(
 
 pub(crate) const SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_seal_recipients");
+
+/// P-SPACE-SCALE R-SPACE-1 C (schema 89): one empty row per sealed key that
+/// carries its epoch's history key, keyed like [`KEY_GRANTS`] by
+/// [`key_grants_key`]: whose devices read the epoch's whole history.
+pub(crate) const KEY_HISTORY_GRANTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_key_history_grants");
 /// One [`SEAL_RECIPIENTS`] key's length: incarnation(32) ++ seal op(32).
 pub const SEAL_RECIPIENTS_KEY_BYTES: usize = 32 + 32;
 /// `incarnation(32, the founding acceptance's operation id) ++ seal
@@ -576,6 +589,45 @@ pub fn message_payload_refs_key(create: RoomOperationId) -> [u8; MESSAGE_PAYLOAD
     *create.as_bytes()
 }
 
+pub(crate) const MENTIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mentions");
+/// One [`MENTIONS`] key's length: topic(32) ++ created_at(8) ++ create(32).
+pub const MENTIONS_KEY_BYTES: usize = 32 + 8 + 32;
+/// `topic(32) ++ created_at_ms(8, big-endian) ++ create(32)` (P2.1, ADR 0057
+/// D10): a message whose current revision mentions this device's local
+/// account, found once as the worker decrypts it. A channel's rows ascend
+/// by the create's timeline position. Written by the worker; read for
+/// mention counts.
+pub fn mentions_key(
+    topic: RoomScopeId,
+    created_at_ms: u64,
+    create: RoomOperationId,
+) -> [u8; MENTIONS_KEY_BYTES] {
+    let mut key = [0_u8; MENTIONS_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..40].copy_from_slice(&created_at_ms.to_be_bytes());
+    key[40..].copy_from_slice(create.as_bytes());
+    key
+}
+
+pub(crate) const UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_unread_counters");
+/// One [`UNREAD_COUNTERS`] key's length: account(32) ++ topic(32).
+pub const UNREAD_COUNTERS_KEY_BYTES: usize = 32 + 32;
+/// `account(32) ++ topic(32)` (P2.1, ADR 0057 D10): one local account's
+/// unread count of one channel, with the read marker and history it counts
+/// from. Written by the content index as creates are stored; read for
+/// unread badges.
+pub fn unread_counters_key(
+    account: AccountId,
+    topic: RoomScopeId,
+) -> [u8; UNREAD_COUNTERS_KEY_BYTES] {
+    let mut key = [0_u8; UNREAD_COUNTERS_KEY_BYTES];
+    key[..32].copy_from_slice(account.as_bytes());
+    key[32..].copy_from_slice(topic.as_bytes());
+    key
+}
+
 // ---------------------------------------------------------------------
 // Objects held without (ADR 0055 plan slice S46g, the design's O3 and its
 // erratum E7): per device, the publications it stores without their
@@ -617,7 +669,9 @@ pub(crate) const GOV_RECORDS: TableDefinition<&[u8], &[u8]> =
 /// One [`GOV_RECORDS`] key's length: room(32) ++ op(32).
 pub const GOV_RECORDS_KEY_BYTES: usize = 32 + 32;
 /// `room(32) ++ op(32)`: one stored governance record, its scope, chain,
-/// position, kind, subjects and standing. Written by the admission or
+/// position, standing, subjects and, since P-SPACE-CHECKPOINTS SC4b, the
+/// newest losses in its causal past, which its stub keeps once it is pruned
+/// (a row written before ends with its subjects). Written by the admission or
 /// authored commit that stores it and whenever its standing moves; read
 /// when a room's governance is rebuilt at open.
 pub fn gov_records_key(room: RoomId, op: RoomOperationId) -> [u8; GOV_RECORDS_KEY_BYTES] {
@@ -694,6 +748,70 @@ pub fn gov_frontiers_key(op: RoomOperationId, chain: ChainRef) -> [u8; GOV_FRONT
     key
 }
 
+/// P-SPACE-CHECKPOINTS (schema 90): each stored governance checkpoint's
+/// recomputation, verified once, so a restart reads it instead of
+/// recomputing the checkpoint's whole covered past.
+pub(crate) const GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_checkpoints");
+/// One [`GOV_CHECKPOINTS`] key's length: room(32) ++ checkpoint op(32).
+pub const GOV_CHECKPOINTS_KEY_BYTES: usize = 32 + 32;
+/// `room(32) ++ checkpoint op(32)`: a room's checkpoints share its prefix,
+/// so a load reads them in one range.
+pub fn gov_checkpoints_key(
+    room_id: RoomId,
+    checkpoint: RoomOperationId,
+) -> [u8; GOV_CHECKPOINTS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_CHECKPOINTS_KEY_BYTES];
+    key[..32].copy_from_slice(room_id.as_bytes());
+    key[32..].copy_from_slice(checkpoint.as_bytes());
+    key
+}
+
+/// P-SPACE-CHECKPOINTS (schema 91): the signed attestations of governance
+/// checkpoints this device keeps -- its own and up to eight in all per
+/// checkpoint -- to send its session peers and serve joiners.
+pub(crate) const GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_attestations");
+/// One [`GOV_ATTESTATIONS`] key's length: room(32) ++ checkpoint op(32) ++
+/// account(32) ++ device(32).
+pub const GOV_ATTESTATIONS_KEY_BYTES: usize = 4 * 32;
+/// `room(32) ++ checkpoint op(32) ++ account(32) ++ device(32)`: one
+/// checkpoint's attestations share its prefix, ascending by attester.
+pub fn gov_attestations_key(
+    room_id: RoomId,
+    checkpoint: RoomOperationId,
+    account_id: AccountId,
+    device_id: DeviceId,
+) -> [u8; GOV_ATTESTATIONS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_ATTESTATIONS_KEY_BYTES];
+    key[..32].copy_from_slice(room_id.as_bytes());
+    key[32..64].copy_from_slice(checkpoint.as_bytes());
+    key[64..96].copy_from_slice(account_id.as_bytes());
+    key[96..].copy_from_slice(device_id.as_bytes());
+    key
+}
+
+/// P-SPACE-CHECKPOINTS SC4b (schema 94): the stub of every governance
+/// record pruned below a final checkpoint, keyed like the durable operations
+/// table, so a closure walk meeting its absence finds why
+/// ([`crate::room_scoped_held_from`]). Value: `hub_room::GovernanceStub`'s
+/// bytes -- the record's device chain, sequence and depth and the newest
+/// losses in its causal past, which answer an anchor resting on it.
+pub(crate) const GOV_STUBS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_stubs");
+/// One [`GOV_STUBS`] key's length: scope(32) ++ op(32).
+pub const GOV_STUBS_KEY_BYTES: usize = 32 + 32;
+/// `scope(32) ++ op(32)`.
+pub fn gov_stubs_key(
+    scope_id: RoomScopeId,
+    operation_id: RoomOperationId,
+) -> [u8; GOV_STUBS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_STUBS_KEY_BYTES];
+    key[..32].copy_from_slice(scope_id.as_bytes());
+    key[32..].copy_from_slice(operation_id.as_bytes());
+    key
+}
+
 pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_chains");
 /// One [`GOV_CHAINS`] key's length: the chain ref alone.
@@ -708,6 +826,8 @@ pub fn gov_chains_key(chain: ChainRef) -> [u8; GOV_CHAINS_KEY_BYTES] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RoomScopedIndexTable {
     ChainPositions,
+    /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
+    LaneAnchors,
     Content,
     Chains,
     HeldChains,
@@ -721,6 +841,8 @@ pub enum RoomScopedIndexTable {
     /// ADR 0055 plan slice S46a: [`KEY_GRANTS`] and [`SEAL_RECIPIENTS`].
     KeyGrants,
     SealRecipients,
+    /// P-SPACE-SCALE R-SPACE-1 C (schema 89): [`KEY_HISTORY_GRANTS`].
+    KeyHistoryGrants,
     Fingerprints,
     Fallout,
     IndexMeta,
@@ -734,6 +856,9 @@ pub enum RoomScopedIndexTable {
     ReactionChips,
     AttachmentRefs,
     MessagePayloadRefs,
+    /// P2.1 (schema 88): [`MENTIONS`] and [`UNREAD_COUNTERS`].
+    Mentions,
+    UnreadCounters,
     Objectless,
     /// ADR 0055 plan slice S46m (schema 73): [`GOV_RECORDS`].
     GovRecords,
@@ -742,12 +867,19 @@ pub enum RoomScopedIndexTable {
     GovDependents,
     GovFrontiers,
     GovChains,
+    /// P-SPACE-CHECKPOINTS (schema 90): [`GOV_CHECKPOINTS`].
+    GovCheckpoints,
+    /// P-SPACE-CHECKPOINTS (schema 91): [`GOV_ATTESTATIONS`].
+    GovAttestations,
+    /// P-SPACE-CHECKPOINTS SC4b (schema 94): [`GOV_STUBS`].
+    GovStubs,
 }
 
 impl RoomScopedIndexTable {
     fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
         match self {
             Self::ChainPositions => CHAIN_POSITIONS,
+            Self::LaneAnchors => LANE_ANCHORS,
             Self::Content => CONTENT,
             Self::Chains => CHAINS,
             Self::HeldChains => HELD_CHAINS,
@@ -760,6 +892,7 @@ impl RoomScopedIndexTable {
             Self::EpochContent => EPOCH_CONTENT,
             Self::KeyGrants => KEY_GRANTS,
             Self::SealRecipients => SEAL_RECIPIENTS,
+            Self::KeyHistoryGrants => KEY_HISTORY_GRANTS,
             Self::Fingerprints => FINGERPRINTS,
             Self::Fallout => FALLOUT,
             Self::IndexMeta => INDEX_META,
@@ -772,6 +905,8 @@ impl RoomScopedIndexTable {
             Self::ReactionChips => REACTION_CHIPS,
             Self::AttachmentRefs => ATTACHMENT_REFS,
             Self::MessagePayloadRefs => MESSAGE_PAYLOAD_REFS,
+            Self::Mentions => MENTIONS,
+            Self::UnreadCounters => UNREAD_COUNTERS,
             Self::Objectless => OBJECTLESS,
             Self::GovRecords => GOV_RECORDS,
             Self::GovPositions => GOV_POSITIONS,
@@ -779,6 +914,9 @@ impl RoomScopedIndexTable {
             Self::GovDependents => GOV_DEPENDENTS,
             Self::GovFrontiers => GOV_FRONTIERS,
             Self::GovChains => GOV_CHAINS,
+            Self::GovCheckpoints => GOV_CHECKPOINTS,
+            Self::GovAttestations => GOV_ATTESTATIONS,
+            Self::GovStubs => GOV_STUBS,
         }
     }
 }
@@ -1063,6 +1201,9 @@ mod tests {
         assert_eq!(gov_dependents_key(OP, OP2).len(), 64);
         assert_eq!(gov_frontiers_key(OP, chain).len(), 64);
         assert_eq!(gov_chains_key(chain).len(), 32);
+        assert_eq!(gov_checkpoints_key(ROOM, OP).len(), 64);
+        assert_eq!(gov_attestations_key(ROOM, OP, ACCOUNT, DEVICE).len(), 128);
+        assert_eq!(gov_stubs_key(TOPIC, OP).len(), 64);
     }
 
     /// ADR 0055 plan slice S46m: a room's governance records share its
@@ -1196,6 +1337,22 @@ mod tests {
         assert!(end.starts_with(prefix.as_slice()));
     }
 
+    /// P2.1: [`MENTIONS`] keys share a timeline key's layout, so a channel's
+    /// mentions past a read marker are one range read from the marker's
+    /// timeline position; [`UNREAD_COUNTERS`] keys are one per account and
+    /// topic.
+    #[test]
+    fn mentions_keys_order_like_the_timeline_and_counters_key_by_account_and_topic() {
+        let earlier = mentions_key(TOPIC, 10, OP2);
+        let later = mentions_key(TOPIC, 11, OP);
+        assert!(earlier < later);
+        assert_eq!(earlier, timeline_key(TOPIC, 10, OP2));
+        assert!(earlier.starts_with(TOPIC.as_bytes()));
+        let counter = unread_counters_key(ACCOUNT, TOPIC);
+        assert!(counter.starts_with(ACCOUNT.as_bytes()));
+        assert!(counter.ends_with(TOPIC.as_bytes()));
+    }
+
     /// [`CHAIN_TOUCHES`] keys are read back over a chain's sequence range
     /// (design doc section 3.3's "fallout over a chain range").
     #[test]
@@ -1263,12 +1420,13 @@ mod tests {
     }
 
     /// Every table constant's own name round-trips through redb's table
-    /// naming (guards against a copy-paste duplicate among the 31 tables
+    /// naming (guards against a copy-paste duplicate among the tables
     /// this module declares).
     #[test]
     fn table_names_are_unique() {
         let names: Vec<String> = vec![
             CHAIN_POSITIONS.name().to_owned(),
+            LANE_ANCHORS.name().to_owned(),
             CONTENT.name().to_owned(),
             CHAINS.name().to_owned(),
             HELD_CHAINS.name().to_owned(),
@@ -1281,6 +1439,7 @@ mod tests {
             EPOCH_CONTENT.name().to_owned(),
             KEY_GRANTS.name().to_owned(),
             SEAL_RECIPIENTS.name().to_owned(),
+            KEY_HISTORY_GRANTS.name().to_owned(),
             FINGERPRINTS.name().to_owned(),
             SCOPE_REVISION.name().to_owned(),
             FALLOUT.name().to_owned(),
@@ -1294,6 +1453,8 @@ mod tests {
             REACTION_CHIPS.name().to_owned(),
             ATTACHMENT_REFS.name().to_owned(),
             MESSAGE_PAYLOAD_REFS.name().to_owned(),
+            MENTIONS.name().to_owned(),
+            UNREAD_COUNTERS.name().to_owned(),
             OBJECTLESS.name().to_owned(),
             GOV_RECORDS.name().to_owned(),
             GOV_POSITIONS.name().to_owned(),
@@ -1301,6 +1462,9 @@ mod tests {
             GOV_DEPENDENTS.name().to_owned(),
             GOV_FRONTIERS.name().to_owned(),
             GOV_CHAINS.name().to_owned(),
+            GOV_CHECKPOINTS.name().to_owned(),
+            GOV_ATTESTATIONS.name().to_owned(),
+            GOV_STUBS.name().to_owned(),
         ];
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len());

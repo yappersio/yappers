@@ -1,7 +1,8 @@
 // When Hub notifies and with what (plan slice T5). Pure: the device's preferences, whether the
 // window is focused and which conversation it shows go in; whether to raise a system notification
 // and which sound to play come out (`null` when there is nothing to do). The rules:
-//   - Do Not Disturb silences everything, and so does a muted Space or channel.
+//   - Do Not Disturb silences everything, and so does a muted Space or channel. A Space at "Only
+//     mentions" (`notificationLevels.ts`) notifies of mentions alone.
 //   - A message in a Space channel, or a direct message, is news while the window is not focused
 //     or that conversation is not the open one; in an open conversation of a focused window the
 //     reader sees it arrive. A mention is a message that mentions the reader: the same rule, its
@@ -22,6 +23,7 @@ import {
   soundsAudible,
   type NotificationPreferences,
 } from "./notificationPreferences";
+import type { NotificationLevel } from "./notificationLevels";
 import { lockedNotice, type Notice, type NotificationCopy } from "./notificationText";
 import type { SoundKind } from "./soundPalettes";
 
@@ -89,14 +91,16 @@ export function channelIsSilent(
   );
 }
 
-/** A new message by someone else in a Space text channel. */
+/** A new message by someone else in a Space text channel, its Space at `level`. */
 export function decideChannelMessage(
   preferences: NotificationPreferences,
   attention: Attention,
   channel: { spaceId: string; channelId: string },
   mention: boolean,
+  level: NotificationLevel = "all",
 ): Delivery | null {
   if (silenced(preferences, channel.spaceId, channel.channelId)) return null;
+  if (level === "nothing" || (level === "mentions" && !mention)) return null;
   const { spaceId, channelId } = channel;
   if (watching(attention, (open) => isChannelOpen(open, spaceId, channelId))) return null;
   return delivery(preferences, true, mention ? "mention" : "message");

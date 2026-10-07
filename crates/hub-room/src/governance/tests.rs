@@ -29,6 +29,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
     room_category::derive_room_category_id,
@@ -46,17 +47,18 @@ use hub_core::{
         RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
         RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
         RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
         SubjectRead, SubjectWrite, derive_room_scoped_chain_ref,
     },
     room_scoped_operation::{
-        RoomScopedOperationIdBody, SignedRoomScopedOperation, derive_room_scoped_operation_id,
+        RoomScopedAnchor, RoomScopedOperationIdBody, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
     },
     room_target_join::RoomTargetJoinRequestUnsigned,
     wire::WireVersion,
@@ -1500,6 +1502,61 @@ fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
     }
 }
 
+/// P-SPACE-CHECKPOINTS slice SC1: over random histories of every family,
+/// the state the evaluator keeps one change at a time -- through random
+/// insertion orders and batch splits, a forked record inserted and removed
+/// again, and the clock moving -- equals a state built from nothing after
+/// every step.
+#[test]
+fn incremental_state_equals_a_full_build() {
+    let cast = cast();
+    for (family, seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=seeds.min(6) {
+            // The failing seed shows in the captured output of a panic.
+            println!("{family} seed {seed}");
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let mut rng = SplitMix64(seed * 1_000 + 13);
+            let mut inputs = derivation.inputs.clone();
+            let fork = inputs
+                .iter()
+                .find(|input| input.operation.unsigned.id_body.author_seq > 1)
+                .map(|original| forked_copy(original, &mut rng, false));
+            inputs.extend(fork.clone());
+            for index in (1..inputs.len()).rev() {
+                inputs.swap(index, rng.below(index + 1));
+            }
+            let mut evaluator = GovernanceEvaluator::new(room, NOW_MS - FUTURE_DATED_MS);
+            let check = |evaluator: &mut GovernanceEvaluator, step: &str| {
+                let kept = evaluator.current_state();
+                let full = evaluator.state();
+                assert!(
+                    kept.first_difference(&full).is_none(),
+                    "{family} seed {seed} {step}: the kept state differs in {:?}",
+                    kept.first_difference(&full)
+                );
+            };
+            check(&mut evaluator, "empty");
+            let mut batch_index = 0;
+            while !inputs.is_empty() {
+                let size = (1 + rng.below(8)).min(inputs.len());
+                let batch: Vec<GovernanceInput> = inputs.drain(..size).collect();
+                evaluator.insert(batch);
+                batch_index += 1;
+                check(&mut evaluator, &format!("after batch {batch_index}"));
+            }
+            evaluator.set_now(NOW_MS);
+            check(&mut evaluator, "after the clock moved");
+            if let Some(fork) = fork {
+                evaluator.remove(&[fork.operation.unsigned.operation_id]);
+                check(&mut evaluator, "after the fork left");
+            }
+        }
+    }
+}
+
 /// ADR 0055 plan slice S46m (wave-3 review B2): a removed record's slot is
 /// held only until removed slots outnumber half the stored records, when a
 /// compaction drops them with their operations, headers and actions. Over
@@ -1865,6 +1922,116 @@ fn derived_frontier_is_deterministic() {
     assert!(frontiers > 0, "no loss had a frontier");
 }
 
+/// P-SPACE-CHECKPOINTS SC4b: each admitted record's newest losses seen, built
+/// from its parents' as it becomes present, are the losses of its scope in
+/// its causal past, itself included if it is one, that no other of them has
+/// in its own past, whatever order the records arrived in.
+#[test]
+fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
+    let cast = cast();
+    let mut seen = 0;
+    let runs = (1..=DEVICE_SEEDS)
+        .map(|seed| ("devices", seed, false))
+        .chain((1..=OWNERSHIP_SEEDS).map(|seed| ("owners", seed, true)));
+    for (family, seed, transfers) in runs {
+        println!("{family} seed {seed}");
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let state = reduce_scoped_space(room, &history).unwrap();
+        let derivation = derive(&history, &state);
+        let records = Records::of(&history);
+        let evaluator = evaluate(&derivation.inputs);
+        let shuffled = evaluate_shuffled(&derivation.inputs, &mut SplitMix64(seed));
+        let is_loss = |operation_id: &RoomOperationId| {
+            records
+                .position
+                .get(operation_id)
+                .is_some_and(|position| crate::has_frontier(&records.list[*position].1))
+        };
+        for input in &derivation.inputs {
+            let operation_id = input.operation.unsigned.operation_id;
+            if !evaluator
+                .verdict(operation_id)
+                .is_some_and(GovernanceVerdict::is_admitted)
+            {
+                continue;
+            }
+            let mut candidates: Vec<RoomOperationId> = derivation.pasts[&operation_id]
+                .iter()
+                .copied()
+                .filter(is_loss)
+                .collect();
+            if is_loss(&operation_id) {
+                candidates.push(operation_id);
+            }
+            let expected = maximal(&candidates, &derivation.pasts);
+            seen += usize::from(!expected.is_empty());
+            assert_eq!(
+                evaluator.newest_losses(operation_id),
+                expected,
+                "seed {seed}: {operation_id:?}"
+            );
+            assert_eq!(
+                shuffled.newest_losses(operation_id),
+                expected,
+                "seed {seed}: {operation_id:?} arrived in another order"
+            );
+        }
+    }
+    assert!(seen > 0, "no record had a loss in its past");
+}
+
+/// P-SPACE-CHECKPOINTS SC4b: a record pruned to its stub settles. An
+/// evaluator holding the stub in its place takes the records resting on it
+/// as present, judges them as one holding the record does, keeps their
+/// newest losses and stubs, and never stores the pruned record again. A
+/// stub reads back from its stored bytes.
+#[test]
+fn a_pruned_record_settles_into_its_stub() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 86, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![member, third],
+    );
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let stub = full.stub(renamed).expect("the rename is present");
+    assert_eq!(
+        crate::GovernanceStub::from_bytes(&stub.to_bytes()),
+        Some(stub.clone())
+    );
+    assert_eq!(crate::GovernanceStub::from_bytes(&[0; 3]), None);
+
+    let (kept, settled): (Vec<GovernanceInput>, Vec<GovernanceInput>) = inputs
+        .into_iter()
+        .partition(|input| input.operation.unsigned.operation_id != renamed);
+    let kept_ids: Vec<RoomOperationId> = kept
+        .iter()
+        .map(|input| input.operation.unsigned.operation_id)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(renamed, stub)]));
+    pruned.insert(kept);
+    for id in kept_ids {
+        assert_eq!(pruned.verdict(id), full.verdict(id), "{id:?}");
+        assert_eq!(pruned.newest_losses(id), full.newest_losses(id), "{id:?}");
+        assert_eq!(pruned.stub(id), full.stub(id), "{id:?}");
+    }
+    assert_eq!(verdict(&pruned, crowned), GovernanceVerdict::Effective);
+    assert!(verdict(&pruned, kick).is_admitted());
+    let report = pruned.insert(settled);
+    assert_eq!(report.refused, vec![(renamed, GovernanceRefusal::Settled)]);
+    assert!(pruned.verdict(renamed).is_none());
+}
+
 /// A role's look as a story's definition or update states it (test round 1,
 /// T10); the default is none of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1929,6 +2096,7 @@ impl<'a> Story<'a> {
             genesis,
             name: RoomName::new("Story Space".to_string()).unwrap(),
             default_member_permissions: member_bits,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_created(&action).unwrap();
         let draft = builder.space_draft(&control);
@@ -2010,6 +2178,7 @@ impl<'a> Story<'a> {
             target_account_id: target,
             invite_nonce: self.builder.nonce(),
             expires_at_ms: default_room_target_invite_expiry(self.builder.clock()).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2044,6 +2213,7 @@ impl<'a> Story<'a> {
             invite_operation_id: invite,
             target_account_id: requester.account,
             request,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
         self.space_record(device, &control, parents)
@@ -2059,6 +2229,7 @@ impl<'a> Story<'a> {
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id: invite,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2116,6 +2287,7 @@ impl<'a> Story<'a> {
             subject_account_id: subject,
             grant_operation_id: membership,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action).unwrap();
         let draft = self.builder.space_draft(&control);
@@ -2144,6 +2316,7 @@ impl<'a> Story<'a> {
             device_generation: lost.key.generation(),
             revoking_manifest_id: ManifestId::from_bytes([99; 32]),
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
         let draft = self.builder.space_draft(&control);
@@ -2175,6 +2348,7 @@ impl<'a> Story<'a> {
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         let draft = Draft {
@@ -2213,6 +2387,7 @@ impl<'a> Story<'a> {
             grantee,
             history: RoomHistoryEntitlement::ALL_RETAINED,
             mode: RoomChannelAccessMode::READ_WRITE,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2230,6 +2405,7 @@ impl<'a> Story<'a> {
             name: Some(RoomChannelName::new(format!("renamed {}", self.builder.step)).unwrap()),
             topic: None,
             icon: None,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_updated(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2250,6 +2426,7 @@ impl<'a> Story<'a> {
             name: None,
             topic: None,
             icon: Some(icon),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_updated(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2276,6 +2453,7 @@ impl<'a> Story<'a> {
             revocation_id: loss,
             subject_account_id: subject,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
         let draft = self.builder.channel_draft(channel, &control);
@@ -2307,6 +2485,7 @@ impl<'a> Story<'a> {
             color: look.color,
             badge: look.badge,
             hoist: look.hoist,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_defined(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2326,6 +2505,7 @@ impl<'a> Story<'a> {
             role_id: role,
             subject_account_id: subject,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_assigned(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2341,6 +2521,7 @@ impl<'a> Story<'a> {
         let action = RoomRoleUnassignedAction {
             version: WireVersion::new(),
             assignment_operation_id: assignment,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2356,6 +2537,7 @@ impl<'a> Story<'a> {
         let action = RoomRoleDeletedAction {
             version: WireVersion::new(),
             role_id: role,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_deleted(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2389,6 +2571,7 @@ impl<'a> Story<'a> {
             color: look.color,
             badge: look.badge,
             hoist: look.hoist,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2406,6 +2589,7 @@ impl<'a> Story<'a> {
             version: WireVersion::new(),
             subject_account_id: subject,
             subject_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_appointed(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2421,6 +2605,7 @@ impl<'a> Story<'a> {
         let action = RoomAdminRemovedAction {
             version: WireVersion::new(),
             appointment_operation_id: appointment,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::admin_removed(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2440,6 +2625,7 @@ impl<'a> Story<'a> {
             version: WireVersion::new(),
             new_owner_account_id: subject,
             new_owner_membership_operation_id: membership,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2582,6 +2768,7 @@ fn forged_record_below_a_frontier_has_no_effect() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2706,6 +2893,7 @@ fn governance_chain_gap_is_rejected() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2716,6 +2904,7 @@ fn governance_chain_gap_is_rejected() {
         target_account_id: MEMBER,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2846,6 +3035,7 @@ fn forked_old_invite_stays_valid() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2877,6 +3067,7 @@ fn revoked_device_fork_and_gap_are_cut_as_today() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -2889,6 +3080,7 @@ fn revoked_device_fork_and_gap_are_cut_as_today() {
         target_account_id: THIRD,
         invite_nonce: story.builder.nonce(),
         expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -3294,6 +3486,7 @@ fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
         device_generation: lost.key.generation(),
         revoking_manifest_id: ManifestId::from_bytes([98; 32]),
         cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::device_revoked(&action).unwrap();
     let draft = story.builder.space_draft(&control);
@@ -4375,4 +4568,801 @@ fn a_transfer_racing_its_new_owners_leave_leaves_the_old_owner() {
     assert!(!state.is_effective(revoked_leave));
     assert!(state.is_effective(transfer));
     assert_eq!(state.owner_account_id(), Some(MEMBER));
+}
+
+/// A governance action of `code`, a kind this build does not know
+/// (P-FORWARD-COMPAT slice 4), as a newer build signs it: any body, here a
+/// Space deletion's.
+fn unknown_control(code: u8) -> RoomScopedControlAction {
+    let known = RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
+        version: WireVersion::new(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let mut bytes = encode_canonical_body(&known).unwrap();
+    // The version's one varint byte, then the kind's.
+    bytes[1] = code;
+    let control: RoomScopedControlAction = decode_canonical_body(&bytes).unwrap();
+    assert!(!control.kind.is_known());
+    control
+}
+
+/// The owner's record of the unknown kind `code` resting on `parents`, as
+/// the evaluator takes it: the header a newer build signs, naming the
+/// owner's genesis as its authority and writing nothing this build knows.
+fn unknown_record(
+    story: &mut Story<'_>,
+    code: u8,
+    parents: Vec<RoomOperationId>,
+) -> (RoomOperationId, GovernanceInput) {
+    story.tick();
+    let control = unknown_control(code);
+    let operation_id = story.space_record(0, &control, parents);
+    let operation = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == operation_id)
+        .unwrap()
+        .clone();
+    assert!(matches!(
+        decode_room_scoped_control_action(&operation),
+        Ok(Action::Unknown(_))
+    ));
+    let input = GovernanceInput {
+        operation: Arc::new(operation),
+        header: GovernanceHeader {
+            writes: BoundedVec::new(Vec::new()).unwrap(),
+            reads: BoundedVec::new(Vec::new()).unwrap(),
+            authority: BoundedVec::new(vec![story.genesis]).unwrap(),
+        },
+    };
+    (operation_id, input)
+}
+
+/// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
+/// critical kind this build does not know is stored without effect, the
+/// owner's kick chained after it still takes effect, the Space reports that
+/// it needs an update, and every arrival order gives the same verdicts.
+#[test]
+fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 71, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (unknown, unknown_input) = unknown_record(&mut story, 101, vec![member, third]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![unknown],
+    );
+    let mut inputs = story.inputs();
+    inputs.push(unknown_input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+    assert!(evaluator.update_required());
+    assert!(evaluator.state().update_required());
+    let expected: Vec<(RoomOperationId, GovernanceVerdict)> = evaluator
+        .verdicts()
+        .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+        .collect();
+    let mut rng = SplitMix64(71);
+    for _ in 0..8 {
+        let shuffled = evaluate_shuffled(&inputs, &mut rng);
+        let verdicts: Vec<(RoomOperationId, GovernanceVerdict)> = shuffled
+            .verdicts()
+            .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+            .collect();
+        assert_eq!(verdicts, expected);
+    }
+}
+
+/// P-FORWARD-COMPAT slice 4: while a critical record this build cannot
+/// apply is held, a record refused only for a permission its author lacks
+/// -- which that record's rule may give -- is kept without effect instead;
+/// an ignorable one changes nothing beyond its own lack of effect.
+#[test]
+fn critical_unknown_record_keeps_permission_refusals_without_effect() {
+    let cast = cast();
+    for (code, critical) in [(101, true), (100, false)] {
+        let mut story = Story::new(&cast, 72, member_bits());
+        let (member, third) = join_both(&mut story);
+        let (unknown, unknown_input) = unknown_record(&mut story, code, vec![member, third]);
+        // Members kick but do not ban.
+        let ban = story.deny(
+            2,
+            RoomScopedDenialKind::ACCOUNT_BANNED,
+            THIRD,
+            None,
+            vec![member, third],
+        );
+        let inputs = story.inputs();
+        let without = evaluate(&inputs);
+        assert_eq!(
+            verdict(&without, ban),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::BanPermissionDenied
+            ))
+        );
+        assert!(!without.update_required());
+        let mut with = inputs;
+        with.push(unknown_input);
+        let evaluator = evaluate(&with);
+        assert_eq!(
+            verdict(&evaluator, unknown),
+            no_effect(ScopedRejectReason::UnknownToThisBuild)
+        );
+        assert_eq!(evaluator.update_required(), critical);
+        let expected = if critical {
+            no_effect(ScopedRejectReason::BanPermissionDenied)
+        } else {
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::BanPermissionDenied,
+            ))
+        };
+        assert_eq!(verdict(&evaluator, ban), expected);
+        assert_eq!(evaluator.membership(THIRD), Some(third));
+    }
+}
+
+/// P-SPACE-AUTHZ slice AZ0 (R-SPACE-7): a kick listing none of its
+/// subject's Space-scope chains -- so no account has too many to be kicked
+/// -- cuts each at its top in the kick's frontier. What the subject's two
+/// devices wrote before it keeps its effect, what one wrote concurrently
+/// loses it, the derived cut is what a full list would have stated, and the
+/// fold agrees.
+#[test]
+fn denial_scope_cut_comes_from_the_frontier() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 73, member_bits());
+    let (member, third) = join_both(&mut story);
+    let first = story.invite(2, AccountId::from_bytes([9; 32]), vec![member, third]);
+    let second = story.invite(3, AccountId::from_bytes([10; 32]), vec![member, third]);
+    story.tick();
+    let action = RoomScopedDenialAction {
+        version: WireVersion::new(),
+        kind: RoomScopedDenialKind::GRANT_REVOKED,
+        subject_account_id: MEMBER,
+        grant_operation_id: Some(member),
+        cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::denial(&action).unwrap();
+    let kick = story.space_record(0, &control, vec![first, second]);
+    let concurrent = story.invite(3, AccountId::from_bytes([11; 32]), vec![second]);
+
+    let evaluator = assert_order_independent(&story, 73);
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    for kept in [first, second] {
+        assert_eq!(verdict(&evaluator, kept), GovernanceVerdict::Effective);
+    }
+    assert!(!verdict(&evaluator, concurrent).is_effective());
+    assert!(verdict(&evaluator, concurrent).is_admitted());
+    assert_eq!(evaluator.membership(MEMBER), None);
+    let state = evaluator.state();
+    let cutoffs = &state.denial(kick).expect("the kick has effect").cutoffs;
+    for (device, top) in [(2, 2), (3, 1)] {
+        let key = &cast[device].key;
+        assert_eq!(cutoffs.cutoff(None, key.device_id(), key.generation()), top);
+    }
+
+    let fold = fold(&story);
+    assert!(fold.is_effective(kick));
+    assert!(fold.is_effective(first) && fold.is_effective(second));
+    assert!(!fold.is_effective(concurrent));
+}
+
+/// Members read and write channels, nothing more: what a role gives beyond
+/// it is what a loss of the role takes (P-SPACE-AUTHZ tests).
+fn plain_member_bits() -> RoomPermissions {
+    RoomPermissions::VIEW_CHANNEL.union(RoomPermissions::SEND_MESSAGE)
+}
+
+/// An anchor naming the Space heads `space` (P-SPACE-AUTHZ).
+fn space_anchor(mut space: Vec<RoomOperationId>) -> RoomScopedAnchor {
+    space.sort_unstable();
+    RoomScopedAnchor {
+        space: BoundedVec::new(space).unwrap(),
+        channel: BoundedVec::new(Vec::new()).unwrap(),
+    }
+}
+
+/// `author`'s rename of `channel` written under `anchor`, or none.
+fn rename_under(
+    story: &mut Story<'_>,
+    author: usize,
+    channel: RoomChannelId,
+    anchor: Option<RoomScopedAnchor>,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomChannelUpdatedAction {
+        version: WireVersion::new(),
+        name: Some(RoomChannelName::new(format!("renamed {}", story.builder.step)).unwrap()),
+        topic: None,
+        icon: None,
+        ext: Default::default(),
+    };
+    let mut control = RoomScopedControlAction::channel_updated(&action).unwrap();
+    if let Some(anchor) = anchor {
+        control = control.anchored(anchor);
+    }
+    story.channel_record(author, channel, &control, parents)
+}
+
+/// The owner's unassignment of `assignment`, statement-free or not.
+fn unassign_as(
+    story: &mut Story<'_>,
+    assignment: RoomOperationId,
+    statement_free: bool,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: assignment,
+        ext: Default::default(),
+    };
+    let mut control = RoomScopedControlAction::role_unassigned(&action).unwrap();
+    if statement_free {
+        control = control.statement_free();
+    }
+    story.space_record(0, &control, parents)
+}
+
+/// MEMBER joined, a channel MEMBER reads, and a role giving MEMBER
+/// `manage_channels` there: (member, channel, grant, assignment).
+fn channel_crew(
+    story: &mut Story<'_>,
+) -> (
+    RoomOperationId,
+    RoomChannelId,
+    RoomOperationId,
+    RoomOperationId,
+) {
+    let (member, third) = join_both(story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member,
+        },
+        vec![creation],
+    );
+    let role = story.define_role(0, RoomPermissions::MANAGE_CHANNELS, vec![member, third]);
+    let assignment = story.assign(0, role, MEMBER, member, vec![role]);
+    (member, channel, grant, assignment)
+}
+
+/// P-SPACE-AUTHZ sections 2 and 6: a statement-free unassignment states
+/// nothing in the channel. MEMBER's rename written under an anchor holding
+/// it loses `manage_channels`; one written under an anchor from before it --
+/// honest concurrency -- keeps its effect, and nothing waits. Every arrival
+/// order gives the same verdicts.
+#[test]
+fn anchored_op_past_a_reduction_loses_the_bit_and_a_concurrent_one_keeps_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 81, plain_member_bits());
+    let (_, channel, grant, assignment) = channel_crew(&mut story);
+    let unassignment = unassign_as(&mut story, assignment, true, vec![assignment]);
+    let concurrent = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        vec![grant],
+    );
+    let past = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![unassignment])),
+        Vec::new(),
+    );
+    let evaluator = assert_order_independent(&story, 81);
+    assert_eq!(
+        verdict(&evaluator, unassignment),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(
+        verdict(&evaluator, concurrent),
+        GovernanceVerdict::Effective
+    );
+    assert!(!verdict(&evaluator, past).is_effective());
+    assert!(verdict(&evaluator, past).is_admitted());
+}
+
+/// P-SPACE-AUTHZ rule 3: a channel-scope record's anchor holds the anchors
+/// of the records it follows there; one that moves back is refused.
+#[test]
+fn anchor_must_be_monotonic_along_a_chain() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 82, plain_member_bits());
+    let (_, channel, grant, assignment) = channel_crew(&mut story);
+    let later = story.invite(0, AccountId::from_bytes([9; 32]), vec![assignment]);
+    let forward = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![later])),
+        vec![grant],
+    );
+    let backward = rename_under(
+        &mut story,
+        2,
+        channel,
+        Some(space_anchor(vec![assignment])),
+        Vec::new(),
+    );
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, forward), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, backward),
+        GovernanceVerdict::Reject(GovernanceRejectReason::InvalidAnchor)
+    );
+}
+
+/// P-SPACE-AUTHZ section 6: a statement-free loss never takes from a record
+/// no anchor covers, stored before anchors existed; an older loss, which
+/// states its records, leaves the same record waiting for one.
+#[test]
+fn statement_free_loss_never_takes_from_unanchored_history() {
+    let cast = cast();
+    for (seed, statement_free) in [(83, true), (84, false)] {
+        let mut story = Story::new(&cast, seed, plain_member_bits());
+        let (_, channel, grant, assignment) = channel_crew(&mut story);
+        let unassignment = unassign_as(&mut story, assignment, statement_free, vec![assignment]);
+        let unanchored = rename_under(&mut story, 2, channel, None, vec![grant]);
+        let evaluator = assert_order_independent(&story, seed);
+        assert_eq!(
+            verdict(&evaluator, unassignment),
+            GovernanceVerdict::Effective
+        );
+        let expected = if statement_free {
+            GovernanceVerdict::Effective
+        } else {
+            GovernanceVerdict::Held
+        };
+        assert_eq!(verdict(&evaluator, unanchored), expected);
+    }
+}
+
+/// P-SPACE-AUTHZ AZ3: governance by an Admin whose removal is concurrent
+/// with it loses its effect -- in the Space scope a record keeps a source a
+/// loss takes only inside the loss's frontier -- while what the Admin did
+/// before the removal, which the removal had seen, keeps it. Every arrival
+/// order agrees.
+#[test]
+fn governance_by_an_admin_removed_concurrently_loses_its_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 85, plain_member_bits());
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    let before = story.invite(2, AccountId::from_bytes([9; 32]), vec![appointment]);
+    story.tick();
+    let action = RoomAdminRemovedAction {
+        version: WireVersion::new(),
+        appointment_operation_id: appointment,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::admin_removed(&action)
+        .unwrap()
+        .statement_free();
+    let removal = story.space_record(0, &control, vec![before]);
+    let kick = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![before],
+    );
+    let evaluator = assert_order_independent(&story, 85);
+    assert_eq!(verdict(&evaluator, removal), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, before), GovernanceVerdict::Effective);
+    assert!(!verdict(&evaluator, kick).is_effective());
+    assert!(verdict(&evaluator, kick).is_admitted());
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+}
+
+/// A checkpoint of `story`'s Space at `heads` as `digest` commits, naming
+/// `previous`.
+fn checkpoint_control(
+    digest: &crate::CheckpointDigest,
+    previous: Option<RoomOperationId>,
+) -> RoomScopedControlAction {
+    RoomScopedControlAction::governance_checkpoint(
+        &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+            version: WireVersion::new(),
+            previous,
+            covered_chains: digest.covered_chains,
+            covered_root: digest.covered_root,
+            state_rows: digest.state_rows,
+            state_root: digest.state_root,
+            stub_count: digest.stub_count,
+            stub_root: digest.stub_root,
+            ext: Default::default(),
+        },
+    )
+    .unwrap()
+}
+
+/// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once
+/// due and only with the roots the covered governance gives. One written at
+/// the same heads with a state root leaving something out has none, one
+/// following an effective checkpoint before 256 more records has none, and
+/// the evaluator inserting the history in any order and batch split judges
+/// them alike.
+#[test]
+fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 71, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa0;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    assert_eq!(digest.covered_records, 256);
+    let mut forged = digest.clone();
+    forged.state_root = [0x5a; 32];
+    story.tick();
+    let mismatch = story.space_record(0, &checkpoint_control(&forged, None), vec![]);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[mismatch])
+        .unwrap();
+    story.tick();
+    let first = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
+    story.tick();
+    let more = story.invite(0, AccountId::from_bytes([0x77; 32]), vec![]);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[more])
+        .unwrap();
+    story.tick();
+    let early = story.space_record(0, &checkpoint_control(&digest, Some(first)), vec![]);
+
+    let inputs = story.inputs();
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, mismatch),
+        no_effect(ScopedRejectReason::CheckpointMismatch)
+    );
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, early),
+        no_effect(ScopedRejectReason::CheckpointNotDue)
+    );
+    let mut rng = SplitMix64(71);
+    let shuffled = evaluate_shuffled(&inputs, &mut rng);
+    for checkpoint in [mismatch, first, early] {
+        assert_eq!(
+            verdict(&shuffled, checkpoint),
+            verdict(&evaluator, checkpoint)
+        );
+    }
+}
+
+/// P-SPACE-CHECKPOINTS slice SC2: an evaluator seeded with the frontiers and
+/// checkpoint digests another derived -- as a restart reads them from the
+/// governance tables -- reaches exactly its verdicts, frontiers and cut
+/// components, and a seeded frontier naming a chain it does not hold is
+/// derived anew.
+#[test]
+fn seeded_frontiers_and_digests_equal_derived_ones() {
+    let cast = cast();
+    for (family, seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=seeds.min(4) {
+            println!("{family} seed {seed}");
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let records = Records::of(&history);
+            let derived = evaluate(&derivation.inputs);
+            let expected = outcome(&derived);
+            let mut frontiers: BTreeMap<RoomOperationId, Frontier> = expected.1.clone();
+            if let Some(frontier) = frontiers.values_mut().next() {
+                let bogus = ChainRef::from_bytes([0xee; 32]);
+                *frontier = Frontier::from_chains(
+                    frontier
+                        .chains()
+                        .map(|(chain, maxima)| (*chain, maxima.to_vec()))
+                        .chain([(bogus, vec![RoomOperationId::from_bytes([0xee; 32])])]),
+                );
+            }
+            let mut seeded = GovernanceEvaluator::new(room, NOW_MS);
+            seeded.seed(frontiers, BTreeMap::new());
+            seeded.insert(derivation.inputs.clone());
+            let differing = outcome_differences(&records, &expected, &outcome(&seeded));
+            assert!(
+                differing.is_empty(),
+                "{family} seed {seed}: seeded differs:
+{}",
+                differing.join(
+                    "
+"
+                )
+            );
+        }
+    }
+}
+
+/// P-SPACE-CHECKPOINTS slice SC2: a checkpoint digest stored and read back
+/// is the same digest, and is taken instead of a recomputation.
+#[test]
+fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 73, member_bits());
+    let mut last = story.genesis;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[last])
+        .unwrap();
+    assert_eq!(
+        crate::CheckpointDigest::from_bytes(&digest.to_bytes()),
+        Some(digest.clone())
+    );
+    assert_eq!(crate::CheckpointDigest::from_bytes(&[0; 3]), None);
+    story.tick();
+    let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
+    let inputs = story.inputs();
+    let evaluator = evaluate(&inputs);
+    assert_eq!(evaluator.checkpoint_digest(checkpoint), Some(&digest));
+    // A stored digest the record's roots do not match leaves it without
+    // effect: the seed is what the verdict reads.
+    let mut forged = digest.clone();
+    forged.state_root = [0x11; 32];
+    let mut seeded = GovernanceEvaluator::new(story.room(), NOW_MS);
+    seeded.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, forged)]));
+    seeded.insert(inputs);
+    assert_eq!(
+        verdict(&seeded, checkpoint),
+        no_effect(ScopedRejectReason::CheckpointMismatch)
+    );
+}
+
+#[test]
+fn a_digest_stored_without_a_member_count_still_loads() {
+    let cast = cast();
+    let story = Story::new(&cast, 74, member_bits());
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[story.genesis])
+        .unwrap();
+    assert_eq!(digest.members, Some(1));
+    let encoded = digest.to_bytes();
+    assert_eq!(encoded.len(), 128);
+    assert_eq!(&encoded[124..], &1_u32.to_be_bytes());
+    assert_eq!(
+        crate::CheckpointDigest::from_bytes(&encoded),
+        Some(digest.clone())
+    );
+    let legacy = crate::CheckpointDigest::from_bytes(&encoded[..124]).unwrap();
+    assert_eq!(legacy.members, None);
+    assert_eq!(legacy.to_bytes(), encoded[..124]);
+    assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..116]), None);
+    assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..127]), None);
+    let mut counted = legacy.clone();
+    counted.members = Some(3_001);
+    let action = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        previous: None,
+        covered_chains: digest.covered_chains,
+        covered_root: digest.covered_root,
+        state_rows: digest.state_rows,
+        state_root: digest.state_root,
+        stub_count: digest.stub_count,
+        stub_root: digest.stub_root,
+        ext: Default::default(),
+    };
+    assert!(legacy.matches(&action));
+    assert!(
+        counted.matches(&action),
+        "member metadata is not a wire commitment"
+    );
+    assert_eq!(hub_core::limits::MAX_SPACE_MEMBERS, 3_000);
+}
+
+#[test]
+fn checkpoint_member_count_tracks_effective_join_and_leave() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 75, member_bits());
+    let count_at = |story: &Story<'_>, head| {
+        evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[head])
+            .unwrap()
+            .members
+    };
+    assert_eq!(count_at(&story, story.genesis), Some(1));
+    let invite = story.invite(0, MEMBER, vec![story.genesis]);
+    assert_eq!(
+        count_at(&story, invite),
+        Some(1),
+        "an invite is not a member"
+    );
+    let member = story.accept(2, invite, vec![invite]);
+    assert_eq!(
+        verdict(&evaluate(&story.inputs()), member),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(count_at(&story, member), Some(2));
+    let leave = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    assert_eq!(
+        verdict(&evaluate(&story.inputs()), leave),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(count_at(&story, leave), Some(1));
+}
+
+/// An epoch of `story`'s Space key line (P-KEY-BUNDLE section 1) announced
+/// by `author` in the Space scope, resting on `parents`: its record and its
+/// epoch id.
+fn space_line_epoch(
+    story: &mut Story<'_>,
+    author: usize,
+    parents: Vec<RoomOperationId>,
+) -> (RoomOperationId, hub_core::ids::ChannelKeyEpochId) {
+    use hub_core::{
+        channel_key_epoch::ChannelKeyEpochIdBody,
+        room_scoped_control::{
+            ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, derive_space_key_line_id,
+        },
+    };
+    story.tick();
+    let cast = story.builder.cast;
+    let epoch = ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: story.room(),
+        channel_id: derive_space_key_line_id(story.room()),
+        epoch: 1,
+        issuer_account_id: cast[author].account,
+        issuer_device_id: cast[author].key.device_id(),
+        issuer_device_generation: cast[author].key.generation(),
+        nonce: story.builder.nonce(),
+    };
+    let action = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason: ChannelKeyEpochReasonKind::INITIAL,
+        previous_epoch_id: None,
+        key_commitment: [7; 32],
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
+    let record = story.space_record(author, &control, parents);
+    (record, derive_channel_key_epoch_id(&epoch).unwrap())
+}
+
+/// P-KEY-BUNDLE section 1 (slice KB2): the Space's key line is announced in
+/// the Space scope by a member holding `manage_channels` (D5), and its epoch
+/// is the line's current one; a member who never held the bit is refused.
+#[test]
+fn space_line_announcement_needs_manage_channels() {
+    let cast = cast();
+    let bits = RoomPermissions::VIEW_CHANNEL
+        .union(RoomPermissions::SEND_MESSAGE)
+        .union(RoomPermissions::INVITE);
+    let mut story = Story::new(&cast, 81, bits);
+    let (member, third) = join_both(&mut story);
+    let (owned, owned_epoch) = space_line_epoch(&mut story, 0, vec![member, third]);
+    let (denied, _) = space_line_epoch(&mut story, 2, vec![owned]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, owned), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, denied),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ChannelKeyEpochPermissionDenied
+        ))
+    );
+    let state = evaluator.state();
+    assert_eq!(
+        state
+            .channel_key_epoch(state.space_line())
+            .map(|epoch| epoch.epoch_id),
+        Some(owned_epoch)
+    );
+}
+
+/// P-KEY-BUNDLE, amendment 2026-10-06 (slice KB2): a Space-line epoch counts
+/// as sealed to every member whose membership lies in its announcement's
+/// causal past; a member joining after it is owed a reseal; a kick after it
+/// exposes it.
+#[test]
+fn bundle_epoch_holders_follow_governance_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 82, member_bits());
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let (announcement, epoch_id) = space_line_epoch(&mut story, 0, vec![member]);
+    let invite_third = story.invite(0, THIRD, vec![announcement]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+
+    let evaluator = evaluate(&story.inputs());
+    let state = evaluator.state();
+    let standing = evaluator
+        .bundle_epoch_standing(&state, epoch_id)
+        .expect("the epoch has effect");
+    assert_eq!(standing.announcement, announcement);
+    assert_eq!(standing.line, state.space_line());
+    assert_eq!(standing.holders, BTreeSet::from([OWNER, MEMBER]));
+    assert_eq!(standing.owed, BTreeSet::from([THIRD]));
+    assert!(!standing.exposed);
+
+    story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let evaluator = evaluate(&story.inputs());
+    let state = evaluator.state();
+    let standing = evaluator
+        .bundle_epoch_standing(&state, epoch_id)
+        .expect("the epoch has effect");
+    assert_eq!(standing.holders, BTreeSet::from([OWNER]));
+    assert_eq!(standing.owed, BTreeSet::from([THIRD]));
+    assert!(
+        standing.exposed,
+        "the kick after the announcement exposed it"
+    );
+}
+
+/// P-KEY-BUNDLE section 1 (slice KB2): a channel's line is judged at an
+/// anchor: the Space's while its grant to everyone stood among the heads,
+/// its own once the anchor holds the grant's revocation, and its own before
+/// any grant.
+#[test]
+fn channel_line_is_judged_at_the_anchor() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 83, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let opened = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    story.tick();
+    let action = hub_core::room_scoped_control::RoomChannelAccessRevokedAction {
+        version: WireVersion::new(),
+        grant_operation_id: opened,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
+    let closed = story.channel_record(0, channel, &control, vec![opened]);
+    let evaluator = evaluate(&story.inputs());
+    let space_line = evaluator.state().space_line();
+    assert_eq!(
+        evaluator.channel_line_at(channel, space_line, &[creation]),
+        channel
+    );
+    assert_eq!(
+        evaluator.channel_line_at(channel, space_line, &[story.genesis, opened]),
+        space_line
+    );
+    assert_eq!(
+        evaluator.channel_line_at(channel, space_line, &[closed]),
+        channel
+    );
 }

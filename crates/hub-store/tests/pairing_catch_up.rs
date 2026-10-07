@@ -34,7 +34,7 @@ use hub_crypto::{
 };
 use hub_store::{
     PairedIdentity, PairingBootstrapStage, PairingCatchUpEvidence, PairingCatchUpStoreError,
-    RelationshipStoreError, Store, StoreError,
+    RelationshipStoreError, Store,
 };
 use hub_viewbase::validate_complete_governance;
 use redb::TableDefinition;
@@ -502,7 +502,9 @@ fn replacement_catalog_cannot_remove_reserved_relationship() {
 #[test]
 fn relationship_catalog_quota_failure_rolls_back_every_row() {
     let fixture = Fixture::new();
-    let relationships = (0_u16..513)
+    // One relationship past the account's cap.
+    let over_cap = u16::try_from(hub_core::limits::MAX_RELATIONSHIP_PEERS + 1).unwrap();
+    let relationships = (0_u16..over_cap)
         .map(|index| {
             let mut peer = [70; 32];
             peer[..2].copy_from_slice(&index.to_le_bytes());
@@ -718,10 +720,13 @@ fn corrupt_catalog_evidence_fails_startup_audit() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("pairing catch-up startup audit failed"))
-    ));
+    assert!(
+        Store::open(Some(directory.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 fn binding(

@@ -10,7 +10,7 @@ import { scopedSpaceRoles, type ScopedRoleSummary } from "../../bridge/scopedRol
 import {
   scopedListSpaces,
   scopedSpaceChannels,
-  scopedSpaceMembers,
+  scopedSpaceMembersPage,
   type ScopedSpaceSummary,
 } from "../../bridge/scopedSpacesBridge";
 
@@ -40,7 +40,7 @@ afterEach(() => vi.useRealTimers());
 vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
   scopedSpaceChannels: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 vi.mock("../../bridge/scopedJoinBridge", () => ({
   scopedPendingJoinRequests: vi.fn(),
@@ -76,7 +76,7 @@ function deferred<T>(): Deferred<T> {
 beforeEach(() => {
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceChannels).mockReset();
-  vi.mocked(scopedSpaceMembers).mockReset();
+  vi.mocked(scopedSpaceMembersPage).mockReset();
   vi.mocked(scopedPendingJoinRequests).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedSpaceRoles).mockReset();
@@ -97,6 +97,7 @@ describe("fetchScopedSpaceList", () => {
       channelCount: 0,
       avatar: null,
       archived: false,
+      updateRequired: false,
     };
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [space], syncing: [] });
     await fetchScopedSpaceList(store);
@@ -218,7 +219,7 @@ describe("fetchScopedSpaceMembers", () => {
       hasAvatar: false,
       profileRevision: null,
     };
-    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [member] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [member], next: null, total: 1 });
     await fetchScopedSpaceMembers(store, SPACE_ID);
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
       kind: "members",
@@ -226,7 +227,7 @@ describe("fetchScopedSpaceMembers", () => {
       status: "ready",
     });
 
-    vi.mocked(scopedSpaceMembers).mockRejectedValue({ code: "scoped_not_member" });
+    vi.mocked(scopedSpaceMembersPage).mockRejectedValue({ code: "scoped_not_member" });
     await fetchScopedSpaceMembers(store, SPACE_ID);
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
       status: "error",
@@ -371,6 +372,7 @@ describe("fetchScopedJoinRequests", () => {
     const request = {
       requesterAccountId: "f".repeat(64),
       displayName: null,
+      note: null,
       requestedAtMs: 1_737_000_000_000,
     };
     vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [request] });

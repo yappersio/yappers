@@ -228,6 +228,7 @@ function message(sequence: number): ConversationMessageSnapshot {
     createdAtMs: sequence,
     admittedAtMs: sequence,
     archiveSeq: String(sequence),
+    pageCursor: String(sequence),
     text: `message-${sequence}`,
     replyTo: null,
     attachments: [],

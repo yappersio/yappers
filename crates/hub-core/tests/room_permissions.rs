@@ -1,11 +1,12 @@
 use hub_core::{
+    codec::UnknownPart,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    room_permissions::{RoomHistoryEntitlement, RoomPermissionShapeError, RoomPermissions},
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
 };
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u16, &[u8]); 16] = [
+    let vectors: [(RoomPermissions, u64, &[u8]); 16] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -27,14 +28,14 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
     ];
     for (permission, bits, encoded) in vectors {
         assert_eq!(permission.bits(), bits);
-        assert_eq!(RoomPermissions::from_bits(bits).unwrap(), permission);
+        assert_eq!(RoomPermissions::from_bits(bits), permission);
         assert_eq!(encode_canonical_body(&permission).unwrap(), encoded);
         assert_eq!(
             decode_canonical_body::<RoomPermissions>(encoded).unwrap(),
             permission
         );
     }
-    let chat = RoomPermissions::from_bits(3).unwrap();
+    let chat = RoomPermissions::from_bits(3);
     assert!(chat.contains(RoomPermissions::VIEW_CHANNEL));
     assert!(chat.contains(RoomPermissions::SEND_MESSAGE));
     assert!(!chat.contains(RoomPermissions::SPEAK));
@@ -45,29 +46,57 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
 /// mask holds both.
 #[test]
 fn full_permission_mask_includes_add_reactions_and_moderate_messages() {
-    let full = RoomPermissions::from_bits(0x3fff).unwrap();
+    let full = RoomPermissions::from_bits(0x3fff);
     assert_eq!(full, RoomPermissions::ALL_ASSIGNABLE);
     assert!(full.contains(RoomPermissions::ADD_REACTIONS));
     assert!(full.contains(RoomPermissions::MODERATE_MESSAGES));
+}
+
+/// P-FORWARD-COMPAT D8: a mask keeps every bit a newer build set, so a
+/// mask a `u16` wrote reads unchanged and one with a bit this build does not
+/// know re-encodes byte for byte; containment reads the known bits only, so
+/// such a bit grants nothing and asks for nothing.
+#[test]
+fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
+    for bit in [14, 15, 40, 63] {
+        for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
+            let bits = (1_u64 << bit) | known;
+            let mask = RoomPermissions::from_bits(bits);
+            let encoded = postcard::to_allocvec(&bits).unwrap();
+            assert_eq!(encode_canonical_body(&mask).unwrap(), encoded);
+            assert_eq!(
+                decode_canonical_body::<RoomPermissions>(&encoded).unwrap(),
+                mask
+            );
+            let unknown_only = RoomPermissions::from_bits(1 << bit);
+            assert!(!unknown_only.contains(RoomPermissions::VIEW_CHANNEL));
+            assert!(RoomPermissions::NONE.contains(unknown_only));
+            assert!(RoomPermissions::ALL_ASSIGNABLE.contains(mask));
+            assert_eq!(
+                mask.contains(RoomPermissions::ALL_ASSIGNABLE),
+                known == RoomPermissions::ALL_ASSIGNABLE.bits()
+            );
+        }
+    }
+    // A role edit copies unknown bits through, and they still grant nothing.
+    let edited = RoomPermissions::from_bits(1 << 40)
+        .difference(RoomPermissions::KICK)
+        .union(RoomPermissions::SEND_MESSAGE);
     assert_eq!(
-        RoomPermissions::from_bits(0x4000),
-        Err(RoomPermissionShapeError::UnknownPermissionBits)
+        edited.bits(),
+        (1 << 40) | RoomPermissions::SEND_MESSAGE.bits()
+    );
+    assert!(edited.contains(RoomPermissions::SEND_MESSAGE));
+    // A mask a `u16` wrote reads unchanged.
+    let stored = postcard::to_allocvec(&0x3fff_u16).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomPermissions>(&stored).unwrap(),
+        RoomPermissions::ALL_ASSIGNABLE
     );
 }
 
 #[test]
-fn permission_mask_rejects_every_unassigned_bit_and_noncanonical_encoding() {
-    for bit in 14..16 {
-        for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
-            let bits = (1 << bit) | known;
-            assert_eq!(
-                RoomPermissions::from_bits(bits),
-                Err(RoomPermissionShapeError::UnknownPermissionBits)
-            );
-            let encoded = postcard::to_allocvec(&bits).unwrap();
-            assert!(decode_canonical_body::<RoomPermissions>(&encoded).is_err());
-        }
-    }
+fn permission_mask_rejects_noncanonical_and_overbound_encodings() {
     assert!(matches!(
         decode_canonical_body::<RoomPermissions>(&[0x81, 0]),
         Err(CanonicalWireError::NonCanonical)
@@ -77,14 +106,14 @@ fn permission_mask_rejects_every_unassigned_bit_and_noncanonical_encoding() {
         Err(CanonicalWireError::TrailingBytes { .. })
     ));
     assert!(matches!(
-        decode_canonical_body::<RoomPermissions>(&[0; 4]),
+        decode_canonical_body::<RoomPermissions>(&[0; 11]),
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
     assert!(decode_canonical_body::<RoomPermissions>(&[]).is_err());
 }
 
 #[test]
-fn history_registry_has_exact_tags_and_rejects_unknown_or_noncanonical_values() {
+fn history_registry_has_exact_tags_and_reports_unknown_values() {
     for (entitlement, code) in [
         (RoomHistoryEntitlement::ALL_RETAINED, 1),
         (RoomHistoryEntitlement::FROM_GRANT, 2),
@@ -97,14 +126,11 @@ fn history_registry_has_exact_tags_and_rejects_unknown_or_noncanonical_values() 
         );
     }
     for code in [0, 3, u16::MAX] {
-        assert_eq!(
-            RoomHistoryEntitlement::from_code(code),
-            Err(RoomPermissionShapeError::UnknownHistoryEntitlement)
-        );
-        assert!(
-            decode_canonical_body::<RoomHistoryEntitlement>(&postcard::to_allocvec(&code).unwrap())
-                .is_err()
-        );
+        let encoded = postcard::to_allocvec(&code).unwrap();
+        assert!(matches!(
+            decode_canonical_body::<RoomHistoryEntitlement>(&encoded),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(found))) if found == code
+        ));
     }
     assert!(matches!(
         decode_canonical_body::<RoomHistoryEntitlement>(&[0x81, 0]),

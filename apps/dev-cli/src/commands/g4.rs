@@ -484,7 +484,8 @@ async fn join_setup(
     let room_id = loop {
         let attempt = tokio::time::timeout(
             REDEEM_ATTEMPT_TIMEOUT,
-            node.supervisor.redeem_scoped_join_link(link.clone(), None),
+            node.supervisor
+                .redeem_scoped_join_link(link.clone(), None, None),
         );
         let outcome = tokio::select! {
             () = stopped(stop) => return Err("interrupted before joining".into()),

@@ -289,6 +289,10 @@ export function messageHandlers(context) {
       if (typeof args.text !== "string" || args.text.trim().length === 0) {
         refuse("scoped_invalid_input");
       }
+      // P-PRESENCE-SCALE D4: at most eight picked accounts, each told of the message.
+      if (args.mentions !== undefined && (!Array.isArray(args.mentions) || args.mentions.length > 8)) {
+        refuse("scoped_invalid_input");
+      }
       return appendMessage(space, channel, args.text, [], args.replyTo);
     },
     scoped_edit_message(args) {

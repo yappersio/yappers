@@ -1599,6 +1599,7 @@ async fn startup_retries_changed_account_view_candidate_after_profile_write() {
                                 about: Some(BoundedString::new("fresh state".to_owned()).unwrap()),
                                 status: None,
                                 avatar: ProfileAvatarUpdate::Keep,
+                                banner: crate::ProfileBannerUpdate::Keep,
                             },
                             1,
                         )
@@ -1888,5 +1889,41 @@ async fn a_relay_less_runtime_ignores_a_custom_relay_choice_and_reports_off() {
         relay_status.current().choice,
         hub_net::RelayChoice::Custom(custom)
     );
+    mailbox.close().await;
+}
+
+/// R-NET-4: an optional subsystem that does not start leaves the runtime
+/// started and reports it -- here mailbox polling, with a configuration it
+/// refuses -- and the rest of the network runs on.
+#[tokio::test]
+async fn an_optional_subsystem_failing_at_start_leaves_the_runtime_started_and_reports_it() {
+    let account = TestAccount::new();
+    let (mailbox, route) = mailbox(191).await;
+    let mut runtime = AccountNetworkRuntime::start_with_config(
+        Arc::clone(&account.app),
+        EndpointMode::LocalOnly,
+        &route,
+        AccountNetworkRuntimeConfig {
+            mailbox_poll: MailboxPollRuntimeConfig {
+                interval: Duration::ZERO,
+                ..MailboxPollRuntimeConfig::default()
+            },
+            ..AccountNetworkRuntimeConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(runtime.transport_is_active());
+    assert!(runtime.mailbox_poll.is_none());
+    let degraded = runtime.degraded_subsystems();
+    assert_eq!(degraded.len(), 1, "{degraded:?}");
+    assert_eq!(degraded[0].child, AccountNetworkChildRuntime::MailboxPoll);
+    assert!(degraded[0].retrying);
+    assert!(runtime.next_optional_retry().is_some());
+
+    runtime.reconcile_routes().await.unwrap();
+    assert!(runtime.transport_is_active());
+    runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }

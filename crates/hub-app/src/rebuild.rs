@@ -12,17 +12,43 @@ use hub_store::{
 
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 use hub_viewbase::{
-    AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance,
-    CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
-    ManifestCatalogError, SourceReduceError, SourceReduction, reduce_account,
-    reduce_source_generation, validate_complete_governance,
+    AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
+    CompleteGovernance, CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog,
+    ManifestCatalog, ManifestCatalogError, SourceReduceError, SourceReduction, SourceSelectorKey,
+    VerifiedSignatures, reduce_account, reduce_account_sources, validate_complete_governance,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 const GOVERNANCE_PAGE_RECORDS: usize = 512;
 const MANIFEST_PAGE_RECORDS: usize = 256;
 const SOURCE_CATALOG_PAGE_RECORDS: usize = 1_024;
 const SOURCE_PAGE_RECORDS: usize = 1_024;
+
+/// [`reduce_account_sources`] under the store's verified-signature cache (P-ACCOUNT-LOG AL3): a
+/// signature this device checked before is not checked again, and the cache gains what this
+/// reduction verified and drops what it no longer met. The cache only saves work, so a store
+/// failure on it is logged and the reduction checks every signature.
+pub(crate) fn reduce_account_sources_once_verified(
+    store: &Store,
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    manifests: &ManifestCatalog,
+) -> AccountSourceReductions {
+    let known = store
+        .account_verified_signatures(account_id)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "account view: verified signatures unreadable");
+            Vec::new()
+        });
+    let signatures = VerifiedSignatures::new(known);
+    let reductions = reduce_account_sources(account_id, governance, chains, manifests, &signatures);
+    let (added, dropped) = signatures.changes();
+    if let Err(error) = store.update_account_verified_signatures(account_id, &added, &dropped) {
+        tracing::warn!(%error, "account view: verified signatures not kept");
+    }
+    reductions
+}
 
 #[derive(Clone, Copy)]
 struct RebuildLimits {
@@ -255,20 +281,27 @@ fn rebuild_account_from_store_with_checkpoint(
     }
     checkpoint(RebuildCheckpoint::ManifestSnapshot);
 
-    let mut sources = Vec::with_capacity(loaded_chains.len());
-    for (selector, operations) in loaded_chains {
-        match reduce_source_generation(
-            account_id,
-            selector.device_id,
-            selector.device_generation,
-            &governance,
-            &operations,
-            &manifests,
-        ) {
+    let chains = loaded_chains
+        .into_iter()
+        .map(|(selector, operations)| {
+            ((selector.device_id, selector.device_generation), operations)
+        })
+        .collect();
+    let mut sources = Vec::new();
+    for ((device_id, device_generation), reduction) in
+        reduce_account_sources_once_verified(store, account_id, &governance, &chains, &manifests)
+            .into_parts()
+            .1
+    {
+        match reduction {
             Ok(reduction) => sources.push(reduction),
             Err(SourceReduceError::UnknownDeviceGeneration) => {
                 deferred_sources.push(DeferredPersistedSource {
-                    selector,
+                    selector: SourceSelector {
+                        account_id,
+                        device_id,
+                        device_generation,
+                    },
                     reason: DeferredPersistedSourceReason::UnknownDeviceGeneration,
                 });
             }
@@ -482,11 +515,6 @@ fn load_source_chain(
         if page.chain_head != Some(expected_head) {
             return Err(AccountRebuildError::ConcurrentMutation(
                 "source head changed during rebuild",
-            ));
-        }
-        if page.operations.is_empty() && page.next_source_seq.is_some() {
-            return Err(AccountRebuildError::Pagination(
-                "source page advances without records",
             ));
         }
         *total_operations = total_operations.saturating_add(page.operations.len());

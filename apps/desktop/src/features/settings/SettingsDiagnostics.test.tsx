@@ -6,6 +6,7 @@ import type {
   DesktopBuildProvenance,
   NetworkDiagnostic,
 } from "../../bridge/diagnosticsBridge";
+import type { AppHealth } from "../../bridge/appHealthBridge";
 import type { RelaySettings } from "../../bridge/relaySettingsBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
@@ -64,7 +65,9 @@ const SYNC: AccountSyncDiagnostic = {
     manifestRefreshFailures: 0,
     runtimeTaskFailures: 0,
     attemptTimeoutFailures: 0,
+    skippedContacts: 0,
     lastCatalogFailure: null,
+    lastPeerGovernanceFailure: null,
     lastDeviceSyncFailure: "connect",
   },
   routes: ROUTES,
@@ -84,6 +87,16 @@ const BUILD: DesktopBuildProvenance = {
   profile: "release",
   features: [],
   frontendDistSha256: FRONTEND_SHA,
+};
+
+const HEALTHY: AppHealth = {
+  store: {
+    tables: [],
+    deferredAuditsDone: true,
+    storage: { budgetBytes: 1000, ownBytes: 10, cacheBytes: 20, pendingBytes: 0, full: false },
+  },
+  subsystems: [],
+  attention: [],
 };
 
 const SNAPSHOT: DiagnosticsSnapshot = {
@@ -107,6 +120,7 @@ const SNAPSHOT: DiagnosticsSnapshot = {
     ],
     0,
   ),
+  health: { kind: "ready", value: HEALTHY },
 };
 
 function render({

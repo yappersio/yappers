@@ -221,7 +221,6 @@ function maximumMessagesFixture(): UiLayoutDocument {
   const document = createDefaultUiLayout("a".repeat(256));
   const appearance: AppearanceConfig = {
     ...createDefaultAppearance(),
-    material: "soft-glass",
     background: {
       kind: "managed-image",
       assetId: `asset-${"a".repeat(90)}`,
@@ -232,7 +231,6 @@ function maximumMessagesFixture(): UiLayoutDocument {
       blur: 32,
       tint: "light",
     },
-    surfaceOpacity: 0,
     frameStrength: 1,
     frameTint: "accent",
     panelRadius: 32,

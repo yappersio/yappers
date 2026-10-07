@@ -108,14 +108,14 @@ pub enum SignatureDomain {
     ManifestAuthorityBinding,
     CurrentCarriageProof,
     SpaceAttachmentKeyGrant,
-    SpaceMailboxSubmit,
-    SpaceMailboxCancel,
     VoiceState,
     VoiceLinkInitiatorProof,
     VoiceLinkResponderProof,
     PresenceState,
     TypingSignal,
+    CheckpointAttestation,
     VideoFrame,
+    VoiceFrame,
 }
 
 impl SignatureDomain {
@@ -214,14 +214,14 @@ impl SignatureDomain {
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
-            Self::SpaceMailboxSubmit => b"hub.space-mailbox-submit-signature.v1",
-            Self::SpaceMailboxCancel => b"hub.space-mailbox-cancel-signature.v1",
             Self::VoiceState => b"hub.voice-state-signature.v1",
             Self::VoiceLinkInitiatorProof => b"hub.voice-link-initiator-proof-signature.v1",
             Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
             Self::PresenceState => b"hub.presence-state-signature.v1",
             Self::TypingSignal => b"hub.typing-signal-signature.v1",
+            Self::CheckpointAttestation => b"hub.checkpoint-attestation-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
+            Self::VoiceFrame => b"hub.voice-frame-signature.v1",
         }
     }
 
@@ -270,7 +270,8 @@ impl SignatureDomain {
             | Self::RoomScopedSessionResponderProof
             | Self::VoiceState
             | Self::PresenceState
-            | Self::TypingSignal => MessageType::RoomScoped,
+            | Self::TypingSignal
+            | Self::CheckpointAttestation => MessageType::RoomScoped,
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof
             | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,
@@ -293,11 +294,11 @@ impl SignatureDomain {
             Self::AudioSessionProof
             | Self::VoiceLinkInitiatorProof
             | Self::VoiceLinkResponderProof
-            | Self::VideoFrame => MessageType::LiveAudio,
+            | Self::VideoFrame
+            | Self::VoiceFrame => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
-            Self::SpaceMailboxSubmit | Self::SpaceMailboxCancel => MessageType::MailboxCommand,
         }
     }
 }
@@ -316,9 +317,8 @@ pub enum AadDomain {
     SpaceAttachmentKeyGrant,
     MediaKeyGrant,
     MediaFrame,
-    SpaceMailboxHeader,
-    SpaceMailboxBody,
-    SpaceMailboxKeySlot,
+    /// P-KEY-BUNDLE: a compact sealed channel key, inline or in a key bundle.
+    ChannelKeyGrantV2,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -338,6 +338,12 @@ pub enum IdentifierDomain {
     ChannelObject,
     ChannelObjectCommitment,
     ChannelKeyEpochId,
+    /// P-KEY-BUNDLE: the reserved line id of a Space's everyone-readable channels.
+    SpaceKeyLine,
+    /// P-KEY-BUNDLE: a key bundle's address, the hash of its header.
+    KeyBundle,
+    /// P-KEY-BUNDLE: one key bundle chunk's hash.
+    KeyBundleChunk,
     FriendRequestAttempt,
     Manifest,
     EncryptionKey,
@@ -393,10 +399,6 @@ pub enum IdentifierDomain {
     RoomScopedContentFingerprint,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
-    SpaceMailboxObject,
-    SpaceMailboxSpaceHandle,
-    SpaceMailboxChannelHandle,
-    SpaceMailboxIntakeCapability,
 }
 
 impl IdentifierDomain {
@@ -418,6 +420,9 @@ impl IdentifierDomain {
             Self::ChannelObject => "hub.channel-object-id.v1",
             Self::ChannelObjectCommitment => "hub.channel-object-commitment.v1",
             Self::ChannelKeyEpochId => "hub.channel-key-epoch-id.v1",
+            Self::SpaceKeyLine => "hub.space-key-line.v1",
+            Self::KeyBundle => "hub.key-bundle.v1",
+            Self::KeyBundleChunk => "hub.key-bundle-chunk.v1",
             Self::FriendRequestAttempt => "hub.friend-request-attempt-id.v1",
             Self::Manifest => "hub.manifest-id.v1",
             Self::EncryptionKey => "hub.encryption-key-id.v1",
@@ -481,10 +486,6 @@ impl IdentifierDomain {
             Self::RoomScopedContentFingerprint => "hub.room-scoped-content-fingerprint.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
-            Self::SpaceMailboxObject => "hub.space-mailbox-object-id.v1",
-            Self::SpaceMailboxSpaceHandle => "hub.space-mailbox-space-handle.v1",
-            Self::SpaceMailboxChannelHandle => "hub.space-mailbox-channel-handle.v1",
-            Self::SpaceMailboxIntakeCapability => "hub.space-mailbox-intake-capability-id.v1",
         }
     }
 }
@@ -505,9 +506,7 @@ impl AadDomain {
             Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
-            Self::SpaceMailboxHeader => b"hub.space-mailbox-header-aad.v1",
-            Self::SpaceMailboxBody => b"hub.space-mailbox-body-aad.v1",
-            Self::SpaceMailboxKeySlot => b"hub.space-mailbox-key-slot-aad.v1",
+            Self::ChannelKeyGrantV2 => b"hub.channel-key-grant-v2-aad.v1",
         }
     }
 
@@ -522,11 +521,9 @@ impl AadDomain {
             | Self::ContentKeySlot => MessageType::Content,
             Self::SpaceAttachmentKeyGrant
             | Self::ChannelObjectKeyGrant
-            | Self::ChannelEpochKeyGrant => MessageType::RoomSync,
+            | Self::ChannelEpochKeyGrant
+            | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
-            Self::SpaceMailboxHeader | Self::SpaceMailboxBody | Self::SpaceMailboxKeySlot => {
-                MessageType::MailboxCommand
-            }
         }
     }
 }

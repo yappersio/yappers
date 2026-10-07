@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::decode_canonical_body,
-    direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+    },
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
         FriendRequestPayload,
@@ -11,8 +14,8 @@ use hub_core::{
     wire::{ContactState, ContentType, PacketKind, PayloadClass},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload, encrypt_packet_with_nonce,
-    open_outbox_payload, seal_outbox_payload,
+    DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload,
+    encrypt_packet_for_devices, open_outbox_payload, seal_outbox_payload,
 };
 use hub_store::{MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery, SenderSelector};
 
@@ -72,7 +75,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             } else {
                 None
             };
-        crate::supported_friend_content::SupportedFriendPacketContent::validate(
+        crate::supported_friend_content::SupportedFriendPacketContent::validate_outgoing(
             content_type.as_str(),
             1,
             payload_class,
@@ -81,31 +84,46 @@ impl<'app> FriendPacketAuthoring<'app> {
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, device)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?;
+        // Encryption follows validated complete peer-root evidence, not an older route card.
+        let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
+            self.app,
+            local_account,
+            peer_account,
+        )?;
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            peer_account,
+            &peer_manifest,
+        );
         let sender = SenderSelector {
             account_id: local_account,
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
         // Test round 1, T20: a DM reply is archived like a plain DM; T29h: so
-        // is a DM that carries files.
+        // is a DM that carries files. P-MULTI-DEVICE-DM, D4: an edit or delete
+        // changes the own DM it names in the same commit, or is refused.
         let archive_text = payload_class == PayloadClass::INLINE
             && matches!(
                 content_type.as_str(),
                 MESSAGE_ARCHIVE_CONTENT_TYPE
                     | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
                     | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                    | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
+                    | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
             );
+        let changes_dm = matches!(
+            content_type.as_str(),
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+        );
+        let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
-            let envelope = encrypt_packet_with_nonce(
+            let envelope = encrypt_packet_for_devices(
                 device,
                 &local.manifest,
-                peer_route.manifest(),
+                &peer_manifest,
+                &recipients,
                 PacketMetadata {
                     delivery_id: allocation.delivery_id,
                     delivery_revision: allocation.delivery_revision,
@@ -152,12 +170,33 @@ impl<'app> FriendPacketAuthoring<'app> {
                 build,
             )
         }?;
+        if crate::message_history::is_direct_message_packet(&delivery.envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(delivery.envelope.delivery_id.as_bytes()),
+                local = %crate::latency_trace::Short(local_account.as_bytes()),
+                peer = %crate::latency_trace::Short(peer_account.as_bytes()),
+                revision = delivery.envelope.delivery_revision,
+                "dm send: queued"
+            );
+        }
         crate::dm_attachment_audience::note_authored_dm(self.app, device, &delivery);
-        // Activity is derived from durable outbox evidence and can be recovered after a crash.
-        let _ = self
-            .app
-            .activity()
-            .publish_sent(device, &local.manifest, &delivery.envelope);
+        if deletes_dm {
+            // A deleted DM's files lose their pins unless another DM names them.
+            self.app
+                .dm_pin_cleanup_requested
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        // The enqueue wrote the packet's activity row (P-ACCOUNT-LOG AL2), and an edit or delete
+        // changed the conversation.
+        let conversation = changes_dm.then_some(crate::StateInvalidationScope::Conversation {
+            peer_account_id: peer_account,
+        });
+        let _ = self.app.publish_state_invalidation(
+            delivery.envelope.from_account,
+            conversation
+                .into_iter()
+                .chain([crate::StateInvalidationScope::Activity]),
+        );
         Ok(delivery)
     }
 
@@ -196,7 +235,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         if control {
             validate_friend_control_metadata(envelope)?;
         } else {
-            crate::supported_friend_content::SupportedFriendPacketContent::validate(
+            crate::supported_friend_content::SupportedFriendPacketContent::validate_outgoing(
                 envelope.content_type.as_str(),
                 envelope.schema_version,
                 envelope.payload_class,
@@ -214,15 +253,31 @@ impl<'app> FriendPacketAuthoring<'app> {
         if !control {
             require_accepted_contact(self.app, local_account, envelope.to_account)?;
         }
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(envelope.to_account)?
-            .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?;
-        if envelope.recipient_manifest_id == peer_route.manifest_id() {
+        // Pending/removed relationship controls retain their existing known-card boundary.
+        let peer_manifest = if control {
+            self.app
+                .store()
+                .hub_cards()
+                .current(envelope.to_account)?
+                .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?
+                .manifest()
+                .clone()
+        } else {
+            crate::delivery_retry::recipient_devices::current_manifest(
+                self.app,
+                local_account,
+                envelope.to_account,
+            )?
+        };
+        if envelope.recipient_manifest_id == peer_manifest.manifest_id {
             return Ok(None);
         }
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            envelope.to_account,
+            &peer_manifest,
+        );
 
         let source = self
             .app
@@ -241,10 +296,11 @@ impl<'app> FriendPacketAuthoring<'app> {
             local.manifest.id_body.governance_heads.as_slice(),
             entropy,
             |allocation, entropy| {
-                encrypt_packet_with_nonce(
+                encrypt_packet_for_devices(
                     &device,
                     &local.manifest,
-                    peer_route.manifest(),
+                    &peer_manifest,
+                    &recipients,
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
@@ -262,10 +318,10 @@ impl<'app> FriendPacketAuthoring<'app> {
                 )
             },
         )?;
-        let _ = self
-            .app
-            .activity()
-            .publish_sent(&device, &local.manifest, &refreshed.envelope);
+        let _ = self.app.publish_state_invalidation(
+            refreshed.envelope.from_account,
+            [crate::StateInvalidationScope::Activity],
+        );
         Ok(Some(refreshed))
     }
 }
@@ -378,6 +434,8 @@ fn validate_friend_control_payload(
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketAuthoringError {
+    #[error(transparent)]
+    PeerDestination(Box<hub_store::PeerDestinationStoreError>),
     #[error("friend packet content is unsupported")]
     UnsupportedFriendPacketContent,
     #[error("managed DM content operations are unavailable")]
@@ -440,8 +498,6 @@ pub enum FriendPacketAuthoringError {
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     ContentSource(#[from] hub_crypto::SealedContentSourceError),
-    #[error(transparent)]
-    ContentTransfer(#[from] hub_store::ContentTransferStoreError),
 }
 
 impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>
@@ -449,5 +505,11 @@ impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>
 {
     fn from(_: crate::supported_friend_content::UnsupportedFriendPacketContent) -> Self {
         Self::UnsupportedFriendPacketContent
+    }
+}
+
+impl From<hub_store::PeerDestinationStoreError> for FriendPacketAuthoringError {
+    fn from(error: hub_store::PeerDestinationStoreError) -> Self {
+        Self::PeerDestination(Box::new(error))
     }
 }

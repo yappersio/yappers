@@ -19,7 +19,7 @@ import {
   scopedListSpaces,
   scopedRenameSpace,
   scopedSpaceChannels,
-  scopedSpaceMembers,
+  scopedSpaceMembersPage,
 } from "../../bridge/scopedSpacesBridge";
 
 import { archiveScopedCategoryAction, createScopedCategoryAction } from "./scopedCategoryActions";
@@ -68,7 +68,7 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
   scopedRenameSpace: vi.fn(),
   scopedSpaceChannels: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 // The real backend module also keeps the picker commands the attachment actions import.
 vi.mock("../../bridge/backend", async (importOriginal) => ({
@@ -98,7 +98,7 @@ beforeEach(() => {
   vi.mocked(scopedChannelMessages).mockReset().mockResolvedValue({ messages: [], nextCursor: null });
   vi.mocked(scopedListSpaces).mockReset().mockResolvedValue({ spaces: [], syncing: [] });
   vi.mocked(scopedSpaceChannels).mockReset().mockResolvedValue({ channels: [], categories: [] });
-  vi.mocked(scopedSpaceMembers).mockReset().mockResolvedValue({ members: [] } as never);
+  vi.mocked(scopedSpaceMembersPage).mockReset().mockResolvedValue({ members: [], next: null, total: 1 } as never);
   vi.mocked(scopedSpaceRoles).mockReset().mockResolvedValue({ roles: [] } as never);
   for (const command of [
     scopedArchiveCategory,

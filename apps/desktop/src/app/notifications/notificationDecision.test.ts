@@ -51,6 +51,15 @@ describe("a message in a Space channel", () => {
     expect(decideChannelMessage(preferences(), attention({ open: other }), channel, false)).not.toBeNull();
   });
 
+  it("notifies a Space at Only mentions of mentions alone, and one at Nothing of none", () => {
+    expect(decideChannelMessage(preferences(), attention(), channel, false, "mentions")).toBeNull();
+    expect(decideChannelMessage(preferences(), attention(), channel, true, "mentions")).toEqual({
+      toast: true,
+      sound: "mention",
+    });
+    expect(decideChannelMessage(preferences(), attention(), channel, true, "nothing")).toBeNull();
+  });
+
   it("says nothing while the channel is open in a focused window: the reader sees it arrive", () => {
     expect(decideChannelMessage(preferences(), attention({ open: openChannel }), channel, false)).toBeNull();
   });

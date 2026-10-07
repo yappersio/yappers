@@ -1,21 +1,20 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Ban, Check, EyeOff, MessageCircle, Undo2 } from "lucide-react";
+import { Ban, Check, EyeOff, MessageCircle, Undo2, UserMinus } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { ProfileSummary } from "../profile/ProfileSummary";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * The People context column's selected person (design-system 9.6, 10.11):
- * avatar, name, status, about and account id, with Message and Block for an
- * accepted friend, Accept and Ignore for a pending request, or Unblock for a
+ * their profile as friends see it (`ProfileSummary`) and account id, with Message, Remove friend
+ * and Block for an accepted friend, Accept and Ignore for a pending request, or Unblock for a
  * blocked person.
  */
 export function PersonCard({
@@ -25,6 +24,7 @@ export function PersonCard({
   onAction,
   onBlock,
   onUnblock,
+  onRemoveFriend,
 }: {
   accountId: string;
   contact: ContactSnapshot;
@@ -32,6 +32,8 @@ export function PersonCard({
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
+  /** Remove friend (a confirmation first). */
+  onRemoveFriend(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
   const text = messages.people;
@@ -39,7 +41,6 @@ export function PersonCard({
   const name = contactDisplayName(contact, useKnownMemberNames());
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
-  const about = contact.profile?.about ?? null;
   const busy =
     relationship.contactAccountId === contact.accountId &&
     (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");
@@ -52,55 +53,34 @@ export function PersonCard({
       data-contact-account-id={contact.accountId}
       className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
     >
-      <div data-scope="person-card" data-part="identity"
-        className="hub-has-scope hub-scope-person-card hub-has-part hub-part-identity"
-      >
-        <HubAvatar seed={contact.accountId} name={name} presence={contact.state === "accepted" ? shown.dot : null} size="2xl" standalone={false} />
-        <h3
-          id="person-card-name"
-          data-scope="person-card"
-          data-part="name"
-          data-type="space-title"
-          lang={userTextLang(name)}
-          className="hub-has-scope hub-scope-person-card hub-has-part hub-part-name"
-        >
-          {name}
-        </h3>
-        {contact.state === "accepted" && shown.label.length > 0 && (
-          <p data-scope="person-card" data-part="status" data-type="caption" dir="auto"
-            className="hub-has-scope hub-scope-person-card hub-has-part hub-part-status"
+      <ProfileSummary
+        scope="person-card"
+        titleId="person-card-name"
+        accountId={contact.accountId}
+        name={name}
+        presence={contact.state === "accepted" ? shown.dot : null}
+        status={contact.state === "accepted" ? shown.label : null}
+        about={contact.profile?.about ?? null}
+        aboutLabel={text.aboutLabel}
+        banner={contact.profile?.banner}
+        fields={
+          <div data-scope="person-card" data-part="field" data-field="account"
+            className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
           >
-            {shown.label}
-          </p>
-        )}
-      </div>
-      <dl data-scope="person-card" data-part="fields"
-        className="hub-has-scope hub-scope-person-card hub-has-part hub-part-fields"
-      >
-        <div data-scope="person-card" data-part="field"
-          className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.aboutLabel}</dt>
-          <dd data-type="body" dir="auto" data-empty={about === null || about.length === 0 ? "" : undefined}>
-            {about === null || about.length === 0 ? text.notProvided : about}
-          </dd>
-        </div>
-        <div data-scope="person-card" data-part="field" data-field="account"
-          className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.accountIdLabel}</dt>
-          <dd>
-            <HubCopyField
-              value={contact.accountId}
-              label={text.accountIdLabel}
-              copyLabel={messages.ui.copyField.copy}
-              copiedLabel={messages.ui.copyField.copied}
-              failedLabel={messages.ui.copyField.failed}
-              format="middle"
-            />
-          </dd>
-        </div>
-      </dl>
+            <dt data-type="section-label">{text.accountIdLabel}</dt>
+            <dd>
+              <HubCopyField
+                value={contact.accountId}
+                label={text.accountIdLabel}
+                copyLabel={messages.ui.copyField.copy}
+                copiedLabel={messages.ui.copyField.copied}
+                failedLabel={messages.ui.copyField.failed}
+                format="middle"
+              />
+            </dd>
+          </div>
+        }
+      />
       <div data-scope="person-card" data-part="actions"
         className="hub-has-scope hub-scope-person-card hub-has-part hub-part-actions"
       >
@@ -114,6 +94,17 @@ export function PersonCard({
               onClick={() => void executeMessagesContactIntent(accountId, contact.accountId, navigate)}
             >
               {text.message}
+            </HubButton>
+            <HubButton
+              type="button"
+              variant="quiet"
+              size="sm"
+              data-tone="danger"
+              icon={<UserMinus aria-hidden="true" />}
+              disabled={busy}
+              onClick={() => onRemoveFriend(contact)}
+            >
+              {text.removeFriend}
             </HubButton>
             {contact.canBlock && (
               <HubButton

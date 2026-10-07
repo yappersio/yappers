@@ -247,10 +247,11 @@ pub async fn scoped_create_join_link(
 pub async fn scoped_redeem_join_link(
     link_text: String,
     display_name: Option<String>,
+    note: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
     state
-        .scoped_redeem_join_link(link_text, display_name)
+        .scoped_redeem_join_link(link_text, display_name, note)
         .await
         .map_err(Into::into)
 }

@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
@@ -12,13 +12,14 @@ use hub_core::{
     },
 };
 use iroh::protocol::AcceptError;
+use n0_future::{FuturesUnordered, StreamExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::resources::ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 use crate::{
     AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
-    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubConnectError, HubConnection,
-    HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
+    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnectError,
+    HubConnection, HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr,
     ProtocolLimits, ProtocolResourceError, read_frame_with_authority_exchange_admission,
     read_frame_with_authority_exchange_budget, write_frame_until,
@@ -28,6 +29,7 @@ use super::{
     artifact_authority::{
         InboundArtifactAuthority, OutboundArtifactAuthority, invalid_artifact_authority,
     },
+    connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool},
     friend_request::{FriendReceipt, PreparedFriendReceipt},
 };
 
@@ -40,10 +42,15 @@ const MAX_FRIEND_PACKET_RESPONSE_BYTES: u64 =
     MAX_RECEIPT_FRAME_BYTES + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 const MAX_FRIEND_PACKET_EXCHANGE_BYTES: u64 = ARTIFACT_AUTHORITY_SESSION_BYTES as u64;
 
+/// A friend packet client. A-12: DMs to one peer device share one connection
+/// while the conversation is active, each in its stream with its receipt;
+/// the connection closes after a quiet period ([`ConnectionPool`]). Clients
+/// handed the same pool share its connections.
 #[derive(Clone, Debug)]
 pub struct FriendPacketClient {
     dialer: HubDialer,
     deadline_policy: AuthorityExchangePolicy,
+    connections: ConnectionPool,
 }
 
 impl FriendPacketClient {
@@ -52,14 +59,15 @@ impl FriendPacketClient {
         Self {
             dialer: HubDialer::new(HubProtocol::FriendPacket),
             deadline_policy: crate::resources::artifact_authority_exchange_policy(),
+            connections: ConnectionPool::default(),
         }
     }
 
     #[must_use]
     pub fn with_deadline_policy(deadline_policy: AuthorityExchangePolicy) -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::FriendPacket),
             deadline_policy,
+            ..Self::new()
         }
     }
 
@@ -68,8 +76,15 @@ impl FriendPacketClient {
         Self {
             dialer: HubDialer::new(HubProtocol::FriendPacket)
                 .with_connection_events(connection_events),
-            deadline_policy: crate::resources::artifact_authority_exchange_policy(),
+            ..Self::new()
         }
+    }
+
+    /// Sends over `connections`' connections instead of this client's own.
+    #[must_use]
+    pub fn with_connection_pool(mut self, connections: ConnectionPool) -> Self {
+        self.connections = connections;
+        self
     }
 
     pub async fn send(
@@ -81,27 +96,51 @@ impl FriendPacketClient {
     ) -> Result<FriendReceipt, FriendPacketClientError> {
         let outbound = OutboundArtifactAuthority::new(&body.authority, authority_plan)?;
         let request_wire_bytes = encoded_packet_request_bytes(body, outbound.exact_framed_bytes())?;
-        let (connection, stream) = timeout(self.dialer.limits().post_alpn_accept_timeout, async {
-            let connection = self.dialer.connect(endpoint, destination).await?;
+        let (connection, stream) = self.open_stream(endpoint, destination).await?;
+        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let result = match AuthorityExchangeDeadline::start(self.deadline_policy) {
+            Ok(deadline) => {
+                exchange_friend_packet(
+                    stream,
+                    body,
+                    outbound,
+                    request_wire_bytes,
+                    deadline,
+                    &mut authority_admission,
+                )
+                .await
+            }
+            Err(error) => Err(error.into()),
+        };
+        drop(authority_admission);
+        // Every request on a pooled connection settles, so the pool can close it once idle.
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
+        result
+    }
+
+    /// A stream to `destination` on the pooled connection, or on a new one
+    /// when none is pooled or the pooled one no longer opens streams.
+    async fn open_stream(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+    ) -> Result<(Arc<HubConnection>, HubBiStream), FriendPacketClientError> {
+        let local = endpoint.id();
+        timeout(self.dialer.limits().post_alpn_accept_timeout, async {
+            if let Some(connection) = self.connections.checkout(local, destination.id) {
+                match connection.open_bi().await {
+                    Ok(stream) => return Ok((connection, stream)),
+                    Err(_) => self.connections.settle(local, &connection, false),
+                }
+            }
+            let connection = Arc::new(self.dialer.connect(endpoint, destination).await?);
             let stream = connection.open_bi().await?;
-            Ok::<_, FriendPacketClientError>((connection, stream))
+            self.connections.insert(local, Arc::clone(&connection));
+            Ok((connection, stream))
         })
         .await
-        .map_err(|_| FriendPacketClientError::Timeout)??;
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
-        let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)?;
-        let result = exchange_friend_packet(
-            stream,
-            body,
-            outbound,
-            request_wire_bytes,
-            deadline,
-            &mut authority_admission,
-        )
-        .await;
-        drop(authority_admission);
-        connection.close(0u8.into(), b"friend packet complete");
-        result
+        .map_err(|_| FriendPacketClientError::Timeout)?
     }
 }
 
@@ -234,9 +273,14 @@ impl<S> FriendPacketHandler<S> {
 }
 
 impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
+    /// Serves the connection's streams, one packet and its receipt each, up to
+    /// its stream limit at once, until the client closes it or it carried no
+    /// packet for [`CONNECTION_IDLE_TIMEOUT`]. The first packet must arrive
+    /// within the handshake deadline. A failed exchange ends the connection;
+    /// the client reconnects.
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = match timeout(
+        let first = match timeout(
             ProtocolLimits::for_protocol(HubProtocol::FriendPacket).post_alpn_accept_timeout,
             connection.accept_bi(),
         )
@@ -259,6 +303,44 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        let mut exchanges = FuturesUnordered::new();
+        exchanges.push(self.serve(&connection, peer, first));
+        loop {
+            let next = if exchanges.is_empty() {
+                match timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        connection.close(0u8.into(), b"friend packet idle");
+                        return Ok(());
+                    }
+                }
+            } else {
+                tokio::select! {
+                    next = connection.accept_bi() => next,
+                    Some(served) = exchanges.next() => {
+                        served?;
+                        continue;
+                    }
+                }
+            };
+            match next {
+                Ok(stream) => exchanges.push(self.serve(&connection, peer, stream)),
+                // A stream past the limit was refused; the connection stays.
+                Err(HubStreamError::Resource(_)) => {}
+                Err(_) => return Ok(()),
+            }
+        }
+    }
+}
+
+impl<S: FriendPacketService> FriendPacketHandler<S> {
+    /// Answers the one packet `stream` carries with its receipt.
+    async fn serve(
+        &self,
+        connection: &HubConnection,
+        peer: AuthenticatedTransportPeer,
+        mut stream: HubBiStream,
+    ) -> Result<(), AcceptError> {
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
         let first_request_deadline = deadline

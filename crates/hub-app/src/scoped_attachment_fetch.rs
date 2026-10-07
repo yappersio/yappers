@@ -7,7 +7,7 @@
 //! [`crate::ScopedAttachmentState::Available`] the next time the projection
 //! is read.
 //!
-//! Reached through [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]
+//! Reached through [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]
 //! -- the layer that already owns the three things this needs: the account's
 //! own [`hub_net::IrohEndpoint`], its content blob store
 //! (`crate::AccountContentRuntimeConfig::blobs`), and its
@@ -44,43 +44,42 @@
 //! requires a positive plaintext count within the 8 MiB budget. A message
 //! reference cannot underreport a larger origin to bypass that budget.
 //!
-//! # Trying every connected peer
+//! # Several holders at once
 //!
 //! [`fetch_from_a_connected_peer`] lists this account's currently live
 //! scoped sessions in the attachment's own room
-//! ([`crate::scoped_room::ScopedRoomSessionRuntime::connected_peers`]) and
-//! asks each in turn
-//! ([`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`])
-//! until one grants a permit whose own claims agree with the local
-//! reference and then actually delivers a verified transfer. Each peer's
-//! GET is planned afresh *before* its permit is requested, and the request
-//! names exactly that GET's chunk ranges: the provider reserves a permit
-//! for one exact intent, so a download resumed after a partial one -- whose
-//! GET asks for the missing remainder alone, and whose remainder shrinks
-//! again when an earlier peer delivered part of it -- redeems only a permit
-//! reserved for those very ranges. A peer that refuses, cannot be reached,
-//! or grants a permit this device cannot redeem is simply the next peer to
-//! try; only once every connected peer is exhausted does this return a
-//! typed [`ScopedAttachmentFetchError`] saying which of three things
-//! happened: no peer was connected at all
-//! ([`ScopedAttachmentFetchError::NoConnectedPeer`]), every peer's own
+//! ([`crate::scoped_room::ScopedRoomSessionClient::connected_attachment_providers`]),
+//! the peers that announced the attachment first, then the author's devices
+//! ([`holder_order`]), and fetches from up to four
+//! of them at once (P-ATTACHMENT-SWARM, [`swarm`]): the missing ciphertext
+//! is planned as 256 KiB ranges, and each holder asks for a permit
+//! ([`crate::scoped_room::ScopedRoomSessionClient::request_attachment_permit_from_provider`])
+//! naming exactly one range's chunk ranges before running that range's GET:
+//! the provider reserves a permit for one exact intent, so the GET redeems
+//! only a permit reserved for those very ranges. A holder that refuses,
+//! cannot be reached, grants a permit that disagrees with the local
+//! reference or is slow is dropped, and the next holder takes its place;
+//! whatever it did not deliver is planned again. Only once every holder is
+//! dropped does this return a typed [`ScopedAttachmentFetchError`] saying
+//! which of three things happened: no peer was connected at all
+//! ([`ScopedAttachmentFetchError::NoConnectedPeer`]), every holder's own
 //! permit request failed or was refused and no transfer was ever attempted
 //! ([`ScopedAttachmentFetchError::EveryPeerRefused`], carrying the *last*
-//! such failure), or at least one peer granted a permit but every resulting
-//! transfer attempt failed
+//! such failure), or at least one transfer was attempted and failed
 //! ([`ScopedAttachmentFetchError::EveryTransferFailed`], carrying the last
 //! [`ScopedAttachmentTransferError`]).
 //!
 //! # The GET itself: reused machinery, not a new transfer path
 //!
-//! [`attempt_scoped_attachment_transfer`] never speaks a bespoke protocol:
-//! it calls the [`hub_net::FilesystemBlobStore::prepare_space_blob_fetch`]/
-//! [`hub_net::FilesystemBlobStore::execute_space_blob_fetch`] pair, which
-//! already verify the downloaded bytes' BLAKE3 stream and exact size
-//! against whatever hash/size this call passes in -- always the local
-//! reference's own, never a peer's claim (see above). The prepared GET runs
-//! unchanged once its permit is granted, so the intent the permit was
-//! reserved for and the GET that redeems it are the same one. If the blob is
+//! [`attempt_scoped_attachment_range`] never speaks a bespoke protocol: it
+//! runs [`hub_net::FilesystemBlobStore::execute_space_blob_range`], one part
+//! [`hub_net::FilesystemBlobStore::prepare_space_blob_ranges`] planned, and
+//! Iroh verifies every chunk group against the local reference's own root
+//! hash as it arrives, never a peer's claim (see above). The fetch is whole
+//! once planning again finds the ciphertext complete at exactly the
+//! reference's own size. The prepared GET runs unchanged once its permit is
+//! granted, so the intent the permit was reserved for and the GET that
+//! redeems it are the same one. If the blob is
 //! already locally complete (a rare edge -- this device once held it but
 //! lost only its durable custody row, or an unrelated path already pulled
 //! the identical ciphertext), `prepare_space_blob_fetch` reports that
@@ -150,6 +149,14 @@
 //! unblocked) and self-cleaning (an entry is dropped from the registry the
 //! moment nothing references it any more).
 //!
+//! # Announcing the copy
+//!
+//! Once a downloaded attachment's custody lands, and this device serves it
+//! -- its own upload, or a copy while the contribution settings let it
+//! reshare -- it tells the Space's session peers that read the channel
+//! (P-ATTACHMENT-SWARM, `ObjectHave`), so their fetches ask it first: every
+//! viewer that downloads becomes a holder.
+//!
 //! # Waking the projection
 //!
 //! [`wake_projection`] publishes the same [`crate::StateInvalidationScope::Space`]/
@@ -162,7 +169,12 @@
 //! here must never turn an otherwise-successful fetch into a reported
 //! failure.
 
-use std::{collections::HashMap, sync::Arc};
+mod swarm;
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use hub_core::ids::{
     AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomChannelId, RoomId,
@@ -170,9 +182,9 @@ use hub_core::ids::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, PreparedSpaceBlobFetch,
+    BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, PreparedSpaceBlobRange,
     ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
+    SpaceBlobRangesPreparation, VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
 };
 use hub_store::{
     PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError,
@@ -182,7 +194,13 @@ use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata, HubApp,
     ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError, ScopedAttachmentState,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedProjectionError,
-    StateInvalidationScope, scoped_room::ScopedRoomSessionRuntime,
+    StateInvalidationScope,
+    scoped_room::{ScopedAttachmentProvider, ScopedRoomSessionClient},
+};
+
+use swarm::{
+    SWARM_RANGE_BYTES, SWARM_RANGE_DEADLINE, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan,
+    SwarmSource,
 };
 
 /// Result of a successful [`fetch_scoped_attachment_ciphertext`]: the exact
@@ -271,7 +289,7 @@ pub enum ScopedAttachmentFetchError {
     #[error("this attachment's reference does not resolve to a usable origin")]
     AttachmentInvalid,
     /// This account holds no live scoped session with any peer in this
-    /// room at all ([`ScopedRoomSessionRuntime::connected_peers`] returned
+    /// room at all ([`ScopedRoomSessionClient::connected_peers`] returned
     /// empty), and the blob was not already locally complete either.
     #[error("this account holds no live scoped session with any peer in this room")]
     NoConnectedPeer,
@@ -301,11 +319,11 @@ pub enum ScopedAttachmentFetchError {
     ClockUnavailable,
 }
 
-/// Why one connected peer's own attachment transfer attempt failed, after
-/// that peer already granted a permit -- see this module's own "Trying
-/// every connected peer" doc. Never itself a reason to stop trying other
-/// peers; [`ScopedAttachmentFetchError::EveryTransferFailed`] only surfaces
-/// this as the *last* one, once every peer is exhausted.
+/// Why one holder's own transfer of a range failed, after it was asked for
+/// a permit -- see this module's own "Several holders at once" doc. Never
+/// itself a reason to stop trying other holders;
+/// [`ScopedAttachmentFetchError::EveryTransferFailed`] only surfaces this as
+/// the *last* one, once every holder is dropped.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedAttachmentTransferError {
     /// The provider's own granted permit named a different content id,
@@ -330,6 +348,10 @@ pub enum ScopedAttachmentTransferError {
     Connect,
     #[error(transparent)]
     Blob(#[from] BlobStoreError),
+    /// The holder took longer than its deadline for one range
+    /// (P-ATTACHMENT-SWARM), permit included.
+    #[error("the provider did not deliver its range within {0:?}")]
+    Slow(std::time::Duration),
 }
 
 /// The Space-avatar counterpart of [`ScopedAttachmentFetchOutcome`] (ADR
@@ -371,6 +393,14 @@ pub enum ScopedSpaceAvatarFetchError {
     /// `room_id`'s Space currently has no avatar set at all.
     #[error("room {0:?} has no space avatar set")]
     NoAvatar(RoomId),
+    /// P-PRESENCE-SCALE section 3, [`fetch_scoped_member_photo_ciphertext`]:
+    /// the member shows no photo in the Space, or this device holds no card
+    /// of it.
+    #[error("room {room_id:?} member {account_id:?} shows no photo")]
+    NoMemberPhoto {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
     /// This device already holds the current avatar's ciphertext locally.
     /// Not an error a caller should ever normally hit -- the projection
     /// already reports this (`ScopedSpaceAvatarSummary::available`) -- but
@@ -460,15 +490,16 @@ impl From<ScopedCiphertextFetchError> for ScopedSpaceAvatarFetchError {
 }
 
 /// The ciphertext identity [`fetch_from_a_connected_peer`]/
-/// [`attempt_scoped_attachment_transfer`]/[`grant_matches_expected`] download
+/// [`attempt_scoped_attachment_range`]/[`grant_matches_expected`] download
 /// and verify against -- shared by the attachment and Space-avatar fetch
-/// entry points (ADR 0055 plan slice S24b), since neither the per-peer loop
+/// entry points (ADR 0055 plan slice S24b), since neither the holder swarm
 /// nor the transfer itself cares whether this identity came from a message's
 /// own attachment reference or from the Space's own current avatar. Built by
 /// each entry point from its own, differently-shaped local resolution
 /// ([`ScopedMessageAttachmentReference`] for an attachment,
 /// [`crate::scoped_room::ScopedSpaceAvatarReference`] for the avatar) right
 /// before calling into this shared machinery.
+#[derive(Clone, Copy)]
 struct ExpectedScopedCiphertext {
     content_id: ContentId,
     ciphertext_blob_hash: CiphertextBlobHash,
@@ -580,7 +611,7 @@ impl Drop for ScopedAttachmentFetchGuard<'_> {
 
 /// ADR 0055 plan slice S23c2b, owner decision 21: downloads one attachment
 /// this device has not fetched yet. See this module's own doc for the full
-/// shape; `pub(crate)` because only [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]
+/// shape; `pub(crate)` because only [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]
 /// -- the one caller that shares `guards` correctly across every fetch this
 /// account ever runs -- is a sanctioned way in.
 // Every parameter is a distinct piece `AccountNetworkRuntime` owns, none of
@@ -591,7 +622,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     app: Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     guards: &ScopedAttachmentFetchGuards,
     device: &DeviceKeyBundle,
     room_id: RoomId,
@@ -636,6 +667,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
             fetch_with_targeted_retry(
+                &app,
                 endpoint,
                 blobs,
                 scoped_room_sessions,
@@ -648,17 +680,23 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         }
     };
 
+    let custody = fetched_custody(&app, content_id, reference.origin_account_id);
+    let own = matches!(custody.kind, PhysicalBlobOwnerKind::ScopedAttachment(_));
     install_scoped_attachment_custody(
         &app,
         blobs,
         content_id,
-        fetched_custody(&app, content_id, reference.origin_account_id),
+        custody,
         expected.ciphertext_blob_hash,
         expected.ciphertext_bytes,
         &verified,
     )
     .await?;
 
+    if provider_account_id.is_some() && (own || reshares_copies(&app)) {
+        app.scoped_rooms()
+            .announce_attachment_held(room_id, channel_id, content_id);
+    }
     wake_projection(&app, room_id, channel_id);
 
     Ok(ScopedAttachmentFetchOutcome {
@@ -797,13 +835,13 @@ fn resolve_reviewed_reference(
 /// (the avatar's own local-authority resolution, no referencing message to
 /// decrypt) rather than a message's own attachment reference. `pub(crate)`
 /// for the identical reason [`fetch_scoped_attachment_ciphertext`] is: only
-/// [`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`] shares
+/// [`crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`] shares
 /// `guards` correctly across every fetch this account ever runs.
 pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
     app: Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     guards: &ScopedAttachmentFetchGuards,
     room_id: RoomId,
 ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
@@ -827,6 +865,7 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
             fetch_with_targeted_retry(
+                &app,
                 endpoint,
                 blobs,
                 scoped_room_sessions,
@@ -862,6 +901,85 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
     })
 }
 
+/// P-PRESENCE-SCALE section 3: downloads the photo the member `account_id`
+/// shows in `room_id`, as [`fetch_scoped_space_avatar_ciphertext`] downloads
+/// the Space avatar: resolved from the member's card in local state alone,
+/// asked of the member's own devices first, its bytes verified against the
+/// hash the card names, and kept as a copy this device serves in turn
+/// (`crate::scoped_room`'s member profiles, "Photos"). The errors are the
+/// avatar's, [`ScopedSpaceAvatarFetchError::NoMemberPhoto`] standing for
+/// its `NoAvatar`.
+pub(crate) async fn fetch_scoped_member_photo_ciphertext(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    guards: &ScopedAttachmentFetchGuards,
+    room_id: RoomId,
+    account_id: AccountId,
+) -> Result<(), ScopedSpaceAvatarFetchError> {
+    let reference = resolve_undownloaded_member_photo(&app, room_id, account_id)?;
+    let _guard = guards.acquire(reference.content_id).await;
+    // Re-resolved after the wait, as for the Space avatar.
+    let reference = resolve_undownloaded_member_photo(&app, room_id, account_id)?;
+    let expected = ExpectedScopedCiphertext {
+        content_id: reference.content_id,
+        ciphertext_blob_hash: reference.photo.hash,
+        ciphertext_bytes: u64::from(reference.photo.bytes),
+    };
+    let prepared = blobs
+        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
+        .await?;
+    let verified = match prepared {
+        SpaceBlobFetchPreparation::Local(verified) => verified,
+        SpaceBlobFetchPreparation::Remote(_) => {
+            fetch_with_targeted_retry(
+                &app,
+                endpoint,
+                blobs,
+                scoped_room_sessions,
+                room_id,
+                reference.origin_operation_id(),
+                &expected,
+                Some(account_id),
+            )
+            .await?
+            .0
+        }
+    };
+    install_scoped_attachment_custody(
+        &app,
+        blobs,
+        reference.content_id,
+        fetched_custody(&app, reference.content_id, Some(account_id)),
+        expected.ciphertext_blob_hash,
+        expected.ciphertext_bytes,
+        &verified,
+    )
+    .await?;
+    wake_space_projection(&app, room_id);
+    Ok(())
+}
+
+/// The member photo counterpart of [`resolve_undownloaded_space_avatar`].
+fn resolve_undownloaded_member_photo(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    account_id: AccountId,
+) -> Result<crate::scoped_room::ScopedMemberPhotoReference, ScopedSpaceAvatarFetchError> {
+    let reference = app
+        .scoped_rooms()
+        .member_photo_reference(room_id, account_id)?
+        .ok_or(ScopedSpaceAvatarFetchError::NoMemberPhoto {
+            room_id,
+            account_id,
+        })?;
+    if reference.available {
+        return Err(ScopedSpaceAvatarFetchError::AlreadyAvailable);
+    }
+    Ok(reference)
+}
+
 /// The avatar counterpart of [`resolve_not_downloaded_reference`]: resolves
 /// `room_id`'s current avatar from local state alone (never the network)
 /// through
@@ -892,9 +1010,9 @@ fn resolve_undownloaded_space_avatar(
 /// permit but the transfer itself then failed: a different, unrelated
 /// problem a second peer would not fix), asks `holder_account_id` -- if
 /// this call's own caller could resolve one -- to be dialed
-/// ([`ScopedRoomSessionRuntime::ensure_session_with`]), then retries
-/// exactly once more through the ordinary per-peer loop, which, once that
-/// session is live, now also tries `holder_account_id` alongside whichever
+/// ([`ScopedRoomSessionClient::ensure_session_with`]), then retries
+/// exactly once more through the ordinary holder swarm, which, once that
+/// session is live, now asks `holder_account_id` first, before whichever
 /// peers were already connected. A bounded device (this slice's own fan-out
 /// cap, `ScopedSessionFanout::outbound_target_per_room`) may simply not
 /// have dialed the one member actually holding this content; this is what
@@ -907,22 +1025,27 @@ fn resolve_undownloaded_space_avatar(
 /// error unchanged, exactly as if this whole retry had never been
 /// attempted -- this never turns one honest failure into a different,
 /// less honest one.
+// Every parameter is a distinct piece the fetch threads through.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_with_targeted_retry(
+    app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: &ExpectedScopedCiphertext,
     holder_account_id: Option<AccountId>,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
     let first_attempt = fetch_from_a_connected_peer(
+        app,
         endpoint,
         blobs,
         scoped_room_sessions,
         room_id,
         origin_operation_id,
         expected,
+        holder_account_id,
     )
     .await;
     let retryable = matches!(
@@ -937,97 +1060,199 @@ async fn fetch_with_targeted_retry(
         .ensure_session_with(room_id, holder_account_id)
         .await;
     fetch_from_a_connected_peer(
+        app,
         endpoint,
         blobs,
         scoped_room_sessions,
         room_id,
         origin_operation_id,
         expected,
+        Some(holder_account_id),
     )
     .await
 }
 
-/// See this module's own "Trying every connected peer" doc. Shared by the
+/// See this module's own "Several holders at once" doc. Shared by the
 /// attachment and Space-avatar fetch entry points (ADR 0055 plan slice
 /// S24b): `expected` is the local authority either resolved for itself
 /// before calling in, never a peer's own claim (see this module's own "The
 /// reference is the authority, not the peer" doc, which applies identically
-/// to an avatar's own resolved ciphertext identity).
+/// to an avatar's own resolved ciphertext identity). The peers that
+/// announced the ciphertext are asked first, then `author_account_id`'s
+/// devices.
 async fn fetch_from_a_connected_peer(
+    app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    scoped_room_sessions: &ScopedRoomSessionClient,
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: &ExpectedScopedCiphertext,
+    author_account_id: Option<AccountId>,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
-    let peers = scoped_room_sessions
+    let providers = scoped_room_sessions
         .connected_attachment_providers(room_id)
         .await;
-    if peers.is_empty() {
+    if providers.is_empty() {
         return Err(ScopedCiphertextFetchError::NoConnectedPeer);
     }
-
-    let mut any_grant = false;
-    let mut last_permit_error = None;
-    let mut last_transfer_error = None;
-    for provider in peers {
-        let peer_account_id = provider.account_id();
-        // Plan the GET first, afresh for every peer: an earlier peer's attempt
-        // may have left part of the blob behind (or, rarely, all of it), and
-        // the permit must name exactly the ranges the GET below asks for,
-        // because the provider redeems a permit only for that exact intent.
-        let prepared = match blobs
-            .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
-            .await?
-        {
-            SpaceBlobFetchPreparation::Local(verified) => return Ok((verified, None)),
-            SpaceBlobFetchPreparation::Remote(prepared) => prepared,
-        };
-        let grant = match scoped_room_sessions
-            .request_attachment_permit_from_provider(
-                room_id,
-                provider,
-                origin_operation_id,
-                prepared.intent().chunk_ranges.clone(),
-            )
-            .await
-        {
-            Ok(grant) => grant,
-            Err(error) => {
-                last_permit_error = Some(error);
-                continue;
-            }
-        };
-        any_grant = true;
-        if !grant_matches_expected(&grant, expected) {
-            last_transfer_error = Some(ScopedAttachmentTransferError::GrantMismatch);
-            continue;
+    let source = Arc::new(HolderSwarm {
+        endpoint: endpoint.clone(),
+        blobs: blobs.clone(),
+        sessions: scoped_room_sessions.clone(),
+        room_id,
+        origin_operation_id,
+        expected: *expected,
+    });
+    let announced = app
+        .scoped_rooms()
+        .announced_attachment_holders(room_id, expected.content_id);
+    let holders = holder_order(
+        providers,
+        ScopedAttachmentProvider::account_id,
+        &announced,
+        author_account_id,
+    );
+    match swarm::fetch_from_holders(source, holders).await? {
+        SwarmOutcome::Whole { done, served_by } => {
+            Ok((done, served_by.map(ScopedAttachmentProvider::account_id)))
         }
-        match attempt_scoped_attachment_transfer(
-            endpoint,
-            blobs,
-            grant.provider_endpoint_id,
-            prepared,
-        )
-        .await
-        {
-            Ok(verified) => return Ok((verified, Some(peer_account_id))),
-            Err(error) => {
-                last_transfer_error = Some(error);
+        SwarmOutcome::Exhausted(failures) => Err(exhausted_error(failures)),
+    }
+}
+
+/// The order holders are asked in (P-ATTACHMENT-SWARM): the peers that
+/// `announced` the ciphertext, then the author's devices, since an author
+/// always keeps its own upload, then every other connected peer, each group
+/// as listed.
+fn holder_order<P: Copy>(
+    mut providers: Vec<P>,
+    account_of: impl Fn(P) -> AccountId,
+    announced: &BTreeSet<AccountId>,
+    author_account_id: Option<AccountId>,
+) -> Vec<P> {
+    providers.sort_by_key(|provider| {
+        let account_id = account_of(*provider);
+        if announced.contains(&account_id) {
+            0
+        } else if Some(account_id) == author_account_id {
+            1
+        } else {
+            2
+        }
+    });
+    providers
+}
+
+/// Whether this device serves the copies it keeps of others' attachments
+/// now, by its contribution settings (test round 1, T38): what an
+/// announcement of a fetched copy promises.
+fn reshares_copies(app: &HubApp) -> bool {
+    app.store()
+        .content_resource_policy()
+        .get()
+        .is_ok_and(|current| {
+            let policy = current.policy;
+            policy.enabled && !policy.paused && policy.max_upload_bytes_per_second > 0
+        })
+}
+
+/// Why one holder could not deliver a range.
+enum HolderFailure {
+    /// Its permit request failed or was refused: no transfer was attempted.
+    Refused(ScopedAttachmentPermitRequestError),
+    Transfer(ScopedAttachmentTransferError),
+}
+
+/// What a fetch whose holders were all dropped reports (see this module's
+/// own "Several holders at once" doc): the last transfer failure when any
+/// transfer was attempted, otherwise the last refusal.
+fn exhausted_error(failures: Vec<SwarmFailure<HolderFailure>>) -> ScopedCiphertextFetchError {
+    let mut last_refusal = None;
+    let mut last_transfer = None;
+    for failure in failures {
+        match failure {
+            SwarmFailure::Source(HolderFailure::Refused(error)) => last_refusal = Some(error),
+            SwarmFailure::Source(HolderFailure::Transfer(error)) => last_transfer = Some(error),
+            SwarmFailure::Slow => {
+                last_transfer = Some(ScopedAttachmentTransferError::Slow(SWARM_RANGE_DEADLINE));
             }
         }
     }
+    match (last_transfer, last_refusal) {
+        (Some(error), _) => ScopedCiphertextFetchError::EveryTransferFailed(error),
+        (None, Some(error)) => ScopedCiphertextFetchError::EveryPeerRefused(error),
+        // Ranges kept arriving, yet the ciphertext never came whole.
+        (None, None) => ScopedCiphertextFetchError::EveryTransferFailed(
+            ScopedAttachmentTransferError::Blob(BlobStoreError::IncompleteDownload),
+        ),
+    }
+}
 
-    if any_grant {
-        Err(ScopedCiphertextFetchError::EveryTransferFailed(
-            last_transfer_error.expect("any_grant implies at least one transfer was attempted"),
-        ))
-    } else {
-        Err(ScopedCiphertextFetchError::EveryPeerRefused(
-            last_permit_error
-                .expect("no grant implies every peer's request produced a local error"),
-        ))
+/// One ciphertext's connected holders, for [`swarm::fetch_from_holders`].
+struct HolderSwarm {
+    endpoint: IrohEndpoint,
+    blobs: FilesystemBlobStore,
+    sessions: ScopedRoomSessionClient,
+    room_id: RoomId,
+    origin_operation_id: RoomOperationId,
+    expected: ExpectedScopedCiphertext,
+}
+
+impl SwarmSource for HolderSwarm {
+    type Holder = ScopedAttachmentProvider;
+    type Range = PreparedSpaceBlobRange;
+    type Done = VerifiedSpaceBlobDownload;
+    type Failure = HolderFailure;
+    type Error = BlobStoreError;
+
+    fn plan(&self) -> SwarmFuture<'_, Result<SwarmPlan<Self::Done, Self::Range>, BlobStoreError>> {
+        Box::pin(async move {
+            let prepared = self
+                .blobs
+                .prepare_space_blob_ranges(
+                    self.expected.ciphertext_blob_hash,
+                    self.expected.ciphertext_bytes,
+                    SWARM_RANGE_BYTES,
+                )
+                .await?;
+            Ok(match prepared {
+                SpaceBlobRangesPreparation::Local(verified) => SwarmPlan::Whole(verified),
+                SpaceBlobRangesPreparation::Remote(ranges) => SwarmPlan::Missing(ranges),
+            })
+        })
+    }
+
+    fn fetch(
+        self: Arc<Self>,
+        holder: ScopedAttachmentProvider,
+        range: PreparedSpaceBlobRange,
+    ) -> SwarmFuture<'static, Result<(), HolderFailure>> {
+        Box::pin(async move {
+            let grant = self
+                .sessions
+                .request_attachment_permit_from_provider(
+                    self.room_id,
+                    holder,
+                    self.origin_operation_id,
+                    range.intent().chunk_ranges.clone(),
+                )
+                .await
+                .map_err(HolderFailure::Refused)?;
+            if !grant_matches_expected(&grant, &self.expected) {
+                return Err(HolderFailure::Transfer(
+                    ScopedAttachmentTransferError::GrantMismatch,
+                ));
+            }
+            attempt_scoped_attachment_range(
+                &self.endpoint,
+                &self.blobs,
+                grant.provider_endpoint_id,
+                range,
+            )
+            .await
+            .map_err(HolderFailure::Transfer)
+        })
     }
 }
 
@@ -1044,24 +1269,22 @@ fn grant_matches_expected(
         && grant.grant.ciphertext_bytes == expected.ciphertext_bytes
 }
 
-/// One provider's own transfer attempt: dial `provider_endpoint_id` on
-/// [`iroh_blobs::ALPN`] and run exactly the GET `prepared` -- the one whose
-/// ranges its permit was requested for, so this GET is what redeems that
-/// permit. See this module's own "The GET itself" doc for why a bare-id
-/// dial resolves here, and "Trying every connected peer" for how a caller
-/// loops this across peers.
-async fn attempt_scoped_attachment_transfer(
+/// One holder's transfer of one range: dial `provider_endpoint_id` on
+/// [`iroh_blobs::ALPN`] and run exactly the GET `range` -- the one its permit
+/// was requested for, so this GET is what redeems that permit. See this
+/// module's own "The GET itself" doc for why a bare-id dial resolves here.
+async fn attempt_scoped_attachment_range(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
     provider_endpoint_id: IrohEndpointId,
-    prepared: PreparedSpaceBlobFetch,
-) -> Result<VerifiedSpaceBlobDownload, ScopedAttachmentTransferError> {
+    range: PreparedSpaceBlobRange,
+) -> Result<(), ScopedAttachmentTransferError> {
     let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
     let connection = endpoint
         .connect(remote, iroh_blobs::ALPN)
         .await
         .map_err(|_connect_error| ScopedAttachmentTransferError::Connect)?;
-    Ok(blobs.execute_space_blob_fetch(connection, prepared).await?)
+    Ok(blobs.execute_space_blob_range(connection, range).await?)
 }
 
 /// The custody a fetched ciphertext is kept under (test round 1, T38): the
@@ -1163,6 +1386,52 @@ fn system_now_ms() -> Result<u64, ScopedCiphertextFetchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn account(byte: u8) -> AccountId {
+        AccountId::from_bytes([byte; 32])
+    }
+
+    /// P-ATTACHMENT-SWARM `download_uses_peers_that_announced_the_object_first`:
+    /// a peer that announced the attachment is asked before every other
+    /// connected peer, the author included, whatever order the sessions
+    /// list them in.
+    #[test]
+    fn download_uses_peers_that_announced_the_object_first() {
+        let connected = vec![account(5), account(3), account(9), account(7)];
+        let announced = BTreeSet::from([account(9), account(7)]);
+        assert_eq!(
+            holder_order(connected, |account| account, &announced, Some(account(3))),
+            [account(9), account(7), account(3), account(5)]
+        );
+    }
+
+    /// The announced-first variant of
+    /// `author_is_dialed_when_no_connected_peer_holds_the_object`: with no
+    /// announcement the author's devices go first; an announcing peer goes
+    /// before the author, so a connected author is not the one asked first
+    /// once another viewer announced a copy.
+    #[test]
+    fn the_author_goes_first_until_another_peer_announces_the_object() {
+        let connected = vec![account(5), account(3), account(3), account(8)];
+        assert_eq!(
+            holder_order(
+                connected.clone(),
+                |account| account,
+                &BTreeSet::new(),
+                Some(account(3))
+            ),
+            [account(3), account(3), account(5), account(8)]
+        );
+        assert_eq!(
+            holder_order(
+                connected,
+                |account| account,
+                &BTreeSet::from([account(8)]),
+                Some(account(3)),
+            ),
+            [account(8), account(3), account(3), account(5)]
+        );
+    }
 
     /// Test round 1, T38: a fetched attachment the local account uploaded
     /// from another of its devices stays its own; anyone else's, or one whose

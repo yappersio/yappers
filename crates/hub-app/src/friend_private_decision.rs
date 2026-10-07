@@ -5,7 +5,7 @@ use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
-    limits::{RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_CONTACT_VIEWS},
+    limits::RELATIONSHIP_CAUSAL_PARENTS,
     relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
@@ -109,9 +109,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     /// account core, which only this account's devices read. Anyone may be
     /// blocked, as on Discord (plan slice S40c): a friend, a pending or
     /// ignored request, or an account nothing stands with at all -- a Space
-    /// member picked from the member list. Refused with
-    /// [`FriendPrivateDecisionError::ContactCapacity`] when the account view
-    /// holds as many contacts as it may. The peer learns nothing of it; to
+    /// member picked from the member list, whose block takes no contact
+    /// entry, only a row of the block index (P-NO-CAPS D2), so no count
+    /// refuses it. The peer learns nothing of it; to
     /// end a friendship on its side too, block with
     /// [`Self::block_ending_friendship`].
     pub fn block(
@@ -281,7 +281,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             let checkpoint = self.app.rebuild_account_view(account_id)?;
             let manifest = &checkpoint.snapshot.id_body.manifest;
             validate_device(manifest, device)?;
-            let Some(blocked_operation_id) = existing_block(&checkpoint, peer_account)? else {
+            let Some(blocked_operation_id) = self.app.account_block(account_id, peer_account)?
+            else {
                 return Ok(None);
             };
             let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
@@ -322,8 +323,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 DocumentLimits::production(),
             ) {
                 Ok(_) => {
-                    let checkpoint = self.app.rebuild_account_view(account_id)?;
-                    if existing_block(&checkpoint, peer_account)? == Some(blocked_operation_id) {
+                    self.app.rebuild_account_view(account_id)?;
+                    if self.app.account_block(account_id, peer_account)?
+                        == Some(blocked_operation_id)
+                    {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
                     return Ok(Some((
@@ -366,7 +369,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             let manifest = &checkpoint.snapshot.id_body.manifest;
             validate_device(manifest, device)?;
             if kind == FriendPrivateDecisionKind::Blocked
-                && let Some(operation_id) = existing_block(&checkpoint, peer_account)?
+                && let Some(operation_id) = self.app.account_block(account_id, peer_account)?
             {
                 return Ok(FriendPrivateDecisionOutcome {
                     peer_account,
@@ -390,15 +393,6 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 });
             }
             require_transition(context.state, kind)?;
-            // Plan slice S40c: a block of an account with no contact here adds
-            // one, which the account view must still have room for.
-            if kind == FriendPrivateDecisionKind::Blocked
-                && context.state.is_none()
-                && checkpoint.snapshot.id_body.contacts.as_slice().len()
-                    >= RELATIONSHIP_CONTACT_VIEWS
-            {
-                return Err(FriendPrivateDecisionError::ContactCapacity);
-            }
             if kind == FriendPrivateDecisionKind::Blocked && close_intent.is_none() {
                 close_intent = Some(begin_block_close(self.app, account_id, peer_account));
             }
@@ -448,12 +442,18 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             ) {
                 Ok(_) => {
                     let checkpoint = self.app.rebuild_account_view(account_id)?;
-                    if !decision_is_applied(
-                        &checkpoint,
-                        peer_account,
-                        kind,
-                        operation.unsigned.operation_id,
-                    ) {
+                    let applied = match kind {
+                        FriendPrivateDecisionKind::Ignored => decision_is_ignored(
+                            &checkpoint,
+                            peer_account,
+                            operation.unsigned.operation_id,
+                        ),
+                        FriendPrivateDecisionKind::Blocked => {
+                            self.app.account_block(account_id, peer_account)?
+                                == Some(operation.unsigned.operation_id)
+                        }
+                    };
+                    if !applied {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
                     // Plan slice S40: the contact's state changed, and a
@@ -605,33 +605,10 @@ fn decision_context(
     })
 }
 
-fn existing_block(
+/// Whether the view shows `peer_account`'s request ignored by `operation_id`.
+fn decision_is_ignored(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     peer_account: AccountId,
-) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
-    let Some(contact) = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == peer_account)
-    else {
-        return Ok(None);
-    };
-    if contact.state != ContactState::BLOCKED {
-        return Ok(None);
-    }
-    contact
-        .private_policy_operation_id
-        .map(Some)
-        .ok_or(FriendPrivateDecisionError::ExistingPolicyUnavailable)
-}
-
-fn decision_is_applied(
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
-    peer_account: AccountId,
-    kind: FriendPrivateDecisionKind,
     operation_id: OperationId,
 ) -> bool {
     checkpoint
@@ -642,7 +619,7 @@ fn decision_is_applied(
         .iter()
         .find(|contact| contact.peer_account == peer_account)
         .is_some_and(|contact| {
-            state_matches(contact.state, kind)
+            contact.state == ContactState::IGNORED
                 && contact.private_policy_operation_id == Some(operation_id)
         })
 }
@@ -797,10 +774,6 @@ pub enum FriendPrivateDecisionError {
     /// A friend removal for an account that is no friend here.
     #[error("the contact is not a friend")]
     NotFriends,
-    /// Plan slice S40c: a block of an account with no contact here, when the
-    /// account view holds as many contacts as it may.
-    #[error("the account holds as many contacts as it may")]
-    ContactCapacity,
     /// Plan slice S40c: a block that ends a friendship, on a device that has
     /// no local HubCard for the removal to carry.
     #[error("local HubCard is unavailable; publish hub-key first")]

@@ -196,7 +196,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::state::{ScopedErrorKind, ScopedSpaceMembersResponse};
+    use crate::state::{ScopedErrorKind, ScopedSpaceMembersPageResponse};
 
     /// Mirrors `scoped_spaces.rs`'s own `ready_state` test-harness
     /// convention: a fresh account, no network. The returned directory owns
@@ -311,7 +311,7 @@ mod tests {
         space_id
     }
 
-    fn member_count(members: ScopedSpaceMembersResponse) -> usize {
+    fn member_count(members: ScopedSpaceMembersPageResponse) -> usize {
         let members = serde_json::to_value(members).unwrap();
         members["members"].as_array().unwrap().len()
     }
@@ -322,7 +322,10 @@ mod tests {
         let (_member_directory, member) = ready_state().await;
         let member_account_id = account_id_of(&member);
         let space_id = space_with_member(&owner, &member).await;
-        let members = owner.scoped_space_members(space_id.clone()).await.unwrap();
+        let members = owner
+            .scoped_space_members_page(space_id.clone(), None, 500)
+            .await
+            .unwrap();
         assert_eq!(member_count(members), 2);
 
         let kicked = owner
@@ -332,7 +335,10 @@ mod tests {
         let kicked = serde_json::to_value(kicked).unwrap();
         assert_eq!(kicked["operationId"].as_str().unwrap().len(), 64);
 
-        let members = owner.scoped_space_members(space_id.clone()).await.unwrap();
+        let members = owner
+            .scoped_space_members_page(space_id.clone(), None, 500)
+            .await
+            .unwrap();
         let members = serde_json::to_value(members).unwrap();
         let members = members["members"].as_array().unwrap();
         assert_eq!(members.len(), 1);
@@ -388,7 +394,10 @@ mod tests {
                 "banOperationIds": [ban_operation_id],
             }])
         );
-        let members = owner.scoped_space_members(space_id.clone()).await.unwrap();
+        let members = owner
+            .scoped_space_members_page(space_id.clone(), None, 500)
+            .await
+            .unwrap();
         assert_eq!(member_count(members), 1, "a ban ends the membership");
         assert!(matches!(
             owner
@@ -482,7 +491,10 @@ mod tests {
                 Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
             ));
         }
-        let members = owner.scoped_space_members(space_id).await.unwrap();
+        let members = owner
+            .scoped_space_members_page(space_id, None, 500)
+            .await
+            .unwrap();
         assert_eq!(member_count(members), 2);
     }
 

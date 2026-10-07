@@ -96,8 +96,8 @@ fn space_action() -> RoomSpaceCreatedAction {
         name: RoomName::new("Test Space".to_string()).unwrap(),
         default_member_permissions: RoomPermissions::from_bits(
             RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
-        )
-        .unwrap(),
+        ),
+        ext: Default::default(),
     }
 }
 
@@ -263,6 +263,7 @@ fn channel_action(channel: RoomChannelIdBody) -> RoomChannelCreatedAction {
         channel,
         name: RoomChannelName::new("general".to_string()).unwrap(),
         icon: None,
+        ext: Default::default(),
     }
 }
 
@@ -383,6 +384,7 @@ fn category_action(category: RoomCategoryIdBody, order_key: OrderKey) -> RoomCat
         category,
         name: RoomChannelName::new("General".to_string()).unwrap(),
         order_key,
+        ext: Default::default(),
     }
 }
 
@@ -556,6 +558,7 @@ fn category_updated_rejects_zero_id_and_requires_a_change() {
         category_id: RoomCategoryId::from_bytes([0; 32]),
         name: Some(RoomChannelName::new("Renamed".to_string()).unwrap()),
         order_key: None,
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&zero_id).is_err());
     zero_id.category_id = category_id;
@@ -567,6 +570,7 @@ fn category_updated_rejects_zero_id_and_requires_a_change() {
         category_id,
         name: None,
         order_key: None,
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&empty_update).is_err());
 
@@ -580,6 +584,7 @@ fn category_updated_rejects_zero_id_and_requires_a_change() {
         category_id,
         name: None,
         order_key: Some(OrderKey::first()),
+        ext: Default::default(),
     };
     let bytes = encode_canonical_body(&order_key_only).unwrap();
     assert!(bytes.len() <= ROOM_CATEGORY_UPDATED_ACTION_BYTES);
@@ -600,6 +605,7 @@ fn category_archived_rejects_zero_id_and_round_trips() {
     let mut action = RoomCategoryArchivedAction {
         version: WireVersion::new(),
         category_id: RoomCategoryId::from_bytes([0; 32]),
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&action).is_err());
 
@@ -627,6 +633,7 @@ fn channel_placement_set_rejects_zero_category_id_and_requires_channel_proof() {
         version: WireVersion::new(),
         category_id: Some(RoomCategoryId::from_bytes([0; 32])),
         order_key: OrderKey::first(),
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&zero_category).is_err());
     // Absent is the "uncategorised" state, distinct from a zero id: always valid.
@@ -637,6 +644,7 @@ fn channel_placement_set_rejects_zero_category_id_and_requires_channel_proof() {
         version: WireVersion::new(),
         category_id: Some(RoomCategoryId::from_bytes([7; 32])),
         order_key: OrderKey::first(),
+        ext: Default::default(),
     };
     let bytes = encode_canonical_body(&action).unwrap();
     assert!(bytes.len() <= ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES);
@@ -688,6 +696,7 @@ fn invite_operation() -> SignedRoomScopedOperation {
         target_account_id: AccountId::from_bytes([8; 32]),
         invite_nonce: [9; 32],
         expires_at_ms: default_room_target_invite_expiry(1000).unwrap(),
+        ext: Default::default(),
     })
     .unwrap();
     let space_scope = scope(
@@ -746,6 +755,7 @@ fn acceptance_operation(
         invite_operation_id,
         target_account_id: AccountId::from_bytes([8; 32]),
         request,
+        ext: Default::default(),
     };
     let action = RoomScopedControlAction::target_invite_accepted(&accepted).unwrap();
     let space_scope = scope(

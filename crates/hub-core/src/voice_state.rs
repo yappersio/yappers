@@ -20,17 +20,27 @@
 //! [`VoiceStateUnsigned::supersedes`] against the state it already holds.
 //! These carriers check shape only: a decoded state proves nothing about its
 //! signature, the participant's authority or standing, or its freshness.
+//!
+//! P-VOICE-FORWARDERS: a state ends in an extension region ([`VoiceStateExt`])
+//! that says what the participant's build does in a large call -- whether it
+//! takes forwarded audio, how many listeners it can feed and whether it
+//! forwards now -- and when its join began. Every field there is ignorable,
+//! and so is every flag bit this build does not know: an older build keeps
+//! and forwards a state whatever a newer one adds to it.
 
 use std::ops::BitOr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, extensions,
+        private,
+    },
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, SIGNED_VOICE_STATE_BYTES, VOICE_STATE_MAX_AGE_MS,
-        VOICE_STATE_UNSIGNED_BYTES,
+        ALLOWED_CLOCK_SKEW_MS, MAX_EXTENSION_ENTRIES, SIGNED_VOICE_STATE_BYTES,
+        VOICE_STATE_EXTENSION_BYTES, VOICE_STATE_MAX_AGE_MS, VOICE_STATE_UNSIGNED_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519Signature, WireVersion},
@@ -54,8 +64,9 @@ impl VoiceJoinId {
     }
 }
 
-/// A voice state's closed flag set, one byte on the wire; a byte with any
-/// other bit set does not decode.
+/// A voice state's flag set, one byte on the wire. A bit this build does not
+/// know is kept, so the signed state stays as signed, and means nothing here
+/// (P-FORWARD-COMPAT D3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VoiceStateFlags(u8);
 
@@ -77,11 +88,16 @@ impl VoiceStateFlags {
         self.0
     }
 
-    pub const fn from_bits(bits: u8) -> Result<Self, VoiceStateShapeError> {
-        if bits & !Self::KNOWN_BITS != 0 {
-            return Err(VoiceStateShapeError::UnknownFlags);
-        }
-        Ok(Self(bits))
+    /// Every bit as given, known or not.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    /// These flags with every bit this build does not know cleared.
+    #[must_use]
+    pub const fn known(self) -> Self {
+        Self(self.0 & Self::KNOWN_BITS)
     }
 
     /// Whether every flag of `flags` is set here.
@@ -113,13 +129,78 @@ impl Serialize for VoiceStateFlags {
 
 impl<'de> Deserialize<'de> for VoiceStateFlags {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_bits(u8::deserialize(deserializer)?).map_err(de::Error::custom)
+        Ok(Self::from_bits(u8::deserialize(deserializer)?))
+    }
+}
+
+/// What a participant's build supports in a voice call, a bit set. A bit this
+/// build does not know is kept and means nothing here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct VoiceFeatures(u16);
+
+impl VoiceFeatures {
+    pub const NONE: Self = Self(0);
+    /// The build takes its audio from a forwarder in a large call
+    /// (P-VOICE-FORWARDERS): it attaches to one and plays signed bundles.
+    pub const FORWARDED_RECEIVE: Self = Self(1);
+
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
+    /// Whether every feature of `features` is set here.
+    #[must_use]
+    pub const fn contains(self, features: Self) -> bool {
+        self.0 & features.0 == features.0
+    }
+}
+
+extensions! {
+    /// A voice state's extension region (P-VOICE-FORWARDERS, section 5.1). Every field is
+    /// ignorable; a state without one is a build that takes part only in a mesh.
+    pub struct VoiceStateExt {
+        /// What the participant's build supports in a voice call.
+        2 => voice_features: VoiceFeatures,
+        /// How many listeners the device can feed as a forwarder now, a capacity step; absent
+        /// means none.
+        4 => forward_capacity: u8,
+        /// The device forwards in this call now.
+        6 => forwarding: (),
+        /// The signing device's clock when this join began, the same in every state of the join.
+        8 => joined_at_ms: u64,
+    }
+}
+
+impl VoiceStateExt {
+    /// The participant's features, none when the field is absent.
+    #[must_use]
+    pub fn features(&self) -> VoiceFeatures {
+        self.voice_features.unwrap_or_default()
+    }
+
+    /// The participant's forwarding capacity, 0 when the field is absent.
+    #[must_use]
+    pub fn capacity(&self) -> u8 {
+        self.forward_capacity.unwrap_or(0)
+    }
+
+    /// Whether the participant claims to forward now.
+    #[must_use]
+    pub const fn is_forwarding(&self) -> bool {
+        self.forwarding.is_some()
     }
 }
 
 /// What a participant's device signs: who it is, where, which participation
-/// and which state of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// and which state of it, and last its extension region.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceStateUnsigned {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -133,6 +214,7 @@ pub struct VoiceStateUnsigned {
     pub flags: VoiceStateFlags,
     /// The signing device's clock when it made this state.
     pub created_at_ms: u64,
+    pub ext: VoiceStateExt,
 }
 
 impl VoiceStateUnsigned {
@@ -162,11 +244,21 @@ impl VoiceStateUnsigned {
             return Err(VoiceStateShapeError::ZeroSequence);
         }
         let leaving = self.flags.contains(VoiceStateFlags::LEAVING);
-        if leaving && self.flags != VoiceStateFlags::LEAVING {
+        if leaving && self.flags.known() != VoiceStateFlags::LEAVING {
             return Err(VoiceStateShapeError::LeavingWithMediaFlags);
         }
         if self.created_at_ms == 0 {
             return Err(VoiceStateShapeError::ZeroCreatedAt);
+        }
+        if self.ext.joined_at_ms == Some(0) {
+            return Err(VoiceStateShapeError::ZeroJoinedAt);
+        }
+        // Checked here too, so a state inside a signed one or a frame keeps
+        // the bound its own body has.
+        if self.ext.encoded_len() > VOICE_STATE_EXTENSION_BYTES
+            || self.ext.entries() > MAX_EXTENSION_ENTRIES
+        {
+            return Err(VoiceStateShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
@@ -216,8 +308,10 @@ impl VoiceStateUnsigned {
 }
 
 /// A voice state with its participant device's Ed25519 signature under
-/// `SignatureDomain::VoiceState`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `SignatureDomain::VoiceState`. The signature follows the state, so the
+/// state's extension region sits inside this body with its length prefix: one
+/// zero byte when it is empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedVoiceState {
     pub version: WireVersion,
     pub unsigned: VoiceStateUnsigned,
@@ -245,6 +339,11 @@ impl private::Sealed for VoiceStateUnsigned {}
 impl CanonicalBody for VoiceStateUnsigned {
     const BODY_NAME: &'static str = "voice-state-unsigned-v1";
     const MAX_BODY_BYTES: usize = VOICE_STATE_UNSIGNED_BYTES;
+    const MAX_EXTENSION_BYTES: usize = VOICE_STATE_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         VoiceStateUnsigned::validate_shape(self)
@@ -281,12 +380,14 @@ pub enum VoiceStateShapeError {
     ZeroJoinId,
     #[error("voice state sequence must start at 1")]
     ZeroSequence,
-    #[error("voice state flags carry an unknown bit")]
-    UnknownFlags,
     #[error("a leaving voice state carries no mute, deafen or streaming flag")]
     LeavingWithMediaFlags,
     #[error("voice state creation time must be nonzero")]
     ZeroCreatedAt,
+    #[error("voice state join time must be nonzero")]
+    ZeroJoinedAt,
+    #[error("voice state extension region is over its caps")]
+    ExtensionTooLarge,
     #[error("voice state device signature must not be zero")]
     ZeroSignature,
 }

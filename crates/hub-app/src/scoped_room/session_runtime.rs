@@ -40,6 +40,16 @@
 //!   whatever connected graph this bounded dialing produces -- gossip
 //!   carries an operation from session to session, and anti-entropy
 //!   repairs whatever gossip misses.
+//! - P-PRESENCE-SCALE section 5 (D5): the target holds for the Space the
+//!   desktop shows; every other joined Space keeps
+//!   [`super::viewing::OFF_SCREEN_OUTBOUND_TARGET`] (2) outbound sessions,
+//!   the newest beyond it ending as its Space leaves the screen, so a device
+//!   with many Spaces keeps few sessions while each stays live. A device
+//!   whose desktop never said what it shows keeps the full target
+//!   everywhere ([`super::viewing::ScopedViewing::outbound_target`]). The
+//!   Space on screen also keeps two sessions with other viewers of the
+//!   channel open there, dialed past the target when it must
+//!   ([`super::viewing::ScopedViewing::cover_dials`]).
 //! - Only a private channel's readers may relay it (ADR 0055 plan slice
 //!   M11f), so before that random fill each pass dials fellow readers of
 //!   every private channel this device reads until the channel holds two
@@ -358,6 +368,14 @@ impl HubApp {
         self.scoped_room_runtime.authority_changes().subscribe()
     }
 
+    /// R-NET-1: the endpoints this app's account router gives a handshake
+    /// budget of their own, a shared handle each owner replaces its group
+    /// of: the account network the account's devices and contacts, the
+    /// session runtime the Space members.
+    pub(crate) fn known_peer_endpoints(&self) -> hub_net::KnownPeerEndpoints {
+        self.scoped_room_runtime.known_peers().clone()
+    }
+
     /// Pure contact imports may not publish an account projection. Wake room
     /// admission only when their successful commit changed peer authority.
     pub(crate) fn notify_scoped_peer_authority_changed(
@@ -397,6 +415,10 @@ pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS: usize = 8;
 /// Of those, what one source address may hold (R03): eight fresh endpoint
 /// keys from one host would otherwise keep every newcomer out.
 pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE: usize = 2;
+/// Of those, what relayed links may hold together (R-NET-2): they carry no
+/// address of their own, so one relayed host minting fresh keys would
+/// otherwise fill the pool; half of it stays for direct newcomers.
+pub(super) const MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS: usize = MAX_UNKNOWN_INBOUND_ACCEPTS / 2;
 pub(super) const UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 /// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
 /// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own
@@ -604,13 +626,21 @@ pub(super) struct ScopedIntroductions {
     inboxes: Mutex<BTreeMap<AccountId, VecDeque<Introduction>>>,
     /// Wakes every runtime waiting in its loop once one is queued.
     queued: Notify,
+    /// Test-only: every (room, account) a runtime introduced itself to --
+    /// dialed, or found already dialing -- in order: what an introduction
+    /// test counts instead of all dials, which rotation, cover and retries
+    /// also make.
+    #[cfg(test)]
+    introduced: Mutex<Vec<(RoomId, AccountId)>>,
 }
 
 impl ScopedIntroductions {
     /// Queues `accounts`, whom one operation `local_account_id` committed in
-    /// `room_id` gave a private channel they could not read, for that
-    /// account's runtime to dial, and wakes it. A no-op for no accounts, or
-    /// when the account runs no runtime.
+    /// `room_id` gave a private channel they could not read -- or whom a
+    /// mention notice found no session with (P-PRESENCE-SCALE D4,
+    /// `super::mention_notice`) -- for that account's runtime to dial, and
+    /// wakes it. A no-op for no accounts, or when the account runs no
+    /// runtime.
     pub(super) fn request(
         &self,
         local_account_id: AccountId,
@@ -660,6 +690,42 @@ impl ScopedIntroductions {
     async fn requested(&self) {
         self.queued.notified().await;
     }
+
+    /// Test-only: notes every account of `taken` that `local_account_id`'s
+    /// runtime introduces itself to: one it holds no session with
+    /// (`sessions`), whether its pass dials it or found it dialing already.
+    #[cfg(test)]
+    fn note_introduced(
+        &self,
+        taken: &[Introduction],
+        local_account_id: AccountId,
+        sessions: &BTreeSet<SessionKey>,
+    ) {
+        let mut introduced = self
+            .introduced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for Introduction { room_id, accounts } in taken {
+            for account in accounts {
+                let key = (*room_id, SessionPeer::Member(*account));
+                if *account != local_account_id && !sessions.contains(&key) {
+                    introduced.push((*room_id, *account));
+                }
+            }
+        }
+    }
+
+    /// Test-only: how many times a runtime introduced itself to `account`
+    /// in `room_id` ([`Self::note_introduced`]).
+    #[cfg(test)]
+    pub(super) fn introductions_to(&self, room_id: RoomId, account: AccountId) -> usize {
+        self.introduced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|introduced| **introduced == (room_id, account))
+            .count()
+    }
 }
 
 /// The private channels of one room this device reads, each by its other
@@ -696,7 +762,7 @@ impl PrivateChannelCover {
         space: &GovernanceState,
     ) -> Result<Self, ScopedRoomError> {
         let mut channels = Vec::new();
-        for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
+        for channel_id in super::projection::known_channel_ids(app, room_id)? {
             if !space.is_private(channel_id)
                 || space.channel_access(local_account_id, channel_id).is_none()
             {
@@ -981,6 +1047,7 @@ enum RuntimeCommand {
     RedeemJoinLink {
         join_link: ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     },
     /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
@@ -1044,16 +1111,33 @@ enum RuntimeCommand {
 /// this without calling `shutdown` leaves the runtime's task running
 /// detached, exactly like [`super::ScopedSyncHandle`]'s own documented
 /// behaviour.
+///
+/// Everything the loop answers goes through its [`ScopedRoomSessionClient`],
+/// which this derefs to: a caller that must not borrow the runtime for the
+/// whole wait (an attachment transfer, R-DESK-2) clones the client instead.
 pub(crate) struct ScopedRoomSessionRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
-    commands: mpsc::Sender<RuntimeCommand>,
-    /// Plan slice M07d: the task keeping the account's Space mailbox routes,
-    /// once [`Self::keep_space_mailbox_routes`] started one.
-    mailbox_routes: Option<JoinHandle<()>>,
+    client: ScopedRoomSessionClient,
     /// ADR 0055 plan slice PB-B: the task putting what these sessions admit
     /// on disk (`super::relayed_flush`).
     relayed_flush: JoinHandle<()>,
+}
+
+/// The requests a [`ScopedRoomSessionRuntime`]'s loop answers, as a cheap
+/// clone of its command channel. Every request fails or comes back empty
+/// once the runtime is shut down, as each method's doc says.
+#[derive(Clone)]
+pub(crate) struct ScopedRoomSessionClient {
+    commands: mpsc::Sender<RuntimeCommand>,
+}
+
+impl std::ops::Deref for ScopedRoomSessionRuntime {
+    type Target = ScopedRoomSessionClient;
+
+    fn deref(&self) -> &ScopedRoomSessionClient {
+        &self.client
+    }
 }
 
 impl ScopedRoomSessionRuntime {
@@ -1114,37 +1198,27 @@ impl ScopedRoomSessionRuntime {
         Self {
             cancel,
             join,
-            commands: commands_tx,
-            mailbox_routes: None,
+            client: ScopedRoomSessionClient {
+                commands: commands_tx,
+            },
             relayed_flush,
         }
     }
 
-    /// Plan slice M07d: runs `keeper` beside this runtime until it stops,
-    /// keeping the account's Space mailbox routes naming its hosted mailbox
-    /// (see [`super::mailbox_route`]). Its repair pass starts at once.
-    pub(crate) fn keep_space_mailbox_routes(&mut self, keeper: super::SpaceMailboxRouteKeeper) {
-        self.mailbox_routes = Some(tokio::spawn(keeper.run(self.cancel.clone())));
-    }
-
     /// Signals the loop to stop, tears down every tracked session and
-    /// in-flight attempt, and awaits the task's own clean exit, the relayed
-    /// flusher's after its last flush, and the Space mailbox route keeper's
-    /// if one runs.
+    /// in-flight attempt, and awaits the task's own clean exit and the
+    /// relayed flusher's after its last flush.
     pub(crate) async fn shutdown(self) -> Result<(), ScopedRoomSessionRuntimeError> {
         self.cancel.cancel();
         let sessions = self.join.await;
-        let routes = match self.mailbox_routes {
-            Some(mailbox_routes) => mailbox_routes.await,
-            None => Ok(()),
-        };
         let flush = self.relayed_flush.await;
         sessions
-            .and(routes)
             .and(flush)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
+}
 
+impl ScopedRoomSessionClient {
     /// Redeems an out-of-band [`ScopedInviteTicket`] this account was
     /// handed (G15), joining the Space it names -- ADR 0055 plan slice S15,
     /// the piece nothing before it wired up: [`reconcile_targets`] only
@@ -1207,12 +1281,14 @@ impl ScopedRoomSessionRuntime {
         &self,
         join_link: ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
         let (reply, reply_rx) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::RedeemJoinLink {
                 join_link,
                 display_name,
+                note,
                 reply,
             })
             .await
@@ -1305,7 +1381,7 @@ impl ScopedRoomSessionRuntime {
     /// account's own devices (ADR 0055 plan slice S37d) are no member's.
     /// Empty, never an error, when this runtime's own loop is not available
     /// to ask (already shut down, or every handle dropped without calling
-    /// [`Self::shutdown`]): unlike
+    /// [`ScopedRoomSessionRuntime::shutdown`]): unlike
     /// every other method here, there is no meaningfully distinct failure
     /// to report for a request this simple, and "no peers reachable" is
     /// already the honest answer in that case.
@@ -1557,8 +1633,8 @@ impl SessionEnd {
         }
     }
 
-    /// Test-only: the G2 counter this end counts toward.
-    #[cfg(test)]
+    /// Test and scale-lab only: the G2 counter this end counts toward.
+    #[cfg(any(test, feature = "scale-lab"))]
     fn event(self) -> super::metrics::SessionEvent {
         match self {
             Self::PeerDone => super::metrics::SessionEvent::EndedByPeer,
@@ -2003,6 +2079,10 @@ async fn run(
     let mut membership_closed = false;
     let mut authority_changes = app.scoped_room_runtime.authority_changes().subscribe();
     let mut authority_changes_closed = false;
+    // P-PRESENCE-SCALE section 5: what the desktop shows sets each Space's
+    // outbound target; a change of it takes a pass at once.
+    let mut on_screen = app.scoped_room_runtime.viewing().subscribe_on_screen();
+    let mut on_screen_closed = false;
     // Accounts whose authority changed since the last pass; `None` for
     // every account, after the broadcast lagged.
     let mut changed_authorities: Option<BTreeSet<AccountId>> = Some(BTreeSet::new());
@@ -2074,6 +2154,13 @@ async fn run(
                 &mut sessions,
             )
             .await;
+            stop_off_screen_excess_sessions(
+                &app,
+                local_account_id,
+                fanout.outbound_target_per_room,
+                &mut sessions,
+            )
+            .await;
             // ADR 0055 plan slice S37d: a device a changed authority holds
             // inactive -- revoked -- keeps no session.
             let changed = changed_authorities.replace(BTreeSet::new());
@@ -2122,8 +2209,11 @@ async fn run(
             let session_keys: BTreeSet<SessionKey> = sessions.keys().map(slot_key).collect();
             // ADR 0055 plan slice S34f: then the introductions this
             // account's own operations asked for, counted as in flight too.
+            let requested = introductions.take(local_account_id);
+            #[cfg(test)]
+            introductions.note_introduced(&requested, local_account_id, &session_keys);
             let introduced = introduction_dials(
-                introductions.take(local_account_id),
+                requested,
                 local_account_id,
                 &blocked,
                 &session_keys,
@@ -2176,7 +2266,7 @@ async fn run(
                 let now = Instant::now();
                 let holding = holding_dials(now, dial_started.values());
                 if budgeted && !dial_budget.take(now, holding) {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "scale-lab"))]
                     super::metrics::record_session_event(
                         super::metrics::SessionEvent::DialDeferred,
                     );
@@ -2192,7 +2282,7 @@ async fn run(
                 ));
                 in_flight.insert(abort_handle.id(), key);
                 dial_started.insert(abort_handle.id(), now);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::Dialed);
             }
             refresh_session_slots(&sessions, &in_flight, &session_slots);
@@ -2222,6 +2312,14 @@ async fn run(
         }
 
         inbound_endpoints.refresh(&app, local_account_id, &directory);
+        // R-NET-1: the members' devices keep their handshake budget.
+        if let Some(members) = inbound_endpoints.take_changed() {
+            let members = members
+                .iter()
+                .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint.as_bytes()).ok());
+            let known = app.scoped_room_runtime.known_peers();
+            known.replace(hub_net::KnownPeerGroup::Spaces, members);
+        }
 
         tokio::select! {
             biased;
@@ -2238,6 +2336,14 @@ async fn run(
                         reconcile_needed = true;
                     }
                     Err(_) => membership_closed = true,
+                }
+            }
+            // P-PRESENCE-SCALE section 5: what is on screen changed -- each
+            // Space's outbound target with it.
+            changed = on_screen.changed(), if !on_screen_closed => {
+                match changed {
+                    Ok(()) => reconcile_needed = true,
+                    Err(_) => on_screen_closed = true,
                 }
             }
             // ADR 0055 plan slices S37c and S37d: the local account's
@@ -2468,7 +2574,7 @@ async fn run(
                                 }
                             }
                             Some(OutboundAttemptOutcome::Ordinary(None)) => {
-                                #[cfg(test)]
+                                #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
                                 );
@@ -2563,7 +2669,7 @@ async fn run(
                         dial_started.insert(abort_handle.id(), Instant::now());
                         redemption_replies.insert(abort_handle.id(), reply);
                         refresh_session_slots(&sessions, &in_flight, &session_slots);
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "scale-lab"))]
                         super::metrics::record_session_event(
                             super::metrics::SessionEvent::Dialed,
                         );
@@ -2571,6 +2677,7 @@ async fn run(
                     Some(RuntimeCommand::RedeemJoinLink {
                         join_link,
                         display_name,
+                        note,
                         reply,
                     }) => {
                         let abort_handle =
@@ -2580,6 +2687,7 @@ async fn run(
                                 Arc::clone(&device),
                                 join_link,
                                 display_name,
+                                note,
                             ));
                         join_link_replies.insert(abort_handle.id(), reply);
                     }
@@ -2674,7 +2782,7 @@ async fn run(
                             dial_started.insert(abort_handle.id(), Instant::now());
                             ensure_session_replies.insert(abort_handle.id(), vec![reply]);
                             refresh_session_slots(&sessions, &in_flight, &session_slots);
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "scale-lab"))]
                             super::metrics::record_session_event(
                                 super::metrics::SessionEvent::Dialed,
                             );
@@ -2921,9 +3029,72 @@ async fn stop_hidden_space_sessions(
                 "scoped session runtime: the account's directory hides the Space; ending its \
                  session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop().await;
+        }
+    }
+}
+
+/// P-PRESENCE-SCALE section 5: ends, in every Space past its outbound target
+/// ([`super::viewing::ScopedViewing::outbound_target`]) -- one that left the
+/// screen -- the outbound member sessions beyond it, the newest first, so
+/// the longest-lived links stay. Sibling and inbound sessions never count.
+async fn stop_off_screen_excess_sessions(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    full_target: usize,
+    sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+) {
+    let viewing = app.scoped_room_runtime.viewing();
+    let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
+    for room_id in rooms {
+        let target = viewing.outbound_target(room_id, full_target);
+        let mut outbound: Vec<(Instant, SessionSlot)> = sessions
+            .iter()
+            .filter(|(slot, entry)| {
+                slot.0 == room_id
+                    && entry.outbound
+                    && !slot.1.is_sibling()
+                    && !entry.handle.is_finished()
+            })
+            .map(|(slot, entry)| (entry.established, *slot))
+            .collect();
+        if outbound.len() <= target {
+            continue;
+        }
+        outbound.sort_by_key(|(established, _)| Reverse(*established));
+        let excess = outbound.len() - target;
+        for (_, slot) in outbound.into_iter().take(excess) {
+            if let Some(entry) = sessions.remove(&slot) {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    peer = ?slot.1,
+                    reason = "off_screen",
+                    "scoped session runtime: the Space left the screen; ending an outbound \
+                     session past its target"
+                );
+                #[cfg(any(test, feature = "scale-lab"))]
+                super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+                #[cfg(feature = "scale-lab")]
+                lab_note_session_end(
+                    local_account_id,
+                    slot.1,
+                    room_id,
+                    crate::lab_support::LabRotationSide::Local,
+                    crate::lab_support::LabRotationReason::Idle,
+                );
+                let _ = entry.handle.stop().await;
+            }
         }
     }
 }
@@ -2992,8 +3163,16 @@ async fn stop_inactive_device_sessions(
                 reason = "device_inactive",
                 "scoped session runtime: the peer's device is no longer active; ending its session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop_revoked().await;
         }
     }
@@ -3039,8 +3218,16 @@ async fn stop_unproductive_sibling_sessions(
                 "scoped session runtime: a session with a sibling brought nothing the Space \
                  needs; ending it"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop().await;
             schedule_retry(retries, slot_key(&key), now, None);
         }
@@ -3146,8 +3333,16 @@ async fn install_session(
             reason = "double_dial",
             "scoped session runtime: resolving a same-pair double dial; ending the other link"
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "scale-lab"))]
         super::metrics::record_session_event(super::metrics::SessionEvent::StoppedDoubleDial);
+        #[cfg(feature = "scale-lab")]
+        lab_note_session_end(
+            local_account_id,
+            key.1,
+            key.0,
+            crate::lab_support::LabRotationSide::Local,
+            crate::lab_support::LabRotationReason::Other,
+        );
         if !keep_new {
             let _ = handle.stop().await;
             return;
@@ -3167,6 +3362,14 @@ async fn install_session(
                 outbound,
                 reason = "superseded",
                 "scoped session runtime: a new session with the same device replaces a live one"
+            );
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
             );
         }
         let _ = previous.handle.stop().await;
@@ -3225,6 +3428,28 @@ fn refresh_session_slots(
         .tracked = tracked;
 }
 
+/// The scale lab: one session close, as the liveness-tail rotation counter
+/// reads it (`crate::lab_support`): which side ended it, why, and whether the
+/// room had admitted anything here in the last 10 s -- the round-2 deferral
+/// window -- which the record fills itself.
+#[cfg(feature = "scale-lab")]
+fn lab_note_session_end(
+    local_account_id: AccountId,
+    peer: SessionPeer,
+    room_id: RoomId,
+    side: crate::lab_support::LabRotationSide,
+    reason: crate::lab_support::LabRotationReason,
+) {
+    crate::lab_support::record_rotation(
+        local_account_id,
+        peer.member(),
+        room_id,
+        side,
+        reason,
+        Instant::now().into_std(),
+    );
+}
+
 /// Removes every tracked session whose handle already reports finished,
 /// logging how it ended at info level and scheduling a retry for each.
 /// Awaiting `stop()` here never actually waits on live work: the handle
@@ -3255,8 +3480,24 @@ async fn reap_finished_sessions(
         if let Some(entry) = sessions.remove(&slot) {
             let result = entry.handle.stop().await;
             let end = SessionEnd::of(&result);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(end.event());
+            // The scale lab's rotation counter: the session ended from the
+            // peer's direction, its clean close its own rotation from here.
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Peer,
+                match end {
+                    SessionEnd::PeerDone => crate::lab_support::LabRotationReason::EndedByPeer,
+                    SessionEnd::Busy(_)
+                    | SessionEnd::Unauthorized
+                    | SessionEnd::Protocol
+                    | SessionEnd::Transport => crate::lab_support::LabRotationReason::Other,
+                },
+            );
             let mut floor = end.floor(key.1.is_sibling());
             if !dials_first(local_account_id, local_device_id, key.1) {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
@@ -3328,8 +3569,16 @@ async fn stop_removed_member_sessions(
                 reason = "peer_removed",
                 "scoped session runtime: the peer is no longer a member; ending its session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                key.1,
+                key.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop_revoked().await;
         }
     }
@@ -3362,8 +3611,16 @@ async fn stop_blocked_member_sessions(
                 reason = "peer_blocked",
                 "scoped session runtime: the local account blocked the peer; ending its session"
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            #[cfg(feature = "scale-lab")]
+            lab_note_session_end(
+                local_account_id,
+                slot.1,
+                slot.0,
+                crate::lab_support::LabRotationSide::Local,
+                crate::lab_support::LabRotationReason::Other,
+            );
             let _ = entry.handle.stop().await;
         }
         recent.remove(&slot_key(&slot));
@@ -3567,7 +3824,15 @@ fn reconcile_targets(
         let peers: Vec<AccountId> = candidates.iter().filter_map(|key| key.1.member()).collect();
         let recent_at =
             |peer: AccountId| recent.get(&(room_id, SessionPeer::Member(peer))).copied();
-        let cover_dials = cover.dials(&connected, &peers, recent_at);
+        let mut cover_dials = cover.dials(&connected, &peers, recent_at);
+        // P-PRESENCE-SCALE D2: then the viewer cover of the channel on
+        // screen, past the target too.
+        let covered: BTreeSet<AccountId> = connected.iter().chain(&cover_dials).copied().collect();
+        cover_dials.extend(
+            app.scoped_room_runtime
+                .viewing()
+                .cover_dials(room_id, &covered, &peers),
+        );
         candidates.retain(|key| {
             key.1
                 .member()
@@ -3582,7 +3847,11 @@ fn reconcile_targets(
         let held_for_room = outbound_sessions.iter().filter(is_member_in_room).count()
             + in_flight.iter().filter(is_member_in_room).count()
             + cover_dials.len();
-        let remaining = outbound_target_per_room.saturating_sub(held_for_room);
+        let target = app
+            .scoped_room_runtime
+            .viewing()
+            .outbound_target(room_id, outbound_target_per_room);
+        let remaining = target.saturating_sub(held_for_room);
         if remaining == 0 {
             continue;
         }
@@ -3907,8 +4176,16 @@ async fn rotate_sessions(
                     "scoped session runtime: rotating the oldest outbound session to a random \
                      member"
                 );
-                #[cfg(test)]
+                #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::StoppedRotation);
+                #[cfg(feature = "scale-lab")]
+                lab_note_session_end(
+                    local_account_id,
+                    SessionPeer::Member(victim),
+                    room_id,
+                    crate::lab_support::LabRotationSide::Local,
+                    crate::lab_support::LabRotationReason::RotateSessions,
+                );
                 let _ = entry.handle.stop().await;
             }
         }
@@ -4429,9 +4706,10 @@ async fn join_link_redemption_attempt_outcome(
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
     display_name: Option<String>,
+    note: Option<String>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
-        run_join_link_redemption_attempt(app, dialer, device, join_link, display_name).await,
+        run_join_link_redemption_attempt(app, dialer, device, join_link, display_name, note).await,
     )
 }
 
@@ -4455,11 +4733,12 @@ async fn run_join_link_redemption_attempt(
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
     display_name: Option<String>,
+    note: Option<String>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
     tokio::time::timeout(
         SCOPED_SESSION_ESTABLISH_DEADLINE,
-        redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, remote),
+        redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, note, remote),
     )
     .await
     .map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?
@@ -4476,6 +4755,7 @@ async fn redeem_join_link_over_dial(
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
     display_name: Option<String>,
+    note: Option<String>,
     remote: IrohEndpointAddr,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
@@ -4494,6 +4774,7 @@ async fn redeem_join_link_over_dial(
         session,
         device,
         display_name,
+        note,
         now_ms,
     )
     .await?;

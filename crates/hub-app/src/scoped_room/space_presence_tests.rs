@@ -1,8 +1,8 @@
-//! In-process tests for plan slice S44e: online presence
-//! (`super::space_presence`) over real sessions on
+//! In-process tests for plan slice S44e and P-PRESENCE-SCALE D1: online
+//! presence (`super::space_presence`) over real sessions on
 //! `hub_net::scoped_link::MemoryNetwork` with a paused clock, which also
 //! moves the presence clock (`voice_presence::presence_now_ms`), so
-//! heartbeats and expiry run on virtual time. A member's side of its session
+//! renewals and expiry run on virtual time. A member's side of its session
 //! with the owner is driven by hand ([`ManualPeer`]), so a test writes
 //! presence frames of its own -- stale, forged, foreign or requests -- and
 //! sees every frame the owner's session sends back.
@@ -19,13 +19,11 @@ use std::{sync::Arc, time::Duration};
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
-    limits::{
-        LAST_SEEN_RETENTION_MS, PRESENCE_EXPIRY_MS, PRESENCE_HEARTBEAT_INTERVAL_MS,
-        PRESENCE_REQUEST_MIN_INTERVAL_MS,
-    },
+    limits::{LAST_SEEN_RETENTION_MS, PRESENCE_RENEWAL_MIN_MS, PRESENCE_REQUEST_MIN_INTERVAL_MS},
     message::MessageType,
     presence_state::{
-        PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState,
     },
     room_scope::derive_room_scope_id,
     room_scoped_session::{
@@ -55,6 +53,12 @@ const LIVE_BOUND: Duration = Duration::from_secs(10);
 /// Bound on a hand-driven member reading one frame: longer than any test
 /// here runs.
 const FRAME_BOUND: Duration = Duration::from_secs(900);
+
+/// How often a device renews its state in the small Spaces here.
+const RENEWAL_MS: u64 = PRESENCE_RENEWAL_MIN_MS;
+
+/// How long a state of the small Spaces here lives: two and a half renewals.
+const EXPIRY_MS: u64 = RENEWAL_MS * 5 / 2;
 
 #[path = "space_presence_tests/connected_identity_tests.rs"]
 mod connected_identity_tests;
@@ -386,6 +390,7 @@ fn signed_state(
             sequence,
             flags,
             created_at_ms,
+            ext: PresenceStateExt::default(),
         })
         .expect("sign a presence state")
 }
@@ -398,20 +403,25 @@ fn presence_states(room_id: RoomId, states: Vec<SignedPresenceState>) -> RoomSco
     }
 }
 
-/// The state of `account_id` a `PresenceState` frame carries, if `kind` is
-/// one carrying any.
+/// The state of `account_id` a `PresenceState` frame, or a `PresencePush`
+/// down the Space's presence tree, carries, if `kind` is one carrying any.
 fn carried_state(
     kind: &RoomScopedFrameKind,
     account_id: AccountId,
 ) -> Option<PresenceStateUnsigned> {
-    let RoomScopedFrameKind::PresenceState { states, .. } = kind else {
-        return None;
+    let states: Vec<&SignedPresenceState> = match kind {
+        RoomScopedFrameKind::PresenceState { states, .. } => states.as_slice().iter().collect(),
+        RoomScopedFrameKind::PresencePush { entries, .. } => entries
+            .as_slice()
+            .iter()
+            .map(|entry| &entry.state)
+            .collect(),
+        _ => return None,
     };
     states
-        .as_slice()
-        .iter()
+        .into_iter()
         .find(|state| state.unsigned.account_id == account_id)
-        .map(|state| state.unsigned)
+        .map(|state| state.unsigned.clone())
 }
 
 /// What `account`'s book shows of `member` in `room_id` now.
@@ -453,6 +463,7 @@ fn presence_request(room_id: RoomId) -> RoomScopedFrameKind {
     RoomScopedFrameKind::PresenceRequest {
         topic: space_topic(room_id),
         with_last_seen: false,
+        after: None,
     }
 }
 
@@ -559,6 +570,7 @@ async fn a_session_announces_this_device_and_asks_a_cold_book() {
             RoomScopedFrameKind::PresenceRequest {
                 topic,
                 with_last_seen,
+                ..
             } => Some((*topic, *with_last_seen)),
             _ => None,
         })
@@ -578,11 +590,12 @@ async fn a_session_announces_this_device_and_asks_a_cold_book() {
     peer.stop().await;
 }
 
-/// Plan slice S44e: this device repeats its state every minute; turning
-/// sharing off sends one `OFFLINE | HIDDEN` state and then nothing, and
-/// turning it on again announces a fresh incarnation.
+/// Plan slice S44e: this device renews its state every minute in a small
+/// Space, down the Space's presence tree; turning sharing off sends one
+/// `OFFLINE | HIDDEN` state and then nothing, and turning it on again
+/// announces a fresh incarnation.
 #[tokio::test(start_paused = true)]
-async fn heartbeats_repeat_every_minute_until_sharing_stops() {
+async fn renewals_repeat_every_minute_until_sharing_stops() {
     let owner = TestAccount::create("s44e-heartbeat-owner").await;
     let member = TestAccount::create("s44e-heartbeat-member").await;
     let room_id = space_with_members(&owner, &[&member], 1_000);
@@ -597,14 +610,14 @@ async fn heartbeats_repeat_every_minute_until_sharing_stops() {
         .await
         .expect("the owner announces itself");
 
-    let heartbeat_bound = Duration::from_millis(PRESENCE_HEARTBEAT_INTERVAL_MS) + LIVE_BOUND;
+    let heartbeat_bound = Duration::from_millis(RENEWAL_MS) + LIVE_BOUND;
     let heartbeat = peer
         .next_frame(heartbeat_bound, |kind| carried_state(kind, owner_id))
         .await
         .expect("the owner repeats its state");
     assert_eq!(heartbeat.incarnation, first.incarnation);
     assert_eq!(heartbeat.sequence, first.sequence + 1);
-    assert!(heartbeat.created_at_ms >= first.created_at_ms + PRESENCE_HEARTBEAT_INTERVAL_MS);
+    assert!(heartbeat.created_at_ms >= first.created_at_ms + RENEWAL_MS);
 
     let rooms = owner.app.scoped_rooms();
     // Turned off a while after the heartbeat, so its hidden state is created
@@ -622,7 +635,7 @@ async fn heartbeats_repeat_every_minute_until_sharing_stops() {
     assert_eq!(hidden.flags, PresenceFlags::OFFLINE | PresenceFlags::HIDDEN);
     assert_eq!(hidden.sequence, heartbeat.sequence + 1);
     assert_eq!(hidden.created_at_ms, hidden_since_ms);
-    let quiet = Duration::from_millis(2 * PRESENCE_HEARTBEAT_INTERVAL_MS);
+    let quiet = Duration::from_millis(2 * RENEWAL_MS);
     let more = peer
         .next_frame(quiet, |kind| carried_state(kind, owner_id))
         .await;
@@ -680,7 +693,7 @@ async fn a_member_is_online_until_its_state_expires() {
     assert_eq!(link.rtt_ms, Some(24));
     assert_eq!(stored_last_seen(&owner, room_id, member_id), None);
 
-    let expiry = created_at_ms + PRESENCE_EXPIRY_MS;
+    let expiry = created_at_ms + EXPIRY_MS;
     tokio::time::sleep(Duration::from_millis(
         expiry.saturating_sub(presence_now_ms()),
     ))
@@ -718,11 +731,7 @@ async fn invalid_states_are_dropped() {
 
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (16, 17)).await;
-    peer.start(RoomScopedFrameKind::PresenceRequest {
-        topic: space_topic(room_id),
-        with_last_seen: false,
-    })
-    .await;
+    peer.start(presence_request(room_id)).await;
     // Past the window in which the member's states answer the owner's own
     // request, which would take a stale one as evidence.
     tokio::time::sleep(Duration::from_millis(space_presence::ANSWER_WINDOW_MS)).await;
@@ -757,18 +766,15 @@ async fn invalid_states_are_dropped() {
 }
 
 /// Plan slice S44e: a request is answered at most once a minute per peer;
-/// the answer is what tells the member's own state back, since forwarding
-/// never sends a peer what it sent.
+/// the answer is what tells the member's own state back, since the presence
+/// tree never sends a peer what it sent.
 #[tokio::test(start_paused = true)]
 async fn a_request_is_answered_once_a_minute() {
     let owner = TestAccount::create("s44e-request-owner").await;
     let member = TestAccount::create("s44e-request-member").await;
     let room_id = space_with_members(&owner, &[&member], 1_000);
     let member_id = member.account_id();
-    let request = || RoomScopedFrameKind::PresenceRequest {
-        topic: space_topic(room_id),
-        with_last_seen: false,
-    };
+    let request = || presence_request(room_id);
 
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (18, 19)).await;
@@ -910,14 +916,14 @@ async fn a_restarted_device_keeps_a_tombstone_and_refuses_older_evidence() {
     let created_at_ms = presence_now_ms() - 5;
     let online = signed_state(&hider, room_id, 1, PresenceFlags::NONE, created_at_ms);
     from_hider
-        .start(presence_states(room_id, vec![online]))
+        .start(presence_states(room_id, vec![online.clone()]))
         .await;
     let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
     let hidden = signed_state(&hider, room_id, 2, flags, created_at_ms + 1);
     from_hider
-        .write(presence_states(room_id, vec![hidden]))
+        .write(presence_states(room_id, vec![hidden.clone()]))
         .await;
-    let tombstone = || stored_row(&owner, room_id, hider_id).map(|row| row.state) == Some(hidden);
+    let tombstone = || stored_row(&owner, room_id, hider_id).is_some_and(|row| row.state == hidden);
     assert!(
         eventually(LIVE_BOUND, tombstone).await,
         "the tombstone was never stored"
@@ -1004,7 +1010,7 @@ async fn a_session_after_going_offline_announces_nothing() {
     let mut second = ManualPeer::connect(&network, &other, &owner, room_id, (48, 49)).await;
     let state = signed_state(&other, room_id, 1, PresenceFlags::NONE, presence_now_ms());
     second.start(presence_states(room_id, vec![state])).await;
-    let quiet = Duration::from_millis(2 * PRESENCE_HEARTBEAT_INTERVAL_MS);
+    let quiet = Duration::from_millis(2 * RENEWAL_MS);
     let meanwhile = second.next_frame(quiet, announcement).await;
     assert_eq!(meanwhile, None, "announced while offline");
     assert!(!presence_of(&owner, room_id, owner_id).online);
@@ -1184,16 +1190,16 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
     let heartbeat_ms = presence_now_ms() + ahead_ms;
     let heartbeat = signed_state(&hider, room_id, 1, PresenceFlags::NONE, heartbeat_ms);
     from_hider
-        .start(presence_states(room_id, vec![heartbeat]))
+        .start(presence_states(room_id, vec![heartbeat.clone()]))
         .await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
     let hidden_ms = presence_now_ms() + ahead_ms;
     let hidden = signed_state(&hider, room_id, 2, flags, hidden_ms);
     from_hider
-        .write(presence_states(room_id, vec![hidden]))
+        .write(presence_states(room_id, vec![hidden.clone()]))
         .await;
-    let tombstone = || stored_row(&owner, room_id, hider_id).map(|row| row.state) == Some(hidden);
+    let tombstone = || stored_row(&owner, room_id, hider_id).is_some_and(|row| row.state == hidden);
     assert!(
         eventually(LIVE_BOUND, tombstone).await,
         "the tombstone was never stored"
@@ -1204,7 +1210,7 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
     // count as online: an answer can only offer it as evidence.
     space_presence::network_stopped(&owner.app);
     space_presence::network_started(&owner.app);
-    let too_old_ms = heartbeat_ms + PRESENCE_EXPIRY_MS + 1_000;
+    let too_old_ms = heartbeat_ms + EXPIRY_MS + 1_000;
     tokio::time::sleep(Duration::from_millis(too_old_ms - presence_now_ms())).await;
 
     let mut from_other = ManualPeer::connect(&network, &other, &owner, room_id, (62, 63)).await;
@@ -1224,7 +1230,7 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let later = signed_state(&other, room_id, 2, PresenceFlags::NONE, presence_now_ms());
     from_other
-        .write(presence_states(room_id, vec![later]))
+        .write(presence_states(room_id, vec![later.clone()]))
         .await;
     let taken = || {
         owner
@@ -1301,7 +1307,7 @@ async fn the_owner_sees_a_fresh_joiner_online_within_seconds_and_after() {
 
     // Past the expiry of the joiner's first state: only its heartbeats keep
     // it online.
-    tokio::time::sleep(Duration::from_millis(PRESENCE_EXPIRY_MS)).await;
+    tokio::time::sleep(Duration::from_millis(EXPIRY_MS)).await;
     assert!(sees_joiner(), "the joiner stopped repeating its state");
 
     let _ = joiner_session.stop().await;
@@ -1387,7 +1393,7 @@ async fn contact_presence_new_incarnation_survives_an_inactive_shared_room_tombs
         .sign_presence_state(unsigned)
         .expect("sign genuinely new incarnation");
     live_peer
-        .start(presence_states(active, vec![visible]))
+        .start(presence_states(active, vec![visible.clone()]))
         .await;
     assert!(
         eventually(LIVE_BOUND, || shows_online(
@@ -1552,4 +1558,45 @@ async fn contact_presence_rechecks_current_device_generation_and_signature_of_lo
     assert!(!row.online);
     assert!(!row.visibility_known);
     assert_eq!(row.last_seen_ms, None);
+}
+
+/// Plan P-SPACE-SCALE R-SPACE-5: contact presence reads at most 32 Spaces,
+/// taken from the Spaces the local account is still in. Thirty-two left
+/// Spaces, all with lower ids than the one live Space, neither use the 32 up
+/// nor make the answer partial.
+#[tokio::test(start_paused = true)]
+async fn presence_ignores_left_spaces_before_taking_thirty_two() {
+    let owner = TestAccount::create("space-scale-left-owner").await;
+    let member = TestAccount::create("space-scale-left-member").await;
+    let mut rooms: Vec<RoomId> = (0..33_u64)
+        .map(|index| space_with_members(&owner, &[&member], 1_000 + index * 1_000))
+        .collect();
+    rooms.sort_unstable();
+    let live = rooms.pop().expect("33 Spaces");
+    for (index, room_id) in (0_u64..).zip(&rooms) {
+        member
+            .app
+            .scoped_rooms()
+            .leave_space(&member.device, *room_id, 100_000 + index)
+            .expect("the member leaves a Space");
+    }
+
+    let at = presence_now_ms().saturating_sub(5);
+    member
+        .app
+        .store()
+        .put_room_scoped_last_seen(&[RoomScopedLastSeen {
+            state: signed_state(&owner, live, 1, PresenceFlags::OFFLINE, at),
+            last_seen_ms: at,
+        }])
+        .expect("store the owner's last seen in the live Space");
+    let (mut rows, partial) = member
+        .app
+        .scoped_rooms()
+        .contact_visible_presence(&[owner.account_id()])
+        .expect("read contact presence");
+    assert!(!partial, "left Spaces do not count toward the 32");
+    let row = rows.remove(0);
+    assert!(row.visibility_known, "the live Space is read");
+    assert_eq!(row.last_seen_ms, Some(at));
 }

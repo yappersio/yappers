@@ -57,12 +57,12 @@ pub use fold::{
     reduce_scoped_space_extensible,
 };
 pub use judge::{
-    AccessLevel, AccessSource, ContentNeed, GovernanceView, GrantLoss, GrantLosses, LaneChainId,
-    LanePosition, LaneStanding, StatementReading, lane_standing_at,
+    AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
+    LaneChainId, LanePosition, LaneStanding, StatementReading, lane_standing_at,
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
-    StatementTip, lane_profile,
+    StatementTip, lane_losses, lane_profile,
 };
 
 /// The Space's immutable founding facts: its founder -- its first owner,
@@ -246,7 +246,7 @@ pub struct ScopedSpaceAvatarState {
 /// `SPACE_MAILBOX_ROUTE` operation that set it, the membership incarnation
 /// it belongs to and ends with, and the hosted mailbox, inbox and Space
 /// intake secret it advertises.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceMailboxRoute {
     pub operation_id: RoomOperationId,
     pub membership_operation_id: RoomOperationId,
@@ -306,6 +306,24 @@ impl ScopedChainCutoffs {
             .into_iter()
             .flatten()
             .copied()
+    }
+
+    /// Cuts each chain of the enclosing scope the list leaves out at `held`,
+    /// the subject's chain tops the loss's own causal past holds there, each
+    /// as (device, generation, `author_seq`, tip) (P-SPACE-AUTHZ slice AZ0): a
+    /// loss lists its subject's lane chains alone, and the scope's own are
+    /// derived, so no account has too many chains to be cut. A listed chain
+    /// keeps what its loss stated.
+    pub(crate) fn with_scope_chains(
+        mut self,
+        held: impl IntoIterator<Item = (DeviceId, u32, u64, RoomOperationId)>,
+    ) -> Self {
+        for (device_id, device_generation, author_seq, tip) in held {
+            self.0
+                .entry((None, device_id, device_generation))
+                .or_insert_with(|| BTreeSet::from([(author_seq, tip)]));
+        }
+        self
     }
 
     /// Every listed chain with its stated tips, in ascending chain order.
@@ -372,6 +390,8 @@ pub enum ScopedAuthorization {
 /// arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedRejectReason {
+    #[error("this Space is full")]
+    SpaceFull,
     #[error("scoped operation belongs to a different room")]
     WrongRoom,
     #[error("scoped operation kind or action is outside this slice's genesis-generation model")]
@@ -566,4 +586,70 @@ pub enum ScopedRejectReason {
     WordFilterPermissionDenied,
     #[error("issuer lacks moderate_messages permission for approving held messages")]
     MessageApprovalPermissionDenied,
+    /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
+    /// of it, or a subject it names is unknown to this build, which stores it
+    /// without effect.
+    #[error("the record is of a kind this build does not know")]
+    UnknownToThisBuild,
+    /// P-SPACE-AUTHZ rule 4: content encrypted under an epoch whose
+    /// announcement's anchor its own does not hold.
+    #[error("the content's anchor does not hold the anchor of its epoch's announcement")]
+    AnchorBehindEpoch,
+    /// P-SPACE-CHECKPOINTS section 3: fewer than
+    /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the previous checkpoint,
+    /// or the previous one has no effect.
+    #[error("the governance checkpoint is not due")]
+    CheckpointNotDue,
+    /// P-SPACE-CHECKPOINTS section 2: a committed count or root differs from
+    /// this device's recomputation at the checkpoint's causal frontier.
+    #[error("the governance checkpoint differs from the governance it covers")]
+    CheckpointMismatch,
+    /// The previous checkpoint it names is no checkpoint of its scope in its
+    /// causal past.
+    #[error("the governance checkpoint does not follow the checkpoint it names")]
+    InvalidCheckpoint,
+}
+
+impl ScopedRejectReason {
+    /// Whether the reason is only a permission, a channel access or the
+    /// Space's ownership the author lacks: what a rule this build cannot read
+    /// may give it (P-FORWARD-COMPAT slice 4).
+    #[must_use]
+    pub const fn is_permission_denial(self) -> bool {
+        matches!(
+            self,
+            Self::ChannelCreatePermissionDenied
+                | Self::InvitePermissionDenied
+                | Self::ChannelAccessGrantPermissionDenied
+                | Self::ChannelKeyEpochPermissionDenied
+                | Self::CategoryCreatePermissionDenied
+                | Self::CategoryUpdatePermissionDenied
+                | Self::CategoryArchivePermissionDenied
+                | Self::ChannelPlacementPermissionDenied
+                | Self::SpaceAvatarPermissionDenied
+                | Self::SpaceJoinPolicyPermissionDenied
+                | Self::SpaceHistoryPolicyPermissionDenied
+                | Self::MessageDeletePermissionDenied
+                | Self::SendMessagePermissionDenied
+                | Self::KickPermissionDenied
+                | Self::BanPermissionDenied
+                | Self::UnbanPermissionDenied
+                | Self::RevocationCutoffPermissionDenied
+                | Self::RolePermissionDenied
+                | Self::AdminPermissionDenied
+                | Self::ChannelAccessDenied
+                | Self::ChannelReadOnly
+                | Self::ChannelAccessRevokePermissionDenied
+                | Self::ChannelUpdatePermissionDenied
+                | Self::ChannelArchivePermissionDenied
+                | Self::SpaceUpdatePermissionDenied
+                | Self::SpaceArchiveNotOwner
+                | Self::PinPermissionDenied
+                | Self::ReactionPermissionDenied
+                | Self::OwnershipTransferNotOwner
+                | Self::WordFilterPermissionDenied
+                | Self::MessageApprovalPermissionDenied
+        )
+    }
 }

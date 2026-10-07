@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
@@ -55,7 +55,7 @@ export function ScopedChannelSettingsPanel({
         <HubIconButton
           label={messages.scopedSpaces.closePanel}
           size="sm"
-          icon={<X aria-hidden="true" size={18} />}
+          icon={<CloseIcon aria-hidden="true" size={18} />}
           onClick={onClose}
         />
       </header>

@@ -530,7 +530,7 @@ describe("profile photo bridge contract", () => {
 
   it("keeps, removes or sets the photo with a profile update", async () => {
     vi.mocked(invoke).mockResolvedValue(response.snapshot);
-    const text = { displayName: "Ada", about: "notes", status: "" };
+    const text = { displayName: "Ada", about: "notes", status: "", banner: null };
 
     await updateProfile("Ada", "notes", "");
     expect(invoke).toHaveBeenLastCalledWith("update_profile", { ...text, avatar: null });
@@ -545,6 +545,22 @@ describe("profile photo bridge contract", () => {
     expect(invoke).toHaveBeenLastCalledWith("update_profile", {
       ...text,
       avatar: { kind: "set", avatarBase64: "iVBORw0KGgoA" },
+    });
+  });
+
+  it("keeps, removes or sets the banner with a profile update", async () => {
+    vi.mocked(invoke).mockResolvedValue(response.snapshot);
+    const text = { displayName: "Ada", about: "", status: "", avatar: null };
+
+    await updateProfile("Ada", "", "", { kind: "keep" }, { kind: "remove" });
+    expect(invoke).toHaveBeenLastCalledWith("update_profile", {
+      ...text,
+      banner: { kind: "remove" },
+    });
+    await updateProfile("Ada", "", "", { kind: "keep" }, { kind: "set", key: "city-rome" });
+    expect(invoke).toHaveBeenLastCalledWith("update_profile", {
+      ...text,
+      banner: { kind: "set", key: "city-rome" },
     });
   });
 

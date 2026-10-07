@@ -19,6 +19,27 @@ export const MESSAGES_SCENARIOS = [
   { id: "messages-classic", world: "default", route: aiko },
   { id: "messages-classic-loading", world: "loading", route: aiko },
   { id: "messages-classic-offline", world: "offline", route: aiko },
+  { id: "messages-classic-update-required", world: "dm-update-required", route: aiko },
+  // P-MULTI-DEVICE-DM, D4: the (edited) marker, an own DM edited in place, and the delete question.
+  { id: "messages-classic-edited", world: "dm-edited", route: aiko },
+  {
+    id: "messages-classic-edit-in-place",
+    world: "dm-edited",
+    route: aiko,
+    steps: [
+      { kind: "click", role: "button", nameKey: "messages.editMessage" },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "messages-classic-delete-dialog",
+    world: "dm-edited",
+    route: aiko,
+    steps: [
+      { kind: "click", role: "button", nameKey: "messages.deleteMessage" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   {
     id: "messages-appearance",
     world: "default",

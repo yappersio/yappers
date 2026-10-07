@@ -463,6 +463,23 @@
 }
 
 .hub-scope-voice-panel.hub-part-links,
+/* A call on forwarders (P-VOICE-FORWARDERS): whom this device relays, or Try another route. */
+.hub-scope-voice-panel.hub-part-call-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 6px 0 0;
+  color: var(--hub-voice-panel-fg-muted);
+  font: var(--hub-type-meta);
+  font-size: 11.5px;
+}
+
+.hub-scope-voice-panel.hub-part-call-line > [data-truncate] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .hub-scope-voice-panel.hub-part-ptt-line {
   display: flex;
   align-items: center;
@@ -841,7 +858,18 @@
 
 .hub-scope-voice-stage.hub-part-join {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A large call with no room for this device (P-VOICE-FORWARDERS). */
+.hub-scope-voice-stage.hub-part-refusal {
+  margin: 0;
+  max-inline-size: 48ch;
+  color: var(--hub-danger);
+  font: var(--hub-type-meta);
+  text-align: center;
 }
 
 /* ------------------------------------------------------------------ */

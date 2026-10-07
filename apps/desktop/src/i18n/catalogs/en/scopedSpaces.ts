@@ -62,14 +62,16 @@ export const scopedSpacesMessages = {
   dashboardRefreshFailed: "Space activity couldn't be refreshed.",
   dashboardUnknown: "Not available yet",
   dashboardOnlineUnknown: "Online count unavailable",
-  dashboardNoActivity: "No recent activity available",
+  dashboardNoActivity: "Recent activity unavailable",
   dashboardActivity: (when: string) => `Last activity ${when}`,
-  dashboardMembers: (count: string) => `${count} members`,
+  dashboardMembers: (count:number,formatted:string) => `${formatted} ${count===1?"member":"members"}`,
   dashboardOnline: (count: string) => `${count} online`,
-  dashboardMentions: (count: string) => `${count} mentions`,
-  dashboardMentionsAtLeast: (count: string) => `At least ${count} mentions`,
+  dashboardMentions: (count:number,formatted:string) => `${formatted} ${count===1?"mention":"mentions"}`,
+  dashboardMentionsAtLeast: (count:number,formatted:string) => `At least ${formatted} ${count===1?"mention":"mentions"}`,
   dashboardMentionsPartial: "Some mentions may be missing.",
   dashboardChannelInSpace: (channel: string, space: string) => `${channel} in ${space}`,
+  dashboardVoicePeople:(count:number,formatted:string)=>`${formatted} ${count===1?"person":"people"}`,
+  dashboardVoiceEmpty:"No one here",
   dashboardPeopleMore: (count: string) => `and ${count} more`,
   dashboardCreateDescription: "Start a Space for your people.",
   dashboardJoinDescription: "Use an invite code or link.",
@@ -217,6 +219,11 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   removingAdmin: "Removing…",
+  // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
+  cutUse: "Cut use of the last role change",
+  cutUseTitle: (name: string) => `Cut ${name}'s use of the last role change?`,
+  cutUseDetail: "What that change took away stops working for them in every channel now.",
+  cutUseConfirm: "Cut use",
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Add friend",
@@ -356,9 +363,12 @@ export const scopedSpacesMessages = {
   joinWithLink: "Join with a code or link",
   joinWithLinkTitle: "Join a Space",
   joinPreviewInviteOnly: "This Space requires a personal invitation.",
+  spaceFull: "This Space is full",
   joinLinkRequired: "Enter an invite code or paste a link.",
-  joinDisplayNameLabel: "Display name",
-  joinDisplayNameHint: "Shown to the owner if this link needs approval. Optional.",
+  joinDisplayNameLabel: "Name for the owner",
+  joinDisplayNameHint: "Shown only if joining needs the owner's approval.",
+  joinNoteLabel: "Note to the owner",
+  joinNoteTooLong: "This note is too long.",
   join: "Join",
   joining: "Joining…",
   joinRequestPending: "Your request was sent. When it is approved, press Check approval to join.",
@@ -369,6 +379,7 @@ export const scopedSpacesMessages = {
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
   spaceSettings: "Space settings",
   settingsPanelTitle: "Space settings",
+  updateToManage: "Update to manage this Space",
   joinPolicyHeading: "Who can join",
   joinPolicyLoading: "Loading join policy…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
@@ -440,13 +451,9 @@ export const scopedSpacesMessages = {
   backdropDescription: "Only on this device. Other members keep their own view.",
   backdropLegend: "Backdrop",
   backdropSave: "Save backdrop",
-  backdropScene: (index: number) => `Scene ${index}`,
-  backdropTokyo: "Tokyo",
-  backdropIstanbul: "Istanbul",
   optional: "Optional",
   channelActions: (channelName: string) => `Actions for #${channelName}`,
   moveFailed: (channelName: string) => `Couldn't move #${channelName}`,
-  channelKicker: (ordinal: string) => `CH ${ordinal}`,
   privateLabel: "Private",
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh this channel",
@@ -537,7 +544,6 @@ export const scopedSpacesMessages = {
   channelE2eeTooltip: "Messages in this channel are end-to-end encrypted",
   composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
   composerE2eeBandDetail: "delivered peer to peer",
-  composerE2eeFooterDetail: "Kept on your devices, synced peer to peer",
 
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
@@ -555,6 +561,8 @@ export const scopedSpacesMessages = {
         return "That Space or channel could not be found.";
       case "scoped_rejected":
         return "The Space rejected this action.";
+      case "scoped_space_full":
+        return "This Space is full";
       case "scoped_network_unavailable":
         return "The network is unavailable right now.";
       case "attachment_fetch_intent_changed":
@@ -575,6 +583,18 @@ export const scopedSpacesMessages = {
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
       case "scoped_word_filter_blocked":
         return "This Space's word filter blocks that message. Change the words and send it again.";
+      case "scoped_change_too_large":
+        return "This change affects too many members for now. It will be possible after an update.";
+      case "nothing_to_cut":
+        return "Nothing to cut.";
+      case "scoped_update_required":
+        return "Update Yappers to manage this Space.";
+      case "scoped_voice_call_full":
+        return "This call is full (75 people).";
+      case "scoped_voice_call_full_capacity":
+        return "This call is full: its members' connections can't carry more people.";
+      case "scoped_voice_call_needs_update":
+        return "Someone in this call needs to update Yappers before more people can join.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       // A leave or a deletion that could not end the call this device holds in the Space first.

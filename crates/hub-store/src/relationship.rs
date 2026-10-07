@@ -23,8 +23,10 @@ pub use publication::{
     AuthoredRelationshipPublication, MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT,
     MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS, MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
     MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY, PublishedRelationshipPublication,
-    PublishedRelationshipRecovery, RelationshipHubCardReceiveError, RelationshipPublicationPage,
-    RelationshipPublicationPageRecord, StagedRelationshipPublication,
+    PublishedRelationshipRecovery, RelationshipHubCardReceiveError,
+    RelationshipHubCardReceiveOutcome, RelationshipPublicationPage,
+    RelationshipPublicationPageRecord, RelationshipStagingDisposition,
+    StagedRelationshipPublication,
 };
 pub use quarantine::{
     MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,

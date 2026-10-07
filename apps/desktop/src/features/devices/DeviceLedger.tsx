@@ -1,9 +1,16 @@
+import { DeviceConnectionCue } from "./DeviceConnectionCue";
 import { ChevronRight, Laptop } from "lucide-react";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { DeviceStateCue } from "./DeviceStateCue";
-import { deviceDisplayName, orderedDevices, type DeviceTarget } from "./deviceModel";
+import {
+  ACCOUNT_DEVICE_LIMIT,
+  deviceDisplayName,
+  deviceStateCounts,
+  orderedDevices,
+  type DeviceTarget,
+} from "./deviceModel";
 
 /**
  * The device ledger (design-system 10.15, N): every device as a two-line row
@@ -14,10 +21,12 @@ import { deviceDisplayName, orderedDevices, type DeviceTarget } from "./deviceMo
  * navigation link -- so it needs no extra keyboard wiring.
  */
 export function DeviceLedger({
+  accountId = null,
   devices,
   selected,
   onSelect,
 }: {
+  accountId?: string | null;
   devices: readonly DeviceSnapshot[];
   selected: DeviceTarget | null;
   onSelect(target: DeviceTarget): void;
@@ -33,6 +42,9 @@ export function DeviceLedger({
           </h2>
           <p className="hub-visually-hidden">{messages.devices.ledgerDescription}</p>
         </div>
+        <span className="device-ledger-cap" data-type="meta" data-numeric="">
+          {messages.devices.deviceCap(deviceStateCounts(devices).active, ACCOUNT_DEVICE_LIMIT)}
+        </span>
       </div>
       <ol className="device-ledger-list">
         {ordered.map((device) => {
@@ -64,6 +76,7 @@ export function DeviceLedger({
                 <span data-scope="list-row" data-part="label" className="device-ledger-identity hub-has-scope hub-scope-list-row hub-has-part hub-part-label">
                   <strong>{name}</strong>
                   <DeviceStateCue status={device.status} />
+                  {accountId !== null && <DeviceConnectionCue accountId={accountId} device={device} />}
                 </span>
                 <span data-scope="list-row" data-part="end" aria-hidden="true"
                   className="hub-has-scope hub-scope-list-row hub-has-part hub-part-end"

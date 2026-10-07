@@ -12,8 +12,7 @@ export interface HubSurfaceProps extends HTMLAttributes<HTMLElement> {
 }
 
 /**
- * The generic content surface (design-system 6.43; was `SolidSurface` /
- * `GlassSurface`, design-system Appendix C -- see `guards/deprecations.ts`).
+ * The generic content surface (design-system 6.43).
  * `glass` uses the look's material tier (2.11: baked, never an animated
  * `backdrop-filter`, except the two regions the tier allows); frames and
  * corner decoration come from the skin's `::before`/`::after` shape recipe
@@ -44,7 +43,7 @@ export function HubSurface({
           {header}
         </div>
       )}
-      <div data-scope="surface" data-part="body" className="hub-has-scope hub-scope-surface hub-has-part hub-part-body">
+      <div data-scope="surface" data-part="body" className="hub-empty-body hub-has-scope hub-scope-surface hub-has-part hub-part-body">
         {children}
       </div>
       {footer !== undefined && (

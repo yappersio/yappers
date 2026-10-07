@@ -70,6 +70,12 @@
   padding-inline: var(--hub-space-2);
 }
 
+/* The QR button spans the column under the friend code card, its label centred. */
+.hub-scope-people-nav.hub-part-invite > .hub-scope-button.hub-part-root {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 .hub-scope-people-nav.hub-part-invite-note {
   display: flex;
   flex-wrap: wrap;
@@ -311,6 +317,59 @@
 .hub-scope-people-context.hub-part-empty {
   margin: 0;
   color: var(--hub-text-tertiary);
+}
+
+/* An empty People stage centres its one collection in the space below the
+ * header: the body fills the stage, sits centred when the page width caps it,
+ * and evens its block padding. The section's hidden title is out of flow, so a
+ * column flex lets the empty wrapper take the remaining height whether or not
+ * the title shows. Loaded collections keep their start-aligned flow. */
+.hub-scope-people-stage.hub-part-body:has(
+  > .hub-scope-person-section.hub-part-root > .hub-scope-person-section.hub-part-empty
+) {
+  min-block-size: 100%;
+  margin-inline: auto;
+  padding-block-end: var(--hub-space-3);
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+}
+
+.hub-scope-people-stage.hub-part-body
+  > .hub-scope-person-section.hub-part-root:has(> .hub-scope-person-section.hub-part-empty) {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+}
+
+.hub-scope-people-stage.hub-part-body
+  > .hub-scope-person-section.hub-part-root
+  > .hub-scope-person-section.hub-part-empty {
+  display: grid;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  align-content: safe center;
+  justify-items: center;
+}
+
+/* ContextSlot is display:contents, but it remains in the DOM selector chain.
+ * Size the actual People context through that slot, keeping any status card at
+ * its own height and centring only the empty remainder between even padding. */
+.hub-scope-shell.hub-part-context-content
+  > .hub-scope-shell.hub-part-context-slot
+  > .hub-scope-people-context.hub-part-root:has(> .hub-scope-people-context.hub-part-empty) {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+  padding-block-end: var(--hub-space-4);
+}
+
+.hub-scope-shell.hub-part-context-content
+  > .hub-scope-shell.hub-part-context-slot
+  > .hub-scope-people-context.hub-part-root
+  > .hub-scope-people-context.hub-part-empty {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  align-content: safe center;
 }
 
 /* ------------------------------------------------------------------------------------------ */

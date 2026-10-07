@@ -60,6 +60,13 @@
 //! Everything commits in one batch, so this device never holds a revocation
 //! without the records and rotations it wrote for it.
 //!
+//! A role loss that takes only bits no channel judges -- kick, ban, unban,
+//! invite, role and Space management, voice -- from a role no access grant
+//! names reaches no channel (P-SPACE-AUTHZ slice AZ1), so its batch carries
+//! no record. A batch of more than [`MAX_LOSS_BATCH_OPERATIONS`] operations
+//! is refused before anything is signed past the revocations, as
+//! [`ScopedRoomError::LossBatchTooLarge`] (P-SPACE-AUTHZ decision D5).
+//!
 //! # Channels the author cannot see
 //!
 //! A device sees a channel only while its account holds access to it, so a
@@ -78,20 +85,25 @@
 //!
 //! # Cutoffs
 //!
-//! A revocation states what its author had admitted, chain by chain: each
-//! chain's cutoff is the highest `author_seq` of that chain in this device's
-//! durable store or in the batch before it, with the operation there as its
-//! tip (ADR 0055 plan slice S46b). A denial lists the subject's
-//! Space-scope chains; a channel's record lists the subject's chains in that
-//! channel's authority scope and every writer lane there of a membership
-//! incarnation the loss takes from
+//! A revocation states what its author had admitted, chain by chain. The
+//! subject's chains in the revocation's own scope -- the Space's for a
+//! denial or a device loss, the channel's authority scope for a record --
+//! are cut where the record's own causal past holds them, which every
+//! device derives from its frontier, so it lists none of them and no account
+//! has too many chains to be cut (P-SPACE-AUTHZ slice AZ0, R-SPACE-7). A
+//! channel's record lists the subject's writer lanes there of every
+//! membership incarnation the loss takes from
 //! ([`hub_room::GovernanceState::loss_incarnations`]; ADR 0055 plan slice
-//! S34b, owner decision 31) -- an earlier incarnation's lanes stay under the
-//! denial that ended them, and leaving them out keeps a record within
-//! [`hub_core::limits::ROOM_SCOPED_CHAIN_CUTOFFS`], two chains per device. A
-//! chain nothing admitted here is not listed, which cuts it at 0: whatever
-//! the subject did there that this device had not seen loses what the loss
-//! took, and a message stays shown iff it is at or below its lane's cutoff.
+//! S34b, owner decision 31): each lane chain's cutoff is the highest
+//! `author_seq` this device admitted, with the operation there as its tip
+//! (ADR 0055 plan slice S46b). An earlier incarnation's lanes stay under the
+//! denial that ended them. A lane chain nothing admitted here is not listed,
+//! which cuts it at 0: whatever the subject did there that this device had
+//! not seen loses what the loss took, and a message stays shown iff it is at
+//! or below its lane's cutoff. Past
+//! [`hub_core::limits::ROOM_SCOPED_CHAIN_CUTOFFS`] lane chains a record keeps
+//! those with the highest tips and cuts the rest at 0 (P-SPACE-AUTHZ
+//! decision D6).
 //!
 //! A lane's chains are stated from this device's snapshot of the loss (ADR
 //! 0055 plan slice S46d, design section 5.9, `index::loss_lane_tips`): the
@@ -154,6 +166,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    limits::ROOM_SCOPED_CHAIN_CUTOFFS,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
@@ -179,8 +192,41 @@ use crate::StateInvalidationScope;
 /// [`RoomScopedChainCutoff::chain`] orders a cutoff list -- the enclosing
 /// scope's own chains (`None`) first, then each writer lane by its
 /// membership incarnation -- so iterating it yields a canonical list.
-type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
+pub(super) type ChainHeads =
+    BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
 type ChannelStateAndLanes = (Arc<GovernanceState>, BTreeSet<(AccountId, RoomOperationId)>);
+
+/// The most operations one loss batch commits (P-SPACE-AUTHZ decision D5):
+/// half of what one admission takes, so a role change that needs more --
+/// records for hundreds of holders in many channels -- is refused up front
+/// rather than failing its commit after holding the room's lock for seconds.
+pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: a bound this thread's loss batches use in place of
+    /// [`MAX_LOSS_BATCH_OPERATIONS`], so a test reaches it with a few records.
+    pub(super) static LOSS_BATCH_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The most operations a loss batch commits: [`MAX_LOSS_BATCH_OPERATIONS`],
+/// or a test's own bound.
+fn loss_batch_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = LOSS_BATCH_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_LOSS_BATCH_OPERATIONS
+}
+
+/// [`ScopedRoomError::LossBatchTooLarge`] for `room_id`.
+fn loss_batch_too_large(room_id: RoomId) -> ScopedRoomError {
+    ScopedRoomError::LossBatchTooLarge {
+        room_id,
+        limit: loss_batch_limit(),
+    }
+}
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
@@ -256,6 +302,105 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// Cuts `subject_account_id`'s use of its latest statement-free loss
+    /// (P-SPACE-AUTHZ section 4, "cut [member]'s use of the change"): one
+    /// ordinary `REVOCATION_CUTOFF` of that loss in every channel this device
+    /// reads where the subject writes a lane the loss takes from and no
+    /// record of it is held yet, each stating the subject's lanes there as
+    /// this device's snapshot of the loss holds them. Where it lands, the
+    /// record decides whatever the subject's anchors say, so a modified
+    /// client citing governance from before the loss loses what the loss
+    /// took. Committed as one batch; returns the records, none when the
+    /// account has no such loss or nothing is left to cut. Each is judged as
+    /// it is signed ([`governance::sign`]): refused records are left out.
+    pub fn cut_member_use(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        subject_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let author = self.local_account_authority(room_id)?;
+        let account_id = author.account_id();
+        let store = self.app.store();
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        let Some(loss_id) = state
+            .statement_free_losses_of(subject_account_id)
+            .into_iter()
+            .max_by_key(|loss_id| (state.created_at(*loss_id).unwrap_or(0), *loss_id))
+        else {
+            return Ok(Vec::new());
+        };
+        let taken = state.loss_incarnations(loss_id, subject_account_id);
+        let mut records: Vec<SignedRoomScopedOperation> = Vec::new();
+        let mut channels = Vec::new();
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+            if state.channel_lane_basis(channel_id, account_id).is_none()
+                || state
+                    .revocation_record(loss_id, channel_id, subject_account_id)
+                    .is_some()
+            {
+                continue;
+            }
+            let writes = index::channel_lanes(store, room_id, channel_id)?
+                .iter()
+                .any(|(account, membership)| {
+                    *account == subject_account_id && taken.contains(membership)
+                });
+            if !writes {
+                continue;
+            }
+            let action = RoomRevocationCutoffAction {
+                version: WireVersion::new(),
+                revocation_id: loss_id,
+                subject_account_id,
+                cutoffs: loss_cutoffs(
+                    store,
+                    &state,
+                    &records,
+                    channel_id,
+                    loss_id,
+                    subject_account_id,
+                )?,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::revocation_cutoff(&action)?;
+            let channel = authoring::channel_scope(room_id, channel_id);
+            match governance::sign(
+                &self.app, device, channel, &author, &control, &records, now_ms,
+            ) {
+                Ok(record) => {
+                    records.push(record);
+                    channels.push(channel_id);
+                }
+                Err(ScopedRoomError::Rejected(_) | ScopedRoomError::Pending { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cut: Vec<RoomOperationId> = records
+            .iter()
+            .map(|record| record.unsigned.operation_id)
+            .collect();
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), author);
+        let mut invalidations = vec![StateInvalidationScope::Space { room_id }];
+        invalidations.extend(channels.into_iter().map(|channel_id| {
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }
+        }));
+        self.commit_operations(room_id, records, Vec::new(), &authorities, invalidations)?;
+        Ok(cut)
+    }
+
     /// Lifts every effective ban of `subject_account_id` this device has
     /// admitted (`OBSERVED_UNBAN`, naming them in ascending id order). Needs
     /// `unban`; refused with [`ScopedRoomError::NotBanned`] when no ban of
@@ -275,7 +420,6 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let store = self.app.store();
 
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
@@ -297,6 +441,7 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             subject_account_id,
             observed_ban_ids: BoundedVec::new(observed)?,
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::observed_unban(&action)?;
         let space = authoring::space_scope(room_id);
@@ -317,7 +462,7 @@ impl ScopedRoomUseCases {
         // channel is woken -- as for an unban admitted from elsewhere
         // (`admission`'s own invalidations).
         let mut invalidations = vec![StateInvalidationScope::Space { room_id }];
-        for channel_id in projection::known_channel_ids(store, room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             invalidations.push(StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,
@@ -349,7 +494,6 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
         let state = governance::state(&self.app, room_id)?;
@@ -357,20 +501,22 @@ impl ScopedRoomUseCases {
         let grant_operation_id =
             denial_incarnation(&state, room_id, kind, account_id, subject_account_id)?;
 
-        let mut space_heads = ChainHeads::new();
-        record_chain_heads(
-            &mut space_heads,
-            &authoring::fetch_scope_operations(store, space)?,
-            subject_account_id,
-        );
+        // The subject's Space-scope chains are cut at what the denial's own
+        // causal past holds (P-SPACE-AUTHZ slice AZ0): it lists none.
         let action = RoomScopedDenialAction {
             version: WireVersion::new(),
             kind,
             subject_account_id,
             grant_operation_id,
-            cutoffs: chain_cutoffs(space_heads)?,
+            cutoffs: BoundedVec::new(Vec::new())?,
+            ext: Default::default(),
         };
-        let control = RoomScopedControlAction::denial(&action)?;
+        let mut control = RoomScopedControlAction::denial(&action)?;
+        // P-SPACE-AUTHZ decision D3: a leave states nothing in channels; the
+        // leaver's later operations anchor past it and lose everything.
+        if kind == RoomScopedDenialKind::MEMBER_LEFT {
+            control = control.statement_free();
+        }
         let denial = governance::sign(
             &self.app,
             device,
@@ -499,7 +645,6 @@ impl ScopedRoomUseCases {
             return Ok(false);
         }
         let known = store.room_scoped_known_scopes(room_id)?;
-        let space_operations = authoring::fetch_scope_operations(store, space)?;
         let mut losses = Vec::new();
         for (device_id, generation) in unlost {
             let device_chain = (device_id, generation);
@@ -510,16 +655,16 @@ impl ScopedRoomUseCases {
             if !self.caught_up_on_channels(room_id, account_id, &channels)? {
                 continue;
             }
-            let mut heads = ChainHeads::new();
-            record_chain_heads(&mut heads, &space_operations, account_id);
-            heads.retain(|chain, _| *chain == (None, device_id, generation));
+            // The device's Space-scope chain is cut at what the loss's own
+            // causal past holds (P-SPACE-AUTHZ slice AZ0).
             let action = RoomDeviceRevokedAction {
                 version: WireVersion::new(),
                 subject_account_id: account_id,
                 device_id,
                 device_generation: generation,
                 revoking_manifest_id: author.current_manifest().manifest_id,
-                cutoffs: chain_cutoffs(heads)?,
+                cutoffs: BoundedVec::new(Vec::new())?,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::device_revoked(&action)?;
             match governance::sign(&self.app, device, space, author, &control, &losses, now_ms) {
@@ -596,7 +741,7 @@ impl ScopedRoomUseCases {
         }
         let runtime = &self.app.scoped_room_runtime;
         let mut recorded = false;
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             let channel = authoring::channel_scope(room_id, channel_id);
             if !runtime.caught_up(room_id, derive_room_scope_id(&channel)?) {
                 continue;
@@ -628,6 +773,9 @@ impl ScopedRoomUseCases {
     /// a deleted Space authors the leave alone (ADR 0055 plan slice S41c):
     /// nothing is written or read there again. `invalidations` are the
     /// revocations' own; each channel a record changes is woken beside them.
+    /// A batch of more than [`MAX_LOSS_BATCH_OPERATIONS`] operations is
+    /// refused with [`ScopedRoomError::LossBatchTooLarge`] and commits
+    /// nothing (P-SPACE-AUTHZ decision D5).
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -639,7 +787,6 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let account_id = author.account_id();
-        let store = self.app.store();
         let revocation_ids: BTreeSet<RoomOperationId> = revocations
             .iter()
             .map(|revocation| revocation.unsigned.operation_id)
@@ -649,39 +796,54 @@ impl ScopedRoomUseCases {
             .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
         {
             Some(channel_id) => vec![channel_id],
-            None => projection::known_channel_ids(store, room_id)?,
+            None => projection::known_channel_ids(&self.app, room_id)?,
         };
         let before = governance::state_before_authored(&self.app, room_id)?;
+        // ADR 0055 plan slice S41c: a deleted channel, and every channel of a
+        // deleted Space, is owed no record and no rotation.
+        let seen: Vec<RoomChannelId> = channel_ids
+            .into_iter()
+            .filter(|channel_id| {
+                !before.is_archived()
+                    && !before.is_channel_archived(*channel_id)
+                    && before.channel_lane_basis(*channel_id, account_id).is_some()
+            })
+            .collect();
+        // P-SPACE-AUTHZ decision D5: a batch past the bound is refused before
+        // any record is signed, counted from the records the channels wait on.
+        let mut planned = revocations.len();
+        for channel_id in &seen {
+            let (state, lanes) = self.fetch_loss_state(room_id, *channel_id)?;
+            planned += state
+                .unrecorded_losses_among(*channel_id, &lanes)
+                .iter()
+                .filter(|(revocation_id, _)| revocation_ids.contains(revocation_id))
+                .count();
+            if planned > loss_batch_limit() {
+                return Err(loss_batch_too_large(room_id));
+            }
+        }
         // Every operation of the batch so far, revocations first: what each
         // record and rotation is signed after (`governance::sign`'s batch).
         let mut context = revocations;
         let mut rotated_keys = Vec::new();
-        for channel_id in channel_ids {
-            // ADR 0055 plan slice S41c: a deleted channel, and every channel
-            // of a deleted Space, is owed no record and no rotation.
-            if before.is_archived() || before.is_channel_archived(channel_id) {
-                continue;
-            }
-            let sees_channel = before.channel_lane_basis(channel_id, account_id).is_some();
-            if sees_channel {
-                let records = self.author_loss_records(
-                    device,
-                    &author,
+        for channel_id in seen {
+            let records = self.author_loss_records(
+                device,
+                &author,
+                channel_id,
+                Some(&revocation_ids),
+                &context,
+                now_ms,
+            )?;
+            if !records.is_empty() {
+                context.extend(records);
+                invalidations.push(StateInvalidationScope::SpaceChannel {
+                    room_id,
                     channel_id,
-                    Some(&revocation_ids),
-                    &context,
-                    now_ms,
-                )?;
-                if !records.is_empty() {
-                    context.extend(records);
-                    invalidations.push(StateInvalidationScope::SpaceChannel {
-                        room_id,
-                        channel_id,
-                    });
-                }
+                });
             }
             if rotate
-                && sees_channel
                 && let Some(epoch) = self.rotate_exposed_channel(
                     device, &author, room_id, channel_id, &context, now_ms,
                 )?
@@ -689,6 +851,11 @@ impl ScopedRoomUseCases {
                 context.extend(epoch.operations);
                 rotated_keys.push((epoch.epoch_id, epoch.epoch_key));
             }
+        }
+        // The rotations are not counted ahead; a batch they take past the
+        // bound is refused as well, the room's lock dropping what it signed.
+        if context.len() > loss_batch_limit() {
+            return Err(loss_batch_too_large(room_id));
         }
 
         let mut authorities = BTreeMap::new();
@@ -813,7 +980,6 @@ impl ScopedRoomUseCases {
         if state.channel(channel_id).is_none() {
             return Ok(Vec::new());
         }
-        let channel_operations = authoring::fetch_scope_operations(store, channel)?;
         let mut context = batch.to_vec();
         let mut records = Vec::new();
         for (revocation_id, subject_account_id) in state.unrecorded_losses_among(channel_id, &lanes)
@@ -828,12 +994,12 @@ impl ScopedRoomUseCases {
                 cutoffs: loss_cutoffs(
                     store,
                     &state,
-                    &channel_operations,
                     &context,
                     channel_id,
                     revocation_id,
                     subject_account_id,
                 )?,
+                ext: Default::default(),
             };
             let control = RoomScopedControlAction::revocation_cutoff(&action)?;
             let record = match governance::sign(
@@ -1029,37 +1195,25 @@ fn require_unprivileged(
 
 /// The cutoffs `channel_id`'s record of the loss `revocation_id` of
 /// `subject_account_id` states (see the module doc's "Cutoffs"): the
-/// subject's chains in the channel's own authority scope among
-/// `channel_operations` -- that scope's admitted operations -- and among the
-/// operations of `batch` there, since a subject recording its own loss
-/// follows its earlier records, then the subject's writer lane there of
-/// every membership incarnation the loss takes from, as `state`, the room's
-/// governance with the batch, reads them (ADR 0055 plan slice S34b),
-/// from this device's snapshot of the loss (plan slice S46d,
-/// `index::loss_lane_tips`), raised to the subject's operations of `batch`
-/// in those lanes -- the keys an ownership transfer seals ahead of itself
-/// (plan slices S38 and S46a). A device loss's record (plan slice S37g)
-/// states the revoked device's chains alone.
+/// subject's writer lane there of every membership incarnation the loss
+/// takes from, as `state`, the room's governance with the batch, reads them
+/// (ADR 0055 plan slice S34b), from this device's snapshot of the loss (plan
+/// slice S46d, `index::loss_lane_tips`), raised to the subject's operations
+/// of `batch` in those lanes -- the keys an ownership transfer seals ahead
+/// of itself (plan slices S38 and S46a). A device loss's record (plan slice
+/// S37g) states the revoked device's chains alone. The subject's chains in
+/// the channel's own authority scope are cut at what the record's causal
+/// past holds, which it lists none of (P-SPACE-AUTHZ slice AZ0).
 fn loss_cutoffs(
     store: &Store,
     state: &GovernanceState,
-    channel_operations: &[SignedRoomScopedOperation],
     batch: &[SignedRoomScopedOperation],
     channel_id: RoomChannelId,
     revocation_id: RoomOperationId,
     subject_account_id: AccountId,
 ) -> Result<RoomScopedChainCutoffs, ScopedRoomError> {
     let room_id = state.room_id();
-    let channel = authoring::channel_scope(room_id, channel_id);
-    let batched = batch
-        .iter()
-        .filter(|operation| operation.unsigned.id_body.scope == channel);
     let mut heads = ChainHeads::new();
-    record_chain_heads(
-        &mut heads,
-        channel_operations.iter().chain(batched),
-        subject_account_id,
-    );
     // Only the lanes this loss takes from: an earlier incarnation's lane
     // stays under the cutoff of the denial that ended it.
     let incarnations = state.loss_incarnations(revocation_id, subject_account_id);
@@ -1104,53 +1258,34 @@ fn loss_cutoffs(
     if let Some(device) = device {
         heads.retain(|(_, device_id, generation), _| (*device_id, *generation) == device);
     }
-    chain_cutoffs(heads)
+    Ok(lane_cutoffs(heads))
 }
 
-/// Records in `heads` the highest `author_seq` of every chain
-/// `subject_account_id` authored among `operations` -- one governance
-/// scope's admitted operations, and any of the same batch in it -- and the
-/// operation there, filed as the enclosing scope's own chains (`None`); a
-/// writer lane's chains come from the loss snapshot instead
-/// ([`index::loss_lane_tips`]). Of two operations at one position, which
-/// only a forked chain holds, the one with the greater operation id is the
-/// tip, so every author states the same one.
-fn record_chain_heads<'a>(
-    heads: &mut ChainHeads,
-    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
-    subject_account_id: AccountId,
-) {
-    for operation in operations {
-        let body = &operation.unsigned.id_body;
-        if body.author_account_id != subject_account_id {
-            continue;
-        }
-        let tip = (body.author_seq, operation.unsigned.operation_id);
-        heads
-            .entry((None, body.author_device_id, body.author_device_generation))
-            .and_modify(|head| *head = (*head).max(tip))
-            .or_insert(tip);
+/// `heads`, the subject's lane chains, as a cutoff list strictly ascending by
+/// chain. Past [`ROOM_SCOPED_CHAIN_CUTOFFS`] chains it keeps those with the
+/// highest tips and leaves the rest out, which cuts them at 0 (P-SPACE-AUTHZ
+/// decision D6): a record never fails for an account that re-paired its
+/// devices over and over.
+pub(super) fn lane_cutoffs(heads: ChainHeads) -> RoomScopedChainCutoffs {
+    let mut chains: Vec<RoomScopedChainCutoff> = heads
+        .into_iter()
+        .map(|(chain, (author_seq, last_operation_id))| {
+            let (writer_membership_operation_id, device_id, device_generation) = chain;
+            RoomScopedChainCutoff {
+                writer_membership_operation_id,
+                device_id,
+                device_generation,
+                author_seq,
+                last_operation_id,
+            }
+        })
+        .collect();
+    if chains.len() > ROOM_SCOPED_CHAIN_CUTOFFS {
+        chains.sort_unstable_by_key(|cutoff| {
+            std::cmp::Reverse((cutoff.author_seq, cutoff.last_operation_id))
+        });
+        chains.truncate(ROOM_SCOPED_CHAIN_CUTOFFS);
+        chains.sort_unstable_by_key(RoomScopedChainCutoff::chain);
     }
-}
-
-/// `heads` as a cutoff list, strictly ascending by chain. A list that would
-/// exceed [`hub_core::limits::ROOM_SCOPED_CHAIN_CUTOFFS`] fails as
-/// [`ScopedRoomError::Limit`] rather than dropping a chain, which would cut
-/// it at 0.
-fn chain_cutoffs(heads: ChainHeads) -> Result<RoomScopedChainCutoffs, ScopedRoomError> {
-    Ok(BoundedVec::new(
-        heads
-            .into_iter()
-            .map(|(chain, (author_seq, last_operation_id))| {
-                let (writer_membership_operation_id, device_id, device_generation) = chain;
-                RoomScopedChainCutoff {
-                    writer_membership_operation_id,
-                    device_id,
-                    device_generation,
-                    author_seq,
-                    last_operation_id,
-                }
-            })
-            .collect(),
-    )?)
+    BoundedVec::new(chains).expect("at most ROOM_SCOPED_CHAIN_CUTOFFS chains")
 }

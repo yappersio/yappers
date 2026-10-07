@@ -1,10 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use hub_core::{
     codec::encode_canonical_body,
+    domain::AccountCheckpointCoveredHead,
     governance::SignedOp,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     manifest::DeviceManifest,
+    wire::Ed25519PublicKey,
 };
 use hub_crypto::verify_device_operation;
 
@@ -27,6 +32,67 @@ impl SourceLimits {
         max_canonical_bytes: MAX_SOURCE_CANONICAL_BYTES,
         max_traversal_steps: MAX_SOURCE_TRAVERSAL_STEPS,
     };
+}
+
+/// The context of [`verified_signature_digest`].
+const VERIFIED_SIGNATURE_CONTEXT: &str = "hub.verified-source-signature.v1";
+
+/// P-ACCOUNT-LOG AL3: which source operation signatures were verified already, so a rebuild
+/// of the account view checks each signature once in the store's life, not once per rebuild.
+/// A signature is named by [`verified_signature_digest`]: the signing key and the whole signed
+/// operation, signature included, so a hit stands for exactly the check it skips. It holds the
+/// digests the caller loaded and records the ones this reduction relied on, so the caller can
+/// keep the new ones and drop those of operations it no longer holds ([`Self::changes`]).
+#[derive(Debug, Default)]
+pub struct VerifiedSignatures {
+    known: BTreeSet<[u8; 32]>,
+    used: RefCell<BTreeSet<[u8; 32]>>,
+}
+
+impl VerifiedSignatures {
+    /// Signatures verified before, by their digests.
+    #[must_use]
+    pub fn new(known: impl IntoIterator<Item = [u8; 32]>) -> Self {
+        Self {
+            known: known.into_iter().collect(),
+            used: RefCell::default(),
+        }
+    }
+
+    /// What the reductions so far changed: the digests they verified that were not known, and
+    /// the known ones they did not meet.
+    #[must_use]
+    pub fn changes(&self) -> (Vec<[u8; 32]>, Vec<[u8; 32]>) {
+        let used = self.used.borrow();
+        (
+            used.difference(&self.known).copied().collect(),
+            self.known.difference(&used).copied().collect(),
+        )
+    }
+
+    /// Verifies `operation`'s signature under `key`, unless it was verified before.
+    fn verify(&self, key: Ed25519PublicKey, operation: &SignedOp) -> Result<(), ()> {
+        let Some(digest) = verified_signature_digest(key, operation) else {
+            return verify_device_operation(key, operation).map_err(drop);
+        };
+        if !self.known.contains(&digest) && !self.used.borrow().contains(&digest) {
+            verify_device_operation(key, operation).map_err(drop)?;
+        }
+        self.used.borrow_mut().insert(digest);
+        Ok(())
+    }
+}
+
+/// The digest naming one verified signature: BLAKE3 derive-key
+/// `hub.verified-source-signature.v1` over the signing key and the operation's canonical
+/// encoding, signature included. `None` for an operation that does not encode.
+#[must_use]
+pub fn verified_signature_digest(key: Ed25519PublicKey, operation: &SignedOp) -> Option<[u8; 32]> {
+    let encoded = encode_canonical_body(operation).ok()?;
+    let mut hasher = blake3::Hasher::new_derive_key(VERIFIED_SIGNATURE_CONTEXT);
+    hasher.update(key.as_bytes());
+    hasher.update(&encoded);
+    Some(*hasher.finalize().as_bytes())
 }
 
 /// Read-only access to semantically verified historical manifests.
@@ -74,6 +140,9 @@ pub struct SourceReduction {
     device_id: DeviceId,
     device_generation: u32,
     governance_manifest_id: Option<ManifestId>,
+    /// The head through which an account checkpoint folded this selector (P-ACCOUNT-LOG AL5):
+    /// below it, a predecessor may be missing because it was a pruned activity operation.
+    covered: Option<AccountCheckpointCoveredHead>,
     accepted: Vec<AcceptedSourceOperation>,
     buffered: Vec<BufferedSourceOperation>,
     rejected: Vec<RejectedSourceOperation>,
@@ -98,6 +167,11 @@ impl SourceReduction {
     #[must_use]
     pub fn governance_manifest_id(&self) -> Option<ManifestId> {
         self.governance_manifest_id
+    }
+
+    #[must_use]
+    pub fn covered(&self) -> Option<&AccountCheckpointCoveredHead> {
+        self.covered.as_ref()
     }
 
     #[must_use]
@@ -128,6 +202,7 @@ impl SourceReduction {
             device_id,
             device_generation: 1,
             governance_manifest_id: Some(governance_manifest_id),
+            covered: None,
             accepted: accepted
                 .into_iter()
                 .map(AcceptedSourceOperation::new)
@@ -214,6 +289,31 @@ pub fn reduce_source_generation(
     operations: &[SignedOp],
     manifests: &ManifestCatalog,
 ) -> Result<SourceReduction, SourceReduceError> {
+    reduce_covered_source_generation(
+        account_id,
+        device_id,
+        device_generation,
+        governance,
+        operations,
+        manifests,
+        None,
+        &VerifiedSignatures::default(),
+    )
+}
+
+/// [`reduce_source_generation`] under an account checkpoint's covered head for this selector,
+/// skipping the signatures `signatures` holds verified.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reduce_covered_source_generation(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    governance: &crate::governance::CompleteGovernance,
+    operations: &[SignedOp],
+    manifests: &ManifestCatalog,
+    covered: Option<AccountCheckpointCoveredHead>,
+    signatures: &VerifiedSignatures,
+) -> Result<SourceReduction, SourceReduceError> {
     let governance = governance.reduction();
     if governance.account_id != account_id {
         return Err(SourceReduceError::GovernanceAccountMismatch);
@@ -239,18 +339,23 @@ pub fn reduce_source_generation(
         .iter()
         .map(|node| node.governance_op_id)
         .collect();
-    let mut reduction = reduce_source_generation_with_lookup(
+    let mut reduction = reduce_covered_with_lookup_and_limits(
         account_id,
         device_id,
         generation,
         operations,
         manifests,
         Some(&accepted_governance),
+        SourceLimits::PRODUCTION,
+        covered,
+        signatures,
     )?;
     reduction.governance_manifest_id = Some(governance_manifest_id);
     Ok(reduction)
 }
 
+// Path-local integration fixtures reduce through this entry point without governance.
+#[allow(dead_code)]
 pub(crate) fn reduce_source_generation_with_lookup(
     account_id: AccountId,
     device_id: DeviceId,
@@ -279,6 +384,34 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
     limits: SourceLimits,
 ) -> Result<SourceReduction, SourceReduceError> {
+    reduce_covered_with_lookup_and_limits(
+        account_id,
+        device_id,
+        generation,
+        operations,
+        manifests,
+        accepted_governance,
+        limits,
+        None,
+        &VerifiedSignatures::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reduce_covered_with_lookup_and_limits(
+    account_id: AccountId,
+    device_id: DeviceId,
+    generation: &DeviceGenerationState,
+    operations: &[SignedOp],
+    manifests: &impl ManifestLookup,
+    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    limits: SourceLimits,
+    covered: Option<AccountCheckpointCoveredHead>,
+    signatures: &VerifiedSignatures,
+) -> Result<SourceReduction, SourceReduceError> {
+    let covered = covered.filter(|head| {
+        head.device_id == device_id && head.device_generation == generation.device_generation
+    });
     enforce_input_limits_with_limits(
         operations,
         limits.max_operations,
@@ -292,19 +425,26 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
         operations,
         manifests,
         accepted_governance,
+        signatures,
     );
-    validate_links(&mut statuses);
+    validate_links(&mut statuses, covered.as_ref());
 
     if generation.freezes.is_empty() {
         apply_unfrozen_fork_rule(&mut statuses);
     } else {
-        apply_freezes(&mut statuses, generation, limits.max_traversal_steps)?;
+        apply_freezes(
+            &mut statuses,
+            generation,
+            limits.max_traversal_steps,
+            covered.as_ref(),
+        )?;
     }
 
     Ok(collect_reduction(
         account_id,
         device_id,
         generation.device_generation,
+        covered,
         statuses,
     ))
 }
@@ -347,6 +487,7 @@ fn validate_and_dedupe(
     operations: &[SignedOp],
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    signatures: &VerifiedSignatures,
 ) -> BTreeMap<OperationId, Status> {
     let mut grouped: BTreeMap<OperationId, Vec<&SignedOp>> = BTreeMap::new();
     for operation in operations {
@@ -368,6 +509,7 @@ fn validate_and_dedupe(
                     operation,
                     manifests,
                     accepted_governance,
+                    signatures,
                 ) {
                     Ok(()) => return (operation_id, Status::Valid(Box::new(operation.clone()))),
                     Err(status) => {
@@ -410,6 +552,7 @@ fn validate_operation(
     operation: &SignedOp,
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    signatures: &VerifiedSignatures,
 ) -> Result<(), Status> {
     let body = &operation.unsigned.id_body;
     if body.account_id != account_id {
@@ -459,11 +602,47 @@ fn validate_operation(
             SourceRejectionReason::DeviceNotActiveInManifest,
         ));
     };
-    verify_device_operation(device.signing_public_key, operation)
-        .map_err(|_| Status::Rejected(SourceRejectionReason::InvalidSignature))
+    signatures
+        .verify(device.signing_public_key, operation)
+        .map_err(|()| Status::Rejected(SourceRejectionReason::InvalidSignature))
 }
 
-fn validate_links(statuses: &mut BTreeMap<OperationId, Status>) {
+/// Whether `covered` vouches for a missing predecessor of the operation at `source_seq`: at or
+/// below the covered head every missing operation was a pruned activity operation, and the
+/// operation right above the head links to the head itself.
+fn covered_gap(
+    covered: Option<&AccountCheckpointCoveredHead>,
+    source_seq: u64,
+    predecessor: OperationId,
+) -> bool {
+    covered.is_some_and(|head| {
+        source_seq <= head.source_seq
+            || (source_seq == head.source_seq.saturating_add(1) && predecessor == head.operation_id)
+    })
+}
+
+/// The chain-valid operation with the highest sequence below `source_seq`: where a covered
+/// selector's chain continues over pruned activity operations.
+fn nearest_valid_below(
+    statuses: &BTreeMap<OperationId, Status>,
+    source_seq: u64,
+) -> Option<OperationId> {
+    statuses
+        .iter()
+        .filter_map(|(id, status)| match status {
+            Status::Valid(operation) if operation.unsigned.id_body.source_seq < source_seq => {
+                Some((operation.unsigned.id_body.source_seq, *id))
+            }
+            _ => None,
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+fn validate_links(
+    statuses: &mut BTreeMap<OperationId, Status>,
+    covered: Option<&AccountCheckpointCoveredHead>,
+) {
     let mut ordered: Vec<_> = statuses
         .iter()
         .filter_map(|(id, status)| match status {
@@ -483,6 +662,7 @@ fn validate_links(statuses: &mut BTreeMap<OperationId, Status>) {
         };
         let expected = body.source_seq - 1;
         let status = match statuses.get(&predecessor) {
+            None if covered_gap(covered, body.source_seq, predecessor) => None,
             None => Some(Status::Buffered(SourceBufferReason::MissingPredecessor {
                 predecessor,
             })),
@@ -537,6 +717,7 @@ fn apply_freezes(
     statuses: &mut BTreeMap<OperationId, Status>,
     generation: &DeviceGenerationState,
     max_traversal_steps: usize,
+    covered: Option<&AccountCheckpointCoveredHead>,
 ) -> Result<(), SourceReduceError> {
     let mut paths = Vec::new();
     let mut steps = 0_usize;
@@ -557,6 +738,17 @@ fn apply_freezes(
                 return Ok(());
             }
             (frozen_seq, Some(frozen_head)) => match statuses.get(&frozen_head) {
+                // A frozen head that was a pruned activity operation freezes the chain at the
+                // kept operations up to its sequence.
+                None if covered.is_some_and(|head| frozen_seq <= head.source_seq) => {
+                    let path = match nearest_valid_below(statuses, frozen_seq.saturating_add(1)) {
+                        Some(start) => {
+                            path_to_genesis(statuses, start, &mut steps, max_traversal_steps)?
+                        }
+                        None => Vec::new(),
+                    };
+                    paths.push(path);
+                }
                 None => {
                     pending.get_or_insert(SourceBufferReason::MissingFrozenHead { frozen_head });
                 }
@@ -628,8 +820,15 @@ fn path_to_genesis(
             unreachable!("freeze path starts from a chain-valid operation");
         };
         reversed.push(current);
-        match operation.unsigned.id_body.previous_operation_id {
-            Some(previous) => current = previous,
+        let body = &operation.unsigned.id_body;
+        match body.previous_operation_id {
+            Some(previous) if statuses.contains_key(&previous) => current = previous,
+            // A predecessor a covered gap let go missing: the chain continues at the nearest kept
+            // operation below.
+            Some(_) => match nearest_valid_below(statuses, body.source_seq) {
+                Some(previous) => current = previous,
+                None => break,
+            },
             None => break,
         }
     }
@@ -675,6 +874,7 @@ fn collect_reduction(
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
+    covered: Option<AccountCheckpointCoveredHead>,
     statuses: BTreeMap<OperationId, Status>,
 ) -> SourceReduction {
     let mut accepted = Vec::new();
@@ -704,6 +904,7 @@ fn collect_reduction(
         device_id,
         device_generation,
         governance_manifest_id: None,
+        covered,
         accepted,
         buffered,
         rejected,

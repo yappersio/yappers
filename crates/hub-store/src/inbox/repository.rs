@@ -2,10 +2,6 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     audio::{AudioAccept, AudioOffer, AudioReject, AudioStop},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content::{
-        CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
-        ContentVerifiedReceipt,
-    },
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
@@ -35,7 +31,6 @@ use super::{
         load_processing_cursor_in_write, processing_index_key, processing_index_through_key,
         store_processing_cursor_in_write,
     },
-    replay_usage::store_usage_in_write as store_replay_usage_in_write,
     usage::{
         InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
         store_usage_in_write,
@@ -56,9 +51,9 @@ pub(super) const REPLAY_BINDING_KEY_BYTES: usize = 32 + 32 + 4 + 8;
 
 pub const MAX_INBOX_PACKETS: u64 = 10_000;
 pub const MAX_INBOX_BYTES: u64 = 512 * 1024 * 1024;
-pub const MAX_REPLAY_SENDERS: u64 = 10_000;
-pub const MAX_REPLAY_BINDINGS: u64 = 1_000_000;
-pub const MAX_REPLAY_BYTES: u64 = 128 * 1024 * 1024;
+/// How many sequence numbers below a sender's highest seen packet keep their replay binding
+/// (R-FRIEND-5). Replay state has no global count: it is bounded per sender instead.
+pub const REPLAY_WINDOW: u64 = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InboxReceiveKind {
@@ -404,6 +399,90 @@ fn validate_prepared_sender_authority(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Keeps nothing of a new delivery its caller refused in the same transaction -- a friend
+/// request muted at a limit (R-FRIEND-5, R-STORE-5): its inbox packet and delivery rows, its
+/// replay binding and its queued activity publication go, and only its receipt and the receipt
+/// sequence stay, so a repeat of the packet is still answered from the receipt index.
+pub(crate) fn forget_refused_delivery_in_write(
+    write: &WriteTransaction,
+    envelope: &PacketEnvelope,
+) -> Result<(), InboxStoreError> {
+    let packet_key = packet_key(envelope.packet_id);
+    let delivery_key = delivery_key(envelope.delivery_id);
+    let (record, removed_bytes) = {
+        let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let (record, packet_bytes) = inbox
+            .remove(packet_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| {
+                decode_inbox_record(value.value()).map(|record| (record, value.value().len()))
+            })
+            .transpose()?
+            .ok_or(InboxStoreError::Corrupt("refused inbox packet is missing"))?;
+        let delivery = inbox
+            .remove(delivery_key.as_slice())
+            .map_err(StoreError::from)?
+            .map_or(0, |value| value.value().len());
+        (record, packet_bytes + delivery)
+    };
+    if record.envelope != *envelope {
+        return Err(InboxStoreError::PacketConflict);
+    }
+    match record.processing {
+        ProcessingState::Pending => {
+            write
+                .open_table(schema::INBOX_PROCESSING)
+                .map_err(StoreError::from)?
+                .remove(processing_index_key(0, envelope.packet_id).as_slice())
+                .map_err(StoreError::from)?;
+        }
+        ProcessingState::Processed => {
+            let received_at_ms = record.receipt.unsigned.received_at_ms;
+            write
+                .open_table(schema::INBOX_COMPACTION)
+                .map_err(StoreError::from)?
+                .remove(compaction_index_key(received_at_ms, envelope.packet_id).as_slice())
+                .map_err(StoreError::from)?;
+        }
+        ProcessingState::Claimed { .. } => {
+            return Err(InboxStoreError::Corrupt("refused inbox packet is claimed"));
+        }
+    }
+    let usage = apply_usage_delta(
+        load_usage_in_write(write)?,
+        0,
+        1,
+        0,
+        u64::try_from(removed_bytes).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+    )?;
+    store_usage_in_write(write, usage)?;
+    forget_replay_in_write(write, envelope)?;
+    crate::local_packet_activity::remove_received_in_write(write, envelope, &record.receipt)?;
+    Ok(())
+}
+
+/// Schema 81 (P-ACCOUNT-LOG AL2): the packet-activity row of every stored received packet, at
+/// its receipt's time. A record that does not decode is left out.
+pub(crate) fn packet_activity_backfill_in_write(
+    write: &WriteTransaction,
+) -> crate::StoreResult<Vec<crate::PacketActivityRecord>> {
+    let inbox = write.open_table(schema::INBOX)?;
+    let mut records = Vec::new();
+    for entry in inbox.iter()? {
+        let (key, value) = entry?;
+        if key.value().first() != Some(&PACKET_KEY_PREFIX) {
+            continue;
+        }
+        let Ok(record) = decode_inbox_record(value.value()) else {
+            continue;
+        };
+        if let Ok(row) = crate::PacketActivityRecord::received(&record.envelope, &record.receipt) {
+            records.push(row);
+        }
+    }
+    Ok(records)
+}
+
 pub(crate) fn require_sender_authority_guard(
     write: &WriteTransaction,
     authority_guard: &crate::PeerGovernanceFrontierGuard,
@@ -680,8 +759,12 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    /// Receipts a DM packet from an accepted contact and, in the receipt's own commit, does
+    /// what it does to the message archive: archives a DM, or applies an edit or delete of one
+    /// (P-MULTI-DEVICE-DM, D4), which waits there when its DM has not arrived. A change that is
+    /// not its DM's author's is receipted and dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn receive_text_message_with_prepared_authority<F>(
+    pub fn receive_direct_message_with_prepared_authority<F>(
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
@@ -703,7 +786,7 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::TextMessagePlaintextMismatch);
         }
         let envelope = verified.envelope();
-        let prepared = crate::message_archive::prepare_insert(
+        let prepared = crate::message_archive::prepare_direct_message(
             self.store,
             local_device,
             envelope.to_account,
@@ -719,57 +802,49 @@ impl<'store> InboxRepository<'store> {
             build_receipt,
             move |write, kind| {
                 if kind == InboxReceiveKind::NewDelivery {
-                    crate::message_archive::apply_prepared_in_write_default(write, &prepared)?;
+                    crate::message_archive::apply_prepared_direct_message_in_write(
+                        write, &prepared,
+                    )?;
                 }
                 Ok(())
             },
         )
     }
 
-    pub fn receive_content_offer_with_prepared_authority<F>(
+    /// P-FORWARD-COMPAT D9: receipts a packet from an accepted contact whose
+    /// content type or schema version this build does not know, and parks
+    /// its envelope as received at `parked_at_ms` in the receipt's own
+    /// commit (`crate::parked_unknown`), so a later build applies it. A
+    /// repeat delivery parks nothing again.
+    pub fn receive_unknown_content_with_prepared_authority<F>(
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
-        now_ms: u64,
+        parked_at_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::ContentOfferPlaintextMismatch);
-        }
-        let offer = decode_canonical_body::<ContentOffer>(plaintext)?;
         let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::CONTENT_REF
-            || offer.recipient_account != envelope.to_account
-            || offer.recipient_manifest_id != envelope.recipient_manifest_id
-        {
-            return Err(InboxStoreError::InvalidContentOfferCarrier);
-        }
-        if offer
-            .descriptor
-            .binding
-            .expires_at_ms
-            .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
-        {
-            return Err(InboxStoreError::ContentOfferExpired);
-        }
-        self.receive_with_prepared_authority_hook(
+        let parked = crate::ParkedUnknown {
+            key: crate::ParkedUnknownKey {
+                category: crate::ParkedUnknownCategory::DirectMessageContent,
+                peer: envelope.from_account,
+                parked_at_ms,
+                item: *envelope.packet_id.as_bytes(),
+            },
+            format_level: hub_core::FORMAT_LEVEL,
+            bytes: encode_canonical_body(envelope)?,
+        };
+        self.receive_with_prepared_authority_kind_hook(
             verified,
             prepared_authority,
             build_receipt,
-            |write| {
-                crate::content_meta::insert_incoming_offer_in_write(
-                    write,
-                    &offer,
-                    envelope.from_account,
-                    now_ms,
-                )?;
+            move |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    crate::parked_unknown::park_in_write(write, &parked)?;
+                }
                 Ok(())
             },
         )
@@ -840,45 +915,6 @@ impl<'store> InboxRepository<'store> {
                         prepared_claim,
                     )?;
                 }
-                Ok(())
-            },
-        )
-    }
-
-    pub fn receive_content_verified_receipt_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::ContentVerifiedPlaintextMismatch);
-        }
-        let receipt = decode_canonical_body::<ContentVerifiedReceipt>(plaintext)?;
-        let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::INLINE
-        {
-            return Err(InboxStoreError::InvalidContentVerifiedCarrier);
-        }
-        self.receive_with_prepared_authority_hook(
-            verified,
-            prepared_authority,
-            build_receipt,
-            |write| {
-                crate::content_meta::record_peer_content_verified_in_write(
-                    write,
-                    &receipt,
-                    envelope.from_account,
-                    now_ms,
-                )?;
                 Ok(())
             },
         )
@@ -1637,6 +1673,16 @@ impl<'store> InboxRepository<'store> {
                 kind: InboxReceiveKind::DuplicateDelivery,
             });
         }
+        // A packet whose binding was pruned, or never kept because it was refused, still answers
+        // from its permanent receipt.
+        if let Some(receipt) = lookup_indexed_receipt(write, envelope)? {
+            validate_receipt(envelope, receiver, None, &receipt)?;
+            let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
+            return Ok(InboxReceiveOutcome {
+                receipt,
+                kind: InboxReceiveKind::DuplicateDelivery,
+            });
+        }
 
         let delivery_key = delivery_key(envelope.delivery_id);
         let prior_delivery = {
@@ -1661,7 +1707,6 @@ impl<'store> InboxRepository<'store> {
             InboxReceiveKind::NewDelivery
         };
         let prepared_effect = prepare_effect(write, kind)?;
-        let replay = prepare_replay_update(write, envelope, packet_binding)?;
         let receipt_seq = next_receipt_sequence(write, receiver)?;
         let verified_receipt = build_receipt(InboxReceiveContext {
             envelope,
@@ -1713,13 +1758,6 @@ impl<'store> InboxRepository<'store> {
             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
         let usage =
             reserve_inbox_usage_for_new_rows(write, 1, added_bytes, disposition.capacity_class())?;
-        let encoded_replay = encode_replay(&replay)?;
-        let replay_usage = enforce_replay_quota(
-            write,
-            replay_key(sender).as_slice(),
-            u64::try_from(encoded_replay.len())
-                .map_err(|_| InboxStoreError::ReplayByteQuotaExceeded)?,
-        )?;
 
         {
             let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
@@ -1753,35 +1791,13 @@ impl<'store> InboxRepository<'store> {
                 ));
             }
         }
-        {
-            let encoded = encode_packet_binding(packet_binding);
-            let mut bindings = write
-                .open_table(schema::REPLAY_BINDINGS)
-                .map_err(StoreError::from)?;
-            bindings
-                .insert(sequence_key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
-        }
-        {
-            let key = replay_key(sender);
-            let mut states = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
-            states
-                .insert(key.as_slice(), encoded_replay.as_slice())
-                .map_err(StoreError::from)?;
-        }
-        store_replay_usage_in_write(write, replay_usage)?;
+        record_replay_in_write(write, envelope, packet_binding)?;
         persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded_receipt)?;
         persist_receipt_sequence(write, receiver, receipt_seq)?;
         store_usage_in_write(write, usage)?;
-        crate::activity_publication::insert_incoming_in_write(
+        crate::local_packet_activity::insert_in_write(
             write,
-            crate::ActivityPublicationSelector {
-                account_id: receiver.account_id,
-                device_id: receiver.device_id,
-                device_generation: receiver.device_generation,
-            },
-            envelope,
-            &receipt,
+            &crate::PacketActivityRecord::received(envelope, &receipt)?,
         )?;
         apply_effect(write, kind, prepared_effect)?;
         Ok(InboxReceiveOutcome { receipt, kind })
@@ -1939,6 +1955,10 @@ impl<'store> InboxRepository<'store> {
         }
         if lease_until_ms <= now_ms {
             return Err(InboxStoreError::InvalidProcessingLease);
+        }
+        // An idle pass reads, and commits nothing (A-4).
+        if !processing_work_due(self.store.database(), now_ms)? {
+            return Ok(Vec::new());
         }
         let write = durable_write(self.store.database())?;
         let cursor = load_processing_cursor_in_write(&write)?;
@@ -2282,6 +2302,20 @@ impl<'store> InboxRepository<'store> {
         if !(1..=100).contains(&limit) {
             return Err(InboxStoreError::InvalidQueryLimit);
         }
+        // Nothing processed waits for compaction: an idle pass commits nothing (A-4).
+        if self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?
+            .open_table(schema::INBOX_COMPACTION)
+            .map_err(StoreError::from)?
+            .first()
+            .map_err(StoreError::from)?
+            .is_none()
+        {
+            return Ok(0);
+        }
         let write = durable_write(self.store.database())?;
         let indexed = {
             let index = write
@@ -2384,6 +2418,9 @@ impl<'store> InboxRepository<'store> {
                 }
             }
         }
+        for (_, _, _, _, envelope, _) in &candidates {
+            prune_compacted_binding_in_write(&write, envelope)?;
+        }
         {
             let mut index = write
                 .open_table(schema::INBOX_COMPACTION)
@@ -2406,6 +2443,28 @@ impl<'store> InboxRepository<'store> {
     }
 }
 
+/// Whether a pending row or an expired claim waits for processing at `now_ms`. Read without a
+/// write transaction, so an idle pass commits nothing (A-4); the processing index orders by
+/// ready time, so the answer is its first row in range.
+fn processing_work_due(database: &redb::Database, now_ms: u64) -> Result<bool, InboxStoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let index = read
+        .open_table(schema::INBOX_PROCESSING)
+        .map_err(StoreError::from)?;
+    let upper = processing_index_through_key(now_ms);
+    let due: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
+        std::ops::Bound::Unbounded,
+        std::ops::Bound::Included(upper.as_slice()),
+    );
+    for entry in index.range::<&[u8]>(due).map_err(StoreError::from)? {
+        let (key, _) = entry.map_err(StoreError::from)?;
+        if !is_processing_cursor_key(key.value()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum InboxStoreError {
     #[error(transparent)]
@@ -2416,10 +2475,7 @@ pub enum InboxStoreError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
-    #[error(transparent)]
-    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
-    #[error(transparent)]
-    ContentTransfer(#[from] crate::ContentTransferStoreError),
+
     #[error(transparent)]
     ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
@@ -2450,12 +2506,6 @@ pub enum InboxStoreError {
     CountQuotaExceeded,
     #[error("inbox byte quota exceeded")]
     ByteQuotaExceeded,
-    #[error("replay sender count quota exceeded")]
-    ReplayCountQuotaExceeded,
-    #[error("replay binding count quota exceeded")]
-    ReplayBindingQuotaExceeded,
-    #[error("replay byte quota exceeded")]
-    ReplayByteQuotaExceeded,
     #[error("inbox query limit is outside 1..=100")]
     InvalidQueryLimit,
     #[error("inbox processing lease must end after now")]
@@ -2492,20 +2542,10 @@ pub enum InboxStoreError {
     PreparedAuthorityDelta(crate::PeerGovernanceDeltaApplyError),
     #[error("text message plaintext does not match verified packet")]
     TextMessagePlaintextMismatch,
-    #[error("content offer plaintext does not match verified packet")]
-    ContentOfferPlaintextMismatch,
-    #[error("content offer carrier does not match its signed packet")]
-    InvalidContentOfferCarrier,
-    #[error("content offer is expired")]
-    ContentOfferExpired,
     #[error("content provider claim plaintext does not match verified packet")]
     ContentProviderPlaintextMismatch,
     #[error("content provider claim carrier does not match its signed packet")]
     InvalidContentProviderCarrier,
-    #[error("content-verified receipt plaintext does not match verified packet")]
-    ContentVerifiedPlaintextMismatch,
-    #[error("content-verified receipt carrier does not match its signed packet")]
-    InvalidContentVerifiedCarrier,
     #[error("profile card plaintext does not match verified packet")]
     ProfileCardPlaintextMismatch,
     #[error("profile card carrier does not match its signed packet")]

@@ -24,7 +24,8 @@ import {
   useInteractions,
   useMergeRefs,
 } from "@floating-ui/react";
-import { Check, ChevronRight, Circle, LoaderCircle } from "lucide-react";
+import { Check, ChevronRight, Circle } from "lucide-react";
+import { BusyIcon } from "../icons/HubIcons";
 import {
   createContext,
   useContext,
@@ -344,7 +345,7 @@ function MenuLevel({
         },
       })} >
         <RowBody icon={item.icon} icons={icons} label={item.label} description={item.description} shortcut={item.shortcut}>
-          {busy && <LoaderCircle {...anatomyProps("svg", {
+          {busy && <BusyIcon {...anatomyProps("svg", {
         "aria-hidden": "true",
         "size": 16,
         "data-scope": "menu",

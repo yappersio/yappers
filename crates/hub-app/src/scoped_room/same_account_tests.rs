@@ -1308,7 +1308,7 @@ async fn a_recovered_device_whose_old_device_is_revoked_regains_every_key_from_a
     let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
     let redeemed = tokio::time::timeout(
         Duration::from_secs(60),
-        recovered_runtime.redeem_join_link(link, None),
+        recovered_runtime.redeem_join_link(link, None, None),
     )
     .await
     .expect("the redemption finishes within 60 virtual seconds")
@@ -1906,8 +1906,7 @@ fn own_devices(account_id: AccountId) -> SweepTarget {
 /// channel's having found it holding every head. Returns whether it
 /// committed anything.
 fn catch_up(device: &Device, room_id: RoomId, now_ms: u64) -> bool {
-    let channels =
-        projection::known_channel_ids(device.app.store(), room_id).expect("list the channels");
+    let channels = projection::known_channel_ids(&device.app, room_id).expect("list the channels");
     let mut scopes = vec![authoring::space_scope(room_id)];
     for channel_id in channels {
         scopes.push(authoring::channel_scope(room_id, channel_id));
@@ -2425,7 +2424,7 @@ async fn a_recovered_device_states_its_old_devices_loss_only_once_caught_up() {
     let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
     let redeemed = tokio::time::timeout(
         Duration::from_secs(60),
-        recovered_runtime.redeem_join_link(link, None),
+        recovered_runtime.redeem_join_link(link, None, None),
     )
     .await
     .expect("the redemption finishes within 60 virtual seconds")
@@ -2776,6 +2775,83 @@ async fn targeted_invites_include_a_sibling_devices_invite_once_held() {
     assert_eq!(row.target_account_id, target);
     assert_eq!(row.lifecycle, "available");
     assert_eq!(listed(&b).map(|row| row.lifecycle), Some("available"));
+}
+
+/// P-SPACE-SCALE R-SPACE-4, decision D6a: the owner of a deleted Space, who
+/// cannot leave it, records its `LEFT` at the next upkeep, which drops it
+/// from the owner's directory; a Space deleted before the upkeep ever
+/// recorded it gets no `JOINED`.
+#[tokio::test(start_paused = true)]
+async fn owner_records_left_for_a_deleted_space() {
+    let owner = Device::create("ss3-deleted-owner").await;
+    let base = test_now_ms();
+    let (recorded, _, _) = room_with_members(&owner, &[], base);
+    assert_eq!(record_directory(&owner), 1, "the Space is recorded");
+    let (unrecorded, _, _) = room_with_members(&owner, &[], base + 1_000);
+    let rooms = owner.app.scoped_rooms();
+    for room_id in [recorded, unrecorded] {
+        rooms
+            .archive_space(&owner.device, room_id, base + 2_000)
+            .expect("the owner deletes the Space");
+    }
+
+    assert_eq!(
+        record_directory(&owner),
+        1,
+        "one LEFT for the recorded Space, no JOINED for the other"
+    );
+    let directory = rooms.space_directory().expect("read the directory");
+    assert!(directory.entries().is_empty());
+    let incarnation = space_state(&owner, recorded)
+        .membership(owner.account_id())
+        .expect("the owner's own state still shows its membership");
+    assert!(directory.has_left(recorded, incarnation));
+    assert_eq!(record_directory(&owner), 0, "nothing more to record");
+    assert!(!lists_space(&owner, recorded) && !lists_space(&owner, unrecorded));
+}
+
+/// P-SPACE-SCALE R-SPACE-4, decision D6a: a member's directory keeps a
+/// deleted Space, which its list shows deleted, until the member leaves it.
+#[tokio::test(start_paused = true)]
+async fn member_keeps_a_deleted_space_until_it_leaves() {
+    let owner = Device::create("ss3-deleted-space-owner").await;
+    let member = Device::create("ss3-deleted-space-member").await;
+    let base = test_now_ms();
+    let (room_id, _, _) = room_with_members(&owner, &[&member], base);
+    assert_eq!(record_directory(&member), 1, "the Space is recorded");
+    owner
+        .app
+        .scoped_rooms()
+        .archive_space(&owner.device, room_id, base + 1_000)
+        .expect("the owner deletes the Space");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+
+    let rooms = member.app.scoped_rooms();
+    let incarnation = space_state(&member, room_id)
+        .membership(member.account_id())
+        .expect("a member");
+    assert_eq!(record_directory(&member), 0, "the member records nothing");
+    let directory = rooms.space_directory().expect("read the directory");
+    assert!(super::space_directory::directory_lists(&directory, room_id));
+    let spaces = rooms.list_spaces().expect("list the Spaces");
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("the deleted Space is listed");
+    assert!(summary.archived, "shown deleted");
+
+    rooms
+        .leave_space(&member.device, room_id, base + 2_000)
+        .expect("remove the deleted Space by leaving it");
+    let directory = rooms.space_directory().expect("read the directory");
+    assert!(
+        directory.has_left(room_id, incarnation),
+        "the leave recorded LEFT"
+    );
+    assert!(!super::space_directory::directory_lists(
+        &directory, room_id
+    ));
+    assert!(!lists_space(&member, room_id));
 }
 
 mod own_read_through_tests;

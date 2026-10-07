@@ -42,9 +42,9 @@
 //!    the name of the membership they found. What the loss then arrives to
 //!    cut, governance and the content index cut. An operation whose
 //!    signature verified keeps the proof ([`hub_room::VerifiedRoomScopedOperation`],
-//!    ADR 0055 plan slice S46d) while it waits, in the pending buffer or,
-//!    staged, beside the mailbox intake, so a later admission of it checks
-//!    its signature no more, and the store commits proofs alone.
+//!    ADR 0055 plan slice S46d) while it waits in the pending buffer, so a
+//!    later admission of it checks its signature no more, and the store
+//!    commits proofs alone.
 //! 3. **Governance** (ADR 0055 plan slice S46m, `super::governance`) --
 //!    the governance operations that passed steps 1-2 go through the room's
 //!    subject-model evaluator together, in one insert, so a batch delivered
@@ -85,8 +85,8 @@
 //! 5. **One atomic commit** -- every genuinely new admission of every group
 //!    and the channel objects whose publication was admitted are committed
 //!    together in exactly one [`hub_store::Store::commit_room_scoped_admission`]
-//!    call -- or, for operations that arrived from peers (pulled, pushed,
-//!    imported or staged by a Space mailbox), one
+//!    call -- or, for operations that arrived from peers (pulled, pushed or
+//!    imported), one
 //!    [`hub_store::Store::commit_room_scoped_relayed_admission`] call (ADR
 //!    0055 plan slice P1), which does not wait for the disk -- with the
 //!    content index's rows in the same transaction: the stored content's,
@@ -97,10 +97,8 @@
 //!    before the store's next immediately durable commit loses a relayed
 //!    batch, which is safe: a peer sent every one of its operations, and
 //!    anti-entropy fetches them again, at the latest in the next session's
-//!    opening heads round; a staged one stays in the mailbox intake until
-//!    the intake removal after the commit, itself immediately durable, makes
-//!    the commit durable too. This device's own authored operations never
-//!    pass through here, and stay immediately durable.
+//!    opening heads round. This device's own authored operations never pass
+//!    through here, and stay immediately durable.
 //!    Nothing this module rejects, and no object this module cannot verify,
 //!    is ever stored. A sealed channel epoch key travels as an ordinary
 //!    writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice S46a), judged
@@ -117,15 +115,6 @@
 //! on the call that first saw it, so without carrying it forward here,
 //! admitting that operation later would leave its ciphertext permanently
 //! unrecoverable even though the operation itself is durably admitted.
-//!
-//! Operations a Space mailbox delivered (ADR 0055 plan slice M07f, see
-//! `super::mailbox_ingress`) join the same pool from their durable intake
-//! table ([`hub_store::Store::room_scoped_mailbox_intake`]), with their
-//! objects, on every call for their room, whatever that call was handed.
-//! They count against the intake's own per-room bound, not the in-memory
-//! buffer's, and one still pending stays in the intake rather than moving to
-//! the buffer; one admitted, durable already or rejected leaves the intake
-//! after the commit.
 //!
 //! No Automerge/CRDT document is built anywhere on this path (the
 //! "quadratic staging" risk this slice's plan calls out): every dependency
@@ -449,8 +438,7 @@ pub(super) struct GroupAdmission {
     /// handed, what it woke and what it dropped. In [`AdmitMode::Full`], the
     /// whole pending buffer.
     pub(super) report: ScopedAdmissionReport,
-    /// Every operation the room's pending buffer, or its staged mailbox
-    /// intake, holds once the group ran.
+    /// Every operation the room's pending buffer holds once the group ran.
     pub(super) pending_ids: BTreeSet<RoomOperationId>,
     /// What each writer-lane operation the group newly admitted touches
     /// (`index::touch_target`), read off the operation.
@@ -666,12 +654,10 @@ fn rejection_reason(rejection: GovernanceRejection) -> ScopedAdmissionRejectReas
 /// Drops every pending candidate that waits on an operation `dropped`
 /// names, directly or through another it drops: none of them could be
 /// admitted before a peer offers the dropped one again, and asking for it
-/// would bring back only what is dropped once more. One a Space mailbox
-/// staged stays in the intake.
+/// would bring back only what is dropped once more.
 fn drop_dependents(
     report: &mut ScopedAdmissionReport,
     pending_operations: &mut Vec<SignedRoomScopedOperation>,
-    staged: &BTreeSet<RoomOperationId>,
     dropped: &mut BTreeSet<RoomOperationId>,
 ) {
     if dropped.is_empty() {
@@ -683,9 +669,6 @@ fn drop_dependents(
             let ScopedAdmissionPendingReason::MissingReference { missing } = &pending.reason else {
                 continue;
             };
-            if staged.contains(&pending.operation_id) {
-                continue;
-            }
             let cause = missing
                 .iter()
                 .map(|(_, operation_id)| *operation_id)
@@ -716,18 +699,15 @@ fn drop_dependents(
 /// fetched newest first, or a peer offering what never resolves -- drops the
 /// oldest of them, each with a typed rejection, rather than failing the
 /// whole call and every later one for the room. `pending_operations` lists
-/// the room's earlier buffer first. A staged one neither counts nor goes: it
-/// waits in the mailbox intake, bounded on its own.
+/// the room's earlier buffer first.
 fn trim_pending(
     report: &mut ScopedAdmissionReport,
     pending_operations: &[SignedRoomScopedOperation],
-    staged: &BTreeSet<RoomOperationId>,
     dropped: &mut BTreeSet<RoomOperationId>,
 ) {
     let buffered: Vec<RoomOperationId> = pending_operations
         .iter()
         .map(|operation| operation.unsigned.operation_id)
-        .filter(|operation_id| !staged.contains(operation_id))
         .collect();
     let excess = buffered
         .len()
@@ -1184,10 +1164,9 @@ impl ScopedRoomUseCases {
             ChannelObjectCommitmentDigest,
             RoomScopedAdmissionObject,
         > = BTreeMap::new();
-        // ADR 0055 plan slice S46d: the proof of every candidate whose
-        // signature verified on an earlier call, buffered or staged.
-        let mut tokens: BTreeMap<RoomOperationId, VerifiedRoomScopedOperation> =
-            self.app.scoped_room_runtime.take_staged_tokens(room_id);
+        // ADR 0055 plan slice S46d: the proof of every buffered candidate
+        // whose signature verified on an earlier call.
+        let mut tokens: BTreeMap<RoomOperationId, VerifiedRoomScopedOperation> = BTreeMap::new();
 
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
@@ -1227,22 +1206,6 @@ impl ScopedRoomUseCases {
         for operation in operations {
             if seen.insert(operation.unsigned.operation_id) {
                 candidates.push(operation);
-            }
-        }
-        // ADR 0055 plan slice M07f: the room's staged mailbox intake, bounded
-        // on its own (see the module doc), so it is counted apart from the
-        // in-memory buffer above.
-        let mut staged = BTreeSet::new();
-        for intake in store.room_scoped_mailbox_intake(room_id)? {
-            let operation_id = intake.operation.unsigned.operation_id;
-            if let Some(object) = intake.object
-                && let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment)
-            {
-                carried_objects.entry(digest).or_insert(object);
-            }
-            staged.insert(operation_id);
-            if seen.insert(operation_id) {
-                candidates.push(intake.operation);
             }
         }
         #[cfg(test)]
@@ -1378,9 +1341,7 @@ impl ScopedRoomUseCases {
                             .scoped_room_runtime
                             .stale_expired(room_id, operation_id);
                         let wait = next_wait(previous_waits.get(&operation_id), now);
-                        if !staged.contains(&operation_id)
-                            && (expired_before || wait_expired(wait, now))
-                        {
+                        if expired_before || wait_expired(wait, now) {
                             tracing::debug!(
                                 room = ?room_id,
                                 operation = ?operation_id,
@@ -1496,7 +1457,7 @@ impl ScopedRoomUseCases {
                     .scoped_room_runtime
                     .stale_expired(room_id, operation_id);
                 let wait = next_wait(previous_uncut.get(&operation_id), now);
-                if !staged.contains(&operation_id) && (expired_before || wait_expired(wait, now)) {
+                if expired_before || wait_expired(wait, now) {
                     tracing::debug!(
                         room = ?room_id,
                         operation = ?operation_id,
@@ -1751,8 +1712,7 @@ impl ScopedRoomUseCases {
         // more than the live window past its chain's tip -- what this call
         // stores counted -- waits for its chain's range repair rather than in
         // the pending buffer, unless that range was given up lately and stays
-        // held back (`super::repair::Repairs::far_ahead`); one a Space
-        // mailbox staged stays in the intake.
+        // held back (`super::repair::Repairs::far_ahead`).
         let mut far = Vec::new();
         let far_ids = self.far_ahead_ids(
             room_id,
@@ -1763,10 +1723,9 @@ impl ScopedRoomUseCases {
             &origins,
         )?;
         if !far_ids.is_empty() {
-            let (kept, left): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|operation| {
-                let operation_id = operation.unsigned.operation_id;
-                staged.contains(&operation_id) || !far_ids.contains(&operation_id)
-            });
+            let (kept, left): (Vec<_>, Vec<_>) = waiting
+                .into_iter()
+                .partition(|operation| !far_ids.contains(&operation.unsigned.operation_id));
             waiting = kept;
             far = left;
         }
@@ -1780,7 +1739,7 @@ impl ScopedRoomUseCases {
             });
             pending_operations.push(operation);
         }
-        drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+        drop_dependents(&mut report, &mut pending_operations, &mut dropped);
         // SR-A1: what the pending buffer's bound drops, with what rests on it,
         // is repaired once this call commits (`super::repair`), so an overflow
         // never loses anything for good -- only what verified, so a forgery
@@ -1790,11 +1749,11 @@ impl ScopedRoomUseCases {
         let mut overflowed = Vec::new();
         if sweep {
             let dropped_before_trim = dropped.clone();
-            trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
+            trim_pending(&mut report, &pending_operations, &mut dropped);
             if dropped.len() > dropped_before_trim.len() {
                 overflowed = pending_operations.clone();
             }
-            drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+            drop_dependents(&mut report, &mut pending_operations, &mut dropped);
             overflowed.retain(|operation| {
                 let operation_id = operation.unsigned.operation_id;
                 dropped.contains(&operation_id)
@@ -2085,42 +2044,14 @@ impl ScopedRoomUseCases {
                 .collect();
         }
 
-        // ADR 0055 plan slice M07f: a staged operation this call settled
-        // leaves the intake. Best-effort, like the publishes above: the
-        // commit has landed, and a row left behind is settled again, and
-        // removed, by the next call for this room.
         #[cfg(test)]
         let _settle_pending_timer =
             super::metrics::Timer::start(super::metrics::Phase::SettlePending);
-        let settled: Vec<RoomOperationId> = report
-            .admitted
-            .iter()
-            .chain(
-                report
-                    .rejected
-                    .iter()
-                    .map(|rejection| &rejection.operation_id),
-            )
-            .filter(|operation_id| staged.contains(*operation_id))
-            .copied()
-            .collect();
-        if !settled.is_empty()
-            && let Err(error) = store.remove_room_scoped_mailbox_intake(room_id, &settled)
-        {
-            tracing::warn!(
-                room = ?room_id,
-                ?error,
-                "scoped admission: settled mailbox intake was not removed; the next admission \
-                 removes it"
-            );
-        }
-
         // Bundle each still-pending operation with its own companion
         // object (looked up from the full carried pool, never only this
         // call's own freshly supplied ones) and the proof its signature
         // verified, if it did, before buffering it, exactly the fix this
-        // module doc describes. A staged one stays in the intake instead,
-        // its proof kept beside it.
+        // module doc describes.
         // PB-A (Phase B item 2): what each still-pending operation waits on,
         // the admission of which wakes it again.
         let waits: BTreeMap<RoomOperationId, Vec<RoomOperationId>> = report
@@ -2142,18 +2073,9 @@ impl ScopedRoomUseCases {
             })
             .collect();
         let mut pending_entries = Vec::with_capacity(pending_operations.len());
-        let mut staged_tokens = BTreeMap::new();
-        let mut staged_pending = BTreeSet::new();
         for operation in pending_operations {
             let operation_id = operation.unsigned.operation_id;
             let token = tokens.remove(&operation_id);
-            if staged.contains(&operation_id) {
-                staged_pending.insert(operation_id);
-                if let Some(token) = token {
-                    staged_tokens.insert(operation_id, token);
-                }
-                continue;
-            }
             let pending_objects = object_for_operation(&operation, &carried_objects);
             let stale = stale_waits.get(&operation_id).copied();
             let uncut = uncut_waits.get(&operation_id).copied();
@@ -2177,7 +2099,7 @@ impl ScopedRoomUseCases {
         // replaces it; one that judged part of it changes that part, and the
         // buffer applies its bound and what rests on what the group dropped,
         // whose drops the group reports as its own.
-        let mut pending_ids = if sweep {
+        let pending_ids = if sweep {
             overflowed.extend(runtime.set_pending(room_id, pending_entries));
             runtime.pending_ids(room_id)
         } else {
@@ -2212,7 +2134,6 @@ impl ScopedRoomUseCases {
             applied.ids
         };
         let buffered = !pending_ids.is_empty();
-        pending_ids.extend(staged_pending);
         if governance_moved {
             runtime.request_pending_sweep(room_id);
         }
@@ -2225,7 +2146,6 @@ impl ScopedRoomUseCases {
         if buffered && (!sweep || !stored_governance.is_empty()) {
             queue::arm_trailing_sweep(&self.app, room_id);
         }
-        runtime.set_staged_tokens(room_id, staged_tokens);
         // SR-A1: best-effort, like the publishes above -- the commit has
         // landed, and a repair not opened here opens again from the room's
         // next heads round. PB-A: each with the session it arrived over.
@@ -2599,8 +2519,7 @@ impl ScopedRoomUseCases {
         }
         // Best-effort, like the rest of this publish: a registry read that
         // fails here only means fewer channels are woken.
-        if every_channel
-            && let Ok(known) = super::projection::known_channel_ids(self.app.store(), room_id)
+        if every_channel && let Ok(known) = super::projection::known_channel_ids(&self.app, room_id)
         {
             channel_ids.extend(known);
         }

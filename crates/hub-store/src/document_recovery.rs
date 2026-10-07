@@ -188,11 +188,12 @@ mod tests {
         write.commit().unwrap();
         drop(store);
 
-        assert!(matches!(
-            Store::open(Some(directory.path())),
-            Err(StoreError::Corrupt(
-                "document recovery watermark is invalid"
-            ))
-        ));
+        assert!(
+            Store::open(Some(directory.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 }

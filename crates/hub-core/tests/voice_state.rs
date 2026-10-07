@@ -3,8 +3,8 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, SIGNED_VOICE_STATE_BYTES, VOICE_STATE_MAX_AGE_MS,
-        VOICE_STATE_UNSIGNED_BYTES,
+        ALLOWED_CLOCK_SKEW_MS, SIGNED_VOICE_STATE_BYTES, VOICE_STATE_EXTENSION_BYTES,
+        VOICE_STATE_MAX_AGE_MS, VOICE_STATE_UNSIGNED_BYTES,
     },
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -59,6 +59,7 @@ fn unsigned() -> VoiceStateUnsigned {
         sequence: 300,
         flags: VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED,
         created_at_ms: CREATED_AT_MS,
+        ext: VoiceStateExt::default(),
     }
 }
 
@@ -143,20 +144,39 @@ fn voice_state_signs_under_its_own_domain() {
 
 #[test]
 fn voice_state_meets_its_exact_bounds() {
+    // Every core varint at its widest: the core bound, the region absent at
+    // the body's end and one zero length byte inside a signed state.
     let maximal = VoiceStateUnsigned {
         device_generation: u32::MAX,
         sequence: u64::MAX,
         created_at_ms: u64::MAX,
         ..unsigned()
     };
+    assert_eq!(VOICE_STATE_EXTENSION_BYTES, 256);
     assert_eq!(
         encode_canonical_body(&maximal).unwrap().len(),
-        VOICE_STATE_UNSIGNED_BYTES
+        VOICE_STATE_UNSIGNED_BYTES - VOICE_STATE_EXTENSION_BYTES
     );
     assert_eq!(
-        encode_canonical_body(&signed(maximal)).unwrap().len(),
-        SIGNED_VOICE_STATE_BYTES
+        encode_canonical_body(&signed(maximal.clone()))
+            .unwrap()
+            .len(),
+        SIGNED_VOICE_STATE_BYTES - VOICE_STATE_EXTENSION_BYTES + 1
     );
+    // Every known field at its widest stays far inside the region's cap.
+    let extended = VoiceStateUnsigned {
+        ext: VoiceStateExt {
+            voice_features: Some(VoiceFeatures::from_bits(u16::MAX)),
+            forward_capacity: Some(u8::MAX),
+            forwarding: Some(()),
+            joined_at_ms: Some(u64::MAX),
+            ..VoiceStateExt::default()
+        },
+        ..maximal
+    };
+    let encoded = encode_canonical_body(&extended).unwrap();
+    assert!(encoded.len() <= VOICE_STATE_UNSIGNED_BYTES);
+    assert!(encode_canonical_body(&signed(extended)).unwrap().len() <= SIGNED_VOICE_STATE_BYTES);
 
     // Trailing bytes and a later wire version do not decode.
     let mut trailing = vector("state.signed");
@@ -235,7 +255,7 @@ fn voice_state_rejects_zero_ids_generation_sequence_and_time() {
     for (invalid, expected) in cases {
         assert_eq!(invalid.validate_shape(), Err(expected));
         assert!(encode_canonical_body(&invalid).is_err());
-        assert_eq!(signed(invalid).validate_shape(), Err(expected));
+        assert_eq!(signed(invalid.clone()).validate_shape(), Err(expected));
         assert!(encode_canonical_body(&signed(invalid)).is_err());
     }
 
@@ -255,20 +275,16 @@ fn voice_state_rejects_zero_ids_generation_sequence_and_time() {
 }
 
 #[test]
-fn voice_state_flags_are_a_closed_set() {
+fn unknown_voice_state_flag_bits_are_kept_and_ignored() {
     assert_eq!(VoiceStateFlags::NONE.bits(), 0);
     assert_eq!(VoiceStateFlags::SELF_MUTED.bits(), 1);
     assert_eq!(VoiceStateFlags::SELF_DEAFENED.bits(), 2);
     assert_eq!(VoiceStateFlags::LEAVING.bits(), 4);
     assert_eq!(VoiceStateFlags::STREAMING.bits(), 8);
-    for bits in 0..=15 {
-        assert_eq!(VoiceStateFlags::from_bits(bits).unwrap().bits(), bits);
-    }
-    for bits in [0x10, 0x20, 0x80, 0xff] {
-        assert_eq!(
-            VoiceStateFlags::from_bits(bits),
-            Err(VoiceStateShapeError::UnknownFlags)
-        );
+    for bits in 0..=u8::MAX {
+        let flags = VoiceStateFlags::from_bits(bits);
+        assert_eq!(flags.bits(), bits);
+        assert_eq!(flags.known().bits(), bits & 0x0f);
     }
     let both = VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED;
     assert!(both.contains(VoiceStateFlags::SELF_MUTED));
@@ -278,18 +294,91 @@ fn voice_state_flags_are_a_closed_set() {
     assert!(live.contains(VoiceStateFlags::STREAMING));
     assert_eq!(live.without(VoiceStateFlags::STREAMING), both);
 
-    // Every valid flags byte decodes; an unknown bit does not.
+    // Every flags byte decodes, an unknown bit included, and re-encodes as
+    // received, so the signature still covers it; a leaving state with an
+    // unknown bit is still only leaving.
     let mut encoded = vector("state.unsigned");
     assert_eq!(encoded[FLAGS_AT], 3);
-    for byte in [0, 1, 2, 3, 8, 0x0b] {
+    for byte in [0, 1, 2, 3, 8, 0x0b, 0x10, 0x1b, 0x80, 0x14] {
         encoded[FLAGS_AT] = byte;
         let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
         assert_eq!(decoded.flags.bits(), byte);
+        assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
     }
-    for byte in [0x10, 0x1b, 0x80] {
-        encoded[FLAGS_AT] = byte;
-        assert!(decode_canonical_body::<VoiceStateUnsigned>(&encoded).is_err());
-    }
+}
+
+#[test]
+fn voice_state_ext_round_trips_and_an_old_shape_reads_capacity_as_zero() {
+    // A state without a region is a mesh-only build: no features, capacity
+    // 0, not forwarding.
+    let old = decode_canonical_body::<VoiceStateUnsigned>(&vector("state.unsigned")).unwrap();
+    assert_eq!(old.ext, VoiceStateExt::default());
+    assert_eq!(old.ext.features(), VoiceFeatures::NONE);
+    assert_eq!(old.ext.capacity(), 0);
+    assert!(!old.ext.is_forwarding());
+
+    let forwarder = VoiceStateUnsigned {
+        ext: VoiceStateExt {
+            voice_features: Some(VoiceFeatures::FORWARDED_RECEIVE),
+            forward_capacity: Some(12),
+            forwarding: Some(()),
+            joined_at_ms: Some(CREATED_AT_MS - 5_000),
+            ..VoiceStateExt::default()
+        },
+        ..unsigned()
+    };
+    let encoded = encode_canonical_body(&forwarder).unwrap();
+    // The core as before, then the region: length 16, then each field by
+    // number with its value's length, the join time a six-byte varint.
+    let core = vector("state.unsigned");
+    assert_eq!(&encoded[..core.len()], core.as_slice());
+    assert_eq!(
+        &encoded[core.len()..core.len() + 11],
+        &[16, 2, 1, 1, 4, 1, 12, 6, 0, 8, 6]
+    );
+    assert_eq!(encoded.len(), core.len() + 17);
+    let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
+    assert_eq!(decoded, forwarder);
+    assert!(
+        decoded
+            .ext
+            .features()
+            .contains(VoiceFeatures::FORWARDED_RECEIVE)
+    );
+    assert_eq!(decoded.ext.capacity(), 12);
+    assert!(decoded.ext.is_forwarding());
+
+    // Inside a signed state the region keeps its length prefix and round
+    // trips the same.
+    let signed_bytes = encode_canonical_body(&signed(forwarder.clone())).unwrap();
+    assert_eq!(
+        decode_canonical_body::<SignedVoiceState>(&signed_bytes)
+            .unwrap()
+            .unsigned,
+        forwarder
+    );
+
+    // An unknown ignorable field is kept byte for byte; an empty region
+    // written out, and a zero join time, are refused.
+    let mut unknown = core.clone();
+    unknown.extend_from_slice(&[3, 10, 1, 0x2a]);
+    let kept = decode_canonical_body::<VoiceStateUnsigned>(&unknown).unwrap();
+    assert_eq!(kept.ext.unknown.len(), 1);
+    assert_eq!(encode_canonical_body(&kept).unwrap(), unknown);
+    let mut empty = core.clone();
+    empty.push(0);
+    assert!(decode_canonical_body::<VoiceStateUnsigned>(&empty).is_err());
+    let zero_joined = VoiceStateUnsigned {
+        ext: VoiceStateExt {
+            joined_at_ms: Some(0),
+            ..VoiceStateExt::default()
+        },
+        ..unsigned()
+    };
+    assert_eq!(
+        zero_joined.validate_shape(),
+        Err(VoiceStateShapeError::ZeroJoinedAt)
+    );
 }
 
 #[test]
@@ -383,7 +472,7 @@ fn a_later_state_of_the_same_join_supersedes() {
     // Within a join the sequence decides, whatever the clock says.
     let backdated = VoiceStateUnsigned {
         created_at_ms: CREATED_AT_MS - 1,
-        ..next
+        ..next.clone()
     };
     assert!(backdated.supersedes(&held));
 
@@ -392,15 +481,15 @@ fn a_later_state_of_the_same_join_supersedes() {
     for reused in [
         VoiceStateUnsigned {
             device_id: DeviceId::from_bytes([6; 32]),
-            ..next
+            ..next.clone()
         },
         VoiceStateUnsigned {
             device_generation: 2,
-            ..next
+            ..next.clone()
         },
         VoiceStateUnsigned {
             channel_id: RoomChannelId::from_bytes([7; 32]),
-            ..next
+            ..next.clone()
         },
     ] {
         assert!(!reused.supersedes(&held));
@@ -424,7 +513,7 @@ fn a_newer_join_supersedes_by_creation_time_then_join_id() {
     let older = VoiceStateUnsigned {
         sequence: u64::MAX,
         created_at_ms: CREATED_AT_MS - 1,
-        ..rejoin
+        ..rejoin.clone()
     };
     assert!(!older.supersedes(&held));
     assert!(held.supersedes(&older));
@@ -433,12 +522,12 @@ fn a_newer_join_supersedes_by_creation_time_then_join_id() {
     let greater = VoiceStateUnsigned {
         join_id: VoiceJoinId::from_bytes([0xf0; 16]),
         created_at_ms: CREATED_AT_MS,
-        ..rejoin
+        ..rejoin.clone()
     };
     let lesser = VoiceStateUnsigned {
         join_id: VoiceJoinId::from_bytes([0x01; 16]),
         created_at_ms: CREATED_AT_MS,
-        ..rejoin
+        ..rejoin.clone()
     };
     assert!(greater.supersedes(&held));
     assert!(held.supersedes(&lesser));
@@ -449,7 +538,7 @@ fn a_newer_join_supersedes_by_creation_time_then_join_id() {
     let elsewhere = VoiceStateUnsigned {
         device_id: DeviceId::from_bytes([6; 32]),
         channel_id: RoomChannelId::from_bytes([7; 32]),
-        ..rejoin
+        ..rejoin.clone()
     };
     assert!(elsewhere.supersedes(&held));
     assert!(!held.supersedes(&elsewhere));
@@ -472,7 +561,7 @@ fn states_of_another_space_or_account_never_supersede() {
             sequence: 301,
             created_at_ms: CREATED_AT_MS + 1,
             join_id: VoiceJoinId::from_bytes([0xf0; 16]),
-            ..other
+            ..other.clone()
         };
         for candidate in [other, later] {
             assert!(!candidate.supersedes(&held));

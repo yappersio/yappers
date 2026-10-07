@@ -51,6 +51,8 @@ export interface NotificationEngineDeps {
   refreshConversation(accountId: string, peerAccountId: string): Promise<boolean>;
   /** Fetches a voice channel's participants into the query store. */
   fetchVoiceParticipants(spaceId: string, channelId: string): Promise<void>;
+  /** Optional decorative motion; no notice payload or authority crosses this output. */
+  visualNotice?(accountId: string): void;
   notifier: OsNotifier;
   sounds: NotificationSounds;
   badge: TaskbarBadge;

@@ -608,7 +608,16 @@ async fn scoped_session_accept_inner(
     if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello) {
         return Err(abort(&mut send, error).await);
     }
-    use_cases.persist_peer_account_authority(&peer_authority)?;
+    // R-SYNC-6: an account the Space has not admitted leaves nothing in the store; its
+    // authority waits in memory for its join's admission.
+    if matches!(
+        visibility,
+        ScopedSessionVisibility::Requester | ScopedSessionVisibility::Invitee
+    ) {
+        use_cases.hold_unadmitted_peer_authority(peer_authority);
+    } else {
+        use_cases.persist_peer_account_authority(&peer_authority)?;
+    }
 
     let ready = RoomScopedReady {
         version: WireVersion::new(),

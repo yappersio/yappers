@@ -19,9 +19,10 @@ use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::{ManifestStoreError, StoreError, repository_usage, schema};
 
 use super::{
-    MAX_BYTES_PER_ACCOUNT, MAX_BYTES_PER_DIRECTORY, MAX_RECORDS_PER_DIRECTORY,
-    PeerGovernanceRepository, PeerGovernanceStoreError, evidence_key, frontier_in_write,
-    frontier_key, pair_snapshot_in_read,
+    MAX_BYTES_PER_ACCOUNT, MAX_BYTES_PER_DIRECTORY, MAX_BYTES_PER_PEER, MAX_RECORDS_PER_ACCOUNT,
+    MAX_RECORDS_PER_DIRECTORY, MAX_ROOM_BYTES_PER_PEER, MAX_ROOM_RECORDS_PER_PEER,
+    PeerGovernanceRepository, PeerGovernanceStoreError, evict_room_overflow_in_write, evidence_key,
+    frontier_in_write, frontier_key, pair_snapshot_in_read, touch_pair_in_write,
 };
 
 const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v1";
@@ -77,6 +78,9 @@ pub struct PreparedPeerGovernanceDelta {
     account_usage: RawGuard,
     directory_usage: RawGuard,
     refresh: bool,
+    /// R-SYNC-6: prepared for a peer that holds a relationship reservation by the time it is
+    /// applied, so it skips the room budget; applying it without that reservation is refused.
+    relationship: bool,
     digest: [u8; 32],
 }
 
@@ -89,6 +93,21 @@ impl PartialEq for PreparedPeerGovernanceDelta {
 impl Eq for PreparedPeerGovernanceDelta {}
 
 impl PreparedPeerGovernanceDelta {
+    /// Whether applying this stores nothing new: no operation, no refresh, the frontier, the
+    /// manifest and the usage rows as they stand. Only the room-budget recency moves.
+    fn changes_no_evidence(&self) -> bool {
+        !self.refresh
+            && self.operations.is_empty()
+            && matches!(
+                &self.expected,
+                PreparedPeerGovernanceExpected::Current(frontier)
+                    if *frontier == self.proposed_frontier
+            )
+            && self.prepared_manifest.changes_nothing()
+            && self.account_usage.expected == self.account_usage.proposed
+            && self.directory_usage.expected == self.directory_usage.proposed
+    }
+
     #[must_use]
     pub const fn local_account(&self) -> AccountId {
         self.local_account
@@ -173,6 +192,28 @@ impl PeerGovernanceRepository<'_> {
         peer_account: AccountId,
         incoming: &ValidatedGovernanceClosure,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_merge_validated_for(local_account, peer_account, incoming, false)
+    }
+
+    /// [`Self::prepare_merge_validated`] for a peer that will hold a relationship reservation
+    /// when the delta is applied -- a friend packet's sender, persisted only beside one -- so the
+    /// room budget does not apply (R-SYNC-6).
+    pub(crate) fn prepare_relationship_merge_validated(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        incoming: &ValidatedGovernanceClosure,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_merge_validated_for(local_account, peer_account, incoming, true)
+    }
+
+    fn prepare_merge_validated_for(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        incoming: &ValidatedGovernanceClosure,
+        relationship: bool,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account
             || incoming.account_id() != peer_account
             || incoming.operations().is_empty()
@@ -184,22 +225,13 @@ impl PeerGovernanceRepository<'_> {
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        self.prepare_merge_validated_in_read(&read, local_account, peer_account, incoming)
-    }
-
-    fn prepare_merge_validated_in_read(
-        &self,
-        read: &redb::ReadTransaction,
-        local_account: AccountId,
-        peer_account: AccountId,
-        incoming: &ValidatedGovernanceClosure,
-    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         self.prepare_merge_validated_with_refresh_in_read(
-            read,
+            &read,
             local_account,
             peer_account,
             incoming,
             false,
+            relationship,
         )
     }
 
@@ -232,6 +264,7 @@ impl PeerGovernanceRepository<'_> {
             peer_account,
             incoming,
             true,
+            false,
         )
     }
 
@@ -242,6 +275,7 @@ impl PeerGovernanceRepository<'_> {
         peer_account: AccountId,
         incoming: &ValidatedGovernanceClosure,
         allow_refresh: bool,
+        relationship: bool,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account
             || incoming.account_id() != peer_account
@@ -280,14 +314,18 @@ impl PeerGovernanceRepository<'_> {
             expected_governance,
             proposed_governance,
             refresh_exists,
+            relationship,
         )
     }
 
+    /// Prepares a refresh completion that installs the union of the stored closure and the
+    /// fetched one. A sibling may serve an older target, or hold valid operations this side
+    /// lacks; the union must still validate as complete governance.
     pub(crate) fn prepare_refresh(
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        proposed_governance: &[RootGovernanceEnvelope],
+        incoming: &[RootGovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -312,7 +350,13 @@ impl PeerGovernanceRepository<'_> {
             .as_ref()
             .map(|snapshot| validate_durable_governance(peer_account, &snapshot.operations))
             .transpose()?;
-        let proposed_governance = validate_governance_closure(peer_account, proposed_governance)?;
+        let incoming = validate_governance_closure(peer_account, incoming)?;
+        let proposed_governance = match expected_governance.as_ref() {
+            Some(current) => current
+                .union(&incoming)
+                .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)?,
+            None => incoming,
+        };
         self.prepare_delta_from_capabilities_in_read(
             &read,
             local_account,
@@ -321,6 +365,7 @@ impl PeerGovernanceRepository<'_> {
             expected_governance,
             proposed_governance,
             true,
+            false,
         )
     }
 
@@ -337,6 +382,7 @@ impl PeerGovernanceRepository<'_> {
         expected_governance: Option<ValidatedGovernanceClosure>,
         proposed_governance: ValidatedGovernanceClosure,
         allow_refresh: bool,
+        relationship: bool,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account || proposed_governance.account_id() != peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -452,8 +498,22 @@ impl PeerGovernanceRepository<'_> {
             .validate_shape()
             .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
         if proposed_frontier.record_count > MAX_PEER_GOVERNANCE_RECORDS as u64
-            || proposed_frontier.canonical_bytes > MAX_BYTES_PER_ACCOUNT
+            || proposed_frontier.canonical_bytes > MAX_BYTES_PER_PEER
         {
+            return Err(PeerGovernanceDeltaPrepareError::QuotaExceeded);
+        }
+        if !relationship
+            && !operations.is_empty()
+            && !crate::relationship::reservation::peer_reserved_in_read(
+                read,
+                local_account,
+                peer_account,
+            )?
+            && (proposed_frontier.record_count > MAX_ROOM_RECORDS_PER_PEER
+                || proposed_frontier.canonical_bytes > MAX_ROOM_BYTES_PER_PEER)
+        {
+            // R-SYNC-6: no one peer without a relationship takes the room budget alone; past
+            // the room budget itself, applying evicts (`evict_room_overflow_in_write`).
             return Err(PeerGovernanceDeltaPrepareError::QuotaExceeded);
         }
         let proposed_frontier_bytes = encode_canonical_body(&proposed_frontier)
@@ -487,6 +547,7 @@ impl PeerGovernanceRepository<'_> {
             account_usage,
             directory_usage,
             refresh: allow_refresh,
+            relationship,
             digest: [0; 32],
         };
         prepared.digest = prepared_digest(&prepared)
@@ -503,12 +564,33 @@ impl PeerGovernanceRepository<'_> {
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        if prepared.changes_no_evidence() {
+            // A handshake that brings nothing new rewrites equal rows and the room-budget
+            // recency, a cache: it rides the next durable commit instead of its own (A-16).
+            write
+                .set_durability(redb::Durability::None)
+                .map_err(StoreError::from)?;
+        } else {
+            write
+                .set_durability(redb::Durability::Immediate)
+                .map_err(StoreError::from)?;
+            write.set_two_phase_commit(true);
+            write.set_quick_repair(true);
+        }
         let outcome = apply_prepared_in_write(&write, prepared)?;
+        // R-SYNC-6: a peer without a relationship is room-budget cache: its use is recorded,
+        // and a write that grew the room budget past its bound evicts the least recently used.
+        if !crate::relationship::reservation::peer_reserved_in_write(
+            &write,
+            prepared.local_account,
+            prepared.peer_account,
+        )? {
+            touch_pair_in_write(&write, prepared.local_account, prepared.peer_account)?;
+            if outcome == PeerGovernanceDeltaApplyOutcome::Applied {
+                evict_room_overflow_in_write(&write, prepared.local_account, prepared.peer_account)
+                    .map_err(map_apply_repository_error)?;
+            }
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -660,6 +742,15 @@ pub(crate) fn apply_prepared_in_write(
     if refresh_exists != prepared.refresh {
         return Err(PeerGovernanceDeltaApplyError::CasChanged);
     }
+    if prepared.relationship
+        && !crate::relationship::reservation::peer_reserved_in_write(
+            write,
+            prepared.local_account,
+            prepared.peer_account,
+        )?
+    {
+        return Err(PeerGovernanceDeltaApplyError::CasChanged);
+    }
     assert_prepared_operation_keys_absent(write, prepared)?;
 
     check_usage_guard(
@@ -700,14 +791,15 @@ fn persist_prepared_governance_in_write<'write>(
                 .map_err(StoreError::from)?;
         }
     }
-    write
+    let frontier_changed = write
         .open_table(schema::PEER_GOVERNANCE_FRONTIER)
         .map_err(StoreError::from)?
         .insert(
             frontier_key(prepared.local_account, prepared.peer_account).as_slice(),
             prepared.proposed_frontier_bytes.as_slice(),
         )
-        .map_err(StoreError::from)?;
+        .map_err(StoreError::from)?
+        .is_none_or(|previous| previous.value() != prepared.proposed_frontier_bytes.as_slice());
     let manifest_outcome = crate::manifest::apply_checked_trusted_in_write(checked_manifest)?;
     apply_usage_guard(
         write,
@@ -727,9 +819,15 @@ fn persist_prepared_governance_in_write<'write>(
     } else {
         PeerGovernanceDeltaApplyOutcome::Applied
     };
-    if outcome == PeerGovernanceDeltaApplyOutcome::Applied {
-        crate::account_view::invalidate_in_write(write, prepared.local_account)
-            .map_err(PeerGovernanceDeltaApplyError::Store)?;
+    // R-SYNC-5: only a relationship peer's governance is account-view evidence; a Space
+    // member's or a stranger's write leaves the checkpoint current.
+    if outcome == PeerGovernanceDeltaApplyOutcome::Applied || frontier_changed {
+        crate::account_evidence::touch_for_pair_in_write(
+            write,
+            prepared.local_account,
+            prepared.peer_account,
+        )
+        .map_err(PeerGovernanceDeltaApplyError::Store)?;
     }
     Ok(outcome)
 }
@@ -790,7 +888,7 @@ fn prepare_usage_guards(
     account.record_count = account
         .record_count
         .checked_add(inserted_records)
-        .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
+        .filter(|count| *count <= MAX_RECORDS_PER_ACCOUNT)
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
     account.canonical_envelope_bytes = account
         .canonical_envelope_bytes
@@ -1016,6 +1114,7 @@ fn prepared_digest(prepared: &PreparedPeerGovernanceDelta) -> Result<[u8; 32], (
     digest_raw_guard(&mut hasher, &prepared.account_usage)?;
     digest_raw_guard(&mut hasher, &prepared.directory_usage)?;
     digest_part(&mut hasher, &[u8::from(prepared.refresh)])?;
+    digest_part(&mut hasher, &[u8::from(prepared.relationship)])?;
     for operation in &prepared.operations {
         digest_part(&mut hasher, operation.operation_id.as_bytes())?;
         digest_part(&mut hasher, &operation.canonical_bytes)?;

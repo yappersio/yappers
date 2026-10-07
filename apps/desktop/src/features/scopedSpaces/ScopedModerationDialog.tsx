@@ -99,6 +99,15 @@ export function scopedModerationRequest(
         target: stale(text.memberGone(name)),
         action,
       };
+    case "cutUse":
+      return {
+        title: text.cutUseTitle(name),
+        description: text.cutUseDetail,
+        confirmLabel: text.cutUseConfirm,
+        tone: "danger",
+        target: stale(text.memberGone(name)),
+        action,
+      };
   }
 }
 

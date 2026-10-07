@@ -48,7 +48,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -70,7 +69,6 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
-            None,
             None,
             None,
             None,
@@ -105,7 +103,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -134,7 +131,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             None,
             None,
             None,
@@ -180,7 +176,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             Some(ContentProviderClaimHook {
                 local_account_id,
                 expected_revision: expected_provider_revision,
@@ -189,45 +184,6 @@ impl<'store> OutboxRepository<'store> {
                 claim,
                 now_ms,
             }),
-            None,
-            None,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_new_with_content_finalization<E, F>(
-        &self,
-        sender: SenderSelector,
-        to_account: AccountId,
-        expected_frontier: &[GovernanceOpId],
-        expected_transfer_revision: u64,
-        lease_token: crate::ContentTransferLeaseToken,
-        published: &crate::PublishedContent,
-        now_ms: u64,
-        entropy: &mut E,
-        mut build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
-    {
-        self.enqueue_new_inner(
-            sender,
-            to_account,
-            entropy,
-            |allocation, entropy| {
-                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
-            },
-            None,
-            Some(expected_frontier),
-            Some(ContentFinalizationHook {
-                expected_revision: expected_transfer_revision,
-                lease_token,
-                published,
-                now_ms,
-            }),
-            None,
             None,
             None,
             None,
@@ -266,7 +222,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -294,7 +249,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             None,
             Some(control),
             None,
@@ -328,7 +282,6 @@ impl<'store> OutboxRepository<'store> {
             Some(expected_frontier),
             None,
             None,
-            None,
             Some(control),
             None,
         )
@@ -354,7 +307,6 @@ impl<'store> OutboxRepository<'store> {
             &[RelationshipDocumentRecord],
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
-        content_finalization: Option<ContentFinalizationHook<'_>>,
         content_provider_claim: Option<ContentProviderClaimHook<'_>>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
@@ -377,7 +329,6 @@ impl<'store> OutboxRepository<'store> {
                 &mut build,
                 authored,
                 expected_frontier,
-                content_finalization.as_ref(),
                 content_provider_claim.as_ref(),
                 stream_control,
                 audio_control,
@@ -408,7 +359,6 @@ impl<'store> OutboxRepository<'store> {
             &[RelationshipDocumentRecord],
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
-        content_finalization: Option<&ContentFinalizationHook<'_>>,
         content_provider_claim: Option<&ContentProviderClaimHook<'_>>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
@@ -475,9 +425,6 @@ impl<'store> OutboxRepository<'store> {
                 .ok_or(OutboxStoreError::Corrupt(
                     "packet evidence usage is missing",
                 ))?;
-            if evidence_count >= MAX_PACKET_SEQUENCES {
-                return Err(OutboxStoreError::SequenceQuotaExceeded);
-            }
             let allocator_key = sender_key(sender);
             let persisted_allocator = allocators
                 .get(allocator_key.as_slice())
@@ -560,7 +507,7 @@ impl<'store> OutboxRepository<'store> {
         }
         let prepared_message_archive = message_archive
             .map(|hook| {
-                crate::message_archive::prepare_insert(
+                crate::message_archive::prepare_direct_message(
                     self.store,
                     hook.local_device,
                     sender.account_id,
@@ -715,6 +662,7 @@ impl<'store> OutboxRepository<'store> {
                     meta_bytes.as_slice(),
                 )
                 .map_err(StoreError::from)?;
+            reindex_pending_in_write(&write, allocation.delivery_id, &meta)?;
             revisions
                 .insert(revision_key.as_slice(), encoded_revision.as_slice())
                 .map_err(StoreError::from)?;
@@ -737,7 +685,7 @@ impl<'store> OutboxRepository<'store> {
             sequences
                 .insert(sequence_key.as_slice(), sequence_evidence.as_slice())
                 .map_err(StoreError::from)?;
-            let evidence_usage_value = encode_evidence_usage(evidence_count + 1);
+            let evidence_usage_value = encode_evidence_usage(next_evidence_count(evidence_count)?);
             evidence_usage
                 .insert(EVIDENCE_USAGE_KEY, evidence_usage_value.as_slice())
                 .map_err(StoreError::from)?;
@@ -752,10 +700,19 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
+        // This device's own edit or delete must change one of its own DMs (P-MULTI-DEVICE-DM,
+        // D4); nothing waits for a DM it wrote.
         if let Some(prepared) = prepared_message_archive.as_ref() {
-            crate::message_archive::apply_prepared_in_write_default(&write, prepared)?;
+            let outcome =
+                crate::message_archive::apply_prepared_direct_message_in_write(&write, prepared)?;
+            if outcome != crate::message_archive::ChangeOutcome::Applied {
+                return Err(crate::MessageArchiveStoreError::ChangeRefused.into());
+            }
         }
-        crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
+        crate::local_packet_activity::insert_in_write(
+            &write,
+            &crate::PacketActivityRecord::sent(&delivery.envelope)?,
+        )?;
         if let Some((local_account, target_event_id, verified_lane, records)) = authored {
             crate::relationship::publish_authored_relationship_in_write(
                 &write,
@@ -763,16 +720,6 @@ impl<'store> OutboxRepository<'store> {
                 target_event_id,
                 verified_lane,
                 records,
-            )?;
-        }
-        if let Some(finalization) = content_finalization {
-            crate::content_meta::complete_finalization_in_write(
-                &write,
-                finalization.expected_revision,
-                finalization.lease_token,
-                finalization.published,
-                delivery.envelope.delivery_id,
-                finalization.now_ms,
             )?;
         }
         if let Some(provider) = content_provider_claim {
@@ -911,7 +858,7 @@ impl<'store> OutboxRepository<'store> {
     {
         self.refresh_revision_inner(delivery_id, None, entropy, |allocation, entropy| {
             build(allocation, entropy)
-                .map(|envelope| (envelope, None, None))
+                .map(|envelope| (envelope, None))
                 .map_err(Into::into)
         })
     }
@@ -933,7 +880,7 @@ impl<'store> OutboxRepository<'store> {
             entropy,
             |allocation, entropy| {
                 build(allocation, entropy)
-                    .map(|envelope| (envelope, None, None))
+                    .map(|envelope| (envelope, None))
                     .map_err(Into::into)
             },
         )
@@ -955,34 +902,7 @@ impl<'store> OutboxRepository<'store> {
             Some(expected_frontier),
             entropy,
             |allocation, entropy| {
-                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source), None))
-            },
-        )
-    }
-
-    pub fn refresh_content_offer_revision_at_governance_frontier<E, F>(
-        &self,
-        delivery_id: DeliveryId,
-        expected_frontier: &[GovernanceOpId],
-        now_ms: u64,
-        entropy: &mut E,
-        build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnOnce(
-            OutboxAllocation,
-            &mut E,
-        ) -> Result<(PacketEnvelope, Vec<u8>, ContentOffer), OutboxStoreError>,
-    {
-        self.refresh_revision_inner(
-            delivery_id,
-            Some(expected_frontier),
-            entropy,
-            |allocation, entropy| {
-                build(allocation, entropy).map(|(envelope, source, offer)| {
-                    (envelope, Some(source), Some((offer, now_ms)))
-                })
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
         )
     }
@@ -999,13 +919,11 @@ impl<'store> OutboxRepository<'store> {
         F: FnOnce(
             OutboxAllocation,
             &mut E,
-        ) -> Result<
-            (PacketEnvelope, Option<Vec<u8>>, Option<(ContentOffer, u64)>),
-            OutboxStoreError,
-        >,
+        ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
         let write = durable_write(self.store.database())?;
         let delivery;
+        let replaced;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
             let mut revisions = write
@@ -1105,10 +1023,7 @@ impl<'store> OutboxRepository<'store> {
                 ))?
                 .value()
                 .to_vec();
-            let evidence_count = decode_evidence_usage(&evidence_bytes)?;
-            if evidence_count >= MAX_PACKET_SEQUENCES {
-                return Err(OutboxStoreError::SequenceQuotaExceeded);
-            }
+            let evidence_count = next_evidence_count(decode_evidence_usage(&evidence_bytes)?)?;
             let allocator_key = sender_key(meta.sender);
             let allocator_bytes = allocators
                 .get(allocator_key.as_slice())
@@ -1129,22 +1044,13 @@ impl<'store> OutboxRepository<'store> {
                 packet_seq,
                 nonce: PacketNonce::from_bytes(nonce),
             };
-            let (envelope, replacement_source, replacement_offer) = build(allocation, entropy)?;
+            let (envelope, replacement_source) = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, meta.sender, meta.to_account)?;
             if envelope.kind != current_envelope.kind {
                 return Err(OutboxStoreError::PacketKindChanged);
             }
             if current_envelope.kind == PacketKind::GENERIC {
                 require_accepted_contact(&write, meta.sender.account_id, meta.to_account)?;
-            }
-            if replacement_offer.as_ref().is_some_and(|(offer, _)| {
-                envelope.kind != PacketKind::GENERIC
-                    || envelope.payload_class != PayloadClass::CONTENT_REF
-                    || envelope.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE
-                    || envelope.to_account != offer.recipient_account
-                    || envelope.recipient_manifest_id != offer.recipient_manifest_id
-            }) {
-                return Err(OutboxStoreError::EnvelopeMismatch);
             }
             crate::pairing_bootstrap::enforce_writer_in_write(
                 &write,
@@ -1216,7 +1122,7 @@ impl<'store> OutboxRepository<'store> {
             sequences
                 .insert(sequence_key.as_slice(), sequence_value.as_slice())
                 .map_err(StoreError::from)?;
-            let evidence_value = encode_evidence_usage(evidence_count + 1);
+            let evidence_value = encode_evidence_usage(evidence_count);
             evidence_usage
                 .insert(EVIDENCE_USAGE_KEY, evidence_value.as_slice())
                 .map_err(StoreError::from)?;
@@ -1242,9 +1148,8 @@ impl<'store> OutboxRepository<'store> {
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), meta_value.as_slice())
                 .map_err(StoreError::from)?;
-            if let Some((offer, now_ms)) = replacement_offer {
-                crate::content_meta::replace_outgoing_offer_in_write(&write, &offer, now_ms)?;
-            }
+            reindex_pending_in_write(&write, delivery_id, &meta)?;
+            replaced = current_envelope;
             delivery = OutboxDelivery {
                 state: OutboxState::Pending,
                 envelope,
@@ -1253,7 +1158,12 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
-        crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
+        // The delivery keeps one activity row, at its newest revision.
+        crate::local_packet_activity::remove_sent_in_write(&write, &replaced)?;
+        crate::local_packet_activity::insert_in_write(
+            &write,
+            &crate::PacketActivityRecord::sent(&delivery.envelope)?,
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(delivery)
     }
@@ -1521,6 +1431,7 @@ impl<'store> OutboxRepository<'store> {
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
+            reindex_pending_in_write(&write, delivery_id, &meta)?;
             status = OutboxStatus {
                 state: meta.state,
                 attempt_count: meta.attempt_count,
@@ -1692,6 +1603,71 @@ impl<'store> OutboxRepository<'store> {
         self.transition_terminal(delivery_id, OutboxState::Cancelled, cancelled_at_ms, false)
     }
 
+    /// Cancels a pending delivery of this conversation in one durable write. Missing or
+    /// terminal deliveries are left unchanged, including DMs archived from a sibling.
+    pub fn cancel_pending_for_route(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<bool, OutboxStoreError> {
+        let write = durable_write(self.store.database())?;
+        let cancelled = self.cancel_pending_for_route_in_write(
+            &write,
+            local_account,
+            peer_account,
+            delivery_id,
+            cancelled_at_ms,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(cancelled)
+    }
+
+    pub(crate) fn pending_for_route_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+    ) -> Result<bool, OutboxStoreError> {
+        {
+            let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let Some(value) = outbox
+                .get(delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+            else {
+                return Ok(false);
+            };
+            let meta = decode_meta(value.value())?;
+            if meta.sender.account_id != local_account || meta.to_account != peer_account {
+                return Err(OutboxStoreError::EnvelopeMismatch);
+            }
+            Ok(meta.state == OutboxState::Pending)
+        }
+    }
+
+    pub(crate) fn cancel_pending_for_route_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<bool, OutboxStoreError> {
+        if !self.pending_for_route_in_write(write, local_account, peer_account, delivery_id)? {
+            return Ok(false);
+        }
+        self.transition_terminal_in_write(
+            write,
+            delivery_id,
+            OutboxState::Cancelled,
+            cancelled_at_ms,
+            false,
+        )?;
+        Ok(true)
+    }
+
     pub fn expire(
         &self,
         delivery_id: DeliveryId,
@@ -1735,6 +1711,9 @@ impl<'store> OutboxRepository<'store> {
         self.pending_due_inner(now_ms, limit, Some(local_account), Some(peer_account))
     }
 
+    /// Due deliveries in delivery-id order. A route's sweep ranges over that route's rows of the
+    /// pending index; the other queries read the pending index, which the pending quota bounds,
+    /// and never the terminal history.
     fn pending_due_inner(
         &self,
         now_ms: u64,
@@ -1750,22 +1729,59 @@ impl<'store> OutboxRepository<'store> {
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
+        let index = read
+            .open_table(schema::OUTBOX_PENDING_ROUTES)
+            .map_err(StoreError::from)?;
+        let mut due_ids = Vec::new();
+        if let (Some(local_account), Some(peer_account)) = (local_account, peer_account) {
+            let (start, end) = pending_route_bounds(local_account, peer_account);
+            for entry in index
+                .range(start.as_slice()..=end.as_slice())
+                .map_err(StoreError::from)?
+            {
+                let (key, next_retry_at_ms) = entry.map_err(StoreError::from)?;
+                if next_retry_at_ms.value() <= now_ms {
+                    due_ids.push(decode_pending_index_key(key.value())?.2);
+                    if due_ids.len() == limit {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for entry in index.iter().map_err(StoreError::from)? {
+                let (key, next_retry_at_ms) = entry.map_err(StoreError::from)?;
+                if next_retry_at_ms.value() > now_ms {
+                    continue;
+                }
+                let (from_account, to_account, delivery_id) =
+                    decode_pending_index_key(key.value())?;
+                if local_account.is_none_or(|local_account| from_account == local_account)
+                    && peer_account.is_none_or(|peer_account| to_account == peer_account)
+                {
+                    due_ids.push(delivery_id);
+                }
+            }
+            due_ids.sort_unstable();
+            due_ids.truncate(limit);
+        }
         let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
         let revisions = read
             .open_table(schema::OUTBOX_REVISIONS)
             .map_err(StoreError::from)?;
-        let mut due = Vec::with_capacity(limit);
-        for entry in outbox.iter().map_err(StoreError::from)? {
-            let (key, value) = entry.map_err(StoreError::from)?;
-            let meta = decode_meta(value.value())?;
+        let mut due = Vec::with_capacity(due_ids.len());
+        for delivery_id in due_ids {
+            let meta = outbox
+                .get(delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::Corrupt(
+                    "pending index row has no outbox delivery",
+                ))?;
+            let meta = decode_meta(meta.value())?;
             if meta.state != OutboxState::Pending || meta.next_retry_at_ms > now_ms {
-                continue;
+                return Err(OutboxStoreError::Corrupt(
+                    "pending index row disagrees with its delivery",
+                ));
             }
-            let delivery_id = DeliveryId::from_bytes(
-                key.value()
-                    .try_into()
-                    .map_err(|_| OutboxStoreError::Corrupt("outbox key length is invalid"))?,
-            );
             let revision_key = revision_key(delivery_id, meta.active_revision);
             let envelope = revisions
                 .get(revision_key.as_slice())
@@ -1773,22 +1789,13 @@ impl<'store> OutboxRepository<'store> {
                 .ok_or(OutboxStoreError::Corrupt(
                     "active outbox revision is missing",
                 ))?;
-            let envelope = decode_revision(envelope.value())?;
-            if local_account.is_some_and(|local_account| envelope.from_account != local_account)
-                || peer_account.is_some_and(|peer_account| envelope.to_account != peer_account)
-            {
-                continue;
-            }
             due.push(OutboxDelivery {
                 state: meta.state,
-                envelope,
+                envelope: decode_revision(envelope.value())?,
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
                 mailbox_copy: meta.mailbox_copy,
             });
-            if due.len() == limit {
-                break;
-            }
         }
         Ok(due)
     }
@@ -1891,6 +1898,20 @@ impl<'store> OutboxRepository<'store> {
         require_expiry: bool,
     ) -> Result<OutboxStatus, OutboxStoreError> {
         let write = durable_write(self.store.database())?;
+        let status =
+            self.transition_terminal_in_write(&write, delivery_id, target, now_ms, require_expiry)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(status)
+    }
+
+    fn transition_terminal_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        delivery_id: DeliveryId,
+        target: OutboxState,
+        now_ms: u64,
+        require_expiry: bool,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
         let status;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
@@ -1905,6 +1926,9 @@ impl<'store> OutboxRepository<'store> {
                 .map_err(StoreError::from)?;
             let mut attempts = write
                 .open_table(schema::OUTBOX_ATTEMPTS)
+                .map_err(StoreError::from)?;
+            let mut terminal_index = write
+                .open_table(schema::OUTBOX_TERMINAL_INDEX)
                 .map_err(StoreError::from)?;
             let bytes = outbox
                 .get(delivery_id.as_bytes().as_slice())
@@ -1944,7 +1968,13 @@ impl<'store> OutboxRepository<'store> {
                 return Err(OutboxStoreError::NotExpired);
             }
             drop(revision);
-            prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions)?;
+            prune_terminal_history(
+                &mut outbox,
+                &mut terminal_index,
+                &mut receipts,
+                &mut attempts,
+                &revisions,
+            )?;
             remove_revisions(
                 &mut revisions,
                 delivery_id,
@@ -1981,6 +2011,8 @@ impl<'store> OutboxRepository<'store> {
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
+            reindex_pending_in_write(write, delivery_id, &meta)?;
+            insert_terminal_index(&mut terminal_index, now_ms, delivery_id)?;
             status = OutboxStatus {
                 state: target,
                 attempt_count: meta.attempt_count,
@@ -1989,7 +2021,6 @@ impl<'store> OutboxRepository<'store> {
                 terminal_at_ms: meta.terminal_at_ms,
             };
         }
-        write.commit().map_err(StoreError::from)?;
         Ok(status)
     }
 
@@ -2063,6 +2094,9 @@ fn apply_receipt_in_write(
     let mut usage = write
         .open_table(schema::OUTBOX_USAGE)
         .map_err(StoreError::from)?;
+    let mut terminal_index = write
+        .open_table(schema::OUTBOX_TERMINAL_INDEX)
+        .map_err(StoreError::from)?;
     let meta_bytes = outbox
         .get(unsigned.delivery_id.as_bytes().as_slice())
         .map_err(StoreError::from)?
@@ -2083,9 +2117,6 @@ fn apply_receipt_in_write(
                 .ok_or(OutboxStoreError::ReceiptMismatch)?;
             let archived_receipt: Receipt = decode_canonical_body(archived.value())
                 .map_err(|_| OutboxStoreError::Corrupt("archived receipt is not canonical"))?;
-            if archived_receipt != *receipt {
-                return Err(OutboxStoreError::ReceiptMismatch);
-            }
             if unsigned.status != ReceiptStatus::RECEIVED
                 || unsigned.delivery_revision > meta.active_revision
                 || unsigned.sender_account != meta.sender.account_id
@@ -2098,6 +2129,29 @@ fn apply_receipt_in_write(
                     || authority_guard.peer_account() != unsigned.receiver_account)
             {
                 return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+            }
+            if archived_receipt != *receipt {
+                // P-MULTI-DEVICE-DM D1: every recipient device answers a fanned-out packet
+                // with its own receipt. A later one from another device of the recipient
+                // account for the same delivery, revision and packet (the archive key) is
+                // already delivered; the first receipt stays archived.
+                let first = &archived_receipt.unsigned;
+                if first.receiver_account != unsigned.receiver_account
+                    || first.recipient_manifest_id != unsigned.recipient_manifest_id
+                    || (first.receiving_device == unsigned.receiving_device
+                        && first.receiving_device_generation
+                            == unsigned.receiving_device_generation)
+                {
+                    return Err(OutboxStoreError::ReceiptMismatch);
+                }
+                if let ReceiptSettlementAuthority::Current(authority_guard) = &authority
+                    && (authority_guard.refresh_required()
+                        || authority_guard.current_manifest().is_some_and(|manifest| {
+                            verify_receipt_for_manifest(receipt, manifest).is_err()
+                        }))
+                {
+                    return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+                }
             }
             return Ok(OutboxReceiptApplyOutcome::AlreadyDelivered {
                 status: OutboxStatus {
@@ -2178,7 +2232,13 @@ fn apply_receipt_in_write(
                 ))?;
         }
     }
-    prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions)?;
+    prune_terminal_history(
+        &mut outbox,
+        &mut terminal_index,
+        &mut receipts,
+        &mut attempts,
+        &revisions,
+    )?;
     let usage_bytes = usage
         .get(USAGE_KEY)
         .map_err(StoreError::from)?
@@ -2235,6 +2295,8 @@ fn apply_receipt_in_write(
             encoded.as_slice(),
         )
         .map_err(StoreError::from)?;
+    reindex_pending_in_write(write, unsigned.delivery_id, &meta)?;
+    insert_terminal_index(&mut terminal_index, observed_at_ms, unsigned.delivery_id)?;
     Ok(OutboxReceiptApplyOutcome::Applied {
         status: OutboxStatus {
             state: OutboxState::Delivered,

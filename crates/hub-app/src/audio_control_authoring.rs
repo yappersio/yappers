@@ -10,7 +10,7 @@ use hub_core::{
     manifest::ManifestProofBytes,
     wire::{ContentType, PacketKind, PayloadClass},
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce};
+use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_for_devices};
 use hub_store::{AudioControl, OutboxDelivery, SenderSelector};
 
 use crate::{
@@ -120,6 +120,12 @@ impl<'app> AudioControlAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            peer_account,
+            peer_route.manifest(),
+        );
         let delivery = self.app.store().outbox().enqueue_new_audio_control(
             sender,
             peer_account,
@@ -127,10 +133,11 @@ impl<'app> AudioControlAuthoring<'app> {
             control.as_store_control(),
             entropy,
             |allocation, entropy| {
-                encrypt_packet_with_nonce(
+                encrypt_packet_for_devices(
                     &device,
                     &local.manifest,
                     peer_route.manifest(),
+                    &recipients,
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
@@ -148,10 +155,10 @@ impl<'app> AudioControlAuthoring<'app> {
                 )
             },
         )?;
-        let _ = self
-            .app
-            .activity()
-            .publish_sent(&device, &local.manifest, &delivery.envelope);
+        let _ = self.app.publish_state_invalidation(
+            delivery.envelope.from_account,
+            [crate::StateInvalidationScope::Activity],
+        );
         Ok(delivery)
     }
 }

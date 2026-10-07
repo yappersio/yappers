@@ -484,14 +484,14 @@
   color: inherit;
   /* The 1px top nudge is optical baseline alignment with the halo beside it.
      Below 1.15, this display font's line box also clips a Turkish capital's
-     dot (I) or cedilla (C, S): the .14em on each side after it widens the
+     dot (I) or cedilla (C, S): --hub-ink-room on each side widens the
      [data-truncate] clip box without moving the label (matching
      margin-block, styles/base/type.css has the same trick on data-type
      roles; this stop label has no data-type, so it is repeated here). */
-  padding-top: calc(1px + 0.14em);
-  padding-bottom: 0.14em;
-  margin-top: -0.14em;
-  margin-bottom: -0.14em;
+  padding-top: calc(1px + var(--hub-ink-room));
+  padding-bottom: var(--hub-ink-room);
+  margin-top: calc(-1 * var(--hub-ink-room));
+  margin-bottom: calc(-1 * var(--hub-ink-room));
 }
 
 /* Attention (`.stn__badge`) and unread (`.stn__dot`), in the station's own flow; the station you are at shows none. */
@@ -749,6 +749,7 @@
 
 /* The identity strip (`.me`): flush with the rail's foot, under a hairline. */
 .hub-exp-night .hub-scope-identity-strip.hub-part-root {
+  --hub-identity-avatar-size: 34px;
   column-gap: 10px;
 
   row-gap: 0;
@@ -759,11 +760,6 @@
   border-radius: 0;
   background: var(--night-identity-bg);
   box-shadow: none;
-}
-
-.hub-exp-night .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-  width: 34px;
-  height: 34px;
 }
 
 .hub-exp-night .hub-scope-identity-strip.hub-part-text {

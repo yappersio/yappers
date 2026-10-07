@@ -1,6 +1,5 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
     content_provider::ContentProviderClaim,
     ids::{
         AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
@@ -9,7 +8,7 @@ use hub_core::{
     packet::PacketEnvelope,
     receipt::Receipt,
     relationship_publication::RelationshipDocumentRecord,
-    wire::{PacketKind, PacketNonce, PayloadClass, ReceiptStatus},
+    wire::{PacketKind, PacketNonce, ReceiptStatus},
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
@@ -37,9 +36,21 @@ const MAX_ENQUEUE_PREFLIGHT_ATTEMPTS: usize = 8;
 const MAX_REVISIONS_PER_DELIVERY: u32 = 8;
 const PAYLOAD_SOURCE_REVISION: u32 = u32::MAX;
 const MAX_PAYLOAD_SOURCE_BYTES: usize = hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 256;
-const MAX_PACKET_SEQUENCES: u64 = 1_000_000;
 const USAGE_KEY: &str = "pending";
 const EVIDENCE_USAGE_KEY: &str = "count";
+
+#[cfg(test)]
+thread_local! {
+    /// Rows this thread decoded from the outbox tables that grow with history: delivery
+    /// metadata, revisions, packet evidence, terminal index rows and archived receipts.
+    static HISTORY_ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one decoded history row for the per-operation cost tests; nothing outside tests.
+fn note_history_row_read() {
+    #[cfg(test)]
+    HISTORY_ROWS_READ.set(HISTORY_ROWS_READ.get() + 1);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SenderSelector {
@@ -154,13 +165,6 @@ struct Usage {
     bytes: u64,
 }
 
-struct ContentFinalizationHook<'content> {
-    expected_revision: u64,
-    lease_token: crate::ContentTransferLeaseToken,
-    published: &'content crate::PublishedContent,
-    now_ms: u64,
-}
-
 struct ContentProviderClaimHook<'content> {
     local_account_id: AccountId,
     expected_revision: Option<u64>,
@@ -182,12 +186,50 @@ pub struct OutboxRepository<'store> {
 
 mod audit;
 mod codec;
+mod pending_index;
 mod repository;
 mod support;
+mod terminal;
 
 pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
+pub(crate) use pending_index::{
+    audit_pending_index, migrate_to_87_in_write, rebuild_pending_index,
+};
+use pending_index::{decode_pending_index_key, pending_route_bounds, reindex_pending_in_write};
 use support::*;
+pub(crate) use terminal::{audit_terminal_index, migrate_to_78_in_write, rebuild_terminal_index};
+use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_key};
+
+/// Schema 81 (P-ACCOUNT-LOG AL2): the packet-activity row of every stored delivery, at its
+/// active revision. A delivery that does not decode is left out.
+pub(crate) fn packet_activity_backfill_in_write(
+    write: &redb::WriteTransaction,
+) -> crate::StoreResult<Vec<crate::PacketActivityRecord>> {
+    let outbox = write.open_table(schema::OUTBOX)?;
+    let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
+    let mut records = Vec::new();
+    for entry in outbox.iter()? {
+        let (key, value) = entry?;
+        let Ok(delivery_id) = <[u8; DeliveryId::BYTE_LEN]>::try_from(key.value()) else {
+            continue;
+        };
+        let Ok(meta) = decode_meta(value.value()) else {
+            continue;
+        };
+        let active = revision_key(DeliveryId::from_bytes(delivery_id), meta.active_revision);
+        let Some(revision) = revisions.get(active.as_slice())? else {
+            continue;
+        };
+        if let Ok(record) = decode_revision(revision.value())
+            .map_err(|_| StoreError::Corrupt("outbox revision does not decode"))
+            .and_then(|envelope| crate::PacketActivityRecord::sent(&envelope))
+        {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
@@ -207,10 +249,7 @@ pub enum OutboxStoreError {
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
     PeerGovernance(#[from] crate::PeerGovernanceStoreError),
-    #[error(transparent)]
-    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
-    #[error(transparent)]
-    ContentTransfer(#[from] crate::ContentTransferStoreError),
+
     #[error(transparent)]
     ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
@@ -243,7 +282,7 @@ pub enum OutboxStoreError {
     InvalidQueryLimit,
     #[error("outbox attempt-history limit exceeds 50")]
     InvalidAttemptLimit,
-    #[error("outbox sender generation reached its packet sequence quota")]
+    #[error("outbox sender generation exhausted its 64-bit packet sequence space")]
     SequenceQuotaExceeded,
     #[error("outbox delivery id collided repeatedly")]
     DeliveryIdCollision,
@@ -303,11 +342,10 @@ mod tests {
         receipt::ReceiptUnsigned,
         relationship_store::RelationshipQuarantineFrontier,
         view::{
-            ActivityViews, ContactView, RelationshipEventProvenance,
-            RelationshipFreezeGovernanceIds, RelationshipGovernanceHeads, SpaceDirectoryViews,
-            TrustedSourceHeads,
+            ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
+            RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
         },
-        wire::{ContactState, ContentType, ReceiptStatus, WireVersion},
+        wire::{ContactState, ContentType, PayloadClass, ReceiptStatus, WireVersion},
     };
     use hub_crypto::{AccountMnemonic, PacketMetadata, encrypt_packet_with_nonce};
     use redb::ReadableTableMetadata;
@@ -325,16 +363,48 @@ mod tests {
     }
 
     #[test]
-    fn packet_sequence_quota_boundary_is_exact() {
+    fn packet_sequence_space_has_no_lifetime_cap() {
         assert_eq!(next_packet_seq(0).unwrap(), 1);
-        assert_eq!(
-            next_packet_seq(MAX_PACKET_SEQUENCES - 1).unwrap(),
-            MAX_PACKET_SEQUENCES
-        );
+        assert_eq!(next_packet_seq(1_000_000).unwrap(), 1_000_001);
+        assert_eq!(next_packet_seq(u64::MAX - 1).unwrap(), u64::MAX);
         assert!(matches!(
-            next_packet_seq(MAX_PACKET_SEQUENCES),
+            next_packet_seq(u64::MAX),
             Err(OutboxStoreError::SequenceQuotaExceeded)
         ));
+        assert_eq!(next_evidence_count(1_000_000).unwrap(), 1_000_001);
+        assert!(matches!(
+            next_evidence_count(u64::MAX),
+            Err(OutboxStoreError::SequenceQuotaExceeded)
+        ));
+        assert_eq!(
+            decode_allocator(&encode_allocator(1_000_001)).unwrap(),
+            1_000_001
+        );
+        assert_eq!(
+            decode_evidence_usage(&encode_evidence_usage(1_000_001)).unwrap(),
+            1_000_001
+        );
+    }
+
+    fn terminal_meta(
+        sender: SenderSelector,
+        to_account: AccountId,
+        state: OutboxState,
+        terminal_at_ms: u64,
+    ) -> DeliveryMeta {
+        DeliveryMeta {
+            state,
+            sender,
+            to_account,
+            active_revision: 0,
+            created_at_ms: terminal_at_ms,
+            attempt_count: 0,
+            next_retry_at_ms: 0,
+            envelope_bytes: 0,
+            last_attempt_at_ms: None,
+            terminal_at_ms: Some(terminal_at_ms),
+            mailbox_copy: None,
+        }
     }
 
     #[test]
@@ -343,44 +413,46 @@ mod tests {
         let store = Store::open(Some(temp.path())).unwrap();
         let write = durable_write(store.database()).unwrap();
         let delivered_id = DeliveryId::from_bytes(1_u128.to_be_bytes());
+        let sender = SenderSelector {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+        };
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
             for sequence in 0..MAX_TERMINAL_DELIVERIES {
                 let delivery_id = DeliveryId::from_bytes((sequence as u128 + 1).to_be_bytes());
-                let meta = DeliveryMeta {
-                    state: if sequence == 0 {
-                        OutboxState::Delivered
-                    } else {
-                        OutboxState::Cancelled
-                    },
-                    sender: SenderSelector {
-                        account_id: AccountId::from_bytes([1; 32]),
-                        device_id: DeviceId::from_bytes([2; 32]),
-                        device_generation: 1,
-                    },
-                    to_account: AccountId::from_bytes([3; 32]),
-                    active_revision: 0,
-                    created_at_ms: sequence as u64,
-                    attempt_count: 0,
-                    next_retry_at_ms: 0,
-                    envelope_bytes: 0,
-                    last_attempt_at_ms: None,
-                    terminal_at_ms: Some(sequence as u64),
-                    mailbox_copy: None,
+                let state = if sequence == 0 {
+                    OutboxState::Delivered
+                } else {
+                    OutboxState::Cancelled
                 };
+                let meta = terminal_meta(
+                    sender,
+                    AccountId::from_bytes([3; 32]),
+                    state,
+                    sequence as u64,
+                );
                 let encoded = encode_meta(meta);
                 outbox
                     .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                     .unwrap();
+                insert_terminal_index(&mut terminal_index, sequence as u64, delivery_id).unwrap();
                 if sequence + 1 == MAX_TERMINAL_DELIVERIES - 1 {
                     prune_terminal_history(
                         &mut outbox,
+                        &mut terminal_index,
                         &mut write.open_table(schema::OUTBOX_RECEIPTS).unwrap(),
                         &mut write.open_table(schema::OUTBOX_ATTEMPTS).unwrap(),
                         &write.open_table(schema::OUTBOX_REVISIONS).unwrap(),
                     )
                     .unwrap();
                     assert_eq!(outbox.len().unwrap(), (MAX_TERMINAL_DELIVERIES - 1) as u64);
+                    assert_eq!(
+                        terminal_index.len().unwrap(),
+                        (MAX_TERMINAL_DELIVERIES - 1) as u64
+                    );
                     assert!(
                         outbox
                             .get(delivered_id.as_bytes().as_slice())
@@ -405,6 +477,7 @@ mod tests {
                     receipt_seq: 1,
                     status: hub_core::wire::ReceiptStatus::RECEIVED,
                     received_at_ms: 0,
+                    ext: Default::default(),
                 },
                 device_signature: hub_core::wire::Ed25519Signature::from_bytes([7; 64]),
             };
@@ -415,7 +488,14 @@ mod tests {
                 .unwrap();
             let mut attempts = write.open_table(schema::OUTBOX_ATTEMPTS).unwrap();
             let revisions = write.open_table(schema::OUTBOX_REVISIONS).unwrap();
-            prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions).unwrap();
+            prune_terminal_history(
+                &mut outbox,
+                &mut terminal_index,
+                &mut receipts,
+                &mut attempts,
+                &revisions,
+            )
+            .unwrap();
             assert_eq!(outbox.len().unwrap(), (MAX_TERMINAL_DELIVERIES - 1) as u64);
             assert!(
                 outbox
@@ -429,8 +509,537 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+            assert_eq!(
+                terminal_index.len().unwrap(),
+                (MAX_TERMINAL_DELIVERIES - 1) as u64
+            );
+            let (oldest, _) = terminal_index.first().unwrap().unwrap();
+            assert_eq!(
+                oldest.value(),
+                terminal::terminal_index_key(1, DeliveryId::from_bytes(2_u128.to_be_bytes()))
+                    .as_slice()
+            );
         }
         write.commit().unwrap();
+        audit_terminal_index(store.database()).unwrap();
+    }
+
+    /// Adds `terminal_rows` cancelled deliveries older than any the test makes, and
+    /// `evidence_rows` packet allocations, to `sender`'s outbox history in one write.
+    fn seed_history(
+        store: &Store,
+        sender: SenderSelector,
+        to_account: AccountId,
+        terminal_rows: u64,
+        evidence_rows: u64,
+    ) {
+        let write = durable_write(store.database()).unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+            for row in 0..terminal_rows {
+                let delivery_id = DeliveryId::from_bytes(u128::from(row + 1).to_be_bytes());
+                let meta = terminal_meta(sender, to_account, OutboxState::Cancelled, row);
+                outbox
+                    .insert(
+                        delivery_id.as_bytes().as_slice(),
+                        encode_meta(meta).as_slice(),
+                    )
+                    .unwrap();
+                insert_terminal_index(&mut terminal_index, row, delivery_id).unwrap();
+            }
+            let mut allocators = write.open_table(schema::PACKET_ALLOCATORS).unwrap();
+            let mut sequences = write.open_table(schema::PACKET_SEQUENCES).unwrap();
+            let mut nonces = write.open_table(schema::PACKET_NONCES).unwrap();
+            let mut evidence_usage = write.open_table(schema::PACKET_EVIDENCE_USAGE).unwrap();
+            let last_seq = {
+                let allocator = allocators.get(sender_key(sender).as_slice()).unwrap();
+                decode_allocator(allocator.unwrap().value()).unwrap()
+            };
+            let evidence_count = {
+                let usage = evidence_usage.get(EVIDENCE_USAGE_KEY).unwrap();
+                decode_evidence_usage(usage.unwrap().value()).unwrap()
+            };
+            let packet_id = PacketId::from_bytes([0xef; 32]);
+            for packet_seq in last_seq + 1..=last_seq + evidence_rows {
+                let mut nonce = [0xee_u8; 24];
+                nonce[16..].copy_from_slice(&packet_seq.to_be_bytes());
+                sequences
+                    .insert(
+                        sequence_key(sender, packet_seq).as_slice(),
+                        encode_sequence_evidence(&nonce, packet_id).as_slice(),
+                    )
+                    .unwrap();
+                nonces
+                    .insert(
+                        nonce_key(sender, &nonce).as_slice(),
+                        encode_nonce_evidence(packet_seq, packet_id).as_slice(),
+                    )
+                    .unwrap();
+            }
+            allocators
+                .insert(
+                    sender_key(sender).as_slice(),
+                    encode_allocator(last_seq + evidence_rows).as_slice(),
+                )
+                .unwrap();
+            evidence_usage
+                .insert(
+                    EVIDENCE_USAGE_KEY,
+                    encode_evidence_usage(evidence_count + evidence_rows).as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+    }
+
+    /// R-DELIV-1: an enqueue and a terminal transition read the same number of history rows with
+    /// two deliveries behind them as with ten thousand terminal deliveries and ten thousand
+    /// packet allocations, pruning included.
+    #[test]
+    fn enqueue_and_terminal_transition_read_rows_independent_of_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        // One enqueue and cancel: the rows each read, and the delivery's terminal time.
+        let cycle = |seed: u8, cancelled_at_ms: u64| {
+            HISTORY_ROWS_READ.set(0);
+            let queued = store
+                .outbox()
+                .enqueue_new(
+                    sender,
+                    peer_account,
+                    &mut PatternEntropy(seed),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms: cancelled_at_ms,
+                                expires_at_ms: None,
+                                kind: PacketKind::GENERIC,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"history cost",
+                            entropy,
+                        )
+                    },
+                )
+                .unwrap();
+            let enqueue_rows = HISTORY_ROWS_READ.get();
+            HISTORY_ROWS_READ.set(0);
+            store
+                .outbox()
+                .cancel(queued.envelope.delivery_id, cancelled_at_ms)
+                .unwrap();
+            (enqueue_rows, HISTORY_ROWS_READ.get())
+        };
+
+        // The first enqueue of a sender generation has no allocator yet.
+        cycle(100, 1_000_000);
+        let (small_enqueue, small_cancel) = cycle(120, 1_000_001);
+        seed_history(
+            &store,
+            sender,
+            peer_account,
+            MAX_TERMINAL_DELIVERIES as u64 - 2,
+            10_000,
+        );
+        let terminal_count = |store: &Store| {
+            let read = store.database().begin_read().unwrap();
+            let terminal_index = read.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+            terminal_index.len().unwrap()
+        };
+        assert_eq!(terminal_count(&store), MAX_TERMINAL_DELIVERIES as u64);
+
+        // At the bound a terminal transition also reads the oldest index row and its delivery.
+        let (large_enqueue, large_cancel) = cycle(140, 1_000_002);
+        assert_eq!(large_enqueue, small_enqueue);
+        assert_eq!(large_cancel, small_cancel + 2);
+        assert_eq!(cycle(160, 1_000_003), (large_enqueue, large_cancel));
+        assert_eq!(terminal_count(&store), MAX_TERMINAL_DELIVERIES as u64);
+
+        audit_terminal_index(store.database()).unwrap();
+        audit_delivery_history(store.database()).unwrap();
+        audit_packet_evidence(store.database()).unwrap();
+    }
+
+    #[test]
+    fn delete_cancels_pending_route_durably_and_refuses_stale_attempts() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer_account,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"pending DM",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        let target = queued.envelope.delivery_id;
+        assert!(matches!(
+            store
+                .outbox()
+                .cancel_pending_for_route(peer_account, local_account, target, 2_000,),
+            Err(OutboxStoreError::EnvelopeMismatch)
+        ));
+        assert_eq!(
+            store.outbox().status(target).unwrap().unwrap().state,
+            OutboxState::Pending
+        );
+        assert!(
+            store
+                .outbox()
+                .cancel_pending_for_route(local_account, peer_account, target, 2_000,)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .outbox()
+                .cancel_pending_for_route(local_account, peer_account, target, 3_000,)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .outbox()
+                .cancel_pending_for_route(
+                    local_account,
+                    peer_account,
+                    DeliveryId::from_bytes([0xfe; 16]),
+                    3_000,
+                )
+                .unwrap()
+        );
+        let receipt = peer_device
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: target,
+                delivery_revision: queued.envelope.delivery_revision,
+                packet_id: queued.envelope.packet_id,
+                sender_account: local_account,
+                receiver_account: peer_account,
+                receiving_device: peer_device.device_id(),
+                receiving_device_generation: peer_device.generation(),
+                recipient_manifest_id: peer_manifest.manifest_id,
+                receipt_seq: 1,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: 3_000,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
+        assert!(matches!(
+            store
+                .outbox()
+                .apply_receipt_with_historical_authority(verified, &peer_manifest, 3_000,),
+            Err(OutboxStoreError::NotPending)
+        ));
+        assert!(matches!(
+            store.outbox().record_attempt(target, 3_000, 4_000),
+            Err(OutboxStoreError::NotPending)
+        ));
+        assert!(
+            store
+                .outbox()
+                .pending_due_for_route(u64::MAX, local_account, peer_account, 10,)
+                .unwrap()
+                .is_empty()
+        );
+        store.outbox().audit(sender).unwrap();
+        audit_terminal_index(store.database()).unwrap();
+        audit_pending_index(store.database()).unwrap();
+        drop(store);
+        let store = Store::open(Some(temp.path())).unwrap();
+        let status = store.outbox().status(target).unwrap().unwrap();
+        assert_eq!(status.state, OutboxState::Cancelled);
+        assert_eq!(status.terminal_at_ms, Some(2_000));
+        store.outbox().audit(sender).unwrap();
+    }
+
+    /// A-9: a route's and a peer's retry sweeps read the same history rows with one delivery
+    /// behind them as with ten thousand terminal deliveries and a thousand due deliveries on
+    /// another route; and schema 87 indexes the pending deliveries of a schema-86 store.
+    #[test]
+    fn retry_sweeps_read_rows_independent_of_other_routes_and_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer_account,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"sweep cost",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        let sweeps = |store: &Store| {
+            HISTORY_ROWS_READ.set(0);
+            let route = store
+                .outbox()
+                .pending_due_for_route(u64::MAX, local_account, peer_account, 10)
+                .unwrap();
+            assert_eq!(route.len(), 1);
+            assert_eq!(route[0].envelope.delivery_id, queued.envelope.delivery_id);
+            let route_rows = HISTORY_ROWS_READ.get();
+            HISTORY_ROWS_READ.set(0);
+            let peer = store
+                .outbox()
+                .pending_due_for_peer(u64::MAX, peer_account, 10)
+                .unwrap();
+            assert_eq!(peer.len(), 1);
+            (route_rows, HISTORY_ROWS_READ.get())
+        };
+
+        let small = sweeps(&store);
+        seed_history(
+            &store,
+            sender,
+            peer_account,
+            MAX_TERMINAL_DELIVERIES as u64 - 1,
+            0,
+        );
+        let other_account = AccountId::from_bytes([7; 32]);
+        let write = durable_write(store.database()).unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            for row in 0..1_000_u128 {
+                let delivery_id = DeliveryId::from_bytes((1_000_000 + row).to_be_bytes());
+                // A pending delivery holds its envelope's bytes.
+                let meta = DeliveryMeta {
+                    terminal_at_ms: None,
+                    envelope_bytes: 1,
+                    ..terminal_meta(sender, other_account, OutboxState::Pending, 1)
+                };
+                outbox
+                    .insert(
+                        delivery_id.as_bytes().as_slice(),
+                        encode_meta(meta).as_slice(),
+                    )
+                    .unwrap();
+                reindex_pending_in_write(&write, delivery_id, &meta).unwrap();
+            }
+        }
+        write.commit().unwrap();
+        assert_eq!(sweeps(&store), small);
+        audit_pending_index(store.database()).unwrap();
+
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 86);
+        write.commit().unwrap();
+        drop(database);
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        audit_pending_index(store.database()).unwrap();
+        assert_eq!(sweeps(&store), small);
+        let read = store.database().begin_read().unwrap();
+        let index = read.open_table(schema::OUTBOX_PENDING_ROUTES).unwrap();
+        assert_eq!(index.len().unwrap(), 1_001);
+    }
+
+    fn insert_terminal_rows(store: &Store, rows: &[(u64, u64)], indexed: &[(u64, u64)]) {
+        let sender = SenderSelector {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+        };
+        let write = durable_write(store.database()).unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            for &(id, terminal_at_ms) in rows {
+                let meta = terminal_meta(
+                    sender,
+                    AccountId::from_bytes([3; 32]),
+                    OutboxState::Cancelled,
+                    terminal_at_ms,
+                );
+                outbox
+                    .insert(
+                        u128::from(id).to_be_bytes().as_slice(),
+                        encode_meta(meta).as_slice(),
+                    )
+                    .unwrap();
+            }
+            let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+            for &(id, terminal_at_ms) in indexed {
+                let delivery_id = DeliveryId::from_bytes(u128::from(id).to_be_bytes());
+                insert_terminal_index(&mut terminal_index, terminal_at_ms, delivery_id).unwrap();
+            }
+        }
+        write.commit().unwrap();
+    }
+
+    fn terminal_index_keys(store: &Store) -> Vec<Vec<u8>> {
+        let read = store.database().begin_read().unwrap();
+        let terminal_index = read.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
+        terminal_index
+            .iter()
+            .unwrap()
+            .map(|entry| entry.unwrap().0.value().to_vec())
+            .collect()
+    }
+
+    fn expected_index_keys(rows: &[(u64, u64)]) -> Vec<Vec<u8>> {
+        let mut keys = Vec::with_capacity(rows.len());
+        for &(id, terminal_at_ms) in rows {
+            let delivery_id = DeliveryId::from_bytes(u128::from(id).to_be_bytes());
+            keys.push(terminal::terminal_index_key(terminal_at_ms, delivery_id).to_vec());
+        }
+        keys
+    }
+
+    /// Schema 78 builds the terminal index from the terminal rows of a schema-77 store; an
+    /// outbox row that does not decode is skipped, the open succeeds, and the delivery-history
+    /// audit reports the row.
+    #[test]
+    fn schema_78_migration_indexes_terminal_rows_and_skips_unreadable_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let rows = [(1, 30), (2, 10), (3, 20)];
+        insert_terminal_rows(&store, &rows, &[]);
+        let write = durable_write(store.database()).unwrap();
+        write
+            .open_table(schema::OUTBOX)
+            .unwrap()
+            .insert([0xaa_u8; 16].as_slice(), [0xff_u8; 3].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 77);
+        write.commit().unwrap();
+        drop(database);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            terminal_index_keys(&store),
+            expected_index_keys(&[(2, 10), (3, 20), (1, 30)])
+        );
+        store.run_deferred_audits();
+        assert_eq!(
+            store.table_state("outbox_delivery_history"),
+            Some(crate::StoreTableState::Degraded)
+        );
+        assert_eq!(store.table_state("outbox_terminal_index"), None);
+    }
+
+    /// A terminal index that misses a terminal delivery or holds a row of none is rebuilt from
+    /// the outbox rows by the deferred audit and reported Repaired.
+    #[test]
+    fn damaged_terminal_index_is_rebuilt_by_the_deferred_audit() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let rows = [(1, 10), (2, 20)];
+        insert_terminal_rows(&store, &rows, &[(1, 10), (7, 5)]);
+        assert!(audit_terminal_index(store.database()).is_err());
+
+        store.run_deferred_audits();
+        assert_eq!(
+            store.table_state("outbox_terminal_index"),
+            Some(crate::StoreTableState::Repaired)
+        );
+        assert_eq!(store.table_state("outbox_delivery_history"), None);
+        assert_eq!(terminal_index_keys(&store), expected_index_keys(&rows));
+        audit_terminal_index(store.database()).unwrap();
     }
 
     #[test]
@@ -532,6 +1141,7 @@ mod tests {
                 receipt_seq: 1,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000,
+                ext: Default::default(),
             })
             .unwrap();
         let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
@@ -550,10 +1160,106 @@ mod tests {
             .apply_receipt(verified, &guard, 3_000)
             .unwrap();
         assert_eq!(delivered.state, OutboxState::Delivered);
+        assert!(
+            !store
+                .outbox()
+                .cancel_pending_for_route(
+                    local_account,
+                    peer_account,
+                    queued.envelope.delivery_id,
+                    4_000,
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store.outbox().status(queued.envelope.delivery_id).unwrap(),
+            Some(delivered),
+        );
         assert_eq!(
             crate::peer_governance::write_evidence_load_counters(),
             (0, 0)
         );
+    }
+
+    /// P-ACCOUNT-LOG AL2: an enqueue writes its delivery's activity row in its own commit, with
+    /// this device as the author; an enqueue that fails writes none.
+    #[test]
+    fn outbox_enqueue_writes_one_activity_row_in_the_same_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        let stranger = AccountId::from_bytes([10; 32]);
+        let stranger_manifest = test_manifest(stranger, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let enqueue = |recipient: &DeviceManifest, seed: u8| {
+            store.outbox().enqueue_new(
+                sender,
+                recipient.id_body.account_id,
+                &mut PatternEntropy(seed),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        recipient,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000 + u64::from(seed),
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("text/plain".to_owned()).unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"activity",
+                        entropy,
+                    )
+                },
+            )
+        };
+
+        assert!(matches!(
+            enqueue(&stranger_manifest, 60),
+            Err(OutboxStoreError::ContactNotAccepted)
+        ));
+        assert_eq!(store.packet_activity().count(local_account).unwrap(), 0);
+
+        let first = enqueue(&peer_manifest, 61).unwrap();
+        let second = enqueue(&peer_manifest, 62).unwrap();
+        let page = store
+            .packet_activity()
+            .page(local_account, None, 10)
+            .unwrap();
+        assert_eq!(
+            page.records
+                .iter()
+                .map(|row| row.delivery_id)
+                .collect::<Vec<_>>(),
+            vec![second.envelope.delivery_id, first.envelope.delivery_id]
+        );
+        let row = &page.records[1];
+        assert_eq!(row.direction, hub_core::wire::ActivityDirection::SENT);
+        assert_eq!(row.author_device_id, local_device.device_id());
+        assert_eq!(row.peer_account, peer_account);
+        assert_eq!(row.packet_id, first.envelope.packet_id);
+        assert_eq!(row.created_at_ms, first.envelope.created_at_ms);
+        assert_eq!(
+            row.byte_count,
+            encode_canonical_body(&first.envelope).unwrap().len() as u64
+        );
+        assert_eq!(store.packet_activity().count(local_account).unwrap(), 2);
     }
 
     fn test_manifest(
@@ -626,8 +1332,6 @@ mod tests {
             }])
             .unwrap(),
             space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
-            activity_retention: None,
-            activity: ActivityViews::new(Vec::new()).unwrap(),
         };
         let checkpoint = AccountViewCheckpoint {
             version: WireVersion::new(),

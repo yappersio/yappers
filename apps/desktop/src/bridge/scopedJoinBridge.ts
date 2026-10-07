@@ -60,6 +60,8 @@ export type ScopedRedeemJoinLinkResponse =
 export interface ScopedJoinRequestSummary {
   requesterAccountId: string;
   displayName: string | null;
+  /** The requester's optional note to whoever decides. */
+  note: string | null;
   requestedAtMs: number;
 }
 
@@ -121,15 +123,17 @@ function parseScopedJoinRequestSummary(value: unknown): ScopedJoinRequestSummary
   const summary = record(value, "Scoped join request summary");
   exactKeys(
     summary,
-    ["requesterAccountId", "displayName", "requestedAtMs"],
+    ["requesterAccountId", "displayName", "note", "requestedAtMs"],
     "Scoped join request summary",
   );
   assertScopedId(summary.requesterAccountId, "requesterAccountId");
   assertOptionalString(summary.displayName, "Scoped join request summary displayName");
+  assertOptionalString(summary.note, "Scoped join request summary note");
   assertSafeCount(summary.requestedAtMs, "Scoped join request summary requestedAtMs");
   return {
     requesterAccountId: summary.requesterAccountId,
     displayName: summary.displayName,
+    note: summary.note,
     requestedAtMs: summary.requestedAtMs,
   };
 }
@@ -184,9 +188,10 @@ export async function scopedCreateJoinLink(spaceId: string): Promise<ScopedJoinL
 export async function scopedRedeemJoinLink(
   linkText: string,
   displayName: string | null,
+  note: string | null,
 ): Promise<ScopedRedeemJoinLinkResponse> {
   assertScopedJoinLinkText(linkText, "linkText");
-  return invoke<unknown>("scoped_redeem_join_link", { linkText, displayName }).then(
+  return invoke<unknown>("scoped_redeem_join_link", { linkText, displayName, note }).then(
     parseScopedRedeemJoinLinkResponse,
   );
 }

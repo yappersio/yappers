@@ -92,3 +92,70 @@ impl From<redb::TableError> for StoreError {
         Self::Table(Box::new(error))
     }
 }
+
+/// What a store error means for the person in front of the app, so a failed start can say what
+/// happened and offer the way forward that fits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreFailureKind {
+    /// The data directory or a file in it could not be read or written: a full disk, a permission,
+    /// another program holding it.
+    Io,
+    /// Stored data failed a check: the database, an index, the vault or a journal.
+    Corrupt,
+    /// The database was written by a build with another schema.
+    Schema,
+    /// Anything else.
+    Other,
+}
+
+impl StoreError {
+    #[must_use]
+    pub fn failure_kind(&self) -> StoreFailureKind {
+        match self {
+            Self::DataDir(_)
+            | Self::DataDirLocked(_)
+            | Self::LockOpen { .. }
+            | Self::LockAcquire { .. }
+            | Self::VaultIo { .. }
+            | Self::IdentityInitIo { .. }
+            | Self::AccountBackupIo { .. } => StoreFailureKind::Io,
+            Self::DatabaseOpen { source, .. } => match source {
+                redb::DatabaseError::Storage(storage) => storage_failure_kind(storage),
+                redb::DatabaseError::RepairAborted => StoreFailureKind::Corrupt,
+                _ => StoreFailureKind::Other,
+            },
+            Self::Transaction(redb::TransactionError::Storage(storage))
+            | Self::Commit(redb::CommitError::Storage(storage))
+            | Self::Storage(storage) => storage_failure_kind(storage),
+            Self::Table(error) => match error.as_ref() {
+                redb::TableError::Storage(storage) => storage_failure_kind(storage),
+                _ => StoreFailureKind::Other,
+            },
+            Self::UnsupportedSchema { .. } | Self::MissingSchema | Self::TableSetMismatch => {
+                StoreFailureKind::Schema
+            }
+            Self::Corrupt(_)
+            | Self::VaultCodec(_)
+            | Self::VaultCorrupt { .. }
+            | Self::VaultIdentityMismatch
+            | Self::IdentityInitCorrupt(_)
+            | Self::AccountBackupCorrupt(_) => StoreFailureKind::Corrupt,
+            Self::Transaction(_)
+            | Self::Commit(_)
+            | Self::Durability(_)
+            | Self::VaultNotFound
+            | Self::VaultAlreadyExists
+            | Self::VaultConflict { .. }
+            | Self::IdentityInitConflict
+            | Self::AccountBackupConflict => StoreFailureKind::Other,
+        }
+    }
+}
+
+fn storage_failure_kind(error: &redb::StorageError) -> StoreFailureKind {
+    match error {
+        redb::StorageError::Io(_) | redb::StorageError::PreviousIo => StoreFailureKind::Io,
+        redb::StorageError::Corrupted(_) => StoreFailureKind::Corrupt,
+        _ => StoreFailureKind::Other,
+    }
+}

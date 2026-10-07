@@ -33,6 +33,7 @@ import {
   type ScopedMessageGroup,
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
+import { openPersonProfile } from "../profile/PersonProfileModal";
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
@@ -155,8 +156,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const { effective } = useAppearance();
   const people = packPalette(effective.look).people;
   const personColor = useCallback((accountId: string) => people[fnv1a32(accountId) % people.length]?.ink, [people]);
-  // Sky keeps the tick in its own column; the other concepts write it after the text.
-  const metaPlacement = effective.experience === "sky" ? "end" : "inline";
+  // Delivery state stays in the row's trailing column, clear of wrapping message text.
+  const metaPlacement = "end" as const;
   const editingGroup = scopedGroupKeyOf(groups, editingId);
   const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
 
@@ -185,6 +186,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             author={{ name: author.name, seed: group.author, roleLabel, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
+            onOpenAuthor={() => openPersonProfile(group.author)}
           >
             {group.messages.map((message) => (
               <ScopedMessageRow

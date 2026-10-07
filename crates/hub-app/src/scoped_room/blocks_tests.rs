@@ -14,11 +14,9 @@ use std::{collections::BTreeSet, sync::Arc};
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, FriendRequestId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    view::ContactView,
-    wire::{ContactState, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_store::LocalIdentity;
@@ -210,38 +208,6 @@ fn views_of(
         find(pinned, "pinned list"),
         find(found, "search results"),
     ]
-}
-
-/// A contact of `peer_account` in `state`, as an account view holds it.
-fn contact(peer_account: AccountId, state: ContactState) -> ContactView {
-    ContactView {
-        version: WireVersion::new(),
-        peer_account,
-        state,
-        request_id: Some(FriendRequestId::from_bytes([3; 16])),
-        requested: None,
-        accepted: None,
-        private_policy_operation_id: None,
-    }
-}
-
-/// Plan slice S40: only a contact the account view holds `BLOCKED` is
-/// blocked -- never a pending, ignored or accepted one.
-#[test]
-fn only_blocked_contacts_are_blocked() {
-    let account = |byte: u8| AccountId::from_bytes([byte; 32]);
-    let contacts = [
-        contact(account(1), ContactState::PENDING),
-        contact(account(2), ContactState::IGNORED),
-        contact(account(3), ContactState::ACCEPTED),
-        contact(account(4), ContactState::BLOCKED),
-        contact(account(5), ContactState::BLOCKED),
-    ];
-    assert_eq!(
-        blocks::blocked_in(&contacts),
-        BTreeSet::from([account(4), account(5)])
-    );
-    assert!(blocks::blocked_in(&[]).is_empty());
 }
 
 /// Plan slice S40: a block announced after the set was read and cached is

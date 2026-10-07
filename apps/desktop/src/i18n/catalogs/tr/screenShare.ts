@@ -94,6 +94,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
         return "Ekranını zaten paylaşıyorsun.";
       case "screen_share_sound_unavailable":
         return "Bilgisayarının sesi yakalanamadı. Sessiz yayına başla ya da tekrar dene.";
+      case "screen_share_capture_unavailable":
+        return "Ekran paylaşımı için macOS 14 ya da üstü gerekir.";
       case "app_locked":
         return "Hub kilitli. Önce kilidi aç.";
       default:
@@ -101,11 +103,17 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
     }
   },
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
+  captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Hub'a izin ver.",
+  openSettings: "Ayarları aç",
+  soundBlocked:
+    "İzleyicilere ses gitmiyor. Sistem Ayarları'nda Hub'ın sistem sesini kaydetmesine izin ver.",
   qualityFailed: "Yayındayken bu kalite kullanılamıyor.",
   soundFailed: "Ses değiştirilemedi. Yayın olduğu gibi sürüyor.",
 
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
-  shareEnded: (reason: "listen_standing" | "app_locked" | "source_closed" | "encoder_failed") => {
+  shareEnded: (
+    reason: "listen_standing" | "app_locked" | "source_closed" | "encoder_failed" | "capture_failed",
+  ) => {
     switch (reason) {
       case "listen_standing":
         return "Bu kanalda yayın yapamazsın.";
@@ -115,6 +123,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
         return "Paylaşılan pencere kapatıldığı için yayının durdu.";
       case "encoder_failed":
         return "Bu cihazın video kodlayıcısı bozulduğu için yayının durdu.";
+      case "capture_failed":
+        return "Ekran yakalama durdu, yayının bitti.";
     }
   },
   shareNotice: (notice: "slow_upload" | "relay_budget"): string => {
@@ -217,8 +227,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   streamEndedBeforeWatch: "Yayın, izleyemeden sona erdi",
 
   // Settings > Voice.
-  helpRelay: "Yayınların aktarılmasına yardım et",
+  helpRelay: "Görüşmelerin ve yayınların aktarılmasına yardım et",
   helpRelayHint:
-    "Bir yayın izlerken, bağlantın elverirse yayını diğer izleyicilere de ilet. Yalnızca almak için bunu kapat. Gizlilik kipinde bu cihaz hiç aktarmaz.",
+    "Bağlantın elverdiğinde görüşmeleri ve yayınları başkalarına ilet. Yalnızca almak için bunu kapat. Gizlilik kipinde bu cihaz hiç aktarmaz.",
   helpRelayFailed: "Bu ayar kaydedilemedi.",
 };

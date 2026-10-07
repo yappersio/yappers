@@ -72,9 +72,9 @@ use std::{
 
 use hub_app::{
     HubApp, LiveAudioMediaHandle, LiveAudioTransportError, MAX_GATE_SENSITIVITY,
-    MAX_PEER_GAIN_PERCENT, PeerVolume, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, VoiceTuning,
-    live_audio_media_channel,
+    MAX_PEER_GAIN_PERCENT, PeerVolume, ScopedVoiceCallFull, ScopedVoiceCallNotice,
+    ScopedVoiceCallStatus, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedVoiceMediaError, ScopedVoiceParticipant, VoiceTuning, live_audio_media_channel,
 };
 use hub_core::ids::{AccountId, DeviceId};
 use hub_net::HubTransportPath;
@@ -484,6 +484,43 @@ pub struct ScopedVoiceStateResponse {
     output_device_id: Option<String>,
     ai_noise_suppression: bool,
     input_sensitivity: u8,
+    call: ScopedVoiceCallDto,
+}
+
+/// How a large voice call stands on this device (P-VOICE-FORWARDERS): it
+/// runs on forwarders, this device relays it to `relaying_for` people, and
+/// what the person should know, as a code: `full`, `full_capacity`,
+/// `needs_update` after the call refused this device, `struggling` or
+/// `reconnecting`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedVoiceCallDto {
+    forwarded: bool,
+    relaying_for: usize,
+    notice: Option<&'static str>,
+}
+
+impl ScopedVoiceCallDto {
+    const fn of(status: ScopedVoiceCallStatus) -> Self {
+        Self {
+            forwarded: status.forwarded,
+            relaying_for: status.relaying_for,
+            notice: match status.notice {
+                None => None,
+                Some(ScopedVoiceCallNotice::Full(ScopedVoiceCallFull::Participants)) => {
+                    Some("full")
+                }
+                Some(ScopedVoiceCallNotice::Full(ScopedVoiceCallFull::Capacity)) => {
+                    Some("full_capacity")
+                }
+                Some(ScopedVoiceCallNotice::Full(ScopedVoiceCallFull::NeedsUpdate)) => {
+                    Some("needs_update")
+                }
+                Some(ScopedVoiceCallNotice::Struggling) => Some("struggling"),
+                Some(ScopedVoiceCallNotice::Reconnecting) => Some("reconnecting"),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1031,6 +1068,20 @@ impl DesktopState {
         self.app.scoped_rooms().subscribe_voice_links()
     }
 
+    /// Follows how a large voice call stands on this device.
+    #[must_use]
+    pub(crate) fn subscribe_voice_call(&self) -> watch::Receiver<ScopedVoiceCallStatus> {
+        self.app.scoped_rooms().subscribe_voice_call_status()
+    }
+
+    /// "Try another route" (P-VOICE-FORWARDERS): in a call on forwarders,
+    /// this device takes its audio from another forwarder. `false` without
+    /// voice media.
+    #[must_use]
+    pub fn scoped_voice_try_another_route(&self) -> bool {
+        self.app.scoped_rooms().try_another_voice_route()
+    }
+
     /// Follows who speaks in this device's voice channel.
     #[must_use]
     pub(crate) fn subscribe_voice_speakers(&self) -> watch::Receiver<Vec<(AccountId, DeviceId)>> {
@@ -1093,6 +1144,7 @@ impl DesktopState {
             output_device_id: media.devices.output_device_id.clone(),
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
+            call: ScopedVoiceCallDto::of(rooms.voice_call_status()),
         }
     }
 }
@@ -1517,6 +1569,10 @@ mod tests {
         assert_eq!(joined["channel"]["muted"], false);
         assert_eq!(joined["mediaActive"], true);
         assert!(joined["mediaError"].is_null());
+        assert_eq!(
+            joined["call"],
+            serde_json::json!({ "forwarded": false, "relayingFor": 0, "notice": null })
+        );
         assert_eq!(audio.live_streams(), 1);
         let media = audio.media();
 
@@ -1822,6 +1878,36 @@ mod tests {
         .await;
         assert!(!handle.is_stopped());
         assert!(Arc::ptr_eq(&handle, &audio.media()));
+    }
+
+    /// A person's volume, set with the voice commands, plays the friend of a
+    /// DM call: on the call's media as it opens, and as it changes.
+    #[tokio::test]
+    async fn a_persons_volume_applies_to_a_dm_calls_media() {
+        let (_directory, state, _audio) = voice_state().await;
+        let friend = "62".repeat(32);
+        let account = AccountId::from_bytes([0x62; 32]);
+        state
+            .scoped_voice_set_peer_volume(friend.clone(), 40, false, true)
+            .await
+            .unwrap();
+        let (handle, _io) = live_audio_media_channel();
+        let handle = Arc::new(handle);
+        state.dm_call_open_test_media(Arc::clone(&handle)).await;
+        let settings = handle.settings();
+        assert_eq!(settings.peer_volume(account).gain_percent, 40);
+
+        state
+            .scoped_voice_set_peer_volume(friend, 180, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            settings.peer_volume(account),
+            PeerVolume {
+                gain_percent: 180,
+                muted: true,
+            }
+        );
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ use hub_core::{
     ids::{DeliveryId, DeviceId},
     packet::derive_packet_id,
 };
-use hub_store::{OutboxStoreError, SenderSelector, Store, StoreError};
+use hub_store::{OutboxStoreError, SenderSelector, Store};
 use redb::TableDefinition;
 
 mod support;
@@ -100,10 +100,13 @@ fn missing_allocator_usage_or_nonce_index_fails_closed() {
         write.commit().unwrap();
         drop(database);
 
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(_))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+        );
     }
 }
 
@@ -150,10 +153,13 @@ fn orphan_delivery_history_rows_block_store_open() {
         write.commit().unwrap();
         drop(database);
 
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt("outbox delivery history audit failed"))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+        );
     }
 }
 
@@ -191,10 +197,13 @@ fn latest_attempt_metadata_mismatch_blocks_store_open() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("outbox delivery history audit failed"))
-    ));
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -247,10 +256,13 @@ fn sequence_gap_blocks_store_open() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("packet sequence evidence has a gap"))
-    ));
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
     let _ = first;
 }
 
@@ -294,10 +306,13 @@ fn orphan_nonce_and_zero_allocator_block_store_open() {
         }
         write.commit().unwrap();
         drop(database);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(_))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+        );
     }
 }
 

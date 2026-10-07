@@ -1,16 +1,20 @@
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::ids::ContentId;
 use hub_net::{
     BlobStoreError, CiphertextBlobStatus, ContentPin, EndpointConfig, EndpointMode,
-    FilesystemBlobStore, HubRouterBuilder,
+    FilesystemBlobStore, HubRouterBuilder, SpaceBlobFetchPreparation,
 };
 use iroh::{Endpoint, EndpointAddr, SecretKey, Watcher};
 use iroh_blobs::provider::events::{
-    EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate, ThrottleMode,
+    EventMask, EventSender, ProviderMessage, RequestMode, ThrottleMode,
 };
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
@@ -54,7 +58,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
         EndpointConfig::new(SecretKey::from_bytes(&[0x62; 32]), EndpointMode::LocalOnly)
             .bind()
             .await?;
-    let (first_events, first_chunks) = throttled_chunk_events();
+    let (first_events, first_chunks, release_first) = throttled_chunk_events();
     let first_router = HubRouterBuilder::new(first_endpoint)
         .accept_blob_protocol(first_provider_store.protocol_with_events(first_events))?
         .spawn()?;
@@ -90,14 +94,34 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     })
     .await
     .map_err(|_| std::io::Error::other("first provider chunk gate timed out"))??;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Keep the provider blocked after a bounded prefix until verified chunks have reached
+    // the receiver. Provider progress alone does not prove durable receive-side custody.
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            if let SpaceBlobFetchPreparation::Remote(prepared) = receiver_store
+                .prepare_space_blob_fetch(first_stored.hash, first_stored.ciphertext_size)
+                .await?
+                && prepared
+                    .intent()
+                    .chunk_ranges
+                    .as_slice()
+                    .first()
+                    .is_some_and(|range| range.start_chunk > 0)
+            {
+                return Ok::<_, BlobStoreError>(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::other("verified partial prefix did not reach the receiver"))??;
     interrupted.abort();
     match interrupted.await {
         Err(error) => assert!(error.is_cancelled()),
         Ok(Err(_)) => {}
         Ok(Ok(downloaded)) => panic!("interrupted download completed: {downloaded:?}"),
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    release_first.send(()).ok();
     tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             if matches!(
@@ -127,7 +151,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
         EndpointConfig::new(SecretKey::from_bytes(&[0x64; 32]), EndpointMode::LocalOnly)
             .bind()
             .await?;
-    let (second_events, second_payload_bytes) = completion_events();
+    let (second_events, second_payload_bytes) = payload_meter_events();
     let second_router = HubRouterBuilder::new(second_endpoint)
         .accept_blob_protocol(second_provider_store.protocol_with_events(second_events))?
         .spawn()?;
@@ -139,9 +163,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
             first_stored.hash,
         )
         .await?;
-    let resumed_payload_bytes = tokio::time::timeout(TEST_TIMEOUT, second_payload_bytes)
-        .await
-        .map_err(|_| std::io::Error::other("second provider completion event timed out"))??;
+    let resumed_payload_bytes = second_payload_bytes.load(Ordering::Acquire);
     assert_eq!(downloaded, first_stored);
     assert!(resumed_payload_bytes > 0);
     assert!(resumed_payload_bytes < first_stored.ciphertext_size);
@@ -157,34 +179,34 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>) {
+fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>, oneshot::Sender<()>) {
     let mask = EventMask {
-        get: RequestMode::InterceptLog,
+        get: RequestMode::Intercept,
         throttle: ThrottleMode::Intercept,
         ..EventMask::DEFAULT
     };
     let (events, mut messages) = EventSender::channel(32, mask);
     let (chunks_tx, chunks_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
     tokio::spawn(async move {
         let mut chunks_tx = Some(chunks_tx);
+        let mut release_rx = Some(release_rx);
         let mut allowed_chunks = 0_u8;
         while let Some(message) = messages.recv().await {
             match message {
                 ProviderMessage::GetRequestReceived(message) => {
                     message.tx.send(Ok(())).await.ok();
-                    tokio::spawn(async move {
-                        let mut updates = message.rx;
-                        while let Ok(Some(_)) = updates.recv().await {}
-                    });
                 }
                 ProviderMessage::Throttle(message) => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
                     if message.tx.send(Ok(())).await.is_ok() {
                         allowed_chunks = allowed_chunks.saturating_add(1);
                         if allowed_chunks == 8
                             && let Some(chunks_tx) = chunks_tx.take()
                         {
                             chunks_tx.send(()).ok();
+                            if let Some(release) = release_rx.take() {
+                                let _ = release.await;
+                            }
                         }
                     }
                 }
@@ -192,36 +214,37 @@ fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>) {
             }
         }
     });
-    (events, chunks_rx)
+    (events, chunks_rx, release_tx)
 }
 
-fn completion_events() -> (EventSender, oneshot::Receiver<u64>) {
+fn payload_meter_events() -> (EventSender, Arc<AtomicU64>) {
     let mask = EventMask {
-        get: RequestMode::InterceptLog,
+        // InterceptLog's fixed 32-update try_send queue may reset a data stream when the
+        // test observer is descheduled. Throttle RPCs backpressure and measure exact payload.
+        get: RequestMode::Intercept,
+        throttle: ThrottleMode::Intercept,
         ..EventMask::DEFAULT
     };
     let (events, mut messages) = EventSender::channel(32, mask);
-    let (completed_tx, completed_rx) = oneshot::channel();
+    let bytes = Arc::new(AtomicU64::new(0));
+    let observed = Arc::clone(&bytes);
     tokio::spawn(async move {
-        let mut completed_tx = Some(completed_tx);
         while let Some(message) = messages.recv().await {
-            if let ProviderMessage::GetRequestReceived(message) = message {
-                message.tx.send(Ok(())).await.ok();
-                if let Some(completed_tx) = completed_tx.take() {
-                    tokio::spawn(async move {
-                        let mut updates = message.rx;
-                        while let Ok(Some(update)) = updates.recv().await {
-                            if let RequestUpdate::Completed(completed) = update {
-                                completed_tx.send(completed.stats.payload_bytes_sent).ok();
-                                break;
-                            }
-                        }
-                    });
+            match message {
+                ProviderMessage::GetRequestReceived(message) => {
+                    message.tx.send(Ok(())).await.ok();
                 }
+                ProviderMessage::Throttle(message) => {
+                    // Deliberately slow the observer: the transfer must tolerate scheduling load.
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    observed.fetch_add(message.size, Ordering::Release);
+                    message.tx.send(Ok(())).await.ok();
+                }
+                _ => {}
             }
         }
     });
-    (events, completed_rx)
+    (events, bytes)
 }
 
 async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {

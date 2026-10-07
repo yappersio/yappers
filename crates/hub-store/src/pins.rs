@@ -28,14 +28,10 @@ const MAX_LEASE_RECORD_BYTES: usize = 512;
 const MAX_QUARANTINE_RECORD_BYTES: usize = 256;
 const MAX_CONTENT_PIN_METADATA_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 
-pub const MAX_CONTENT_PIN_RECORDS: usize = 10_000;
 pub const CONTENT_QUARANTINE_RECORD_RESERVE: usize = 256;
-pub const MAX_CONTENT_PIN_RECORDS_TOTAL: usize =
-    MAX_CONTENT_PIN_RECORDS + CONTENT_QUARANTINE_RECORD_RESERVE;
 pub const MAX_CONTENT_PIN_REFERENCES: usize = 32;
 pub const MAX_CONTENT_LEASES_PER_CONTENT: usize = 64;
 pub const MAX_CONTENT_LEASE_RECORDS: usize = 100_000;
-pub const MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL: u64 = crate::MAX_PHYSICAL_BLOB_BYTES_TOTAL;
 pub const MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL: u64 =
     CONTENT_MAX_CIPHERTEXT_BYTES * CONTENT_QUARANTINE_RECORD_RESERVE as u64;
 pub const CONTENT_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -200,9 +196,6 @@ impl<'store> ContentPinRepository<'store> {
             let (key, value) = row?;
             records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
         }
-        if records.len() > MAX_CONTENT_PIN_RECORDS_TOTAL {
-            return Err(ContentPinStoreError::RecordQuota);
-        }
         Ok(records)
     }
 
@@ -279,6 +272,13 @@ impl<'store> ContentPinRepository<'store> {
             reference,
             now_ms,
         )?;
+        self.store.make_room_in_write(
+            &write,
+            ciphertext_bytes,
+            record.last_used_at_ms,
+            Some(physical_key(hash)),
+            false,
+        )?;
         write.commit()?;
         Ok(record)
     }
@@ -291,7 +291,7 @@ impl<'store> ContentPinRepository<'store> {
         now_ms: u64,
     ) -> Result<Option<ContentPinRecord>, ContentPinStoreError> {
         let write = self.store.database().begin_write()?;
-        let removal = remove_reference_in_write(
+        let record = remove_reference_in_write(
             &write,
             content_id,
             reference,
@@ -299,7 +299,7 @@ impl<'store> ContentPinRepository<'store> {
             self.store.content_lease_now_ms(),
         )?;
         write.commit()?;
-        Ok(removal.record)
+        Ok(record)
     }
 
     /// Caller must hold shared admission access from the process content-operation barrier.
@@ -356,8 +356,6 @@ impl<'store> ContentPinRepository<'store> {
         if let Some(record) = current.as_ref() {
             require_monotonic_time(record, now_ms)?;
             require_binding(record, hash, ciphertext_bytes)?;
-        } else {
-            enforce_new_content_count(&write)?;
         }
         let active = active_leases_in_write(&write, content_id, lease_now_ms)?;
         if active.len() >= MAX_CONTENT_LEASES_PER_CONTENT
@@ -394,6 +392,13 @@ impl<'store> ContentPinRepository<'store> {
         record.last_used_at_ms = now_ms;
         write_pin(&write, &record)?;
         write_lease(&write, &lease)?;
+        self.store.make_room_in_write(
+            &write,
+            ciphertext_bytes,
+            now_ms,
+            Some(physical_key(hash)),
+            false,
+        )?;
         write.commit()?;
         Ok(lease)
     }
@@ -485,15 +490,12 @@ impl<'store> ContentPinRepository<'store> {
     ) -> Result<Vec<ContentLease>, ContentPinStoreError> {
         let lease_now_ms = self.store.content_lease_now_ms();
         let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::CONTENT_LEASES)?;
-        let mut leases = Vec::new();
-        for row in table.iter()? {
-            let (key, value) = row?;
-            let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
-            if lease.content_id == content_id && lease.expires_at_ms > lease_now_ms {
-                leases.push(lease);
-            }
-        }
+        let mut leases = content_leases(
+            &read.open_table(schema::CONTENT_LEASES)?,
+            &read.open_table(schema::CONTENT_LEASE_CONTENTS)?,
+            content_id,
+        )?;
+        leases.retain(|lease| lease.expires_at_ms > lease_now_ms);
         if leases.len() > MAX_CONTENT_LEASES_PER_CONTENT {
             return Err(ContentPinStoreError::LeaseQuota);
         }
@@ -507,18 +509,12 @@ impl<'store> ContentPinRepository<'store> {
     ) -> Result<usize, ContentPinStoreError> {
         let lease_now_ms = self.store.content_lease_now_ms();
         let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::CONTENT_LEASES)?;
-        let mut count = 0_usize;
-        for row in table.iter()? {
-            let (key, value) = row?;
-            let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
-            if lease.kind == kind && lease.expires_at_ms > lease_now_ms {
-                count = count
-                    .checked_add(1)
-                    .ok_or(ContentPinStoreError::LeaseQuota)?;
-            }
-        }
-        Ok(count)
+        let leases = unexpired_leases(
+            &read.open_table(schema::CONTENT_LEASES)?,
+            &read.open_table(schema::CONTENT_LEASE_EXPIRIES)?,
+            lease_now_ms,
+        )?;
+        Ok(leases.iter().filter(|lease| lease.kind == kind).count())
     }
 }
 
@@ -571,11 +567,6 @@ pub(crate) fn add_reference_in_write(
         if record.references.len() >= MAX_CONTENT_PIN_REFERENCES {
             return Err(ContentPinStoreError::ReferenceQuota);
         }
-        if record.references.is_empty() {
-            enforce_existing_content_count(write, content_id)?;
-        }
-    } else {
-        enforce_new_content_count(write)?;
     }
     let physical_now = crate::physical_blobs::transaction::effective_now_in_write(
         write,
@@ -612,24 +603,16 @@ pub(crate) fn add_reference_in_write(
     Ok(record)
 }
 
-pub(crate) struct ContentPinReferenceRemoval {
-    pub record: Option<ContentPinRecord>,
-    pub removed: bool,
-}
-
 pub(crate) fn remove_reference_in_write(
     write: &redb::WriteTransaction,
     content_id: ContentId,
     reference: &ContentPinReference,
     now_ms: u64,
     lease_now_ms: u64,
-) -> Result<ContentPinReferenceRemoval, ContentPinStoreError> {
+) -> Result<Option<ContentPinRecord>, ContentPinStoreError> {
     validate_reference(reference)?;
     let Some(mut record) = read_pin_in_write(write, content_id)? else {
-        return Ok(ContentPinReferenceRemoval {
-            record: None,
-            removed: false,
-        });
+        return Ok(None);
     };
     require_monotonic_time(&record, now_ms)?;
     if physical_claim_exists_in_write(write, record.hash)? {
@@ -640,10 +623,7 @@ pub(crate) fn remove_reference_in_write(
         .iter()
         .position(|existing| existing.owner_id == reference.owner_id)
     else {
-        return Ok(ContentPinReferenceRemoval {
-            record: Some(record),
-            removed: false,
-        });
+        return Ok(Some(record));
     };
     if &record.references[position] != reference {
         return Err(ContentPinStoreError::ReferenceConflict);
@@ -670,10 +650,7 @@ pub(crate) fn remove_reference_in_write(
         arm_eligibility_with_floor(&mut record, now_ms, retained_until_ms)?;
     }
     write_pin(write, &record)?;
-    Ok(ContentPinReferenceRemoval {
-        record: Some(record),
-        removed: true,
-    })
+    Ok(Some(record))
 }
 
 pub(crate) fn physical_key(hash: CiphertextBlobHash) -> PhysicalBlobKey {

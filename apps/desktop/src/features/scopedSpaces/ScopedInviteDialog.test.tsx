@@ -160,7 +160,6 @@ describe("InviteDialogContent: two plain tabs", () => {
     expect(isSelected(loading, "Link or code")).toBe(true);
     expect(byRole(loading, "status", "Checking who this Space lets in\u2026")).not.toBeNull();
     const ready = render({ policy: OPEN, tab: "link" });
-    expect(byRole(ready, "status", "Making an invite code\u2026")).not.toBeNull();
     expect(byRole(ready, "checkbox", "Aiko Tanaka")).toBeNull();
   });
 

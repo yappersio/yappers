@@ -182,6 +182,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap();
         verify_receipt_for_manifest(&receipt, &self.receiver_manifest).unwrap()
@@ -881,8 +882,6 @@ fn install_checkpoint(store: &Store, fixture: &Fixture, state: Option<ContactSta
         })
         .unwrap(),
         space_directory: BoundedVec::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),

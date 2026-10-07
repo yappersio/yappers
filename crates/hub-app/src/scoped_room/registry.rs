@@ -31,16 +31,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
 };
 
 use hub_core::{
-    ids::{AccountId, ChannelKeyEpochId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scope::derive_room_scope_id,
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::ChannelEpochKey;
-use hub_room::{AcceptedRoomAccountAuthority, VerifiedRoomScopedOperation};
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, VerifiedRoomScopedOperation};
 use hub_store::{RoomScopedAdmissionObject, RoomScopedRoomOrigin, Store};
 use tokio::sync::{broadcast, watch};
 
@@ -55,6 +55,11 @@ use crate::HubApp;
 /// (`super::ScopedAdmissionRejectReason::PendingBufferFull`), and never
 /// fails the whole call (ADR 0055 plan slice S37d).
 pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
+
+/// R-SYNC-6: how many not-yet-admitted peers' authorities this app holds in memory at once
+/// ([`ScopedRoomRuntime::hold_unadmitted`]): a requester's authority waits there through its
+/// one join session, so this bounds the requesters this device serves at a time.
+const MAX_UNADMITTED_AUTHORITIES: usize = 256;
 
 /// ADR 0055 plan slice S37d: how many operations, per room, an admission
 /// remembers dropping because their author's manifest never arrived
@@ -420,9 +425,21 @@ pub(super) struct ScopedLiveAdmission {
 /// `pub(crate)`: `HubApp` (crate root) holds one of these per app instance
 /// and must be able to name the type in its own struct definition and
 /// default-construct it; only [`super`] (`scoped_room`) calls its methods.
+/// P-SPACE-SCALE SS5: what a channel's keys were found complete under. The weak reference
+/// keeps the governance's allocation, so a later state is never mistaken for it.
+struct CompleteChannelKeys {
+    state: Weak<GovernanceState>,
+    seal_generation: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    #[cfg(test)]
+    local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
+    /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
+    /// once their account is admitted; see [`Self::hold_unadmitted`].
+    unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
     /// ADR 0055 plan slice P3: every authority this app resolved from the
     /// store, local or a peer's, while its inputs are unchanged; see
     /// [`Self::authority_cache`].
@@ -496,6 +513,19 @@ pub(crate) struct ScopedRoomRuntime {
     /// Plan slice S47b (ADR 0039): the Spaces this app asked for member
     /// profile cards in; see [`Self::member_profiles`].
     member_profiles: super::member_profiles::ScopedMemberProfiles,
+    /// P-PRESENCE-SCALE D2: what this device has on screen and what each
+    /// session peer views; see [`Self::viewing`].
+    viewing: super::viewing::ScopedViewing,
+    /// The scale lab: why each operation last waited in a pending buffer;
+    /// see [`Self::lab_note_pending`].
+    #[cfg(feature = "scale-lab")]
+    lab_pending: Mutex<HashMap<RoomOperationId, (String, Vec<RoomOperationId>)>>,
+    /// P-PRESENCE-SCALE D4: the mention notices waiting for a session with
+    /// their account; see [`Self::mentions`].
+    mentions: super::mention_notice::ScopedMentions,
+    /// P-ATTACHMENT-SWARM: the attachments session peers announced they
+    /// hold; see [`Self::attachment_holders`].
+    attachment_holders: super::attachment_holders::ScopedAttachmentHolders,
     /// ADR 0055 plan slice S37e: see [`Self::authority_changes`].
     authority_changes: ScopedAuthorityChanges,
     /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
@@ -510,13 +540,18 @@ pub(crate) struct ScopedRoomRuntime {
     /// exchange with a peer of another account found this device holding
     /// every head the peer held; see [`Self::note_digest_exchange`].
     caught_up: Mutex<BTreeMap<RoomId, BTreeSet<RoomScopeId>>>,
+    /// P-SPACE-SCALE SS6: per room and topic, how many equal digest exchanges with a peer of
+    /// another account this device has had; see [`Self::equal_exchanges`].
+    equal_exchanges: Mutex<BTreeMap<(RoomId, RoomScopeId), u64>>,
+    /// P-SPACE-SCALE SS5: per room, how many times the index wrote a seal's key-grant rows; see
+    /// [`Self::seal_generation`].
+    seal_generations: Mutex<BTreeMap<RoomId, u64>>,
+    /// P-SPACE-SCALE SS5: the channels whose keys were last found complete, with the governance
+    /// and seal generation they were found complete under; see [`Self::channel_keys_complete`].
+    complete_channels: Mutex<BTreeMap<(RoomId, RoomChannelId), CompleteChannelKeys>>,
     /// ADR 0055 plan slice S46g: per room, how many operations its pending
     /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
     pending_drops: Mutex<BTreeMap<RoomId, u64>>,
-    /// ADR 0055 plan slice S46d: per room, the proofs of the staged mailbox
-    /// intake's operations whose signature verified while they still wait;
-    /// see [`Self::take_staged_tokens`].
-    staged_tokens: Mutex<BTreeMap<RoomId, BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>>>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -534,6 +569,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// SR-A1: each room's repairs and topic pulls across its sessions; see
     /// [`Self::repairs`].
     repairs: super::repair::Repairs,
+    /// R-NET-1: the endpoints the account's router gives a handshake budget
+    /// of their own; see [`Self::known_peers`].
+    known_peers: hub_net::KnownPeerEndpoints,
     /// PB-A (Phase B item 1): each room's admission queue; see
     /// [`Self::admission_queues`].
     admission_queues: super::admission::AdmissionQueues,
@@ -563,6 +601,26 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
+    pub(super) fn local_member_cap(&self) -> usize {
+        #[cfg(test)]
+        {
+            let cap = self
+                .local_member_cap
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if cap != 0 {
+                return cap;
+            }
+        }
+        hub_core::limits::MAX_SPACE_MEMBERS
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_local_member_cap(&self, cap: usize) {
+        assert!(cap > 0);
+        self.local_member_cap
+            .store(cap, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(super) fn own_read_ready(&self, account: AccountId, room: RoomId) -> bool {
         self.own_read_ready
             .lock()
@@ -587,6 +645,40 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|entry| *entry != (account, room));
+    }
+
+    /// R-SYNC-6: holds the authority a `Requester` or `Invitee` handshake brought, in memory
+    /// only, until its account is admitted ([`Self::take_unadmitted`]). Bounded by
+    /// [`MAX_UNADMITTED_AUTHORITIES`], the oldest dropped first: a stranger flood costs no store
+    /// space, and an evicted requester only handshakes again.
+    pub(super) fn hold_unadmitted(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
+        let mut unadmitted = self
+            .unadmitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        unadmitted.retain(|held| {
+            (held.room_id(), held.account_id()) != (authority.room_id(), authority.account_id())
+        });
+        if unadmitted.len() >= MAX_UNADMITTED_AUTHORITIES {
+            unadmitted.pop_front();
+        }
+        unadmitted.push_back(authority);
+    }
+
+    /// The authority held for `account_id` in `room_id`, removed from the book.
+    pub(super) fn take_unadmitted(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
+        let mut unadmitted = self
+            .unadmitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let index = unadmitted
+            .iter()
+            .position(|held| (held.room_id(), held.account_id()) == (room_id, account_id))?;
+        unadmitted.remove(index)
     }
 
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
@@ -1041,6 +1133,92 @@ impl ScopedRoomRuntime {
         } else {
             topics.remove(&topic);
         }
+        drop(caught_up);
+        if equal {
+            let mut exchanges = self
+                .equal_exchanges
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let count = exchanges.entry((room_id, topic)).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// P-SPACE-SCALE SS5: notes that the index wrote the key-grant rows of a seal of `room_id`,
+    /// a new one or one whose standing changed: every channel of the room found complete before
+    /// is checked again ([`Self::channel_keys_complete`]).
+    pub(super) fn note_seal_written(&self, room_id: RoomId) {
+        let mut generations = self
+            .seal_generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = generations.entry(room_id).or_default();
+        *generation = generation.wrapping_add(1);
+    }
+
+    /// P-SPACE-SCALE SS5: `room_id`'s seal generation ([`Self::note_seal_written`]).
+    pub(super) fn seal_generation(&self, room_id: RoomId) -> u64 {
+        let generations = self
+            .seal_generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        generations.get(&room_id).copied().unwrap_or(0)
+    }
+
+    /// P-SPACE-SCALE SS5: whether `channel_id` of `room_id` was found complete -- its current
+    /// epoch fresh and every reader of its whole history holding every epoch -- under exactly
+    /// `state` and the room's present seal generation: chat traffic changes neither, so a
+    /// manage-channels holder's sends then cost no scan. Not persisted: the first check after a
+    /// start scans once.
+    pub(super) fn channel_keys_complete(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &Arc<GovernanceState>,
+    ) -> bool {
+        let seal_generation = self.seal_generation(room_id);
+        let complete = self
+            .complete_channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        complete.get(&(room_id, channel_id)).is_some_and(|found| {
+            found.seal_generation == seal_generation
+                && std::ptr::eq(found.state.as_ptr(), Arc::as_ptr(state))
+        })
+    }
+
+    /// P-SPACE-SCALE SS5: notes `channel_id` of `room_id` complete under `state` and
+    /// `seal_generation`, read before the checks that found it so.
+    pub(super) fn note_channel_keys_complete(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &Arc<GovernanceState>,
+        seal_generation: u64,
+    ) {
+        let mut complete = self
+            .complete_channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        complete.insert(
+            (room_id, channel_id),
+            CompleteChannelKeys {
+                state: Arc::downgrade(state),
+                seal_generation,
+            },
+        );
+    }
+
+    /// P-SPACE-SCALE SS6: how many equal digest exchanges on `topic` of `room_id` with a peer of
+    /// another account this device has had ([`Self::note_digest_exchange`]). A sweep step
+    /// deferred by its rank acts only once this grew after it was deferred: what an earlier rank
+    /// sealed has then had its chance to arrive (`super::sweep`'s "Who acts").
+    pub(super) fn equal_exchanges(&self, room_id: RoomId, topic: RoomScopeId) -> u64 {
+        let exchanges = self
+            .equal_exchanges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        exchanges.get(&(room_id, topic)).copied().unwrap_or(0)
     }
 
     /// Whether this device's last digest exchange on `topic` of `room_id`
@@ -1054,39 +1232,6 @@ impl ScopedRoomRuntime {
         caught_up
             .get(&room_id)
             .is_some_and(|topics| topics.contains(&topic))
-    }
-
-    /// ADR 0055 plan slice S46d: the proofs an admission of `room_id` left
-    /// for its staged mailbox intake's still waiting operations, removed
-    /// here for the next admission to use and leave again.
-    pub(super) fn take_staged_tokens(
-        &self,
-        room_id: RoomId,
-    ) -> BTreeMap<RoomOperationId, VerifiedRoomScopedOperation> {
-        let mut staged = self
-            .staged_tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        staged.remove(&room_id).unwrap_or_default()
-    }
-
-    /// ADR 0055 plan slice S46d: keeps `tokens`, the proofs of `room_id`'s
-    /// staged operations that still wait, for its next admission; bounded as
-    /// the intake is, since each names one of its operations.
-    pub(super) fn set_staged_tokens(
-        &self,
-        room_id: RoomId,
-        tokens: BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>,
-    ) {
-        let mut staged = self
-            .staged_tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if tokens.is_empty() {
-            staged.remove(&room_id);
-        } else {
-            staged.insert(room_id, tokens);
-        }
     }
 
     /// Replaces the room's pending buffer wholesale with the outcome of one
@@ -1348,6 +1493,71 @@ impl ScopedRoomRuntime {
         &self.member_profiles
     }
 
+    /// P-PRESENCE-SCALE D2: this app's viewing book (`super::viewing`).
+    pub(super) const fn viewing(&self) -> &super::viewing::ScopedViewing {
+        &self.viewing
+    }
+
+    /// The scale lab: notes why each operation `report` left pending waits.
+    #[cfg(feature = "scale-lab")]
+    pub(super) fn lab_note_pending(&self, report: &super::admission::ScopedAdmissionReport) {
+        let mut pending = self
+            .lab_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for waiting in &report.pending {
+            let missing = match &waiting.reason {
+                super::admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
+                    missing
+                        .iter()
+                        .map(|(_, operation_id)| *operation_id)
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            pending.insert(
+                waiting.operation_id,
+                (format!("{:?}", waiting.reason), missing),
+            );
+        }
+    }
+
+    /// The scale lab: why `operation_id` last waited in a pending buffer,
+    /// and the operations it was missing.
+    #[cfg(feature = "scale-lab")]
+    pub(super) fn lab_pending_reason(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(String, Vec<RoomOperationId>)> {
+        self.lab_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&operation_id)
+            .cloned()
+    }
+
+    /// P-PRESENCE-SCALE D4: the mention notices waiting for a session
+    /// (`super::mention_notice`).
+    pub(super) const fn mentions(&self) -> &super::mention_notice::ScopedMentions {
+        &self.mentions
+    }
+
+    /// P-ATTACHMENT-SWARM: this app's holder book
+    /// (`super::attachment_holders`).
+    pub(super) const fn attachment_holders(
+        &self,
+    ) -> &super::attachment_holders::ScopedAttachmentHolders {
+        &self.attachment_holders
+    }
+
+    /// R-NET-1: the endpoints this app's account router knows. The account
+    /// network names the account's devices and its contacts' devices, the
+    /// session runtime its Space members'; the account network reaches it
+    /// through [`crate::HubApp::known_peer_endpoints`].
+    pub(super) const fn known_peers(&self) -> &hub_net::KnownPeerEndpoints {
+        &self.known_peers
+    }
+
     /// ADR 0055 plan slice S37e: the authority-change broadcast the sweep
     /// watchers read ([`ScopedAuthorityChanges`]).
     pub(super) const fn authority_changes(&self) -> &ScopedAuthorityChanges {
@@ -1535,9 +1745,8 @@ impl ScopedRoomUseCases {
         if !equal || runtime.topic_caught_up(room_id, topic) {
             return Ok(());
         }
-        // Cheap checks before any read of the room's known scopes, which
-        // hold a writer lane per member and channel: only a synced Space's
-        // channel topics are ever marked (M1), never its Space topic.
+        // Cheap checks before the Space's channels are read: only a synced
+        // Space's channel topics are ever marked (M1), never its Space topic.
         let store = self.app.store();
         let synced = store
             .room_scoped_room_origin(room_id)?
@@ -1545,7 +1754,7 @@ impl ScopedRoomUseCases {
         if !synced || topic == derive_room_scope_id(&authoring::space_scope(room_id))? {
             return Ok(());
         }
-        for channel_id in projection::known_channel_ids(store, room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             if index::channel_topic(room_id, channel_id)? == topic {
                 if self.mark_channel_caught_up(room_id, channel_id) {
                     runtime.note_topic_caught_up(room_id, topic);

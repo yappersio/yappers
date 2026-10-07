@@ -75,8 +75,9 @@
   gap: var(--hub-space-3);
 }
 
-/* The preview bar (THEME2): while a previewed look or motion setting waits to be kept, it rides
-   the bottom of the view, above the page's end, like an unsaved-changes bar. */
+/* The save bar (SettingsSaveBar) and the preview bar (THEME2): while a draft or a previewed look
+   waits to be saved or kept, the bar rides the bottom of the view, above the page's end. */
+.hub-scope-settings-page.hub-part-actions[data-dirty],
 .hub-scope-settings-page.hub-part-preview-bar {
   position: sticky;
   inset-block-end: var(--hub-space-4);
@@ -94,6 +95,12 @@
     var(--hub-shadow-float);
 }
 
+.hub-scope-settings-page.hub-part-actions[data-dirty] {
+  justify-content: flex-end;
+  gap: var(--hub-space-2) var(--hub-gap-actions);
+}
+
+.hub-scope-settings-page.hub-part-unsaved-note,
 .hub-scope-settings-page.hub-part-preview-note {
   flex: 1 1 16rem;
   min-width: 0;
@@ -222,6 +229,21 @@
   .hub-scope-settings-page.hub-part-row-control {
     justify-content: flex-start;
   }
+}
+
+/* Contribution: its number fields and condition choices share one width, the control column's
+   (each was as wide as its unit made it). */
+.hub-scope-settings-contribution .hub-scope-settings-page.hub-part-row-control > :is(
+    .hub-scope-number-field.hub-part-control,
+    .hub-scope-select.hub-part-root
+  ) {
+  inline-size: 100%;
+}
+
+/* Voice: the device pickers' labels read as the input mode's and the key's field labels do (the
+   select's own caption label suits the voice panel's compact popover, not a settings card). */
+.settings-group .hub-scope-voice-settings .hub-scope-select.hub-part-label {
+  font: var(--hub-type-body);
 }
 
 .hub-scope-settings-page.hub-part-callout-list {
@@ -390,6 +412,12 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   width: 100%;
 }
 
+/* A usage bar's empty part is drawn too: the sunken track alone vanished on a light card. */
+.hub-scope-settings-page.hub-part-usage .hub-scope-progress.hub-part-track {
+  block-size: 6px;
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+}
+
 /* -- Profile: the live preview card beside the form (design-system 10.12.2) -- */
 
 .hub-scope-settings-profile.hub-part-form {
@@ -413,27 +441,11 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
 }
 
 .hub-scope-settings-profile.hub-part-preview {
-  min-height: 260px;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-6);
+  min-width: 0;
+  padding: var(--hub-space-4);
   border: 1px solid var(--hub-border-quiet);
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-content-muted);
-  text-align: center;
-}
-
-.hub-scope-settings-profile.hub-part-preview-about,
-.hub-scope-settings-profile.hub-part-preview-status {
-  margin: 0;
-  color: var(--hub-text-muted);
-}
-
-.hub-scope-settings-profile.hub-part-status-count {
-  margin: var(--hub-space-1) 0 0;
-  color: var(--hub-text-muted);
 }
 
 /* -- Network: the custom relay fields -- */
@@ -443,24 +455,73 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   gap: var(--hub-space-3);
 }
 
+/* The field's own label, control and message join this grid, so Test and Remove sit beside the
+   input, not under its message line. */
 .hub-scope-settings-network.hub-part-field {
+  position: relative;
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: var(--hub-space-2) var(--hub-space-3);
+  grid-template-areas:
+    "label counter"
+    "control actions"
+    "message message"
+    "test test";
+  align-items: center;
+  column-gap: var(--hub-space-3);
+  row-gap: var(--hub-space-1-5);
+}
+
+.hub-scope-settings-network.hub-part-field > .hub-scope-field.hub-part-root {
+  display: contents;
 }
 
 .hub-scope-settings-network.hub-part-field-actions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
 }
 
 .hub-scope-settings-network.hub-part-field-test {
-  grid-column: 1 / -1;
+  grid-area: test;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* What the relays do now: a dot toned by it, then the line. */
+.hub-scope-settings-network.hub-part-status {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-settings-network.hub-part-status-dot {
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-muted);
+}
+
+.hub-scope-settings-network.hub-part-status[data-tone="positive"] .hub-part-status-dot {
+  background: var(--hub-positive);
+}
+
+.hub-scope-settings-network.hub-part-status[data-tone="busy"] .hub-part-status-dot {
+  background: var(--hub-accent);
+}
+
+.hub-scope-settings-network.hub-part-status[data-tone="warning"] .hub-part-status-dot {
+  background: var(--hub-warning);
+}
+
+@media (forced-colors: active) {
+  .hub-scope-settings-network.hub-part-status-dot {
+    background: CanvasText;
+  }
 }
 
 .hub-scope-settings-network.hub-part-field-test[data-tone="success"] {
@@ -473,9 +534,7 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
 
 /* -- Mailbox: the pasted route -- */
 
-.hub-scope-settings-mailbox.hub-part-route {
-  width: 100%;
-  box-sizing: border-box;
+.hub-scope-settings-mailbox.hub-part-form .hub-scope-text-area.hub-part-input {
   font-family: var(--hub-font-mono);
   overflow-wrap: anywhere;
 }

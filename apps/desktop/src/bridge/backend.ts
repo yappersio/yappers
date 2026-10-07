@@ -47,13 +47,15 @@ export type JoinerPairingSnapshot = { session_id: string } & (
 );
 
 export type PairingFailure =
-  "timed_out" | "source_unavailable" | "interrupted" | "failed";
+  "timed_out" | "source_unavailable" | "device_limit" | "interrupted" | "failed";
 
 export interface ProfileSnapshot {
   displayName: string;
   about: string | null;
   status: string | null;
   hasAvatar: boolean;
+  /** C25: the built-in backdrop key the profile names as its banner; none shows the default. */
+  banner?: string | null;
   revision: number;
 }
 
@@ -72,6 +74,8 @@ export interface ContactProfileSnapshot {
   about: string | null;
   status: string | null;
   hasAvatar: boolean;
+  /** C25: the built-in backdrop key the contact's signed card names as its banner. */
+  banner?: string | null;
   revision: number | null;
 }
 
@@ -351,7 +355,13 @@ export interface ConversationMessageSnapshot {
   createdAtMs: number;
   admittedAtMs: number;
   archiveSeq: string;
+  /** The opaque page cursor that pages older messages from this one (creation time, then
+   * arrival), as `nextBeforeSeq` does; absent on a message this device is still sending. */
+  pageCursor?: string;
+  /** As its author last edited it (P-MULTI-DEVICE-DM, D4); a DM with files: its caption. */
   text: string;
+  /** When its author last edited it, `null` for a DM never edited; absent on one still sending. */
+  editedAtMs?: number | null;
   /** The DM this one answers, `null` for one that answers nothing. */
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
@@ -382,6 +392,7 @@ export interface ConversationPageResponse {
   messages: ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
+  readThroughCreatedAtMs?: number | null;
 }
 
 /**
@@ -435,6 +446,24 @@ export interface RemoveSpaceAttachmentSelectionFileResponse {
 
 export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
+}
+
+/**
+ * After a failed start, opens the local data again without restarting (`startup_recovery.rs`).
+ * A refusal is `{ code }`, the startup failure `get_app_snapshot` reports from then on.
+ */
+export async function retryStartupOpen(): Promise<void> {
+  await invoke<unknown>("retry_startup_open");
+}
+
+/**
+ * Renames the data folder to a time-named sibling, deleting nothing, and restarts the app, which
+ * then opens on onboarding; the promise settles only on a refusal. Only after `store_corrupt` or
+ * `store_open_failed`; a refusal is `{ code }`: `startup_fresh_start_unavailable` or
+ * `startup_fresh_start_failed`.
+ */
+export async function moveDataAsideAndRestart(): Promise<void> {
+  await invoke<unknown>("move_data_aside_and_restart");
 }
 
 /** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
@@ -518,6 +547,15 @@ export type ProfileAvatarChange =
   | { kind: "remove" }
   | { kind: "set"; bytes: Uint8Array };
 
+/**
+ * C25: what `updateProfile` does with the profile banner: `keep` it, `remove` it (the default
+ * banner shows), or `set` a built-in backdrop key of 1 to 40 `[a-z0-9-]`.
+ */
+export type ProfileBannerChange =
+  | { kind: "keep" }
+  | { kind: "remove" }
+  | { kind: "set"; key: string };
+
 /** A profile photo as `readProfileAvatar` returns it: its bytes, ready for a `Blob`, and its type. */
 export interface ProfileAvatarImage {
   bytes: ArrayBuffer;
@@ -527,19 +565,23 @@ export interface ProfileAvatarImage {
 /**
  * Sets the local account's profile. Friends receive the new profile card and, test round 1, T9,
  * Space members the new member card, the photo in both; the snapshot's `profile.hasAvatar` and
- * `profile.revision` show the result.
+ * `profile.revision` show the result. C25: `banner` keeps, removes or sets the banner's backdrop
+ * key, which friends' cards carry; a key of the wrong shape is refused with
+ * `profile_banner_invalid`.
  */
 export function updateProfile(
   displayName: string,
   about: string,
   status: string,
   avatar: ProfileAvatarChange = { kind: "keep" },
+  banner: ProfileBannerChange = { kind: "keep" },
 ): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("update_profile", {
     displayName,
     about,
     status,
     avatar: profileAvatarInput(avatar),
+    banner: banner.kind === "keep" ? null : banner,
   });
 }
 
@@ -703,6 +745,76 @@ export function getConversationPageAround(
   return invoke<ConversationAroundResponse>("get_conversation_page_around", {
     peerAccountId,
     deliveryId,
+  });
+}
+
+/**
+ * Edits one of the local account's own DMs, `deliveryId` in the conversation
+ * with `peerAccountId`, to say `text` (P-MULTI-DEVICE-DM, D4): for a DM with
+ * files, its caption. `direct_message_change_unavailable` for a DM that is not
+ * the account's own or not held here, `direct_message_edit_empty` for blank text.
+ */
+export function editDirectMessage(
+  peerAccountId: string,
+  deliveryId: string,
+  text: string,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("edit_direct_message", {
+    peerAccountId,
+    deliveryId,
+    text,
+  });
+}
+
+/**
+ * Deletes one of the local account's own DMs for everyone (P-MULTI-DEVICE-DM,
+ * D4); `direct_message_change_unavailable` as for an edit.
+ */
+export function deleteDirectMessage(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("delete_direct_message", {
+    peerAccountId,
+    deliveryId,
+  });
+}
+
+/**
+ * A DM from the friend that this build parked because a newer Yappers wrote it
+ * (P-FORWARD-COMPAT): shown as a placeholder where it was written, and as the
+ * message itself once an update knows its content type.
+ */
+export interface ConversationPlaceholderSnapshot {
+  deliveryId: string;
+  packetId: string;
+  contentType: string;
+  createdAtMs: number;
+}
+
+/** The parked DMs of the conversation with `peerAccountId`, oldest parked first. */
+export async function getConversationPlaceholders(
+  peerAccountId: string,
+): Promise<ConversationPlaceholderSnapshot[]> {
+  const value = await invoke<unknown>("get_conversation_placeholders", { peerAccountId });
+  if (!Array.isArray(value)) throw new Error("Conversation placeholders are invalid");
+  return value.map((item) => {
+    const entry = record(item, "Conversation placeholder");
+    const { deliveryId, packetId, contentType, createdAtMs } = entry;
+    if (
+      typeof deliveryId !== "string" ||
+      !/^[0-9a-f]{32}$/u.test(deliveryId) ||
+      typeof packetId !== "string" ||
+      !/^[0-9a-f]{64}$/u.test(packetId) ||
+      typeof contentType !== "string" ||
+      contentType.length === 0 ||
+      typeof createdAtMs !== "number" ||
+      !Number.isSafeInteger(createdAtMs) ||
+      createdAtMs < 0
+    ) {
+      throw new Error("Conversation placeholder is invalid");
+    }
+    return { deliveryId, packetId, contentType, createdAtMs };
   });
 }
 

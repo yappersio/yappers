@@ -1,6 +1,8 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_attachment_fetcher;
 mod account_backup;
+mod account_checkpoint;
 mod account_core_recovery;
 mod account_friendship;
 mod account_initialization;
@@ -13,6 +15,7 @@ mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
+mod account_scoped_sessions;
 mod account_short_codes;
 mod account_sync;
 mod account_sync_runtime;
@@ -37,11 +40,13 @@ mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
+mod device_connection_observations;
 mod device_management;
 mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
+mod dm_history;
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
 mod friend_ingress;
@@ -53,6 +58,8 @@ mod friend_request_outbound;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
+#[cfg(feature = "scale-lab")]
+pub mod lab_support;
 mod latency_trace;
 mod local_device;
 mod local_hub_card;
@@ -74,9 +81,11 @@ mod pairing_recovery_ingress;
 mod pairing_runtime;
 mod pairing_service;
 mod pairing_session;
+mod parked_replay;
 mod peer_governance;
 mod profile_authoring;
 mod profile_avatar;
+mod profile_photo;
 mod profile_publication;
 mod queued_friend_control;
 mod rebuild;
@@ -98,6 +107,8 @@ mod search;
 mod shared_content;
 mod short_codes;
 mod state_invalidation;
+mod store_audits;
+mod store_work;
 mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
@@ -123,8 +134,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+pub use account_attachment_fetcher::AccountAttachmentFetcher;
 pub use account_backup::{
     AccountBackupError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
+};
+pub use account_checkpoint::{
+    AccountCheckpointError, AccountCheckpointReport, AccountCheckpointUseCases,
 };
 pub use account_core_recovery::AccountCoreRecoveryError;
 pub use account_friendship::{
@@ -136,9 +151,9 @@ pub use account_initialization::{
     InitializedAccount, LocalAccountActivationError,
 };
 pub use account_network_runtime::{
-    AccountContentRuntimeConfig, AccountNetworkChildRuntime, AccountNetworkReconcileReport,
-    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeConfig,
-    AccountNetworkRuntimeError,
+    AccountContentRuntimeConfig, AccountNetworkChildRuntime, AccountNetworkDegradation,
+    AccountNetworkReconcileReport, AccountNetworkRouteReport, AccountNetworkRuntime,
+    AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
     AccountMailboxAdoption, AccountNetworkFailureClass, AccountNetworkRefresh,
@@ -155,7 +170,8 @@ pub use account_projection::{
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
-pub use account_short_codes::AccountShortCodeError;
+pub use account_scoped_sessions::AccountScopedSessions;
+pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError};
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
     AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
@@ -169,16 +185,14 @@ pub use account_view_publication::{
     AccountViewPublicationError, PrepareAcceptedArtifactIngressError, RebuildAccountViewError,
 };
 pub use activity::{
-    ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome, ActivityQueryCursor,
-    ActivityQueryError, ActivityQueryPage, ActivityRecoveryCursor, ActivityRecoveryError,
-    ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
-    DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
-    LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticQueryError,
-    LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure, LocalDiagnosticRuntime,
-    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityReason,
-    NetworkActivityState, NetworkActivityUseCases, StreamActivityError, StreamActivityItem,
-    StreamActivityObservation, StreamActivityState, StreamActivityTransportPath,
+    ActivityQueryCursor, ActivityQueryError, ActivityQueryPage, LocalDeliveryDetails,
+    LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
+    LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure,
+    LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError,
+    NetworkActivityItem, NetworkActivityReason, NetworkActivityState, NetworkActivityUseCases,
+    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
+    StreamActivityTransportPath,
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
@@ -197,10 +211,10 @@ pub use audio_runtime::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, LiveAudioMediaHandle,
     LiveAudioMediaIo, LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError,
     MAX_GATE_SENSITIVITY, MAX_PEER_GAIN_PERCENT, MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS,
-    MediaQueuePush, MeterReading, PeerVolume, PreparedAudioSession, VoiceLinkId, VoiceLinkKind,
-    VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks, VoiceSessionReport,
-    VoiceTuning, incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
-    run_live_audio_session, start_voice_session,
+    MediaQueuePush, MediaSpeaking, MeterReading, PeerVolume, PreparedAudioSession, VoiceLinkId,
+    VoiceLinkKind, VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks,
+    VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
+    prepare_audio_session, run_live_audio_session, start_voice_session,
 };
 pub use content_contact::ContentContactError;
 pub use content_gc::{
@@ -257,6 +271,10 @@ pub use dm_call::{
     DmCallNetwork, DmCallOutcome, DmCallOwner, DmCallPhase, DmCallRecord, DmCallUseCases,
     DmCallView,
 };
+pub use dm_history::{
+    DmHistoryError, DmHistoryHandler, DmHistoryPeerStatus, DmHistoryRuntimeSnapshot,
+    DmHistorySessionConfig, DmHistorySyncReport, sync_dm_history_peer,
+};
 pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
 };
@@ -280,6 +298,7 @@ pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 pub use hub_card_bootstrap_import::{
     AcceptedContactHubCardAdoptionError, HubCardBootstrapImportError,
 };
+pub use hub_room::ScopedRejectReason;
 use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
 pub use inbox_processing_runtime::{
     InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
@@ -321,8 +340,9 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationReply, ConversationReplyState, DirectMessageDraft, DirectMessageSharedContentPage,
-    DirectMessageSharedEntry, DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
+    ConversationPlaceholder, ConversationReply, ConversationReplyState, DirectMessageDraft,
+    DirectMessageSharedContentPage, DirectMessageSharedEntry, DirectMessageSharedItem,
+    MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -360,10 +380,11 @@ pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,
 };
 pub use profile_authoring::{
-    ProfileAuthoring, ProfileAuthoringError, ProfileAvatarUpdate, ProfileUpdate, ProfileWrite,
-    ProfileWriteOutcome,
+    ProfileAuthoring, ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate,
+    ProfileUpdate, ProfileWrite, ProfileWriteOutcome,
 };
 pub use profile_avatar::ProfileAvatarError;
+pub use profile_photo::{ProfilePhotoError, fetch_profile_photo};
 pub use profile_publication::{
     ProfilePublication, ProfilePublicationError, ProfilePublicationReport,
 };
@@ -393,11 +414,10 @@ pub use relationship_publication_runtime::{
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use route_publication_runtime::{
-    MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
-    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP,
-    ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
-    ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
-    RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL,
+    ROUTE_PUBLICATION_REFRESH_HORIZON_MS, ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
+    RoutePublicationReport, RoutePublicationRuntimeConfig, RoutePublicationRuntimeError,
+    RoutePublicationSnapshot, RoutePublicationTrigger,
 };
 pub use scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchOutcome, ScopedAttachmentTransferError,
@@ -421,7 +441,7 @@ pub use scoped_room::{
     ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection, ScopedImportReport,
     ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinLinkCreateError,
     ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
-    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPresence,
+    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPhoto, ScopedMemberPresence,
     ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
     ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
     ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
@@ -430,12 +450,12 @@ pub use scoped_room::{
     ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
     ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
     ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
-    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceModeration,
-    ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
-    ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
-    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
-    spawn_scoped_sync,
+    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
+    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -446,6 +466,7 @@ pub use scoped_room::{
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
 pub use scoped_room::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
+pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use shared_content::{
     MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, ScopedSharedContentPage, ScopedSharedEntry,
@@ -459,6 +480,7 @@ pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
     StateInvalidationPublishError, StateInvalidationScope,
 };
+pub use store_work::run_store_work;
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
 pub use stream_progress::{
     STREAM_PROGRESS_MAX_INTERVAL_MS, STREAM_PROGRESS_MIN_BYTES, StreamProgressError,
@@ -552,12 +574,16 @@ pub struct HubApp {
     room_owners: sync::RoomOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
+    friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    /// A-12: the friend packet connections every delivery attempt reuses, one
+    /// per peer device while a conversation is active.
+    friend_packet_connections: hub_net::ConnectionPool,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     physical_blob_operations: tokio::sync::Mutex<()>,
@@ -568,27 +594,44 @@ pub struct HubApp {
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
+    device_connection_observations:
+        Arc<device_connection_observations::DeviceConnectionObservations>,
     voice_devices: audio_runtime::VoiceDeviceClaims,
     /// Plan slice V5b: this device's voice links and the media attached to
     /// its voice channel.
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
+    dm_history_sessions: dm_history::SessionAdmission,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
-    /// Plan slice M07g2: notified whenever an authored operation is queued
-    /// for Space mailbox upload, waking the account's fan-out runtime.
-    space_mailbox_fanout_wake: tokio::sync::Notify,
     /// Plan slice S47: per account, the gate its stale account view is
     /// rebuilt behind, so concurrent readers share one rebuild
     /// ([`Self::current_account_view`]).
     account_view_refreshes: Mutex<BTreeMap<hub_core::ids::AccountId, Arc<Mutex<()>>>>,
+    /// C25: per account, its last published view's profile operation and that profile's banner
+    /// ([`Self::profile_banner`]).
+    profile_banners: Mutex<account_view_publication::ProfileBanners>,
+    profile_avatar_refs: Mutex<
+        BTreeMap<
+            hub_core::ids::AccountId,
+            (
+                hub_core::ids::OperationId,
+                Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
+            ),
+        >,
+    >,
+    /// R-SYNC-3: the targets peer-governance summaries name, by closure.
+    summary_targets: device_catalog::SummaryTargetCache,
     /// Plan slice FF1: the short codes this device shares, read from disk
     /// once.
     short_codes: short_codes::ShortCodeState,
     /// Test round 1, T30: the device vault the app password opened.
     app_password: app_password::AppPasswordState,
+    /// R-STORE-3: the store checks that run after the open, on their own
+    /// thread; stopped and joined when the app is dropped.
+    store_audits: store_audits::DeferredStoreAudits,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -615,7 +658,32 @@ struct AccountAuthorityState {
 
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
-        Store::open(data_dir).map(|store| Self::from_shared_store(Arc::new(store)))
+        let store = Store::open(data_dir)?;
+        // No peer-governance refresh is in flight before the app starts; a marker left by a
+        // crash would otherwise keep that contact fail-closed with no expiry.
+        match store.peer_governance_refresh().abort_leftover() {
+            Ok(cleanup) => {
+                if cleanup.aborted != 0 {
+                    tracing::info!(
+                        aborted = cleanup.aborted,
+                        "startup: aborted leftover authority refreshes"
+                    );
+                }
+                if cleanup.skipped != 0 {
+                    tracing::warn!(
+                        skipped = cleanup.skipped,
+                        "startup: leftover authority refreshes that could not be read or aborted                          stay fail-closed"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(?error, "startup: leftover authority refresh cleanup failed");
+            }
+        }
+        let app = Self::from_shared_store(Arc::new(store));
+        // The checks whose cost grows with history run after the open; startup never waits.
+        app.store_audits.start(&app.store);
+        Ok(app)
     }
 
     fn from_shared_store(store: Arc<Store>) -> Self {
@@ -629,6 +697,7 @@ impl HubApp {
             room_owners: sync::RoomOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
+            friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
                 relationship_publication_runtime::RelationshipPublicationOwnerRegistry::default(),
@@ -636,6 +705,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            friend_packet_connections: hub_net::ConnectionPool::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations: tokio::sync::Mutex::new(()),
@@ -646,14 +716,21 @@ impl HubApp {
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
+            device_connection_observations: Arc::new(
+                device_connection_observations::DeviceConnectionObservations::default(),
+            ),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
+            dm_history_sessions: dm_history::SessionAdmission::default(),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
-            space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
+            profile_banners: Mutex::new(BTreeMap::new()),
+            profile_avatar_refs: Mutex::new(BTreeMap::new()),
+            summary_targets: device_catalog::SummaryTargetCache::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
+            store_audits: store_audits::DeferredStoreAudits::default(),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
         }
@@ -748,6 +825,34 @@ impl HubApp {
         let _ = self
             .publish_state_invalidation(account_id, [StateInvalidationScope::AccountProjection]);
         self.notify_legacy_account_state_changed(account_id);
+    }
+
+    pub(crate) fn notify_profile_photo_ready(&self, owner: hub_core::ids::AccountId) {
+        if let Ok(Some(identity)) = self.store.local_identity() {
+            let _ = self.publish_state_invalidation(
+                identity.account_id(),
+                [StateInvalidationScope::ProfilePhoto { account_id: owner }],
+            );
+        }
+    }
+
+    pub(crate) fn notify_dm_history_changed(&self, account_id: hub_core::ids::AccountId) {
+        let _ = self.publish_state_invalidation(account_id, [StateInvalidationScope::DmHistory]);
+    }
+
+    pub(crate) fn notify_dm_history_peer_ready(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        device_id: hub_core::ids::DeviceId,
+        device_generation: u32,
+    ) {
+        let _ = self.publish_state_invalidation(
+            account_id,
+            [StateInvalidationScope::DmHistoryPeerReady {
+                device_id,
+                device_generation,
+            }],
+        );
     }
 
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
@@ -855,30 +960,6 @@ impl HubApp {
             actor,
             limits,
             local_budget,
-        )
-    }
-
-    // Keep authenticated context, document identity and independent retention/transfer budgets clear.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_managed_document_sync_session(
-        &self,
-        context: sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync::SyncOpen,
-        descriptor: sync::AccountDocumentDescriptor,
-        actor: sync::DocumentActor,
-        limits: sync::DocumentLimits,
-        local_budget: hub_core::device_sync::SyncBudget,
-        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<sync::DocumentSyncSession<'_>, sync::DocumentSyncSessionError> {
-        sync::DocumentSyncSession::open_with_activity_admission(
-            self,
-            context,
-            open,
-            descriptor,
-            actor,
-            limits,
-            local_budget,
-            activity_admission,
         )
     }
 
@@ -1090,18 +1171,6 @@ impl HubApp {
         descriptor: &sync::AccountDocumentDescriptor,
         local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
-        self.validate_managed_sync_open(context, open, descriptor, local_budget, None)
-    }
-
-    pub(crate) fn validate_managed_sync_open(
-        &self,
-        context: &sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync::SyncOpen,
-        descriptor: &sync::AccountDocumentDescriptor,
-        local_budget: hub_core::device_sync::SyncBudget,
-        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
-        self.ensure_managed_activity_document_retained(descriptor, admission)?;
         let account_id = context.account_id();
         let before = self
             .store
@@ -1122,51 +1191,6 @@ impl HubApp {
         }?;
         self.ensure_governance_stable(account_id, &before)?;
         Ok(budget)
-    }
-
-    pub(crate) fn ensure_activity_document_retained(
-        &self,
-        descriptor: &sync::AccountDocumentDescriptor,
-    ) -> Result<(), SyncAuthorityStateError> {
-        self.ensure_managed_activity_document_retained(descriptor, None)
-    }
-
-    pub(crate) fn ensure_managed_activity_document_retained(
-        &self,
-        descriptor: &sync::AccountDocumentDescriptor,
-        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<(), SyncAuthorityStateError> {
-        if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACTIVITY {
-            return Ok(());
-        }
-        let ready = self
-            .store
-            .activity_retention()
-            .ready(descriptor.account_id)?;
-        let floor = match ready.as_ref() {
-            Some(ready) => ready.selected.as_ref(),
-            None => {
-                let admission =
-                    admission.ok_or(SyncAuthorityStateError::ActivityRetentionUnavailable)?;
-                if admission.account_id() != descriptor.account_id
-                    || self
-                        .store
-                        .account_views()
-                        .check_activity_retention_admission(admission)
-                        .is_err()
-                {
-                    return Err(SyncAuthorityStateError::ActivityRetentionUnavailable);
-                }
-                admission.selected()
-            }
-        };
-        if floor.is_some_and(|floor| {
-            (descriptor.body.partition, descriptor.body.generation)
-                < (floor.minimum_partition, floor.minimum_generation)
-        }) {
-            return Err(SyncAuthorityStateError::ActivityDocumentRetired);
-        }
-        Ok(())
     }
 
     pub fn revalidate_sync_peer(
@@ -1240,7 +1264,7 @@ impl HubApp {
         if let Some(owner) = locks.get(&key).and_then(Weak::upgrade) {
             return Some(owner);
         }
-        if locks.len() >= hub_core::limits::RELATIONSHIP_CONTACT_VIEWS {
+        if locks.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
             return None;
         }
         let owner = Arc::new(Mutex::new(()));
@@ -1253,6 +1277,7 @@ impl HubApp {
         delivery_id: hub_core::ids::DeliveryId,
     ) -> Option<Arc<tokio::sync::Mutex<()>>> {
         let mut locks = self.delivery_locks.lock().ok()?;
+        locks.retain(|_, owner| owner.strong_count() != 0);
         if let Some(lock) = locks.get(&delivery_id).and_then(Weak::upgrade) {
             return Some(lock);
         }
@@ -1316,6 +1341,12 @@ impl HubApp {
         ProfileAuthoring::new(self)
     }
 
+    /// P-ACCOUNT-LOG AL5: the account checkpoint and the pruning it allows.
+    #[must_use]
+    pub const fn account_checkpoints(&self) -> AccountCheckpointUseCases<'_> {
+        AccountCheckpointUseCases::new(self)
+    }
+
     pub fn rebuild_account(
         &self,
         account_id: hub_core::ids::AccountId,
@@ -1374,14 +1405,35 @@ impl HubApp {
     }
 }
 
+#[cfg(test)]
+mod delivery_lock_retention_tests {
+    use super::*;
+
+    #[test]
+    fn imported_delete_locks_release_dead_entries_and_preserve_live_serialization() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let held_id = hub_core::ids::DeliveryId::from_bytes([255; 16]);
+        let held = app.delivery_lock(held_id).unwrap();
+        for number in 0_u128..2048 {
+            let id = hub_core::ids::DeliveryId::from_bytes(number.to_le_bytes());
+            drop(app.delivery_lock(id).unwrap());
+        }
+        assert!(Arc::ptr_eq(&held, &app.delivery_lock(held_id).unwrap()));
+        assert_eq!(app.delivery_locks.lock().unwrap().len(), 1);
+        drop(held);
+        drop(
+            app.delivery_lock(hub_core::ids::DeliveryId::from_bytes([254; 16]))
+                .unwrap(),
+        );
+        assert_eq!(app.delivery_locks.lock().unwrap().len(), 1);
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SyncAuthorityStateError {
     #[error("account sync authority owner is not installed")]
     AccountNotInstalled,
-    #[error("validated activity-retention state is unavailable")]
-    ActivityRetentionUnavailable,
-    #[error("activity document is below the validated retention floor")]
-    ActivityDocumentRetired,
     #[error("account sync authority owner lock is unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -1390,8 +1442,6 @@ pub enum SyncAuthorityStateError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
-    #[error(transparent)]
-    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     Authorization(#[from] sync::AuthorizedPeerError),
 }
@@ -1414,7 +1464,53 @@ pub enum PersistValidatedManifestError {
 
 pub(crate) use dm_attachment_maintenance_runtime::{
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig,
-    DmAttachmentMaintenanceRuntimeError,
 };
 
 pub use scoped_room::ScopedContactPresence;
+
+impl HubApp {
+    /// Read-only device-local observation history; never a signed-in/online authority claim.
+    pub fn last_successful_device_contact_at(
+        &self,
+        account: hub_core::ids::AccountId,
+        local_device: hub_core::ids::DeviceId,
+        local_generation: u32,
+        peer_device: hub_core::ids::DeviceId,
+        peer_generation: u32,
+    ) -> Option<u64> {
+        self.device_connection_observations.last_seen(
+            device_connection_observations::ObservationOwner {
+                account_id: account,
+                local_device_id: local_device,
+                local_device_generation: local_generation,
+            },
+            peer_device,
+            peer_generation,
+        )
+    }
+
+    /// The native observer calls this only after current reader/authority and physical connection checks.
+    /// The input is local observation metadata and grants no networking, presence, or content right.
+    pub fn observe_current_sibling_connections(
+        &self,
+        account: hub_core::ids::AccountId,
+        local_device: hub_core::ids::DeviceId,
+        local_generation: u32,
+        peers: &[(hub_core::ids::DeviceId, u32)],
+        captured_at_ms: u64,
+    ) {
+        let owner = device_connection_observations::ObservationOwner {
+            account_id: account,
+            local_device_id: local_device,
+            local_device_generation: local_generation,
+        };
+        for (peer, generation) in peers.iter().take(64) {
+            self.device_connection_observations.note_live(
+                owner,
+                *peer,
+                *generation,
+                captured_at_ms,
+            );
+        }
+    }
+}

@@ -246,29 +246,10 @@ impl<'app> PairingCatchUpUseCases<'app> {
             document_id: core.document_id,
             sync,
         });
-        let prepared_after_core = self
-            .prepare_final_account_view(fetched.account_id())
-            .await?;
-        self.publish_rebuilt_account_view(&prepared_after_core)?;
-        if prepared_after_core.evidence.activity_withheld() {
-            // That publication wrote activity-retention Ready, which admits the
-            // activity documents its evidence withheld.
-            let current = self
-                .prepare_final_account_view(fetched.account_id())
-                .await?;
-            self.publish_rebuilt_account_view(&current)?;
-        }
-        let ready = self
-            .app
-            .store()
-            .activity_retention()
-            .ready(fetched.account_id())?
-            .ok_or(PairingCatchUpError::ActivityRetentionUnavailable)?;
-        self.app.store().documents().gc_retired_activity(&ready)?;
         for entry in fetched
             .entries()
             .iter()
-            .filter(|entry| !is_account_core(entry) && entry_is_retained(entry, &ready))
+            .filter(|entry| !is_account_core(entry))
         {
             let sync = self
                 .sync_entry(endpoint, destination.clone(), local_device, fetched, entry)
@@ -356,18 +337,6 @@ impl<'app> PairingCatchUpUseCases<'app> {
         .map_err(|_| PairingCatchUpError::ValidationTaskFailed)?
         .map_err(RebuildAccountViewError::from)
         .map_err(PairingCatchUpError::account_view)
-    }
-
-    fn publish_rebuilt_account_view(
-        &self,
-        prepared: &crate::account_view_publication::PreparedAccountViewPublication,
-    ) -> Result<(), PairingCatchUpError> {
-        self.app
-            .store()
-            .account_views()
-            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)
-            .map_err(RebuildAccountViewError::from)
-            .map_err(PairingCatchUpError::account_view)
     }
 
     async fn sync_entry(
@@ -460,18 +429,6 @@ fn account_core_entry<'entry>(
     Ok(selected)
 }
 
-fn entry_is_retained(entry: &CatalogEntry, ready: &hub_store::ActivityRetentionReady) -> bool {
-    let Some(body) = entry.descriptor.account.as_ref() else {
-        return true;
-    };
-    if body.document_kind != DocumentKind::ACTIVITY {
-        return true;
-    }
-    ready.selected.as_ref().is_none_or(|floor| {
-        (body.partition, body.generation) >= (floor.minimum_partition, floor.minimum_generation)
-    })
-}
-
 fn validate_source(
     endpoint: &IrohEndpoint,
     destination: &IrohEndpointAddr,
@@ -547,8 +504,6 @@ pub enum PairingCatchUpError {
     AccountCoreMissing,
     #[error("pairing account authority changed during catch-up")]
     AuthorityChanged,
-    #[error("validated activity-retention state is unavailable")]
-    ActivityRetentionUnavailable,
     #[error("pairing catch-up validation task failed")]
     ValidationTaskFailed,
     #[error(transparent)]
@@ -563,8 +518,6 @@ pub enum PairingCatchUpError {
     SyncAuthority(#[from] crate::SyncAuthorityStateError),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
-    #[error(transparent)]
-    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     DeviceSync(Box<DeviceSyncNetworkError>),
     #[error(transparent)]

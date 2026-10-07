@@ -37,7 +37,7 @@ use hub_crypto::{
 use hub_net::FilesystemBlobStore;
 use hub_store::{
     InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveStoreError, OutboxState,
-    SourceSelector, VaultKey,
+    ParkedUnknownCategory, SourceSelector, VaultKey,
 };
 use hub_viewbase::{
     ExternalContactEvidenceCatalog, HistoricalPacketAuthorError, validate_complete_governance,
@@ -246,6 +246,69 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn delete_draft_cancels_own_pending_dm_only() {
+    let fixture = Fixture::new().await;
+    fixture.send_outgoing(b"pending outgoing", 2_800, 100);
+    fixture
+        .receive_incoming(b"received incoming", 41, 2_900)
+        .await;
+    let local = fixture.local_account_id();
+    let peer = fixture.peer_account_id();
+    let pending = fixture
+        .app
+        .store()
+        .outbox()
+        .pending_due_for_route(u64::MAX, local, peer, 100)
+        .unwrap();
+    let outgoing = pending
+        .iter()
+        .find(|delivery| delivery.envelope.content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE)
+        .unwrap()
+        .envelope
+        .delivery_id;
+    let history = fixture.app.message_history();
+    assert!(matches!(
+        history
+            .delete_draft(local, AccountId::from_bytes([0xfd; 32]), outgoing)
+            .await,
+        Err(hub_app::MessageHistoryError::ChangeTargetUnavailable)
+    ));
+    assert!(matches!(
+        history
+            .delete_draft(local, peer, DeliveryId::from_bytes([41; 16]))
+            .await,
+        Err(hub_app::MessageHistoryError::ChangeTargetUnavailable)
+    ));
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .status(outgoing)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Pending
+    );
+    let draft = history.delete_draft(local, peer, outgoing).await.unwrap();
+    assert_eq!(
+        draft.content_type.as_str(),
+        hub_core::direct_message::DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+    );
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .status(outgoing)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Cancelled
+    );
+}
+
+#[tokio::test]
 async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
     let fixture = Fixture::new().await;
     fixture.send_outgoing(b"old outgoing", 2_800, 100);
@@ -275,7 +338,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
     );
     assert_eq!(first.messages[0].direction, LocalMessageDirection::Outgoing);
     assert_eq!(first.messages[1].direction, LocalMessageDirection::Incoming);
-    assert_eq!(first.next_before_seq, Some(first.messages[1].archive_seq));
+    assert!(first.next_before.is_some());
 
     let second = fixture
         .app
@@ -284,7 +347,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
             &fixture.local.device,
             fixture.local_account_id(),
             fixture.peer_account_id(),
-            first.next_before_seq,
+            first.next_before.as_deref(),
             2,
         )
         .unwrap();
@@ -294,7 +357,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
         second.messages[0].direction,
         LocalMessageDirection::Outgoing
     );
-    assert_eq!(second.next_before_seq, None);
+    assert_eq!(second.next_before, None);
 }
 
 /// Test round 1, T20: every DM of the conversation, newest first.
@@ -318,6 +381,7 @@ fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
         version: WireVersion::new(),
         reply_to,
         text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -451,6 +515,69 @@ async fn direct_message_frames_plain_text_unchanged_and_refuses_another_conversa
     );
 }
 
+/// P-FORWARD-COMPAT D9: a DM of a content type this build does not know is
+/// receipted, never refused, and parked; one of a visible kind shows a
+/// placeholder row, another type stays silent, and neither reaches the
+/// archive.
+#[tokio::test]
+async fn an_unknown_dm_type_is_receipted_parked_and_shown_only_when_visible() {
+    let fixture = Fixture::new().await;
+    let visible = "application/vnd.hub.direct-message.poll.v1";
+    fixture
+        .receive_from(&fixture.peer, visible, b"a newer kind", 73, 2_900)
+        .await;
+    fixture
+        .receive_from(
+            &fixture.peer,
+            "application/vnd.hub.sticker.v1",
+            b"silent",
+            74,
+            3_000,
+        )
+        .await;
+
+    let placeholders = fixture
+        .app
+        .message_history()
+        .placeholders(fixture.local_account_id(), fixture.peer_account_id())
+        .unwrap();
+    assert_eq!(placeholders.len(), 1, "only the visible kind shows");
+    assert_eq!(placeholders[0].content_type, visible);
+    assert_eq!(
+        placeholders[0].delivery_id,
+        DeliveryId::from_bytes([73; 16])
+    );
+    assert_eq!(placeholders[0].created_at_ms, 2_900);
+    let parked = fixture
+        .app
+        .store()
+        .parked_unknown(
+            ParkedUnknownCategory::DirectMessageContent,
+            fixture.peer_account_id(),
+        )
+        .unwrap();
+    assert_eq!(parked.len(), 2, "both are kept for a newer build");
+    assert!(
+        parked
+            .iter()
+            .all(|row| row.format_level == hub_core::FORMAT_LEVEL)
+    );
+    for row in &parked {
+        let packet_id = hub_core::ids::PacketId::from_bytes(row.key.item);
+        assert!(
+            fixture
+                .app
+                .store()
+                .inbox()
+                .lookup_receipt(packet_id)
+                .unwrap()
+                .is_some(),
+            "the sender's delivery completes"
+        );
+    }
+    assert!(conversation(&fixture).is_empty(), "nothing is archived");
+}
+
 /// Test round 1, T29h: the files one incoming DM carries, which this device
 /// has not downloaded.
 fn picture_body(fixture: &Fixture) -> Vec<u8> {
@@ -470,6 +597,7 @@ fn picture_body(fixture: &Fixture) -> Vec<u8> {
             provider_device_generation: fixture.peer.device.generation(),
         }])
         .unwrap(),
+        ext: Default::default(),
     })
     .unwrap()
 }
@@ -663,9 +791,9 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         Err(DirectMessageAttachmentError::Io(_))
     ));
 
-    let shared = |kind, before_seq, limit| {
+    let shared = |kind, before: Option<&str>, limit| {
         history
-            .shared_content(&fixture.local.device, local, peer, kind, before_seq, limit)
+            .shared_content(&fixture.local.device, local, peer, kind, before, limit)
             .unwrap()
     };
     let newest_link = shared(SharedContentKind::Links, None, 1);
@@ -680,7 +808,11 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             DirectMessageSharedItem::Link("https://b.example".to_owned())
         )]
     );
-    let older_link = shared(SharedContentKind::Links, newest_link.next_before_seq, 1);
+    let older_link = shared(
+        SharedContentKind::Links,
+        newest_link.next_before.as_deref(),
+        1,
+    );
     assert_eq!(
         older_link
             .entries
@@ -691,7 +823,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             "https://a.example/notes".to_owned()
         )]
     );
-    assert_eq!(older_link.next_before_seq, None);
+    assert_eq!(older_link.next_before, None);
     let media = shared(SharedContentKind::Media, None, 10);
     assert_eq!(
         media
@@ -1119,21 +1251,16 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
 }
 
 #[tokio::test]
-async fn later_retry_proof_failure_precommit_route_and_entropy_errors_are_effect_free() {
+async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_errors_are_effect_free()
+ {
     let route_fixture = Fixture::new().await;
-    let route_pending = pending_identity_set(&route_fixture.app);
-    let route_archive = archive_identity_set(
-        &route_fixture.app,
-        route_fixture.local_account_id(),
-        route_fixture.peer_account_id(),
-    );
     route_fixture
         .app
         .store()
         .hub_cards()
         .remove_account(route_fixture.peer_account_id())
         .unwrap();
-    let route_error = route_fixture
+    let cardless = route_fixture
         .app
         .friend_packet_authoring()
         .enqueue(
@@ -1144,23 +1271,40 @@ async fn later_retry_proof_failure_precommit_route_and_entropy_errors_are_effect
                 .unwrap(),
             route_fixture.peer_account_id(),
             ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"route precommit failure",
+            b"current authority without route card",
             3_500,
             &mut PatternEntropy(191),
         )
-        .unwrap_err();
-    assert!(matches!(
-        route_error,
-        FriendPacketAuthoringError::PeerRouteUnavailable
-    ));
-    assert_eq!(pending_identity_set(&route_fixture.app), route_pending);
+        .unwrap();
     assert_eq!(
+        cardless.envelope.recipient_manifest_id,
+        route_fixture.peer.manifest.manifest_id
+    );
+    assert!(
+        route_fixture
+            .app
+            .store()
+            .hub_cards()
+            .current(route_fixture.peer_account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(pending_identity_set(&route_fixture.app).contains(&(
+        *cardless.envelope.delivery_id.as_bytes(),
+        cardless.envelope.delivery_revision,
+        *cardless.envelope.packet_id.as_bytes(),
+    )));
+    assert!(
         archive_identity_set(
             &route_fixture.app,
             route_fixture.local_account_id(),
             route_fixture.peer_account_id(),
-        ),
-        route_archive
+        )
+        .contains(&(
+            *cardless.envelope.delivery_id.as_bytes(),
+            *cardless.envelope.packet_id.as_bytes(),
+            LocalMessageDirection::Outgoing as u8,
+        ))
     );
 
     let entropy_fixture = Fixture::new().await;

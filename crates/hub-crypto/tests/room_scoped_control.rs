@@ -209,7 +209,7 @@ fn channel_access_signatures_bind_grantee_history_mode_grant_and_channel() {
                 DecodedRoomScopedControlAction::ChannelAccessRevoked(revocation) => {
                     let revocation = RoomChannelAccessRevokedAction {
                         grant_operation_id: RoomOperationId::from_bytes([20 + mutation; 32]),
-                        ..revocation
+                        ..revocation.clone()
                     };
                     RoomScopedControlAction::channel_access_revoked(&revocation)
                 }
@@ -418,7 +418,9 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::OwnershipTransferred(_)
                 | DecodedRoomScopedControlAction::WordFilterSet(_)
                 | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
-                | DecodedRoomScopedControlAction::MessageApproved(_) => {
+                | DecodedRoomScopedControlAction::MessageApproved(_)
+                | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
+                | DecodedRoomScopedControlAction::Unknown(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };
@@ -522,6 +524,7 @@ fn generate_invite_accept_vectors() {
         invite_operation_id,
         target_account_id,
         request,
+        ext: Default::default(),
     };
     let action = RoomScopedControlAction::target_invite_accepted(&accepted).unwrap();
     let payload_hex = hex(&encode_canonical_body(&accepted).unwrap());

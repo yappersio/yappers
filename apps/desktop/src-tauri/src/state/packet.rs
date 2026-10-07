@@ -269,15 +269,18 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
-        let delivery = enqueue_friend_packet_for_retry(
-            &self.app,
-            device.signing_device(),
-            binding.account_id,
-            binding.peer_account,
-            content_type,
-            &payload,
-            authored_at_ms,
-        );
+        // R-DESK-1: the enqueue writes the outbox and its index on the store.
+        let delivery = hub_app::run_store_work(|| {
+            enqueue_friend_packet_for_retry(
+                &self.app,
+                device.signing_device(),
+                binding.account_id,
+                binding.peer_account,
+                content_type,
+                &payload,
+                authored_at_ms,
+            )
+        });
         device.lock();
         let delivery = delivery.map_err(|_| DesktopStateError::PacketDelivery)?;
         Ok(self.packet_delivery_response(binding.account_id, account, delivery))
@@ -804,12 +807,8 @@ mod tests {
 
     #[test]
     fn activity_issue_capabilities_hide_incoming_terminal_and_unsupported_retries() {
-        use hub_core::{
-            ids::{DeviceId, OperationId},
-            wire::ContentType,
-        };
+        use hub_core::{ids::DeviceId, wire::ContentType};
         let mut item = NetworkActivityItem {
-            operation_id: OperationId::from_bytes([1; 32]),
             author_device_id: DeviceId::from_bytes([2; 32]),
             author_device_generation: 1,
             direction: ActivityDirection::SENT,

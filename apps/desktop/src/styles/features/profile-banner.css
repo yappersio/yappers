@@ -1,0 +1,30 @@
+/*
+ * C25: a profile's banner (docs/design/proposals/P-PROFILE-BANNER.md), the strip above the
+ * avatar on every surface that shows a profile as friends see it (`ProfileSummary`): the People
+ * card, the conversation profile and Settings' own preview. Each look draws the backdrop from its
+ * own assets; the avatar overlaps the strip's lower edge.
+ */
+.hub-scope-profile-banner.hub-part-root {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 3 / 1;
+  overflow: hidden;
+  border-radius: var(--hub-radius-md);
+  background-color: var(--hub-surface-sunken);
+  background-position: 0 0;
+  background-size: 100% 100%;
+}
+
+.hub-scope-profile-banner.hub-part-root > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.hub-scope-profile-banner.hub-part-root
+  + :is(.hub-scope-person-card, .hub-scope-messages-profile).hub-part-identity
+  > .hub-scope-avatar:first-child {
+  margin-block-start: calc(var(--hub-space-12) * -1);
+  margin-inline-start: var(--hub-space-4);
+}

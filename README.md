@@ -75,12 +75,26 @@ Tauri automatically merges `src-tauri/tauri.linux.conf.json` on Linux, as
 documented in its [platform-specific configuration guide](https://v2.tauri.app/develop/configuration-files/).
 
 On a tested RTX 5080 Wayland system, WebKitGTK exited with `Error 71 (Protocol
-error)` unless NVIDIA explicit synchronization was disabled. The Linux launch
-wrapper detects NVIDIA Wayland sessions and sets `__NV_DISABLE_EXPLICIT_SYNC=1`
+error)` unless NVIDIA explicit synchronization was disabled. The desktop binary
+detects NVIDIA Wayland sessions at startup and sets `__NV_DISABLE_EXPLICIT_SYNC=1`
 only when the caller has not already defined it, so an explicit caller value
 always wins. See Tauri's [official Linux graphics troubleshooting guide](https://v2.tauri.app/develop/debug/linux-graphics/).
 `WEBKIT_DISABLE_DMABUF_RENDERER=1` is an additional troubleshooting fallback,
-not a default set by the wrapper.
+not a default set by the binary.
+
+To install a source build for the current user, with a launcher entry, icon
+and the `iroh-hub://` link handler (for distributions without deb or rpm,
+such as Arch), run:
+
+```bash
+./scripts/install-linux.sh
+```
+
+It builds the deb payload and copies it under `~/.local` instead of `/usr`.
+`--skip-build` reuses the last build; `--uninstall` removes the app and leaves
+the account data directory in place. Release AppImages are built on Ubuntu
+22.04 by the release workflow; an AppImage built on a newer distribution such
+as Arch needs that distribution's glibc.
 
 On the current Wayland + Hyprland development host, run the native tray
 lifecycle smoke from the same unlocked graphical session:

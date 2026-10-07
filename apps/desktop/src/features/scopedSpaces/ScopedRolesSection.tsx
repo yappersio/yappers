@@ -43,7 +43,7 @@ export function ScopedRolesSection({
 
   return (
     <div data-scope="space-roles" data-part="root"
-      className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-root"
+      className="hub-empty-body hub-has-scope hub-scope-space-roles hub-has-part hub-part-root"
     >
       <div data-scope="space-roles" data-part="toolbar"
         className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-toolbar"

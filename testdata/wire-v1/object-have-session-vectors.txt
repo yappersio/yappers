@@ -1,0 +1,4 @@
+# P-ATTACHMENT-SWARM scoped session frame: independently assembled Postcard.
+# The channel topic is that of room-scoped-session-vectors.txt; object_have
+# names the content ids 0x0c x32 and 0x0d x32 under tag 48 (0x30).
+object_have=01305d6104e514135619638ea549ec82fc3933d4b133cfbd9c236bdaab8d962f0004020c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d

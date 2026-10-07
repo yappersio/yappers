@@ -10,7 +10,7 @@ use hub_core::{
     ids::{ChainRef, RoomOperationId},
     room_scope::RoomScopeIdBody,
     room_scoped_control::decode_room_scoped_control_action,
-    room_scoped_governance::SubjectKey,
+    room_scoped_governance::{SubjectKey, decode_governance_record},
 };
 
 use super::{
@@ -33,6 +33,8 @@ pub enum GovernanceReference {
     Authority,
     /// A record its action names.
     Action,
+    /// A Space head a channel-scope record's anchor names (P-SPACE-AUTHZ).
+    Anchor,
 }
 
 impl GovernanceInput {
@@ -80,6 +82,18 @@ impl GovernanceInput {
                 action_references(&action)
                     .into_iter()
                     .map(|id| (id, GovernanceReference::Action)),
+            );
+        }
+        if body.scope.channel_id.is_some()
+            && let Ok(record) = decode_governance_record(&self.operation)
+            && let Some(anchor) = record.action.anchor()
+        {
+            named.extend(
+                anchor
+                    .space
+                    .as_slice()
+                    .iter()
+                    .map(|id| (*id, GovernanceReference::Anchor)),
             );
         }
         named.retain(|(id, _)| *id != own);
@@ -134,6 +148,18 @@ impl GovernanceEvaluator {
             .collect();
         heads.sort_unstable();
         SubjectHeads { heads, clock }
+    }
+
+    /// A present record's newest losses seen (P-SPACE-CHECKPOINTS section
+    /// 1), ascending: what its governance records row keeps, so its stub can
+    /// carry them once it is pruned. Empty for a record not present here.
+    #[must_use]
+    pub fn newest_losses(&self, operation_id: RoomOperationId) -> Vec<RoomOperationId> {
+        self.graph
+            .get(operation_id)
+            .filter(|node| self.graph.nodes[*node].is_present())
+            .map(|node| self.graph.newest_loss_ids(node))
+            .unwrap_or_default()
     }
 
     /// A present loss's or channel record's frontier by chain: each chain's

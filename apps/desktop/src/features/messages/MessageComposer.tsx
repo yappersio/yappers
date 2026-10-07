@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
+import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
+
 import { useI18n } from "../../i18n/I18nProvider";
 import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
@@ -99,7 +101,6 @@ export function MessageComposer({
       abbreviation: text.e2eeAbbreviation,
       tooltip: text.composerE2eeTooltip,
       bandDetail: text.composerE2eeBandDetail,
-      footerDetail: text.composerE2eeFooterDetail,
     }),
     [text],
   );
@@ -231,6 +232,7 @@ export function MessageComposer({
       <HubComposer
         value={draft}
         onValueChange={(next) => {
+          logoComposerInput();
           setDraft(next);
           mention.follow(next);
         }}

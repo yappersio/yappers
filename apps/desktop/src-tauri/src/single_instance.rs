@@ -64,14 +64,13 @@ fn acquire_startup_lock(data_dir: &DataDir) -> Result<StartupGuard, SingleInstan
     })
 }
 
+/// Releases the startup lock; a start whose data folder could not be prepared holds none.
 pub(crate) fn release_startup_guard(app: &tauri::AppHandle) {
     use tauri::Manager;
 
-    let _ = app
-        .state::<StartupGuard>()
-        .file
-        .lock()
-        .map(|mut file| file.take());
+    if let Some(guard) = app.try_state::<StartupGuard>() {
+        let _ = guard.file.lock().map(|mut file| file.take());
+    }
 }
 
 fn scoped_identifier(base_identifier: &str, canonical_data_dir: &Path) -> String {

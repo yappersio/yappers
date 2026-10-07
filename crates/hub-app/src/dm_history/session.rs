@@ -1,0 +1,537 @@
+use std::sync::Arc;
+
+use hub_core::{
+    bounded::BoundedVec,
+    codec::{WireBody, encode_canonical_body},
+    dm_history::{DmHistoryHello, DmHistoryPage, DmHistoryWant},
+    ids::{DeviceId, IrohEndpointId},
+    limits::{DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES},
+    message::MessageType,
+    wire::WireVersion,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::{
+    HubBiStream, HubDialer, HubProtocol, IrohEndpoint, IrohEndpointAddr,
+    MailboxFetchResponseFrameBudget, read_frame_with_byte_budget, write_frame,
+};
+use hub_store::LocalIdentity;
+use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
+
+use super::{
+    DmHistoryError, DmHistorySessionConfig, DmHistorySyncReport, admission, authorization,
+};
+use crate::{HubApp, sync::AuthorizedPeerContext};
+
+// Abort a writer if admission, authority checks or the session deadline fail.
+struct WriterTask(JoinHandle<Result<(), DmHistoryError>>);
+impl Drop for WriterTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_dm_history_peer(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+    peer_device_id: DeviceId,
+    peer_device_generation: u32,
+    destination: IrohEndpointAddr,
+    config: DmHistorySessionConfig,
+) -> Result<DmHistorySyncReport, DmHistoryError> {
+    config.validate()?;
+    if endpoint.id().as_bytes() != identity.iroh_endpoint_id().as_bytes() {
+        return Err(DmHistoryError::Identity);
+    }
+    timeout(config.session_timeout, async {
+        let context = authorization::authorize(
+            app,
+            identity,
+            &device,
+            IrohEndpointId::from_bytes(*destination.id.as_bytes()),
+            Some((peer_device_id, peer_device_generation)),
+        )?;
+        let mut reservation = app.dm_history_sessions.reserve(
+            (peer_device_id, peer_device_generation),
+            identity.device_id(),
+            identity.device_id(),
+        )?;
+        reservation.activate().await?;
+        let dialer = HubDialer::new(HubProtocol::DmHistory);
+        let connection = tokio::select! {
+            _ = reservation.cancel.cancelled() => return Err(DmHistoryError::Cancelled),
+            connection = dialer.connect(endpoint, destination) => connection?,
+        };
+        let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
+        if peer.endpoint_id() != context.authenticated_endpoint_id() {
+            return Err(DmHistoryError::Identity);
+        }
+        // Stream FIN is exchanged before releasing the connection on success.
+        let result = tokio::select! {
+            _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
+            result = async {
+                let stream = connection.open_bi().await?;
+                run(app, identity, &device, context, stream, config, Some(endpoint)).await
+            } => result,
+        };
+        if result.is_err() {
+            connection.close(0u8.into(), b"dm history aborted");
+        }
+        result
+    })
+    .await
+    .map_err(|_| DmHistoryError::Timeout)?
+}
+
+pub(super) async fn run(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &Arc<DeviceKeyBundle>,
+    context: AuthorizedPeerContext,
+    stream: HubBiStream,
+    config: DmHistorySessionConfig,
+    endpoint: Option<&IrohEndpoint>,
+) -> Result<DmHistorySyncReport, DmHistoryError> {
+    authorization::revalidate(app, identity, device, &context)?;
+    let (log_id, head_seq) = app.store().message_archive().history_log()?;
+    let hello = DmHistoryHello {
+        version: WireVersion::new(),
+        log_id,
+        head_seq,
+        ext: Default::default(),
+    };
+    let (mut send, mut recv) = stream.into_parts();
+    // Two queued frames plus the single in-flight write bound plaintext in memory.
+    let (writer, mut outgoing) = mpsc::channel::<(MessageType, Vec<u8>)>(2);
+    let mut task = WriterTask(tokio::spawn(async move {
+        let mut sent = 0_usize;
+        while let Some((kind, bytes)) = outgoing.recv().await {
+            sent = sent
+                .checked_add(
+                    bytes
+                        .len()
+                        .saturating_add(hub_core::frame::FRAME_HEADER_LEN),
+                )
+                .filter(|sent| *sent <= config.max_session_bytes)
+                .ok_or(DmHistoryError::Budget)?;
+            write_frame(send.send_mut(), kind, &bytes, config.idle_timeout).await?;
+        }
+        send.send_mut()
+            .finish()
+            .map_err(|_| DmHistoryError::Writer)?;
+        Ok(())
+    }));
+    queue(&writer, &hello).await?;
+    let mut budget = MailboxFetchResponseFrameBudget::new(config.max_session_bytes);
+    let remote_frame = read_frame_with_byte_budget(
+        recv.recv_mut(),
+        &[MessageType::DmHistoryHello],
+        config.idle_timeout,
+        &mut budget,
+    )
+    .await?;
+    let remote: DmHistoryHello = remote_frame.decode()?;
+    remote.validate_shape()?;
+    authorization::revalidate(app, identity, device, &context)?;
+    let cursor = app.store().message_archive().history_cursor(
+        identity.account_id(),
+        context.peer_device_id(),
+        context.peer_device_generation(),
+        remote.log_id,
+    )?;
+    if cursor > remote.head_seq {
+        return Err(DmHistoryError::InvalidPage);
+    }
+    let mut report = DmHistorySyncReport {
+        cursor,
+        head: remote.head_seq,
+        ..Default::default()
+    };
+    let mut outstanding = Some(DmHistoryWant {
+        version: WireVersion::new(),
+        log_id: remote.log_id,
+        after_seq: cursor,
+        max_entries: DM_HISTORY_PAGE_ENTRIES as u16,
+        ext: Default::default(),
+    });
+    queue(&writer, outstanding.as_ref().expect("first pull")).await?;
+    let mut served_through = None;
+    let mut served_after = None;
+    let mut served_final = false;
+    let mut received_final = false;
+    while !(served_final && received_final) {
+        let frame = tokio::select! {
+            result = &mut task.0 => {
+                match result.map_err(|_| DmHistoryError::Writer)? {
+                    Err(DmHistoryError::Budget) => {
+                        authorization::revalidate(app, identity, device, &context)?;
+                        return Err(budget_error(report, cursor));
+                    }
+                    Err(error) => return Err(error),
+                    Ok(()) => return Err(DmHistoryError::Writer),
+                }
+            }
+            frame = read_frame_with_byte_budget(recv.recv_mut(),
+                &[MessageType::DmHistoryWant, MessageType::DmHistoryPage],
+                config.idle_timeout, &mut budget) => match frame {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        let local_budget = matches!(&error, hub_net::FrameIoError::Resource(
+                            hub_net::ProtocolResourceError::MailboxFetchResponseByteLimit));
+                        if local_budget || (is_budget_transport_end(&error)
+                            && (has_progress(&report, cursor) || report.pages_sent >= config.max_pages
+                                || report.pages_received >= config.max_pages))
+                        {
+                            return finish_budget(app, identity, device, &context, writer,
+                                &mut task, &mut recv, report, cursor,
+                                config.max_session_bytes.saturating_sub(budget.used_bytes())).await;
+                        }
+                        return Err(error.into());
+                    }
+                },
+        };
+        match frame.header().message_type() {
+            MessageType::DmHistoryWant => {
+                authorization::revalidate(app, identity, device, &context)?;
+                let want: DmHistoryWant = frame.decode()?;
+                want.validate_shape()?;
+                if want.log_id != log_id {
+                    return Err(DmHistoryError::LogChanged);
+                }
+                if want.after_seq > head_seq
+                    || served_final
+                    || served_through.is_some_and(|through| want.after_seq != through)
+                {
+                    return Err(DmHistoryError::InvalidPage);
+                }
+                // This next Want confirms that the previous response was admitted remotely.
+                if served_after.is_some_and(|after| want.after_seq > after) {
+                    report.acknowledged_sent_pages += 1;
+                }
+                if report.pages_sent >= config.max_pages {
+                    return finish_budget(
+                        app,
+                        identity,
+                        device,
+                        &context,
+                        writer,
+                        &mut task,
+                        &mut recv,
+                        report,
+                        cursor,
+                        config.max_session_bytes.saturating_sub(budget.used_bytes()),
+                    )
+                    .await;
+                }
+                served_after = Some(want.after_seq);
+                let page = serve_page(app, identity, device, &want, head_seq)?;
+                authorization::revalidate(app, identity, device, &context)?;
+                served_through = Some(page.next_seq);
+                served_final = page.next_seq == head_seq;
+                queue(&writer, &page).await?;
+                report.pages_sent += 1;
+            }
+            MessageType::DmHistoryPage => {
+                #[cfg(test)]
+                super::tests::before_admit_page(app, report.pages_received);
+                authorization::revalidate(app, identity, device, &context)?;
+                let want = outstanding.take().ok_or(DmHistoryError::InvalidPage)?;
+                if report.pages_received >= config.max_pages {
+                    return finish_budget(
+                        app,
+                        identity,
+                        device,
+                        &context,
+                        writer,
+                        &mut task,
+                        &mut recv,
+                        report,
+                        cursor,
+                        config.max_session_bytes.saturating_sub(budget.used_bytes()),
+                    )
+                    .await;
+                }
+                let page: DmHistoryPage = frame.decode()?;
+                validate_page(&page, &want, remote.head_seq, frame.body().len())?;
+                // Validate the entire page before any side effect; partial store failures replay.
+                for entry in page.entries.as_slice() {
+                    if entry.peer == identity.account_id() {
+                        return Err(DmHistoryError::InvalidPage);
+                    }
+                    match entry.decode() {
+                        Ok(_) | Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                for entry in page.entries.as_slice() {
+                    authorization::revalidate(app, identity, device, &context)?;
+                    if admission::apply(app, identity, device, &context, entry, endpoint).await? {
+                        // A later entry may fail: already committed rows still need a nudge.
+                        app.notify_dm_history_changed(identity.account_id());
+                        let _ = app.publish_state_invalidation(
+                            identity.account_id(),
+                            [
+                                crate::StateInvalidationScope::Conversation {
+                                    peer_account_id: entry.peer,
+                                },
+                                crate::StateInvalidationScope::Activity,
+                            ],
+                        );
+                    }
+                }
+                authorization::revalidate(app, identity, device, &context)?;
+                report.cursor = app.store().message_archive().record_history_cursor(
+                    identity.account_id(),
+                    context.peer_device_id(),
+                    context.peer_device_generation(),
+                    remote.log_id,
+                    page.next_seq,
+                )?;
+                report.imported_entries += page.entries.as_slice().len() as u32;
+                report.pages_received += 1;
+                received_final = page.next_seq == remote.head_seq;
+                if !received_final {
+                    let next = DmHistoryWant {
+                        after_seq: report.cursor,
+                        ..want
+                    };
+                    queue(&writer, &next).await?;
+                    outstanding = Some(next);
+                }
+            }
+            _ => return Err(DmHistoryError::InvalidPage),
+        }
+    }
+    drop(writer);
+    // Both directions finished their snapshot; trailing frames are invalid.
+    recv.recv_mut()
+        .read_to_end(0)
+        .await
+        .map_err(|_| DmHistoryError::InvalidPage)?;
+    (&mut task.0).await.map_err(|_| DmHistoryError::Writer)??;
+    report.converged = true;
+    Ok(report)
+}
+
+fn is_budget_transport_end(error: &hub_net::FrameIoError) -> bool {
+    matches!(
+        error,
+        hub_net::FrameIoError::ReadHeader(_) | hub_net::FrameIoError::ReadBody(_)
+    )
+}
+
+fn has_progress(report: &DmHistorySyncReport, initial_cursor: u64) -> bool {
+    report.cursor > initial_cursor || report.acknowledged_sent_pages > 0
+}
+
+fn budget_error(report: DmHistorySyncReport, initial_cursor: u64) -> DmHistoryError {
+    if has_progress(&report, initial_cursor) {
+        DmHistoryError::BudgetExhausted(report)
+    } else {
+        DmHistoryError::Budget
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_budget(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    context: &AuthorizedPeerContext,
+    writer: mpsc::Sender<(MessageType, Vec<u8>)>,
+    task: &mut WriterTask,
+    recv: &mut hub_net::HubRecvStream,
+    report: DmHistorySyncReport,
+    initial_cursor: u64,
+    remaining_bytes: usize,
+) -> Result<DmHistorySyncReport, DmHistoryError> {
+    authorization::revalidate(app, identity, device, context)?;
+    drop(writer);
+    // Flush the pending Want acknowledgement and send FIN before closing this bounded batch.
+    let grace = std::time::Duration::from_secs(3);
+    let _ = timeout(grace, &mut task.0).await;
+    // A remote page already in flight is discarded, never admitted or counted as progress.
+    let drain_limit = remaining_bytes
+        .min(hub_core::limits::DM_HISTORY_WANT_BODY_BYTES + hub_core::frame::FRAME_HEADER_LEN);
+    let _ = timeout(grace, recv.recv_mut().read_to_end(drain_limit)).await;
+    authorization::revalidate(app, identity, device, context)?;
+    Err(budget_error(report, initial_cursor))
+}
+
+async fn queue<T: WireBody>(
+    writer: &mpsc::Sender<(MessageType, Vec<u8>)>,
+    body: &T,
+) -> Result<(), DmHistoryError> {
+    writer
+        .send((T::MESSAGE_TYPE, encode_canonical_body(body)?))
+        .await
+        .map_err(|_| DmHistoryError::Writer)
+}
+
+fn serve_page(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    want: &DmHistoryWant,
+    head: u64,
+) -> Result<DmHistoryPage, DmHistoryError> {
+    let stored = app.store().message_archive().history_page(
+        identity.account_id(),
+        want.after_seq,
+        usize::from(want.max_entries),
+        DM_HISTORY_PAGE_BODY_BYTES,
+    )?;
+    if stored.log_id != want.log_id {
+        return Err(DmHistoryError::LogChanged);
+    }
+    let mut page = DmHistoryPage {
+        version: WireVersion::new(),
+        log_id: want.log_id,
+        entries: BoundedVec::new(Vec::new()).expect("empty bounded page"),
+        next_seq: stored.next_seq.min(head),
+        head_seq: head,
+        ext: Default::default(),
+    };
+    let mut entries = Vec::<hub_core::dm_history::DmHistoryEntry>::new();
+    // The bounded vector has <=64 rows, so its length prefix remains one byte. All
+    // other page fields stay fixed while entries are selected. Measure each row once.
+    let mut encoded_bytes = encode_canonical_body(&page)?.len();
+    for entry in &stored.entries {
+        if entry.history_seq() > head {
+            break;
+        }
+        let encoded = app.message_history().history_entry(device, entry)?;
+        let row_bytes = postcard::experimental::serialized_size(&encoded)
+            .map_err(hub_core::codec::CanonicalWireError::Encode)?;
+        if encoded_bytes.saturating_add(row_bytes) > DM_HISTORY_PAGE_BODY_BYTES {
+            page.next_seq = entries
+                .last()
+                .map(|entry| entry.seq)
+                .ok_or(DmHistoryError::InvalidPage)?;
+            break;
+        }
+        encoded_bytes += row_bytes;
+        entries.push(encoded);
+    }
+    page.entries = BoundedVec::new(entries).expect("store bounded page");
+    page.validate_shape()?;
+    Ok(page)
+}
+
+fn validate_page(
+    page: &DmHistoryPage,
+    want: &DmHistoryWant,
+    head: u64,
+    bytes: usize,
+) -> Result<(), DmHistoryError> {
+    page.validate_shape()?;
+    if bytes > DM_HISTORY_PAGE_BODY_BYTES
+        || page.log_id != want.log_id
+        || page.head_seq != head
+        || page.next_seq < want.after_seq
+        || page.entries.as_slice().len() > usize::from(want.max_entries)
+        || page
+            .entries
+            .as_slice()
+            .iter()
+            .any(|entry| entry.seq <= want.after_seq)
+        || (page.next_seq == want.after_seq && page.next_seq != head)
+    {
+        return Err(DmHistoryError::InvalidPage);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn running_page_size_matches_wire_at_sequence_and_count_boundaries() {
+        use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryDelete};
+        let mut body = page();
+        body.next_seq = u64::MAX;
+        body.head_seq = u64::MAX;
+        let mut expected = encode_canonical_body(&body).unwrap().len();
+        let mut entries = Vec::new();
+        for index in 0..DM_HISTORY_PAGE_ENTRIES {
+            let entry = hub_core::dm_history::DmHistoryEntry::encode(
+                126 + index as u64,
+                hub_core::ids::AccountId::from_bytes([2; 32]),
+                &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+                    target: hub_core::ids::DeliveryId::from_bytes([3; 16]),
+                    deleted_at_ms: 128 + index as u64,
+                    ext: Default::default(),
+                }),
+            )
+            .unwrap();
+            expected += postcard::experimental::serialized_size(&entry).unwrap();
+            entries.push(entry);
+            body.entries = BoundedVec::new(entries.clone()).unwrap();
+            assert_eq!(encode_canonical_body(&body).unwrap().len(), expected);
+        }
+    }
+
+    fn want() -> DmHistoryWant {
+        DmHistoryWant {
+            version: WireVersion::new(),
+            log_id: [1; 16],
+            after_seq: 4,
+            max_entries: 1,
+            ext: Default::default(),
+        }
+    }
+    fn page() -> DmHistoryPage {
+        DmHistoryPage {
+            version: WireVersion::new(),
+            log_id: [1; 16],
+            entries: BoundedVec::new(Vec::new()).unwrap(),
+            next_seq: 6,
+            head_seq: 6,
+            ext: Default::default(),
+        }
+    }
+
+    #[test]
+    fn malformed_frames_are_not_reclassified_as_budget_continuation() {
+        assert!(!is_budget_transport_end(
+            &hub_net::FrameIoError::UnexpectedMessageType {
+                actual: MessageType::DmHistoryHello,
+            }
+        ));
+        assert!(!is_budget_transport_end(&hub_net::FrameIoError::Frame(
+            hub_core::frame::FrameError::InvalidMagic
+        )));
+        assert!(!is_budget_transport_end(&hub_net::FrameIoError::Frame(
+            hub_core::frame::FrameError::BodyTooLarge {
+                message_type: MessageType::DmHistoryPage,
+                actual: DM_HISTORY_PAGE_BODY_BYTES + 1,
+                max: DM_HISTORY_PAGE_BODY_BYTES,
+            }
+        )));
+        assert!(!is_budget_transport_end(
+            &hub_net::FrameIoError::ReadTimeout
+        ));
+        assert!(is_budget_transport_end(&hub_net::FrameIoError::ReadHeader(
+            iroh::endpoint::ReadExactError::FinishedEarly(0)
+        )));
+    }
+
+    #[test]
+    fn rejects_wrong_log_nonadvancing_cursor_and_oversized_page() {
+        let want = want();
+        let mut bad = page();
+        bad.log_id = [2; 16];
+        assert!(validate_page(&bad, &want, 6, 30).is_err());
+        let mut bad = page();
+        bad.next_seq = 4;
+        assert!(validate_page(&bad, &want, 6, 30).is_err());
+        let mut bad = page();
+        bad.head_seq = 7;
+        assert!(validate_page(&bad, &want, 6, 30).is_err());
+        assert!(validate_page(&page(), &want, 6, DM_HISTORY_PAGE_BODY_BYTES + 1).is_err());
+        assert!(validate_page(&page(), &want, 6, 30).is_ok());
+    }
+}

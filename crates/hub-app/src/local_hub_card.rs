@@ -13,7 +13,7 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_evidence_set_hash, hub_card_governance_bootstrap_path,
     },
     ids::{AccountId, IrohEndpointId, MailboxRequestId},
-    limits::MANIFEST_PROOF_OPERATIONS,
+    limits::{INLINE_HUB_CARD_BYTES, MANIFEST_PROOF_OPERATIONS},
     mailbox::{
         MAX_MAILBOX_COMMAND_LIFETIME_MS, MailboxAuthorizedRequest, MailboxError,
         MailboxResolverAuthority, MailboxResolverGovernancePage,
@@ -415,17 +415,7 @@ impl HubApp {
                 FriendSubmissionSecret::from_bytes(bytes)
             }
         };
-        let inline_manifest_proof = if loaded.operations.len() <= MANIFEST_PROOF_OPERATIONS {
-            let proof = ManifestGovernanceProof {
-                version: WireVersion::new(),
-                manifest: manifest.clone(),
-                governance_operations: GovernanceProofOperations::new(loaded.operations.clone())?,
-                checkpoint: None,
-            };
-            Some(ManifestProofBytes::new(encode_canonical_body(&proof)?)?)
-        } else {
-            None
-        };
+        let inline_manifest_proof = inline_card_proof(&manifest, &loaded.operations)?;
         let unsigned = HubCardUnsigned {
             version: WireVersion::new(),
             account_id,
@@ -849,3 +839,31 @@ pub enum LocalHubCardError {
 
 #[cfg(test)]
 mod tests;
+
+/// A card carries the account's governance inline only while it takes at most half the card.
+/// A longer history goes through the governance bootstrap pages, which peers already use for
+/// an account past [`MANIFEST_PROOF_OPERATIONS`]; a fixed operation count alone let the proof
+/// outgrow the card at about 150 operations.
+fn inline_card_proof(
+    manifest: &hub_core::manifest::DeviceManifest,
+    operations: &[RootGovernanceEnvelope],
+) -> Result<Option<ManifestProofBytes>, LocalHubCardError> {
+    if operations.len() > MANIFEST_PROOF_OPERATIONS {
+        return Ok(None);
+    }
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: manifest.clone(),
+        governance_operations: GovernanceProofOperations::new(operations.to_vec())?,
+        checkpoint: None,
+    };
+    let encoded = match encode_canonical_body(&proof) {
+        Ok(encoded) => encoded,
+        Err(CanonicalWireError::BodyTooLarge { .. }) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if encoded.len() > INLINE_HUB_CARD_BYTES / 2 {
+        return Ok(None);
+    }
+    Ok(Some(ManifestProofBytes::new(encoded)?))
+}

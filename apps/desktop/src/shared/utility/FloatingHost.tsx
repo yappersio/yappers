@@ -1,6 +1,6 @@
 import { anatomyProps } from "../ui/anatomy";
 import { FloatingPortal } from "@floating-ui/react";
-import { X } from "lucide-react";
+import { CloseIcon } from "../ui/icons/HubIcons";
 import { useLayoutEffect } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -82,7 +82,7 @@ export function FloatingHost() {
               autoFocus
               onClick={() => void closeFloating(floating.sessionId)} className="hub-has-scope hub-scope-popover hub-has-part hub-part-close"
             >
-              <X aria-hidden="true" size={16} />
+              <CloseIcon aria-hidden="true" size={16} />
             </button>
           </header>
           <div data-scope="popover" data-part="body" className="hub-has-scope hub-scope-popover hub-has-part hub-part-body">

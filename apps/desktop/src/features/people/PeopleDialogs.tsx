@@ -9,6 +9,9 @@ import {
 import { requestFriendByCode } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
+import { NetworkLoader } from "../../shared/network/NetworkLoader";
+import { waitsForNetwork } from "../../shared/network/networkPhase";
+import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
@@ -165,7 +168,9 @@ export function FriendInviteQrDialog({
  * (`request_friend`). A code's own failures (malformed, not found, expired,
  * the registry unreachable, a Space code) sit in the field's message line,
  * every other failure in the dialog's feedback; Send request shows busy.
- * The text stays after a failure, so a typo can be fixed.
+ * The text stays after a failure, so a typo can be fixed. While the network
+ * starts, the feedback is the look's `NetworkLoader` and Send request waits
+ * for it (C27); a refusal that only said so is not shown as an error.
  */
 export function AddFriendDialog({
   busy,
@@ -192,8 +197,13 @@ export function AddFriendDialog({
     (shownErrorCode !== null && isInlineCodeError(shownErrorCode)
       ? friendFieldError(shownErrorCode, text, codes)
       : null);
+  const connecting = useNetworkPhase() === "connecting";
   const feedbackErrorCode =
-    shownErrorCode !== null && !isInlineCodeError(shownErrorCode) ? shownErrorCode : null;
+    shownErrorCode !== null &&
+    !isInlineCodeError(shownErrorCode) &&
+    !(connecting && waitsForNetwork(shownErrorCode))
+      ? shownErrorCode
+      : null;
 
   async function submit(): Promise<FormSubmitResult> {
     const input = parseInviteInput(code);
@@ -222,9 +232,11 @@ export function AddFriendDialog({
       dirty={code.trim() !== ""}
       busy={busy}
       submitLabel={text.sendRequest}
-      submitDisabled={code.trim() === ""}
+      submitDisabled={code.trim() === "" || connecting}
       feedback={
-        feedbackErrorCode !== null ? (
+        connecting ? (
+          <NetworkLoader label={codes.connecting} caption={codes.connecting} />
+        ) : feedbackErrorCode !== null ? (
           <p data-scope="dialog" data-part="feedback-notice" role="alert"
             className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
           >

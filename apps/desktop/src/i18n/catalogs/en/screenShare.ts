@@ -1,7 +1,7 @@
 // Catalog for screen sharing (T13, `docs/design/screen-share.md`): the Share screen button and the
 // live panel, the Go Live modal, the LIVE badge and Watch, the stream stage and its notices, every
 // reason a watch or a share ended, the refusals of going live and watching, and Settings > Voice's
-// "Help relay streams". The questions asked before a move stops a stream keep the calls catalog
+// "Help relay calls and streams". The questions asked before a move stops a stream keep the calls catalog
 // (`calls.askStopStreamAndMove`): they belong to the one-call rules.
 
 import type { ShareEndedReason } from "../../../features/screenShare/shareController";
@@ -100,6 +100,8 @@ export const screenShareMessages = {
         return "You're already sharing your screen.";
       case "screen_share_sound_unavailable":
         return "Your computer's sound couldn't be captured. Go live without sound, or try again.";
+      case "screen_share_capture_unavailable":
+        return "Screen sharing needs macOS 14 or later.";
       case "app_locked":
         return "Hub is locked. Unlock it first.";
       default:
@@ -107,6 +109,10 @@ export const screenShareMessages = {
     }
   },
   changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
+  // macOS refused the capture (SS8).
+  captureDenied: "Allow Hub in System Settings > Privacy > Screen Recording.",
+  openSettings: "Open Settings",
+  soundBlocked: "No sound reaches your viewers. Allow Hub to record system audio in System Settings.",
   qualityFailed: "That quality isn't available while you're live.",
   soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 
@@ -121,6 +127,8 @@ export const screenShareMessages = {
         return "The shared window was closed, so your stream stopped.";
       case "encoder_failed":
         return "Your stream stopped because this device's video encoder failed.";
+      case "capture_failed":
+        return "Screen capture stopped, so your stream ended.";
     }
   },
   shareNotice: (notice: ShareNotice): string => {
@@ -212,8 +220,8 @@ export const screenShareMessages = {
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
   // Settings > Voice.
-  helpRelay: "Help relay streams",
+  helpRelay: "Help relay calls and streams",
   helpRelayHint:
-    "While you watch a stream, pass it on to other viewers when your connection can spare it. Turn this off to only receive. In privacy mode this device never relays.",
+    "When your connection can spare it, pass calls and streams on to others. Turn this off to only receive. In privacy mode this device never relays.",
   helpRelayFailed: "That setting couldn't be saved.",
 } as const;

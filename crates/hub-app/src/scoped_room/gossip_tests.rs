@@ -48,10 +48,10 @@ use hub_core::{
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries,
-        RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedObjectBatch,
-        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedWantOpsList,
+        OpsPushExt, ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame,
+        RoomScopedFrameKind, RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
+        RoomScopedGossipPushEntries, RoomScopedGossipPushEntry, RoomScopedHeadsDigest,
+        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedWantOpsList,
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -1432,6 +1432,7 @@ async fn pulled_operation_nudges_the_rooms_other_sessions() {
     let answered = RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![message]).expect("one operation"),
         objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+        ext: OpsPushExt::default(),
     };
     peer.write(answered).await;
 
@@ -2267,16 +2268,19 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         written, expected,
         "an idle Space's rounds wrote more than one digest per session side and topic"
     );
-    // Presence (plan slice S44e) runs beside the rounds: every session side
-    // repeats its device's state once per heartbeat interval (60 s), and the
-    // owner forwards what its members announced, one batch per member
-    // session. The counted window is shorter than two heartbeat intervals.
-    let heartbeats_in_window: u64 = 2;
-    let frames_per_heartbeat = u64::from(MEMBERS) * 2 + u64::from(MEMBERS);
+    // Presence runs beside the rounds on its own gossip tree
+    // (P-PRESENCE-SCALE D1): every device renews its state once per renewal
+    // (60 s at this size), and each renewal crosses every other device once,
+    // one push per state and hop -- a member's to the owner, the owner's own
+    // and each member's on to the other members. The counted window is
+    // shorter than two renewals.
+    let renewals_in_window: u64 = 2;
+    let devices = u64::from(MEMBERS) + 1;
+    let frames_per_renewal = devices * u64::from(MEMBERS);
     let presence = written.presence;
     assert!(
-        presence <= heartbeats_in_window * frames_per_heartbeat,
-        "an idle Space's presence wrote {presence} frames, more than its heartbeats and forwarding"
+        presence <= renewals_in_window * frames_per_renewal,
+        "an idle Space's presence wrote {presence} frames, more than one push per renewal and hop"
     );
     assert!(
         sessions.iter().all(|session| !session.is_finished()),
@@ -2553,6 +2557,7 @@ fn ops_push(
     RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(ops).expect("bounded operations"),
         objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+        ext: OpsPushExt::default(),
     }
 }
 
@@ -3177,4 +3182,103 @@ async fn a_withheld_topic_is_refused_until_released() {
         queue.enqueue_control(prune).expect("encode the prune"),
         "a frame naming a released topic was refused"
     );
+}
+
+/// F1: the old session registered before the third member opened its lane.
+/// Its graft must get a GossipPush, not an OpsPush from a later repair.
+#[tokio::test(start_paused = true)]
+async fn a_graft_for_a_lane_opened_after_the_session_registered_is_answered() {
+    const LINK: Duration = Duration::from_millis(50);
+    const TWO_RTT: Duration = Duration::from_millis(200);
+    let owner = TestAccount::create("f1-old-session-owner").await;
+    let member = TestAccount::create("f1-old-session-member").await;
+    let third = TestAccount::create("f1-new-lane-author").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let network = MemoryNetwork::new().with_link_delay(LINK);
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (180, 181)).await;
+    let topic = channel_topic(room_id, channel_id);
+    peer.write(graft(topic, None)).await;
+    assert!(
+        peer.next_frame(LIVE_BOUND, |kind| matches!(
+            kind,
+            RoomScopedFrameKind::Heads { .. }
+        )
+        .then_some(()))
+            .await
+            .is_some()
+    );
+    settle().await;
+    let opened = open_member_lane(&owner, &third, room_id, channel_id, 2_000);
+    settle().await;
+    let began = tokio::time::Instant::now();
+    peer.write(graft(topic, Some(opened))).await;
+    assert_eq!(
+        peer.next_frame(TWO_RTT.saturating_sub(began.elapsed()), |kind| {
+            pushed_round(kind, opened).filter(|round| *round == GRAFT_ROUND)
+        })
+        .await,
+        Some(GRAFT_ROUND),
+        "a new lane is answered by the old session's actual GossipPush before repair grace"
+    );
+    assert!(began.elapsed() <= TWO_RTT);
+    assert!(began.elapsed() < GOSSIP_ANNOUNCED_GRACE);
+    peer.stop().await;
+}
+
+/// An archived channel keeps the authority topic but intentionally no writer
+/// lanes. A late signed lane operation must not demand repeated reader refresh.
+#[tokio::test(start_paused = true)]
+async fn an_archived_channels_authority_only_topic_does_not_refresh_for_late_writer_operations() {
+    let owner = TestAccount::create("f1-archived-owner").await;
+    let member = TestAccount::create("f1-archived-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    open_member_lane(&owner, &member, room_id, channel_id, 2_000);
+    let (late, _) = authored(&member, room_id, channel_id, "late history", 2_100);
+    let scope = late.unsigned.id_body.scope;
+    let lane = derive_room_scope_id(&scope).unwrap();
+    let topic = channel_topic(room_id, channel_id);
+    assert!(super::gossip::writer_lane_channel_is_live(
+        &owner.app, &scope
+    ));
+    assert!(
+        sync::visible_scopes_for_peer(&owner.app, room_id, member.account_id())
+            .unwrap()
+            .iter()
+            .any(|visible| derive_room_scope_id(visible).unwrap() == lane)
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .archive_channel(&owner.device, room_id, channel_id, 2_200)
+        .unwrap();
+    let visible = sync::visible_scopes_for_peer(&owner.app, room_id, member.account_id()).unwrap();
+    assert!(
+        visible
+            .iter()
+            .any(|scope| derive_room_scope_id(scope).unwrap() == topic),
+        "deletion authority still travels on the channel topic"
+    );
+    assert!(
+        !visible
+            .iter()
+            .any(|scope| derive_room_scope_id(scope).unwrap() == lane),
+        "archived content is deliberately not readable"
+    );
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(
+        state.is_member(member.account_id()),
+        "current membership is unchanged"
+    );
+    assert!(
+        state
+            .channel_lane_basis(channel_id, member.account_id())
+            .is_some(),
+        "the access basis remains; archive is the cause"
+    );
+    for _ in 0..3 {
+        assert!(
+            !super::gossip::writer_lane_channel_is_live(&owner.app, &late.unsigned.id_body.scope),
+            "late writer content cannot request an unproductive reader refresh"
+        );
+    }
 }

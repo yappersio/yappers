@@ -33,7 +33,7 @@ use hub_crypto::{
 };
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, HubConnection, HubProtocol,
-    HubProtocolHandler, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohSecretKey,
+    HubProtocolHandler, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
 };
 use hub_store::{InitialIdentity, OutboxDelivery, OutboxState, SourceSelector};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
@@ -391,33 +391,6 @@ impl AcceptedFixture {
             task: Some(task),
             accepts,
         }
-    }
-
-    pub(crate) fn spawn_retry_to(
-        self: &Arc<Self>,
-        endpoint: IrohEndpoint,
-        destination: IrohEndpointAddr,
-        now_ms: u64,
-    ) -> JoinHandle<Result<DeliveryRetryReport, DeliveryRetryError>> {
-        let fixture = Arc::clone(self);
-        tokio::spawn(async move {
-            fixture
-                .app
-                .delivery_retry()
-                .flush_route(
-                    &endpoint,
-                    DeliveryRetryTarget {
-                        destination: &destination,
-                        mailbox: None,
-                        local_device: fixture.local.devices[0].as_ref(),
-                        local_account: fixture.local.account_id(),
-                        peer_account: fixture.peer.account_id(),
-                    },
-                    now_ms,
-                    10,
-                )
-                .await
-        })
     }
 }
 

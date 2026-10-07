@@ -280,6 +280,60 @@ pub(crate) fn audit(store: &Store) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The repair after a failed [`audit`]: empties the cache and its index, but keeps each account's
+/// own card when it still decodes and verifies against its trusted manifest, so the account's
+/// own profile survives. Other people's cards are fetched again: the publication rows go too,
+/// so this device sends its card to every contact once more, and a contact that repaired its own
+/// cache -- as every device does when a card's layout changed (P-FORWARD-COMPAT) -- sends its
+/// card back.
+pub(crate) fn reset_keeping_own(store: &Store) -> Result<(), StoreError> {
+    let mut own = Vec::new();
+    {
+        let read = store.database().begin_read()?;
+        let cache = read.open_table(schema::PROFILE_CACHE)?;
+        for row in cache.iter()? {
+            let (key, value) = row?;
+            let Ok((local_account, profile_account)) = decode_cache_key(key.value()) else {
+                continue;
+            };
+            if local_account != profile_account {
+                continue;
+            }
+            let Ok(snapshot) = decode_value(value.value(), local_account, profile_account) else {
+                continue;
+            };
+            let verified = store
+                .manifests()
+                .get_trusted(profile_account, snapshot.card.unsigned.manifest_id)
+                .ok()
+                .flatten()
+                .is_some_and(|manifest| verify_profile_card(&snapshot.card, &manifest).is_ok());
+            let normalized = normalize(snapshot.card.unsigned.display_name.as_str());
+            if let (true, Ok(index)) = (
+                verified,
+                index_key(local_account, profile_account, &normalized),
+            ) {
+                own.push((key.value().to_vec(), value.value().to_vec(), index));
+            }
+        }
+    }
+    let write = store.database().begin_write()?;
+    write.delete_table(schema::PROFILE_CACHE)?;
+    write.delete_table(schema::PROFILE_SEARCH_INDEX)?;
+    write.delete_table(schema::PROFILE_CARD_PUBLICATIONS)?;
+    write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
+    {
+        let mut cache = write.open_table(schema::PROFILE_CACHE)?;
+        let mut index = write.open_table(schema::PROFILE_SEARCH_INDEX)?;
+        for (key, value, index_key) in own {
+            cache.insert(key.as_slice(), value.as_slice())?;
+            index.insert(index_key.as_slice(), INDEX_MARKER)?;
+        }
+    }
+    write.commit()?;
+    Ok(())
+}
+
 fn require_visible_contact(
     write: &redb::WriteTransaction,
     local_account: AccountId,
@@ -358,7 +412,7 @@ fn classify_update(
         return Err(ProfileCacheStoreError::StaleProfile);
     }
     if proposed.unsigned.profile_revision == current.unsigned.profile_revision {
-        if profile_fields(proposed) != profile_fields(current) {
+        if !same_profile(proposed, current) {
             return Err(ProfileCacheStoreError::ConflictingProfile);
         }
         if proposed.unsigned.manifest_generation == current.unsigned.manifest_generation {
@@ -368,16 +422,14 @@ fn classify_update(
     Ok(ProfileCachePutOutcome::Updated)
 }
 
-fn profile_fields(card: &ProfileCard) -> (&str, Option<&str>, Option<&str>, Option<&[u8]>) {
-    (
-        card.unsigned.display_name.as_str(),
-        card.unsigned.about.as_ref().map(|value| value.as_str()),
-        card.unsigned.status.as_ref().map(|value| value.as_str()),
-        card.unsigned
-            .small_avatar
-            .as_ref()
-            .map(|value| value.as_slice()),
-    )
+/// Whether two cards of one revision show the same profile.
+fn same_profile(left: &ProfileCard, right: &ProfileCard) -> bool {
+    let (left, right) = (&left.unsigned, &right.unsigned);
+    left.display_name == right.display_name
+        && left.about == right.about
+        && left.status == right.status
+        && left.small_avatar == right.small_avatar
+        && left.ext.banner == right.ext.banner
 }
 
 fn enforce_quota(

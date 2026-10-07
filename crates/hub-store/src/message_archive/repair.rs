@@ -1,0 +1,1438 @@
+//! The repair of the deferred archive audit (R-STORE-3, R-STORE-7).
+//!
+//! The records are the archive's authority; every other archive table derives from them. The
+//! repair keeps the rows that do not decode aside in the quarantine table (never dropping one),
+//! drops every derived row that names nothing, writes the derived rows the records lack, and
+//! recounts. It runs in bounded batches, each its own write transaction, with its progress kept
+//! in a row beside the usage counters, so the writer is released between batches and a repair a
+//! restart interrupted resumes. The history log keeps its id unless its own metadata is
+//! unreadable, so siblings do not read it again. A repair that ran to its end for a failure is
+//! not repeated for that same failure: the archive is reported Degraded instead.
+
+use std::ops::Bound;
+
+use hub_core::ids::{AccountId, DeliveryId};
+use hub_crypto::{LocalMessageDirection, OsEntropy};
+use redb::ReadableTable;
+
+use crate::{Store, StoreError, StoreTableState, schema};
+
+use super::{
+    attachments::{
+        audience_row_reverse_key, decode_audience_row, is_backfill_key, load_backfill,
+        persist_backfill_in_write, reverse_row_audience_key,
+    },
+    changes::{Tombstone, decode_change_key, decode_edit, decode_tombstone, pending_row_is_paired},
+    codec::{decode_global_usage, decode_history_cursor, decode_record, encode_conversation_usage},
+    history::{
+        LogSubject, append_log_in_write, initialize_log_in_write, load_log_meta, persist_log_meta,
+    },
+    keys::{
+        ACCOUNT_BYTES, CONVERSATION_KEY_BYTES, HISTORY_CURSOR_KEY_BYTES, conversation_index_key,
+        conversation_key, decode_conversation_index_key, decode_conversation_key,
+        decode_delivery_marker, decode_log_row_key, decode_log_subject_key, decode_record_key,
+        decode_sequence, decode_timeline_key, delivery_index_key, log_row_key, log_subject_key,
+        record_key, timeline_key,
+    },
+    model::{
+        ArchivedEdit, ArchivedMessage, ArchivedMessageBody, AttachmentIndexBackfill,
+        ConversationUsage, GlobalUsage, MessageArchiveStoreError,
+    },
+    usage::{GLOBAL_USAGE_KEY, durable_write, persist_global_usage},
+};
+
+/// The repair's progress row, in the usage table beside the global counters.
+pub(super) const REPAIR_KEY: &[u8] = b"repair";
+const REPAIR_BATCH: usize = 512;
+const REPAIR_STATE_VERSION: u8 = 1;
+
+#[cfg(test)]
+thread_local! {
+    static BATCH_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static BETWEEN_BATCHES: std::cell::RefCell<Option<Box<dyn FnMut(&Store)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes the repairs on this thread run batches of `rows` and call `between` after each one.
+#[cfg(test)]
+pub(super) fn set_test_batches(rows: usize, between: Box<dyn FnMut(&Store)>) {
+    BATCH_OVERRIDE.with(|batch| batch.set(Some(rows)));
+    BETWEEN_BATCHES.with(|hook| *hook.borrow_mut() = Some(between));
+}
+
+fn batch_rows() -> usize {
+    #[cfg(test)]
+    if let Some(rows) = BATCH_OVERRIDE.with(std::cell::Cell::get) {
+        return rows;
+    }
+    REPAIR_BATCH
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Quarantine,
+    PruneConversations,
+    PruneDeliveries,
+    PruneTimeline,
+    PruneReadCursors,
+    PruneHistoryCursors,
+    PruneAttachments,
+    Fill,
+    PruneUsage,
+    PruneFloors,
+    Count,
+    Global,
+    LogRows,
+    LogSubjects,
+    LogFill,
+    PruneEdits,
+    PruneTombstones,
+    PrunePending,
+    Done,
+    SiblingCopiedDeletes,
+    SiblingReads,
+    SiblingClears,
+    PruneCopiedTombstones,
+}
+
+impl Phase {
+    const ALL: [Self; 23] = [
+        Self::Quarantine,
+        Self::PruneConversations,
+        Self::PruneDeliveries,
+        Self::PruneTimeline,
+        Self::PruneReadCursors,
+        Self::PruneHistoryCursors,
+        Self::PruneAttachments,
+        Self::Fill,
+        Self::PruneUsage,
+        Self::PruneFloors,
+        Self::Count,
+        Self::Global,
+        Self::LogRows,
+        Self::LogSubjects,
+        Self::LogFill,
+        Self::PruneEdits,
+        Self::PruneTombstones,
+        Self::PrunePending,
+        Self::Done,
+        // Append codes: persisted repair phases of older schemas keep their meanings.
+        Self::SiblingCopiedDeletes,
+        Self::SiblingReads,
+        Self::SiblingClears,
+        Self::PruneCopiedTombstones,
+    ];
+
+    fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|phase| *phase == self)
+            .map_or(0, |index| index as u8 + 1)
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code).checked_sub(1)?).copied()
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::PrunePending => Self::SiblingCopiedDeletes,
+            Self::SiblingClears => Self::PruneCopiedTombstones,
+            Self::PruneCopiedTombstones => Self::Done,
+            Self::Done => Self::Done,
+            _ => Self::from_code(self.code() + 1).unwrap_or(Self::Done),
+        }
+    }
+}
+
+/// How far a repair went, and for which audit failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RepairState {
+    failure: [u8; 32],
+    phase: Phase,
+    /// The last key the phase handled, `None` at its start.
+    cursor: Option<Vec<u8>>,
+    quarantined: u64,
+    /// The file audience lost rows the records cannot give back: hub-app backfills it again.
+    reindex_files: bool,
+}
+
+impl RepairState {
+    fn encode(&self) -> Vec<u8> {
+        let mut encoded = vec![REPAIR_STATE_VERSION];
+        encoded.extend_from_slice(&self.failure);
+        encoded.push(self.phase.code());
+        encoded.extend_from_slice(&self.quarantined.to_be_bytes());
+        encoded.push(u8::from(self.reindex_files));
+        if let Some(cursor) = &self.cursor {
+            encoded.extend_from_slice(cursor);
+        }
+        encoded
+    }
+
+    /// `None` for a row this build cannot read, which a new repair replaces.
+    fn decode(encoded: &[u8]) -> Option<Self> {
+        let (&version, rest) = encoded.split_first()?;
+        if version != REPAIR_STATE_VERSION || rest.len() < 32 + 1 + 8 + 1 {
+            return None;
+        }
+        let failure = rest[..32].try_into().ok()?;
+        let phase = Phase::from_code(rest[32])?;
+        let quarantined = u64::from_be_bytes(rest[33..41].try_into().ok()?);
+        let reindex_files = match rest[41] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let cursor = rest[42..].to_vec();
+        Some(Self {
+            failure,
+            phase,
+            cursor: (!cursor.is_empty()).then_some(cursor),
+            quarantined,
+            reindex_files,
+        })
+    }
+}
+
+fn map_error(error: MessageArchiveStoreError) -> StoreError {
+    match error {
+        MessageArchiveStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("message archive repair failed"),
+    }
+}
+
+/// Repairs what the deferred archive audit finds wrong; see the module documentation.
+pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
+    // Metadata backfill is a repair owner even for a structurally healthy archive. Each batch
+    // commits independently and releases the writer; opening schema 99 itself never scans.
+    while super::copied_tombstones::pending(store.database()).map_err(map_error)? {
+        super::copied_tombstones::progress_backfill(store).map_err(map_error)?;
+    }
+    let failure = match super::audit::audit(store.database()) {
+        Ok(()) => return Ok(()),
+        Err(failure) => failure.to_string(),
+    };
+    let failure = *blake3::hash(failure.as_bytes()).as_bytes();
+    let mut state = match load_state(store).map_err(map_error)? {
+        Some(state) if state.phase == Phase::Done && state.failure == failure => {
+            return Err(StoreError::Corrupt(
+                "an earlier repair of this archive failure did not fix it",
+            ));
+        }
+        Some(state) if state.phase != Phase::Done => state,
+        _ => RepairState {
+            failure,
+            phase: Phase::Quarantine,
+            cursor: None,
+            quarantined: 0,
+            reindex_files: false,
+        },
+    };
+    while state.phase != Phase::Done {
+        state = run_batch(store, state).map_err(map_error)?;
+        #[cfg(test)]
+        BETWEEN_BATCHES.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(store);
+            }
+        });
+    }
+    if state.quarantined > 0 {
+        store.note_table_health(
+            "message_archive_records",
+            StoreTableState::Degraded,
+            format!(
+                "kept {} unreadable message records aside",
+                state.quarantined
+            ),
+        );
+    }
+    Ok(())
+}
+
+fn load_state(store: &Store) -> Result<Option<RepairState>, MessageArchiveStoreError> {
+    let read = redb::ReadableDatabase::begin_read(store.database()).map_err(StoreError::from)?;
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_USAGE)
+        .map_err(StoreError::from)?;
+    let value = table.get(REPAIR_KEY).map_err(StoreError::from)?;
+    Ok(value.and_then(|value| RepairState::decode(value.value())))
+}
+
+/// Runs one batch of the current phase in its own write transaction and records the progress.
+fn run_batch(
+    store: &Store,
+    mut state: RepairState,
+) -> Result<RepairState, MessageArchiveStoreError> {
+    let mut write = store.database().begin_write().map_err(StoreError::from)?;
+    durable_write(&mut write)?;
+    let cursor = state.cursor.take();
+    let next = match state.phase {
+        Phase::Quarantine => quarantine(&write, cursor, &mut state)?,
+        Phase::PruneConversations => prune_conversations(&write, cursor)?,
+        Phase::PruneDeliveries => prune_deliveries(&write, cursor)?,
+        Phase::PruneTimeline => prune_timeline(&write, cursor)?,
+        Phase::PruneReadCursors => prune_read_cursors(&write, cursor)?,
+        Phase::PruneHistoryCursors => prune_history_cursors(&write, cursor)?,
+        Phase::PruneAttachments => prune_attachments(&write, cursor, &mut state)?,
+        Phase::Fill => fill(&write, cursor)?,
+        Phase::PruneUsage => prune_usage(&write, cursor)?,
+        Phase::PruneFloors => prune_floors(&write, cursor)?,
+        Phase::Count => count(&write, cursor)?,
+        Phase::Global => {
+            global(&write, &state)?;
+            None
+        }
+        Phase::LogRows => match log_rows(&write, cursor)? {
+            LogStep::Next(next) => next,
+            LogStep::Rekeyed => {
+                state.phase = Phase::LogSubjects;
+                None
+            }
+        },
+        Phase::LogSubjects => log_subjects(&write, cursor)?,
+        Phase::LogFill => log_fill(&write, cursor)?,
+        Phase::PruneEdits => prune_edits(&write, cursor)?,
+        Phase::PruneTombstones => prune_tombstones(&write, cursor)?,
+        Phase::PrunePending => prune_pending(&write, cursor)?,
+        Phase::Done => None,
+        Phase::SiblingCopiedDeletes => sibling_subjects(&write, cursor, 0)?,
+        Phase::SiblingReads => sibling_subjects(&write, cursor, 1)?,
+        Phase::SiblingClears => sibling_subjects(&write, cursor, 2)?,
+        Phase::PruneCopiedTombstones => prune_copied_tombstones(&write, cursor)?,
+    };
+    match next {
+        Some(cursor) => state.cursor = Some(cursor),
+        None => state.phase = state.phase.next(),
+    }
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_USAGE)
+        .map_err(StoreError::from)?
+        .insert(REPAIR_KEY, state.encode().as_slice())
+        .map_err(StoreError::from)?;
+    write.commit().map_err(StoreError::from)?;
+    Ok(state)
+}
+
+/// Up to one batch of rows after `cursor`, from `start` on. The batch is copied out, so the
+/// caller may change the table.
+fn byte_rows(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    cursor: Option<&[u8]>,
+    start: &[u8],
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MessageArchiveStoreError> {
+    let lower = cursor.map_or(Bound::Included(start), Bound::Excluded);
+    let mut rows = Vec::new();
+    for row in table
+        .range::<&[u8]>((lower, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = row.map_err(StoreError::from)?;
+        rows.push((key.value().to_vec(), value.value().to_vec()));
+        if rows.len() == batch_rows() {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+fn u64_rows(
+    table: &impl ReadableTable<&'static [u8], u64>,
+    cursor: Option<&[u8]>,
+) -> Result<Vec<(Vec<u8>, u64)>, MessageArchiveStoreError> {
+    let lower = cursor.map_or(Bound::Unbounded, Bound::Excluded);
+    let mut rows = Vec::new();
+    for row in table
+        .range::<&[u8]>((lower, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = row.map_err(StoreError::from)?;
+        rows.push((key.value().to_vec(), value.value()));
+        if rows.len() == batch_rows() {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+/// Where the next batch resumes: after the last row of a full batch, `None` once the table ran
+/// out.
+fn resume_after<V>(rows: &[(Vec<u8>, V)]) -> Option<Vec<u8>> {
+    (rows.len() == batch_rows())
+        .then(|| rows.last().map(|(key, _)| key.clone()))
+        .flatten()
+}
+
+fn record_at(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    archive_seq: u64,
+) -> Result<Option<ArchivedMessage>, MessageArchiveStoreError> {
+    let records = write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let value = records
+        .get(record_key(account_id, archive_seq).as_slice())
+        .map_err(StoreError::from)?;
+    Ok(value.and_then(|value| decode_record(account_id, archive_seq, value.value()).ok()))
+}
+
+/// The record `account_id` archived under `delivery_id`, by the delivery index.
+fn record_by_delivery(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<Option<ArchivedMessage>, MessageArchiveStoreError> {
+    let sequence = {
+        let deliveries = write
+            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+            .map_err(StoreError::from)?;
+        let value = deliveries
+            .get(delivery_index_key(account_id, delivery_id).as_slice())
+            .map_err(StoreError::from)?;
+        value.and_then(|value| decode_sequence(value.value()).ok())
+    };
+    match sequence {
+        Some(sequence) => Ok(record_at(write, account_id, sequence)?
+            .filter(|message| message.delivery_id == delivery_id)),
+        None => Ok(None),
+    }
+}
+
+/// Moves record rows that do not decode, or repeat a delivery an earlier record of the account
+/// holds, to the quarantine table, and points the delivery index at every record kept.
+fn quarantine(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    state: &mut RepairState,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let decoded = decode_record_key(key)
+            .and_then(|(account_id, archive_seq)| decode_record(account_id, archive_seq, value));
+        let keep = match decoded {
+            Ok(message) => claim_delivery(write, &message)?,
+            Err(_) => false,
+        };
+        if !keep {
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
+                .map_err(StoreError::from)?
+                .insert(key.as_slice(), value.as_slice())
+                .map_err(StoreError::from)?;
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+                .map_err(StoreError::from)?
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?;
+            state.quarantined += 1;
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+/// Whether `message` keeps its delivery: the first record of the account under it does.
+fn claim_delivery(
+    write: &redb::WriteTransaction,
+    message: &ArchivedMessage,
+) -> Result<bool, MessageArchiveStoreError> {
+    if let Some(holder) = record_by_delivery(write, message.account_id, message.delivery_id)? {
+        if holder.archive_seq == message.archive_seq {
+            return Ok(true);
+        }
+        if holder.archive_seq < message.archive_seq {
+            return Ok(false);
+        }
+    }
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?
+        .insert(
+            delivery_index_key(message.account_id, message.delivery_id).as_slice(),
+            message.archive_seq.to_be_bytes().as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(true)
+}
+
+/// Removes the rows `keep` rejects from one batch of a byte table.
+fn prune_bytes(
+    write: &redb::WriteTransaction,
+    table: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
+    cursor: Option<Vec<u8>>,
+    keep: impl Fn(&[u8], &[u8]) -> Result<bool, MessageArchiveStoreError>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write.open_table(table).map_err(StoreError::from)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        if !keep(key, value)? {
+            write
+                .open_table(table)
+                .map_err(StoreError::from)?
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+fn prune_u64(
+    write: &redb::WriteTransaction,
+    table: redb::TableDefinition<'static, &'static [u8], u64>,
+    cursor: Option<Vec<u8>>,
+    keep: impl Fn(&[u8], u64) -> Result<bool, MessageArchiveStoreError>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = u64_rows(
+        &write.open_table(table).map_err(StoreError::from)?,
+        cursor.as_deref(),
+    )?;
+    for (key, value) in &rows {
+        if !keep(key, *value)? {
+            write
+                .open_table(table)
+                .map_err(StoreError::from)?
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+fn prune_conversations(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_CONVERSATIONS,
+        cursor,
+        |key, value| {
+            let (Ok((account_id, peer_account_id, archive_seq)), Ok(delivery_id)) = (
+                decode_conversation_index_key(key),
+                decode_delivery_marker(value),
+            ) else {
+                return Ok(false);
+            };
+            Ok(
+                record_at(write, account_id, archive_seq)?.is_some_and(|message| {
+                    message.peer_account_id == peer_account_id && message.delivery_id == delivery_id
+                }),
+            )
+        },
+    )
+}
+
+fn prune_deliveries(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_DELIVERIES,
+        cursor,
+        |key, value| {
+            let Some((account, delivery)) = key.split_at_checked(ACCOUNT_BYTES) else {
+                return Ok(false);
+            };
+            let (Ok(account), Ok(delivery), Ok(archive_seq)) = (
+                <[u8; ACCOUNT_BYTES]>::try_from(account),
+                <[u8; DeliveryId::BYTE_LEN]>::try_from(delivery),
+                decode_sequence(value),
+            ) else {
+                return Ok(false);
+            };
+            Ok(
+                record_at(write, AccountId::from_bytes(account), archive_seq)?
+                    .is_some_and(|message| message.delivery_id == DeliveryId::from_bytes(delivery)),
+            )
+        },
+    )
+}
+
+fn prune_timeline(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_TIMELINE,
+        cursor,
+        |key, value| {
+            let (Ok((account_id, peer_account_id, created_at_ms, archive_seq)), Ok(delivery_id)) =
+                (decode_timeline_key(key), decode_delivery_marker(value))
+            else {
+                return Ok(false);
+            };
+            Ok(
+                record_at(write, account_id, archive_seq)?.is_some_and(|message| {
+                    message.peer_account_id == peer_account_id
+                        && message.delivery_id == delivery_id
+                        && message.created_at_ms == created_at_ms
+                }),
+            )
+        },
+    )
+}
+
+fn prune_read_cursors(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_u64(
+        write,
+        schema::MESSAGE_ARCHIVE_READ_CURSORS,
+        cursor,
+        |key, archive_seq| {
+            let Ok((account_id, peer_account_id)) = decode_conversation_key(key) else {
+                return Ok(false);
+            };
+            Ok(
+                record_at(write, account_id, archive_seq)?.is_some_and(|message| {
+                    message.peer_account_id == peer_account_id
+                        && message.direction == LocalMessageDirection::Incoming
+                }),
+            )
+        },
+    )
+}
+
+/// A sibling cursor that does not decode is dropped: the next session pulls that sibling's log
+/// again from the start, and admission is idempotent.
+fn prune_history_cursors(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_CURSORS,
+        cursor,
+        |key, value| {
+            Ok(key.len() == HISTORY_CURSOR_KEY_BYTES && decode_history_cursor(value).is_ok())
+        },
+    )
+}
+
+/// Drops audience rows that name no archived DM with files, or whose reverse row is missing,
+/// and reverse rows without their audience row. A row that names a DM wrongly or does not
+/// decode means the index lost what only hub-app can give back: the files are indexed again.
+fn prune_attachments(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    state: &mut RepairState,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write
+            .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+            .map_err(StoreError::from)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let present = |key: &[u8]| -> Result<bool, MessageArchiveStoreError> {
+            Ok(write
+                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+                .map_err(StoreError::from)?
+                .get(key)
+                .map_err(StoreError::from)?
+                .is_some())
+        };
+        let keep = if is_backfill_key(key) {
+            let valid = load_backfill(
+                &write
+                    .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+                    .map_err(StoreError::from)?,
+            )
+            .is_ok();
+            state.reindex_files |= !valid;
+            valid
+        } else if let Ok(Some(mirrored)) = reverse_row_audience_key(key) {
+            present(&mirrored)?
+        } else {
+            match decode_audience_row(key, value) {
+                Ok(Some(row)) => {
+                    let named =
+                        record_by_delivery(write, row.account_id, row.audience.delivery_id)?;
+                    let matches = named.as_ref().is_some_and(|message| {
+                        message.body == ArchivedMessageBody::Attachments
+                            && message.peer_account_id == row.audience.peer_account_id
+                            && message.direction == row.audience.direction
+                    });
+                    state.reindex_files |= named.is_some() && !matches;
+                    let mirrored = audience_row_reverse_key(key);
+                    let paired = match &mirrored {
+                        Some(mirrored) => present(mirrored)?,
+                        None => false,
+                    };
+                    state.reindex_files |= matches && !paired;
+                    matches && paired
+                }
+                _ => {
+                    state.reindex_files = true;
+                    false
+                }
+            }
+        };
+        if !keep {
+            let mut table = write
+                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+                .map_err(StoreError::from)?;
+            table.remove(key.as_slice()).map_err(StoreError::from)?;
+            if let Some(mirrored) = audience_row_reverse_key(key) {
+                table
+                    .remove(mirrored.as_slice())
+                    .map_err(StoreError::from)?;
+            }
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+/// Writes the conversation index, delivery index and timeline rows of one batch of records.
+fn fill(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let Ok(message) = decode_record_key(key)
+            .and_then(|(account_id, archive_seq)| decode_record(account_id, archive_seq, value))
+        else {
+            continue;
+        };
+        let delivery = message.delivery_id.as_bytes().as_slice();
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+            .map_err(StoreError::from)?
+            .insert(
+                conversation_index_key(
+                    message.account_id,
+                    message.peer_account_id,
+                    message.archive_seq,
+                )
+                .as_slice(),
+                delivery,
+            )
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+            .map_err(StoreError::from)?
+            .insert(
+                delivery_index_key(message.account_id, message.delivery_id).as_slice(),
+                message.archive_seq.to_be_bytes().as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
+            .map_err(StoreError::from)?
+            .insert(
+                timeline_key(
+                    message.account_id,
+                    message.peer_account_id,
+                    message.created_at_ms,
+                    message.archive_seq,
+                )
+                .as_slice(),
+                delivery,
+            )
+            .map_err(StoreError::from)?;
+    }
+    Ok(resume_after(&rows))
+}
+
+/// Whether a conversation still has an archived message.
+fn conversation_exists(
+    write: &redb::WriteTransaction,
+    key: &[u8],
+) -> Result<bool, MessageArchiveStoreError> {
+    let Ok((account_id, peer_account_id)) = decode_conversation_key(key) else {
+        return Ok(false);
+    };
+    let index = write
+        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+        .map_err(StoreError::from)?;
+    let start = conversation_index_key(account_id, peer_account_id, 0);
+    let end = conversation_index_key(account_id, peer_account_id, u64::MAX);
+    let mut range = index
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(range.next().is_some())
+}
+
+fn prune_usage(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE,
+        cursor,
+        |key, _| conversation_exists(write, key),
+    )
+}
+
+fn prune_floors(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_u64(
+        write,
+        schema::MESSAGE_ARCHIVE_OWN_FLOORS,
+        cursor,
+        |key, _| conversation_exists(write, key),
+    )
+}
+
+/// Recounts whole conversations, at least one and about a batch of messages per transaction:
+/// each conversation's usage and own-message floor is written in the transaction that counted
+/// it, so an admission or clear between batches never meets a half-counted conversation.
+fn count(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let mut after = cursor;
+    let mut counted = 0;
+    loop {
+        // The first index row past the conversations already counted; the cursor is the
+        // highest index key of the last one.
+        let next = {
+            let index = write
+                .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+                .map_err(StoreError::from)?;
+            let lower = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+            index
+                .range::<&[u8]>((lower, Bound::Unbounded))
+                .map_err(StoreError::from)?
+                .next()
+                .transpose()
+                .map_err(StoreError::from)?
+                .map(|(key, _)| key.value().to_vec())
+        };
+        let Some(key) = next else {
+            return Ok(None);
+        };
+        let Ok((account_id, peer_account_id, _)) = decode_conversation_index_key(&key) else {
+            after = Some(key);
+            continue;
+        };
+        counted += count_conversation(
+            write,
+            account_id,
+            peer_account_id,
+            conversation_key(account_id, peer_account_id),
+        )?;
+        after = Some(conversation_index_key(account_id, peer_account_id, u64::MAX).to_vec());
+        if counted >= batch_rows() {
+            return Ok(after);
+        }
+    }
+}
+
+fn count_conversation(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    conversation: [u8; CONVERSATION_KEY_BYTES],
+) -> Result<usize, MessageArchiveStoreError> {
+    let mut usage = ConversationUsage::default();
+    let mut floor = None;
+    let mut rows = 0;
+    {
+        let index = write
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+            .map_err(StoreError::from)?;
+        let records = write
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let start = conversation_index_key(account_id, peer_account_id, 0);
+        let end = conversation_index_key(account_id, peer_account_id, u64::MAX);
+        for row in index
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, _) = row.map_err(StoreError::from)?;
+            let (_, _, archive_seq) = decode_conversation_index_key(key.value())?;
+            let Some(value) = records
+                .get(record_key(account_id, archive_seq).as_slice())
+                .map_err(StoreError::from)?
+            else {
+                continue;
+            };
+            let message = decode_record(account_id, archive_seq, value.value())?;
+            usage.add(value.value().len() as u64)?;
+            if message.direction == LocalMessageDirection::Outgoing {
+                floor = Some(archive_seq);
+            }
+            rows += 1;
+        }
+    }
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
+        .map_err(StoreError::from)?;
+    if usage.records == 0 {
+        table
+            .remove(conversation.as_slice())
+            .map_err(StoreError::from)?;
+    } else {
+        table
+            .insert(
+                conversation.as_slice(),
+                encode_conversation_usage(usage).as_slice(),
+            )
+            .map_err(StoreError::from)?;
+    }
+    drop(table);
+    let mut floors = write
+        .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
+        .map_err(StoreError::from)?;
+    match floor {
+        Some(floor) => floors
+            .insert(conversation.as_slice(), floor)
+            .map_err(StoreError::from)?,
+        None => floors
+            .remove(conversation.as_slice())
+            .map_err(StoreError::from)?,
+    };
+    Ok(rows.max(1))
+}
+
+/// Sums the conversation counters into the global ones and moves the allocator past every
+/// record; one row per conversation, one per account.
+fn global(
+    write: &redb::WriteTransaction,
+    state: &RepairState,
+) -> Result<(), MessageArchiveStoreError> {
+    let previous = {
+        let table = write
+            .open_table(schema::MESSAGE_ARCHIVE_USAGE)
+            .map_err(StoreError::from)?;
+        let value = table.get(GLOBAL_USAGE_KEY).map_err(StoreError::from)?;
+        value.and_then(|value| decode_global_usage(value.value()).ok())
+    };
+    let mut global = previous.unwrap_or_else(GlobalUsage::zero);
+    global.records = 0;
+    global.bytes = 0;
+    {
+        let usage = write
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
+            .map_err(StoreError::from)?;
+        for row in usage.iter().map_err(StoreError::from)? {
+            let (_, value) = row.map_err(StoreError::from)?;
+            let counted = super::codec::decode_conversation_usage(value.value())?;
+            global.records = global
+                .records
+                .checked_add(counted.records)
+                .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))?;
+            global.bytes = global
+                .bytes
+                .checked_add(counted.bytes)
+                .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))?;
+        }
+    }
+    let mut newest = 0;
+    {
+        let records = write
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let mut after: Option<Vec<u8>> = None;
+        // The newest record of each account: keys sort by account, then sequence.
+        loop {
+            let first = match &after {
+                Some(after) => records
+                    .range::<&[u8]>((Bound::Excluded(after.as_slice()), Bound::Unbounded))
+                    .map_err(StoreError::from)?
+                    .next()
+                    .transpose()
+                    .map_err(StoreError::from)?
+                    .map(|(key, _)| key.value().to_vec()),
+                None => records
+                    .first()
+                    .map_err(StoreError::from)?
+                    .map(|(key, _)| key.value().to_vec()),
+            };
+            let Some(first) = first else {
+                break;
+            };
+            let Ok((account_id, _)) = decode_record_key(&first) else {
+                break;
+            };
+            let last = record_key(account_id, u64::MAX);
+            if let Some((key, value)) = records
+                .range::<&[u8]>(first.as_slice()..=last.as_slice())
+                .map_err(StoreError::from)?
+                .next_back()
+                .transpose()
+                .map_err(StoreError::from)?
+            {
+                let (_, archive_seq) = decode_record_key(key.value())?;
+                let message = decode_record(account_id, archive_seq, value.value())?;
+                newest = newest.max(archive_seq);
+                global.next_seq = global.next_seq.max(archive_seq.saturating_add(1));
+                global.last_admitted_at_ms = global.last_admitted_at_ms.max(message.admitted_at_ms);
+            }
+            after = Some(last.to_vec());
+        }
+    }
+    persist_global_usage(write, global)?;
+    if state.reindex_files && newest > 0 {
+        persist_backfill_in_write(
+            write,
+            Some(AttachmentIndexBackfill {
+                after_seq: 0,
+                through_seq: newest,
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+enum LogStep {
+    Next(Option<Vec<u8>>),
+    /// The log metadata did not decode: a new log under a new id, filled from the records.
+    Rekeyed,
+}
+
+/// Keeps one row per subject under the log's allocator and drops rows that name no archived
+/// DM. Only a log whose own metadata cannot be read is begun again under a new id.
+fn log_rows(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<LogStep, MessageArchiveStoreError> {
+    let meta = load_log_meta(
+        &write
+            .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
+            .map_err(StoreError::from)?,
+    );
+    let Ok(mut meta) = meta else {
+        write
+            .delete_table(schema::MESSAGE_ARCHIVE_LOG)
+            .map_err(StoreError::from)?;
+        write
+            .delete_table(schema::MESSAGE_ARCHIVE_LOG_META)
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)
+            .map_err(StoreError::from)?;
+        initialize_log_in_write(write, &mut OsEntropy)?;
+        return Ok(LogStep::Rekeyed);
+    };
+    let first = log_row_key(1);
+    let end = log_row_key(u64::MAX);
+    let rows = {
+        let log = write
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)
+            .map_err(StoreError::from)?;
+        let mut rows = byte_rows(&log, cursor.as_deref(), &first)?;
+        rows.retain(|(key, _)| key.as_slice() <= end.as_slice());
+        rows
+    };
+    let full = rows.len() == batch_rows();
+    for (key, value) in &rows {
+        let Ok(history_seq) = decode_log_row_key(key) else {
+            remove_log_key(write, key)?;
+            continue;
+        };
+        let Ok(subject) = LogSubject::decode(value) else {
+            remove_log_key(write, key)?;
+            continue;
+        };
+        let archived = subject_held(write, subject)?;
+        let subject_key = log_subject_key(value);
+        let indexed = {
+            let log = write
+                .open_table(schema::MESSAGE_ARCHIVE_LOG)
+                .map_err(StoreError::from)?;
+            let value = log.get(subject_key.as_slice()).map_err(StoreError::from)?;
+            value.and_then(|value| decode_sequence(value.value()).ok())
+        };
+        if !archived {
+            remove_log_key(write, key)?;
+            if indexed == Some(history_seq) {
+                remove_log_key(write, &subject_key)?;
+            }
+            continue;
+        }
+        meta.next_seq = meta.next_seq.max(history_seq.saturating_add(1));
+        match indexed {
+            Some(other) if other > history_seq && row_names(write, other, value)? => {
+                remove_log_key(write, key)?;
+            }
+            Some(other) if other == history_seq => {}
+            _ => {
+                if let Some(other) = indexed {
+                    if row_names(write, other, value)? {
+                        remove_log_key(write, &log_row_key(other))?;
+                    }
+                }
+                write
+                    .open_table(schema::MESSAGE_ARCHIVE_LOG)
+                    .map_err(StoreError::from)?
+                    .insert(subject_key.as_slice(), history_seq.to_be_bytes().as_slice())
+                    .map_err(StoreError::from)?;
+            }
+        }
+    }
+    persist_log_meta(write, meta)?;
+    Ok(LogStep::Next(
+        full.then(|| rows.last().map(|(key, _)| key.clone()))
+            .flatten(),
+    ))
+}
+
+/// Whether the archive holds what `subject` names: its DM, its edit overlay or its tombstone.
+fn subject_held(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<bool, MessageArchiveStoreError> {
+    Ok(match subject {
+        LogSubject::Message {
+            account_id,
+            peer_account_id,
+            delivery_id,
+        } => record_by_delivery(write, account_id, delivery_id)?
+            .is_some_and(|message| message.peer_account_id == peer_account_id),
+        LogSubject::Edit {
+            account_id,
+            peer_account_id,
+            target,
+        } => edit_kept(write, account_id, target)?
+            .is_some_and(|edit| edit.peer_account_id == peer_account_id),
+        LogSubject::Delete {
+            account_id,
+            peer_account_id,
+            target,
+        } => {
+            tombstone_kept(write, account_id, target)?
+                .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id)
+                || super::sibling_changes::copied_tombstone_in_write(write, account_id, target)?
+                    .is_some_and(|tombstone| tombstone.peer_account_id == peer_account_id)
+        }
+        LogSubject::Read {
+            account_id,
+            peer_account_id,
+        }
+        | LogSubject::Clear {
+            account_id,
+            peer_account_id,
+        } => {
+            let table = if matches!(subject, LogSubject::Read { .. }) {
+                schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
+            } else {
+                schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
+            };
+            write
+                .open_table(table)
+                .map_err(StoreError::from)?
+                .get(conversation_key(account_id, peer_account_id).as_slice())
+                .map_err(StoreError::from)?
+                .is_some_and(|value| value.value() > 0)
+        }
+    })
+}
+
+/// The edit overlay of `target` when it decodes and belongs to an archived DM, written as it.
+fn edit_kept(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+) -> Result<Option<ArchivedEdit>, MessageArchiveStoreError> {
+    let edit = {
+        let edits = write
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
+            .map_err(StoreError::from)?;
+        let value = edits
+            .get(delivery_index_key(account_id, target).as_slice())
+            .map_err(StoreError::from)?;
+        value.and_then(|value| decode_edit(account_id, target, value.value()).ok())
+    };
+    let Some(edit) = edit else {
+        return Ok(None);
+    };
+    let fits = record_by_delivery(write, account_id, target)?.is_some_and(|message| {
+        message.peer_account_id == edit.peer_account_id && message.direction == edit.direction
+    });
+    Ok(fits.then_some(edit))
+}
+
+/// The tombstone of `target` when it decodes and the archive does not hold the DM.
+fn tombstone_kept(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+) -> Result<Option<Tombstone>, MessageArchiveStoreError> {
+    let tombstone = {
+        let tombstones = write
+            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let value = tombstones
+            .get(delivery_index_key(account_id, target).as_slice())
+            .map_err(StoreError::from)?;
+        value.and_then(|value| decode_tombstone(value.value()).ok())
+    };
+    if record_by_delivery(write, account_id, target)?.is_some() {
+        return Ok(None);
+    }
+    Ok(tombstone)
+}
+
+/// Appends `subject`'s log row when it has none.
+fn sibling_subjects(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    kind: u8,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    if kind == 0 {
+        let rows = byte_rows(
+            &write
+                .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+                .map_err(StoreError::from)?,
+            cursor.as_deref(),
+            &[],
+        )?;
+        for (key, value) in &rows {
+            let (account_id, target) = decode_change_key(key)?;
+            let tombstone = super::sibling_changes::decode_copied_tombstone(value)?;
+            ensure_log_subject(
+                write,
+                LogSubject::Delete {
+                    account_id,
+                    peer_account_id: tombstone.peer_account_id,
+                    target,
+                },
+            )?;
+        }
+        return Ok(resume_after(&rows));
+    }
+    let table = if kind == 1 {
+        schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
+    } else {
+        schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
+    };
+    let rows = u64_rows(
+        &write.open_table(table).map_err(StoreError::from)?,
+        cursor.as_deref(),
+    )?;
+    for (key, value) in &rows {
+        let (account_id, peer_account_id) = decode_conversation_key(key)?;
+        if *value == 0 || account_id == peer_account_id {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "invalid sibling conversation watermark",
+            ));
+        }
+        ensure_log_subject(
+            write,
+            if kind == 1 {
+                LogSubject::Read {
+                    account_id,
+                    peer_account_id,
+                }
+            } else {
+                LogSubject::Clear {
+                    account_id,
+                    peer_account_id,
+                }
+            },
+        )?;
+    }
+    Ok(resume_after(&rows))
+}
+
+/// Appends `subject`'s log row when it has none.
+fn ensure_log_subject(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<(), MessageArchiveStoreError> {
+    let present = write
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)
+        .map_err(StoreError::from)?
+        .get(log_subject_key(&subject.encode()).as_slice())
+        .map_err(StoreError::from)?
+        .is_some();
+    if !present {
+        append_log_in_write(write, subject)?;
+    }
+    Ok(())
+}
+
+/// Bounded copied-tombstone maintenance uses the per-conversation order/count index.
+fn prune_copied_tombstones(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    super::copied_tombstones::repair_batch(write, cursor)
+}
+/// Drops edit overlays that do not decode or name no archived DM written as them, and gives
+/// every kept overlay its log row.
+fn prune_edits(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(write, schema::MESSAGE_ARCHIVE_EDITS, cursor, |key, _| {
+        let Ok((account_id, target)) = decode_change_key(key) else {
+            return Ok(false);
+        };
+        let Some(edit) = edit_kept(write, account_id, target)? else {
+            return Ok(false);
+        };
+        ensure_log_subject(
+            write,
+            LogSubject::Edit {
+                account_id,
+                peer_account_id: edit.peer_account_id,
+                target,
+            },
+        )?;
+        Ok(true)
+    })
+}
+
+/// Drops tombstones that do not decode or name an archived DM, and gives every kept tombstone
+/// its log row.
+fn prune_tombstones(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_TOMBSTONES,
+        cursor,
+        |key, _| {
+            let Ok((account_id, target)) = decode_change_key(key) else {
+                return Ok(false);
+            };
+            let Some(tombstone) = tombstone_kept(write, account_id, target)? else {
+                return Ok(false);
+            };
+            ensure_log_subject(
+                write,
+                LogSubject::Delete {
+                    account_id,
+                    peer_account_id: tombstone.peer_account_id,
+                    target,
+                },
+            )?;
+            Ok(true)
+        },
+    )
+}
+
+/// Drops pending change rows that do not decode or lack their twin.
+fn prune_pending(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    prune_bytes(
+        write,
+        schema::MESSAGE_ARCHIVE_PENDING,
+        cursor,
+        |key, value| {
+            let table = write
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+                .map_err(StoreError::from)?;
+            pending_row_is_paired(&table, key, value)
+        },
+    )
+}
+
+/// Whether the log row at `history_seq` holds `subject`.
+fn row_names(
+    write: &redb::WriteTransaction,
+    history_seq: u64,
+    subject: &[u8],
+) -> Result<bool, MessageArchiveStoreError> {
+    let log = write
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)
+        .map_err(StoreError::from)?;
+    let value = log
+        .get(log_row_key(history_seq).as_slice())
+        .map_err(StoreError::from)?;
+    Ok(value.is_some_and(|value| value.value() == subject))
+}
+
+fn remove_log_key(
+    write: &redb::WriteTransaction,
+    key: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)
+        .map_err(StoreError::from)?
+        .remove(key)
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+/// Drops subject index rows whose row is gone or holds another subject.
+fn log_subjects(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let start = log_subject_key(&[]);
+    let rows = byte_rows(
+        &write
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)
+            .map_err(StoreError::from)?,
+        cursor.as_deref(),
+        &start,
+    )?;
+    for (key, value) in &rows {
+        let named = match (decode_log_subject_key(key), decode_sequence(value)) {
+            (Ok(subject), Ok(history_seq)) => row_names(write, history_seq, subject)?,
+            _ => false,
+        };
+        if !named {
+            remove_log_key(write, key)?;
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+/// Appends a log row for every record without one.
+fn log_fill(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let Ok(message) = decode_record_key(key)
+            .and_then(|(account_id, archive_seq)| decode_record(account_id, archive_seq, value))
+        else {
+            continue;
+        };
+        let subject = LogSubject::Message {
+            account_id: message.account_id,
+            peer_account_id: message.peer_account_id,
+            delivery_id: message.delivery_id,
+        };
+        let present = write
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)
+            .map_err(StoreError::from)?
+            .get(log_subject_key(&subject.encode()).as_slice())
+            .map_err(StoreError::from)?
+            .is_some();
+        if !present {
+            append_log_in_write(write, subject)?;
+        }
+    }
+    Ok(resume_after(&rows))
+}

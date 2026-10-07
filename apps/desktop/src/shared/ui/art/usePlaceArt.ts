@@ -1,7 +1,7 @@
 // A place's picture in the active look (design-system 11.2, 11.6, 11.10).
 // Thumbnails and portholes are small art shown as `<img>`: a generated
 // place's `renderThumb` as a cached `blob:` URL (portholes and lenses reuse
-// the 256 px thumbnail), an artwork's sized WebP variant. A world is a
+// the 256 px thumbnail), a catalog image's small AVIF thumbnail. A world is a
 // window-sized bitmap in the texture cache, drawn by `textures.draw(key,
 // ctx)`, with its glass copy under `worldKey(place, target, "world-glass")`;
 // both are pinned while shown, a missing one is baked (from `hub-art-cache`
@@ -9,7 +9,7 @@
 // target (look, window size, pixel ratio), so a late bake for another target
 // never shows.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
@@ -24,7 +24,8 @@ import {
   type WorldTarget,
 } from "../portal/worldBakeQueue";
 import { pictureKey } from "./artCache";
-import { artworkVariantUrl } from "./artworks";
+import { catalogThumbnail } from "./catalogImages";
+import type { LookId } from "../../theme/experiences";
 import { svgUrl } from "./artRaster";
 import { derivePlace, placeKey } from "./placeModel";
 import { pictureUrls, useActiveArtKit } from "./useAvatarArt";
@@ -52,26 +53,9 @@ export interface PlaceArtInput {
 const PENDING: PlaceArt = { status: "pending" };
 const NONE: PlaceArt = { status: "none" };
 
-function useArtworkUrl(place: PlaceRef, kind: PlaceArtKind): PlaceArt {
-  const id = place.kind === "artwork" && kind !== "world" ? place.id : null;
-  const variant = kind === "porthole" ? "porthole" : "thumb";
-  const [loaded, setLoaded] = useState<{ key: string; url: string } | null>(null);
-  const key = id === null ? null : `${id}|${variant}`;
-  useEffect(() => {
-    if (id === null || key === null) return undefined;
-    let current = true;
-    void artworkVariantUrl(id, variant).then(
-      (url) => {
-        if (current) setLoaded({ key, url });
-      },
-      () => undefined,
-    );
-    return () => {
-      current = false;
-    };
-  }, [id, key, variant]);
-  if (key === null) return NONE;
-  return loaded !== null && loaded.key === key ? { status: "url", url: loaded.url } : PENDING;
+function catalogThumb(place:PlaceRef,look:LookId):PlaceArt {
+  if(place.kind!=="catalog")return NONE;
+  const url=catalogThumbnail(place.id,look);return url===null?NONE:{status:"url",url};
 }
 
 const SERVER_SIZE: WindowSize = { width: 0, height: 0 };
@@ -124,9 +108,9 @@ function useWorld(place: PlaceRef, enabled: boolean): PlaceArt {
 export function usePlaceArt({ place, kind, size }: PlaceArtInput): PlaceArt {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const kit = useActiveArtKit();
-  const artwork = useArtworkUrl(place, kind);
-  const world = useWorld(place, kind === "world" && (place.kind === "artwork" || kit !== null));
-  if (place.kind === "artwork") return kind === "world" ? world : artwork;
+  const catalog = catalogThumb(place,look);
+  const world = useWorld(place, kind === "world" && (place.kind === "catalog" || kit !== null));
+  if (place.kind === "catalog") return kind === "world" ? world : catalog;
   if (kit === null) return NONE;
   if (kind === "world") return world;
   const px = Math.max(THUMB_PX, Math.round(size));

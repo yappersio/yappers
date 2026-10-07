@@ -378,8 +378,14 @@ async fn admit_off_workers(
             knobs.panic_if_asked();
             knobs.note_group(submissions.len());
         }
-        app.scoped_rooms()
-            .admit_group(room_id, submissions, AdmitMode::Woken)
+        let admitted = app
+            .scoped_rooms()
+            .admit_group(room_id, submissions, AdmitMode::Woken);
+        #[cfg(feature = "scale-lab")]
+        if let Ok(group) = &admitted {
+            app.scoped_room_runtime.lab_note_pending(&group.report);
+        }
+        admitted
     });
     admission.await.ok()
 }

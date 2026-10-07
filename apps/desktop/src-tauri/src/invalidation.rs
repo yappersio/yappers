@@ -25,6 +25,10 @@ const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
 )]
 pub(crate) enum InvalidationScope {
     Account,
+    DmHistory,
+    ProfilePhoto {
+        account_id: String,
+    },
     Conversation {
         peer_account_id: String,
     },
@@ -59,6 +63,7 @@ pub(crate) struct AppInvalidatedEvent {
 }
 
 pub(crate) fn spawn(app: AppHandle) {
+    crate::state::spawn_status_forwarder(app.clone());
     spawn_device_revocations(app.clone());
     let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
     let network_refresh = spawn_network_refresh(app.clone());
@@ -307,7 +312,7 @@ impl InvalidationBatch {
             refresh_network = true;
             scopes.clear();
         }
-        let serialize = full || !scopes.iter().all(is_space_scope);
+        let serialize = full || !scopes.iter().all(is_query_scope);
         Some(PreparedInvalidation {
             full,
             refresh_network,
@@ -332,10 +337,12 @@ struct PreparedInvalidation {
 
 /// Whether the frontend reads `scope` only through the scoped Space
 /// queries, which refetch without comparing revisions (MC3 F1-b).
-fn is_space_scope(scope: &InvalidationScope) -> bool {
+fn is_query_scope(scope: &InvalidationScope) -> bool {
     matches!(
         scope,
         InvalidationScope::SpaceList
+            | InvalidationScope::DmHistory
+            | InvalidationScope::ProfilePhoto { .. }
             | InvalidationScope::Space { .. }
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
@@ -346,6 +353,12 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
     match scope {
         StateInvalidationScope::AccountProjection | StateInvalidationScope::NetworkRoutes => {
             InvalidationScope::Account
+        }
+        StateInvalidationScope::ProfilePhoto { account_id } => InvalidationScope::ProfilePhoto {
+            account_id: encode_id(account_id.as_bytes()),
+        },
+        StateInvalidationScope::DmHistory | StateInvalidationScope::DmHistoryPeerReady { .. } => {
+            InvalidationScope::DmHistory
         }
         StateInvalidationScope::Conversation { peer_account_id } => {
             InvalidationScope::Conversation {
@@ -411,6 +424,39 @@ mod tests {
 
     fn account(byte: u8) -> AccountId {
         AccountId::from_bytes([byte; AccountId::BYTE_LEN])
+    }
+
+    #[test]
+    fn photo_availability_targets_one_owner_without_snapshot_or_network_refresh() {
+        let local = account(1);
+        let owner = account(2);
+        let mut sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(
+                1,
+                local,
+                [StateInvalidationScope::ProfilePhoto { account_id: owner }],
+            ),
+            &mut sequence,
+        );
+        let prepared = batch.prepare_for(local).unwrap();
+        assert!(!prepared.serialize);
+        assert!(!prepared.refresh_network);
+        assert!(!prepared.full);
+        assert_eq!(
+            prepared.scopes,
+            vec![InvalidationScope::ProfilePhoto {
+                account_id: encode_id(owner.as_bytes()),
+            }]
+        );
+        assert_eq!(
+            serde_json::to_value(&prepared.scopes[0]).unwrap(),
+            serde_json::json!({
+                "kind": "profilePhoto",
+                "accountId": encode_id(owner.as_bytes()),
+            })
+        );
     }
 
     fn event(

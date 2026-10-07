@@ -19,7 +19,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionVoice: "Ses",
   scopeAccount: "Hesap",
   scopeDevice: "Bu cihaz",
-  scopeContribution: "Katkı ilkesi",
   languageSectionTitle: "Dil ve bölge",
   languageDescription: "Bu cihazın kullandığı dil ve bölgesel biçimlendirme.",
   languagePickerLabel: "Arayüz dilini seç",
@@ -30,8 +29,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
     tr: "Türkçe",
   },
   profileTitle: "Profil",
-  profileDescription:
-    "İmzalı hesap bilgileri, ilişki gizlilik sınırına göre gösterilir.",
+  profileDescription: "Profilin, arkadaşlarının gördüğü gibi.",
+  profileBanner: "Kapak",
   profileSaved:
     "Profil yerel olarak kaydedildi. Bu, uzak eşlerin onu gördüğünü kanıtlamaz.",
   profileRefreshPending:
@@ -41,8 +40,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
   profileStale:
     "Bu taslak açıkken profil değişti. Kaydetmeden önce taslağı sıfırla.",
   resetDraft: "Taslağı sıfırla",
-  statusNotPresence:
-    "Durum, kabul edilmiş kişilerle paylaşılan profil metnidir. Canlı çevrimiçi bilgisi değildir.",
+  unsavedChanges: "Kaydedilmemiş değişiklikler",
+  discardChanges: "Vazgeç",
+  statusNotPresence: "Arkadaşlarına görünür, çevrimiçi durumun değil.",
   appearanceTitle: "Görünüm",
   appearanceDescription:
     "Sistem erişilebilirlik ayarları önceliklidir.",
@@ -76,9 +76,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   densityDescription: "Liste ve satırların aralığı.",
   homePlace: "Ana mekan",
   homePlaceDescription: "Ana Sayfa'nın gösterdiği mekan. Yalnızca bu cihazda saklanır.",
-  homePlaceIstanbul: "İstanbul",
-  homePlaceTokyo: "Tokyo",
-  homePlaceGenerated: (variant: number): string => `Üretilmiş sahne ${variant}`,
   autoTunedNote: "Bu cihazın grafikleri için seçildi.",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Önizlemeyi iptal et",
@@ -90,19 +87,20 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Bu, bu cihazdaki her görünüm ayarını varsayılanlarına döndürür.",
   resetAppearanceConfirmAction: "Sıfırla",
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
-  notSet: "Ayarlanmadı",
   privacyTitle: "Kimlik ve gizlilik",
   privacyDescription:
     "Hesap herkese açık anahtarı kimliktir; görünen adlar global olarak benzersiz değildir.",
-  privacyRootTitle: "Kök tohum",
+  privacyRootTitle: "Kurtarma kelimeleri",
   privacyRoot:
-    "Kök tohum hesabı yönetir. Normal cihaz işlemleri cihaz anahtarlarını kullanır.",
-  privacyRestoreTitle: "Tohumla geri yükleme",
-  privacyRestore:
-    "Tohumla geri yükleme kimliği korur; geçmişi veya yedeği garanti etmez.",
+    "Hesabı kurtarma kelimelerin yönetir. Günlük işlerde her cihaz kendi anahtarlarıyla imzalar.",
+  privacyRestoreTitle: "Kelimelerle geri yükleme",
+  privacyRestore: "Kurtarma kelimelerin hesabını geri getirir, geçmişini getirmeyebilir.",
   privacyRelationshipTitle: "Kişiler",
   privacyRelationship:
-    "Hakkında ve durum, kabul edilmiş kişi verileridir. Kabulden önceki kimlik sınırlı kalır.",
+    "Hakkında ve durumunu yalnızca kabul ettiğin kişiler görür. Diğerleri yalnızca adını görür.",
+  privacyAddressTitle: "IP adresin",
+  privacyAddress:
+    "Bağlantılar mümkün olduğunda doğrudandır; bu yüzden konuştuğun, aradığın ya da dosya paylaştığın kişiler IP adresini görebilir. Aktarma sunucuları da görür.",
   contributionTitle: "İçerik katkısı",
   contributionDescription:
     "Bu cihazın diğer üyelerin dosyalarından ne kadarını tuttuğu ve bunları nasıl aktardığı.",
@@ -120,13 +118,11 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Space ses kanallarının kullandığı mikrofon ve hoparlör ile nasıl konuştuğun. Yalnızca bu cihazda saklanır.",
   voiceKeyboardTitle: "Klavye",
   aboutTitle: "Hakkında",
-  aboutDescription:
-    "Bu cihazdaki Hub kopyasına dair bilgiler. Bir sürüm veya sağlık iddiası değildir.",
-  schemaVersion: "Şema sürümü",
-  supportedSchemaVersion: "Desteklenen şema sürümü",
-  storeOpen: "Depo açık",
-  contentDegraded: "İçerik deposu bozulmuş",
-  coarseNetwork: "Yerel ağ hizmeti durumu",
+  schemaVersion: "Veri biçimi sürümü",
+  supportedSchemaVersion: "Bu uygulamanın okuduğu en yeni veri biçimi",
+  storeOpen: "Yerel veriler açık",
+  contentDegraded: "Dosya deposunda sorun var",
+  coarseNetwork: "Ağ",
   fontsTitle: "Yazı tipleri",
   fontLicensesTrigger: "Üçüncü taraf yazı tipi lisansları (Monda, Fira Code)",
   iconsTitle: "Simgeler",
@@ -166,7 +162,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   retentionDetail: "Bu kadar süre kullanılmayan kopyayı bırak. 0: yaşı yüzünden hiç bırakma.",
   releaseCopiesTitle: "Bazı kopyalar bırakılsın mı?",
   contributionStale: "Bu ayarlar değişti. Güncel değerleri gözden geçirip yeniden kaydet.",
-  releaseCopiesEstimate: (count: number, bytes: string) => `Bu ayarların ${count} kopyayı (${bytes}) bırakması bekleniyor. Yeni kopyalar veya son kullanım bu tahmini değiştirebilir; disk alanı daha sonra geri kazanılabilir. Kendi yüklemeleriniz korunur. Bırakılan dosyayı yeniden almak için onu tutan birinin çevrimiçi olması gerekir.`,
+  releaseCopiesEstimate: (count: number, bytes: string) => `Bu ayarların ${count} kopyayı (${bytes}) bırakması bekleniyor. Yeni kopyalar veya son kullanım bu tahmini değiştirebilir; disk alanı daha sonra geri kazanılabilir. Yüklemelerin ve DM dosyaların korunur. Bırakılan dosyayı yeniden almak için onu tutan birinin çevrimiçi olması gerekir.`,
   releaseCopiesConfirm: "Kaydet ve bırak",
   releaseCopiesChanged: "Sen karar verirken bu ayarlar değişti.",
   conditions: "Koşullar",
@@ -174,7 +170,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   battery: "Pil",
   diskUsage: "Başkalarının dosyalarının kopyaları",
   content: "Kopyalar",
-  ownUsage: "Kendi yüklediklerin",
+  usageOfLimit: (used: string, limit: string): string => `${used} / ${limit}`,
+  ownUsage: "Yüklemelerin ve DM dosyaların",
   ownUsageValue: (size: string, count: number): string => `${count} dosyada ${size}`,
   networkRequireAllowed: "Yalnızca kotasız ağda",
   networkAllowUnknown: "Kotalı ağda duraklat",

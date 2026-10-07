@@ -1,19 +1,23 @@
 import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
-import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, Zap } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import {
+  SCOPED_MEMBER_CARDS_PER_REQUEST,
+  scopedRequestMemberCards,
+  type ScopedSpaceMember,
+} from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { userTextLang } from "../../shared/theme/userTextLang";
-import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -46,7 +50,7 @@ import {
 import { PEER_MAP_SELF_NODE } from "./peerLinkMap";
 import type { ScopedLocalStanding } from "./scopedRoleModel";
 import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
-import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
+import { fetchScopedSpaceMembers, loadMoreScopedSpaceMembers } from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
@@ -145,6 +149,26 @@ export function ScopedMemberPanel({
   const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
   const moderate = useScopedModeration(spaceId);
   const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
+  // P-PRESENCE-SCALE section 3: the rows on screen ask for their members' newer cards, once each
+  // while the panel shows this Space, and the list's end loads the next page of members.
+  const askedCards = useRef(new Set<string>());
+  useEffect(() => {
+    askedCards.current = new Set();
+  }, [spaceId]);
+  const onShown = useCallback(
+    (accountIds: string[], nearEnd: boolean) => {
+      const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
+      for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
+        const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);
+        for (const id of chunk) askedCards.current.add(id);
+        void scopedRequestMemberCards(spaceId, chunk).catch(() => {
+          for (const id of chunk) askedCards.current.delete(id);
+        });
+      }
+      if (nearEnd) void loadMoreScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
+    },
+    [accountId, spaceId],
+  );
   const [expanded, setExpanded] = useState(false);
   const [meshOpen, setMeshOpen] = useState(false);
   const [finding, setFinding] = useState(false);
@@ -154,7 +178,21 @@ export function ScopedMemberPanel({
   const members = data?.members ?? NO_MEMBERS;
   const phase = scopedListPhase(entry, members.length);
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
-  const moderation = moderationData?.moderation ?? null;
+  // The standing the backend reports, held to the permissions this view acts on: a Space that
+  // needs an update offers none of its management (`usableScopedPermissions`).
+  const reported = moderationData?.moderation ?? null;
+  const moderation = useMemo(
+    () =>
+      reported === null
+        ? null
+        : {
+            ...reported,
+            canKick: reported.canKick && permissions.includes("kick"),
+            canBan: reported.canBan && permissions.includes("ban"),
+            canUnban: reported.canUnban && permissions.includes("unban"),
+          },
+    [permissions, reported],
+  );
   const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
   const friends = contacts.length > 0 ? contacts : NO_CONTACTS;
   const memberNames = useMemo(() => scopedMemberNames(members), [members]);
@@ -250,7 +288,7 @@ export function ScopedMemberPanel({
       data-part="root"
       data-kind={dialect.kind}
       data-collapsed={collapsed ? "" : undefined}
-      aria-label={title} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-root"
+      aria-label={title} className="hub-empty-body hub-has-scope hub-scope-space-members hub-has-part hub-part-root"
     >
       <header data-scope="space-members" data-part="header" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-header">
         <div data-scope="space-members" data-part="heading" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-heading">
@@ -290,7 +328,7 @@ export function ScopedMemberPanel({
             label={text.closePanel}
             size="sm"
             data-member-part="close"
-            icon={<X aria-hidden="true" size={18} />}
+            icon={<CloseIcon aria-hidden="true" size={18} />}
             onClick={onClose}
           />
         )}
@@ -383,6 +421,7 @@ export function ScopedMemberPanel({
           label={title}
           headLabel={(head) => <SectionHead experience={experience} head={head} />}
           context={context}
+          onShown={onShown}
           after={
             <>
               {finding && items.length === 0 && (
@@ -412,7 +451,6 @@ export function ScopedMemberPanel({
         <MembersFoot
           dialect={dialect}
           spaceId={spaceId}
-          spaces={spaces}
           views={views}
           tally={tally}
           collapsed={collapsed}
@@ -426,14 +464,14 @@ export function ScopedMemberPanel({
   );
 }
 
-/** Relay's kicker above the title: "SPACE // <name>". */
+/** Relay's kicker above the title: "SPACE, a middle dot, <name>". */
 function SpaceKicker({ name }: { name: string }) {
   const { messages } = useI18n();
   return (
     <p data-scope="space-members" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker">
       <span>{messages.spaceAdmin.spaceKicker}</span>
       <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-        //
+        {"\u00b7"}
       </span>
       <span lang={userTextLang(name)}>{name}</span>
     </p>
@@ -569,7 +607,6 @@ function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: Membe
 function MembersFoot({
   dialect,
   spaceId,
-  spaces,
   views,
   tally,
   collapsed,
@@ -579,7 +616,6 @@ function MembersFoot({
 }: {
   dialect: MembersDialect;
   spaceId: string;
-  spaces: readonly ScopedSpaceSummary[] | null;
   views: readonly MemberView[];
   tally: MemberTally;
   collapsed: boolean;
@@ -654,8 +690,8 @@ function MembersFoot({
       );
     case "service":
       return <ServiceFoot />;
-    case "node":
-      return <NodeFoot spaceId={spaceId} spaces={spaces} />;
+    case "none":
+      return null;
   }
 }
 
@@ -690,48 +726,6 @@ function ServiceFoot() {
   return (
     <footer data-scope="space-members" data-part="foot" data-foot="service" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
       <ContextCard network={summary} voiceLinks={null} devices={devices} />
-    </footer>
-  );
-}
-
-/** Relay's foot: the Space's code and this device's node, with the seeded barcode. */
-function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly ScopedSpaceSummary[] | null }) {
-  const { messages } = useI18n();
-  const Texture = useDecor("Texture");
-  const deviceId = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.deviceId
-      : null,
-  );
-  const code = useMemo(
-    () =>
-      spaces === null
-        ? null
-        : (spaceCodes(spaces.map((space) => ({ id: space.spaceId, name: space.name }))).get(spaceId) ?? null),
-    [spaceId, spaces],
-  );
-  return (
-    <footer data-scope="space-members" data-part="foot" data-foot="node" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
-      <span data-scope="space-members" data-part="foot-node" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-node">
-        <span lang="en">{messages.spaceAdmin.relayBrand}</span>
-        {code !== null && (
-          <>
-            <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-              //
-            </span>
-            <span>{code}</span>
-          </>
-        )}
-        {deviceId !== null && (
-          <>
-            <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-              //
-            </span>
-            <span>{messages.voice.nodeLabel(voiceDeviceCode(deviceId))}</span>
-          </>
-        )}
-      </span>
-      <Texture kind="barcode" seed={`space-${spaceId}`} width={64} height={14} />
     </footer>
   );
 }

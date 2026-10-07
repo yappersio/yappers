@@ -1,0 +1,231 @@
+/* Shared approved bird motion: one SVG structure, one set of keyframes, per-look custom properties.
+   Private data states select typing and notification.
+   Idle (blink, twinkle, glint) runs as pure CSS cycles. Geometry is the shared BrandBird component. */
+
+.hub-scope-brand-bird.hub-part-root {
+  display: block;
+  overflow: visible;
+}
+
+/* ---- Paint ---- */
+
+.hub-logo-body {
+  fill: var(--hub-logo-body);
+  stroke: var(--hub-logo-stroke, none);
+  stroke-width: var(--hub-logo-sw, 0);
+  stroke-linejoin: round;
+}
+.hub-logo-beak {
+  fill: var(--hub-logo-beak);
+  stroke: var(--hub-logo-stroke, none);
+  stroke-width: var(--hub-logo-sw, 0);
+  stroke-linejoin: round;
+}
+.hub-logo-s0 { stop-color: var(--hub-logo-gradient-start); }
+.hub-logo-s1 { stop-color: var(--hub-logo-gradient-mid); }
+.hub-logo-s2 { stop-color: var(--hub-logo-gradient-end); }
+.hub-logo-stars { display: none; }
+.hub-logo-star { fill: var(--hub-logo-highlight); fill-opacity: 0.92; }
+.hub-logo-rim { display: none; }
+.hub-logo-rim path { fill: none; stroke-linecap: round; }
+.hub-logo-rim-base { stroke: var(--hub-logo-rim); stroke-width: 2.6; }
+.hub-logo-rim-glint { stroke: var(--hub-logo-highlight); stroke-width: 4.2; opacity: 0; }
+.hub-logo-eye-dot { display: none; fill: var(--hub-logo-stroke); }
+
+.hub-logo-px-body { fill: var(--hub-logo-body); }
+.hub-logo-px-shade { fill: var(--hub-logo-shade, var(--hub-logo-body)); }
+.hub-logo-px-hi { fill: var(--hub-logo-highlight, var(--hub-logo-body)); }
+.hub-logo-px-beak { fill: var(--hub-logo-beak); }
+.hub-logo-px-lid { fill: var(--hub-logo-body); opacity: 0; }
+
+/* ---- Pivots (user units; transform-box: view-box puts 0 0 at the user origin) ---- */
+
+.hub-logo-bird, .hub-logo-up, .hub-logo-low, .hub-logo-open-up, .hub-logo-open-low, .hub-logo-chirp-up, .hub-logo-chirp-low, .hub-logo-eye,
+.hub-logo-star, .hub-logo-rim-glint {
+  transform-box: view-box;
+}
+.hub-logo-bird { transform-origin: 58px 102px; }
+.hub-logo-up, .hub-logo-open-up, .hub-logo-chirp-up { transform-origin: 86.97px 37.81px; }
+.hub-logo-low, .hub-logo-open-low, .hub-logo-chirp-low { transform-origin: 93.76px 73.21px; }
+.hub-logo-eye { transform-origin: 76px 48px; }
+
+/* ---- Idle ---- */
+
+/* Two blinks per cycle at 0% and 44%: with a 11.5-16 s cycle the gaps fall in 5-9 s. */
+.hub-logo-eye {
+  animation: hub-logo-blink var(--hub-logo-blink-p, 14s) var(--hub-ease-in-out) var(--hub-logo-blink-d, 0s) infinite;
+}
+@keyframes hub-logo-blink {
+  0%, 1.4%, 44%, 45.4%, 100% { transform: scaleY(1); }
+  0.6%, 44.6% { transform: scaleY(0.1); }
+}
+
+.hub-logo-star {
+  animation: hub-logo-twinkle 13s ease-in-out infinite;
+  animation-delay: calc(var(--hub-logo-jit, 0) * -23s - var(--hub-logo-star-o));
+}
+.hub-logo-star:nth-child(1) { --hub-logo-star-o: 2s; }
+.hub-logo-star:nth-child(2) { --hub-logo-star-o: 7s; animation-duration: 17s; }
+.hub-logo-star:nth-child(3) { --hub-logo-star-o: 11s; animation-duration: 19s; }
+.hub-logo-star:nth-child(4) { --hub-logo-star-o: 4s; animation-duration: 23s; }
+@keyframes hub-logo-twinkle {
+  0%, 6%, 100% { transform: scale(1); opacity: 1; }
+  2% { transform: scale(0.4); opacity: 0.5; }
+  4% { transform: scale(1.3); opacity: 1; }
+}
+
+.hub-logo-rim-glint {
+  animation: hub-logo-glint 15s var(--hub-ease-in-out) infinite;
+  animation-delay: calc(var(--hub-logo-jit, 0) * -15s - 6s);
+}
+@keyframes hub-logo-glint {
+  0%, 8%, 100% { opacity: 0; }
+  3% { opacity: 1; }
+}
+
+/* ---- Typing: chatter that always ends an iteration on the rest pose ----
+   Keyframe easings cannot read custom properties, so each phase sits on its own nested group
+   with the look's easing on the element: the path closes (ease-in), its parent reopens (spring). */
+
+.hub-scope-brand-bird[data-typing] .hub-logo-up {
+  animation: hub-logo-close-up var(--hub-motion-logo-chomp) var(--hub-ease-in) infinite;
+}
+.hub-scope-brand-bird[data-typing] .hub-logo-open-up {
+  animation: hub-logo-open-up var(--hub-motion-logo-chomp) var(--hub-ease-spring) infinite;
+}
+.hub-scope-brand-bird[data-typing] .hub-logo-low {
+  animation: hub-logo-close-low var(--hub-motion-logo-chomp) var(--hub-ease-in) infinite;
+}
+.hub-scope-brand-bird[data-typing] .hub-logo-open-low {
+  animation: hub-logo-open-low var(--hub-motion-logo-chomp) var(--hub-ease-spring) infinite;
+}
+@keyframes hub-logo-close-up {
+  0% { transform: rotate(0deg); }
+  38%, 100% { transform: rotate(12deg); }
+}
+@keyframes hub-logo-open-up {
+  0%, 38% { transform: rotate(0deg); }
+  100% { transform: rotate(-12deg); }
+}
+@keyframes hub-logo-close-low {
+  0% { transform: rotate(0deg); }
+  38%, 100% { transform: rotate(-16deg); }
+}
+@keyframes hub-logo-open-low {
+  0%, 38% { transform: rotate(0deg); }
+  100% { transform: rotate(16deg); }
+}
+
+/* ---- Notify: squash, hop, one chirp at the top, land ----
+   Rise (ease-out) and fall (ease-in) are two nested groups; .hub-logo-bird squashes and stretches. */
+
+.hub-scope-brand-bird[data-notifying] .hub-logo-rise {
+  animation: hub-logo-notify-rise var(--hub-motion-logo-notify) var(--hub-ease-standard) both;
+}
+.hub-scope-brand-bird[data-notifying] .hub-logo-fall {
+  animation: hub-logo-notify-fall var(--hub-motion-logo-notify) var(--hub-ease-in) both;
+}
+.hub-scope-brand-bird[data-notifying] .hub-logo-bird {
+  animation: hub-logo-notify-squash var(--hub-motion-logo-notify) var(--hub-ease-in-out) both;
+}
+.hub-scope-brand-bird[data-notifying] .hub-logo-chirp-up {
+  animation: hub-logo-notify-chirp-up var(--hub-motion-logo-notify) var(--hub-ease-in-out) both;
+}
+.hub-scope-brand-bird[data-notifying] .hub-logo-chirp-low {
+  animation: hub-logo-notify-chirp-low var(--hub-motion-logo-notify) var(--hub-ease-in-out) both;
+}
+@keyframes hub-logo-notify-rise {
+  0%, 12% { transform: translateY(0); }
+  46%, 100% { transform: translateY(-13px); }
+}
+@keyframes hub-logo-notify-fall {
+  0%, 46% { transform: translateY(0); }
+  66%, 100% { transform: translateY(13px); }
+}
+@keyframes hub-logo-notify-squash {
+  0%, 100% { transform: scale(1, 1); }
+  12% { transform: scale(1.06, 0.92); }
+  28% { transform: scale(0.96, 1.05); }
+  46% { transform: scale(1, 1); }
+  64% { transform: scale(0.97, 1.04); }
+  74% { transform: scale(1.05, 0.94); }
+  88% { transform: scale(0.99, 1.01); }
+}
+@keyframes hub-logo-notify-chirp-up {
+  0%, 26% { transform: rotate(0deg); }
+  38% { transform: rotate(-9deg); }
+  58%, 100% { transform: rotate(0deg); }
+}
+@keyframes hub-logo-notify-chirp-low {
+  0%, 26% { transform: rotate(0deg); }
+  38% { transform: rotate(11deg); }
+  58%, 100% { transform: rotate(0deg); }
+}
+
+/* ---- Pixel: frame swaps on the 16 grid, whole-pixel moves, stepped timing ---- */
+
+.hub-scope-brand-bird[data-kind="pixel"] .hub-logo-eye {
+  animation: hub-logo-px-blink var(--hub-logo-blink-p, 14s) step-end var(--hub-logo-blink-d, 0s) infinite;
+}
+@keyframes hub-logo-px-blink {
+  0%, 44% { opacity: 1; }
+  1.2%, 45.2%, 100% { opacity: 0; }
+}
+.hub-scope-brand-bird[data-kind="pixel"][data-typing] .hub-logo-up { animation: none; }
+.hub-scope-brand-bird[data-kind="pixel"][data-typing] .hub-logo-low {
+  animation: hub-logo-px-chomp var(--hub-motion-logo-chomp) step-end infinite;
+}
+@keyframes hub-logo-px-chomp {
+  0% { transform: translateY(0); }
+  45% { transform: translateY(-1px); }
+  100% { transform: translateY(0); }
+}
+.hub-scope-brand-bird[data-kind="pixel"][data-notifying] .hub-logo-bird {
+  animation: hub-logo-notify-px-hop var(--hub-motion-logo-notify) var(--hub-motion-quantize) both;
+}
+.hub-scope-brand-bird[data-kind="pixel"][data-notifying] .hub-logo-chirp-up { animation: none; }
+.hub-scope-brand-bird[data-kind="pixel"][data-notifying] .hub-logo-chirp-low {
+  animation: hub-logo-notify-px-chirp var(--hub-motion-logo-notify) step-end both;
+}
+@keyframes hub-logo-notify-px-hop {
+  0%, 100% { transform: translateY(0); }
+  30%, 62% { transform: translateY(-2px); }
+}
+@keyframes hub-logo-notify-px-chirp {
+  0% { transform: translateY(0); }
+  30% { transform: translateY(1px); }
+  58%, 100% { transform: translateY(0); }
+}
+
+
+/* Look-only decor; vector paths stay identical. */
+.hub-exp-night .hub-scope-brand-bird .hub-logo-body { fill: var(--hub-logo-grad-d); }
+.hub-exp-night .hub-scope-brand-bird .hub-logo-stars { display: inline; }
+.hub-exp-horizon .hub-scope-brand-bird .hub-logo-body { fill: var(--hub-logo-grad-v); }
+.hub-exp-horizon .hub-scope-brand-bird .hub-logo-rim { display: inline; }
+.hub-exp-relay .hub-scope-brand-bird { --hub-logo-sw: 5; }
+.hub-exp-relay .hub-scope-brand-bird :is(.hub-logo-body, .hub-logo-beak) { stroke: var(--hub-logo-stroke); }
+.hub-exp-relay .hub-scope-brand-bird .hub-logo-eye-dot { display: inline; }
+
+/* App and system reduction are fully static. Hidden/parked owners do not animate: the pause
+   matches the most specific chatter/hop rule (four classes) and comes after it, since their
+   shorthands reset the play state. */
+.hub-scope-brand-bird.hub-part-root[data-kind][data-hidden] *,
+.hub-scope-brand-bird.hub-part-root[data-kind][data-logo-suspended] *,
+.hub-scope-typing-line[data-state="off"] .hub-scope-brand-bird[data-kind][data-mode] * {
+  animation-play-state: paused;
+}
+:root[data-hub-motion="reduced"] .hub-scope-brand-bird *,
+.hub-scope-brand-bird[data-reduced] * { animation: none; }
+@media (prefers-reduced-motion: reduce) { .hub-scope-brand-bird * { animation: none; } }
+@media (forced-colors: active) {
+  .hub-scope-brand-bird :is(.hub-logo-body, .hub-logo-beak, .hub-logo-px-body, .hub-logo-px-shade, .hub-logo-px-hi, .hub-logo-px-beak, .hub-logo-px-lid, .hub-logo-eye-dot) { fill: CanvasText; stroke: none; }
+  .hub-scope-brand-bird :is(.hub-logo-stars, .hub-logo-rim) { display: none; }
+}
+
+/* Brand slots retain their names/actions; no obsolete metal aperture or home dome. */
+.hub-scope-wordmark.hub-part-root:has(> .hub-scope-brand-bird) { display: inline-flex; align-items: center; gap: var(--hub-space-2); }
+.hub-scope-wordmark > .hub-scope-brand-bird { flex: none; }
+.hub-scope-wordmark .hub-part-name { white-space: nowrap; }
+.hub-exp-pixel .hub-scope-wordmark.hub-part-mark:has(> .hub-scope-brand-bird) { display: flex; align-items: center; justify-content: center; }
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark:has(> .hub-scope-brand-bird) { height: auto; }

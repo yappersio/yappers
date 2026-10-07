@@ -17,6 +17,19 @@ import {
 import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
+  it("preserves the shared read watermark across older pages and stale refreshes", async () => {
+    const bridge = bridgeMock();
+    bridge.getPage.mockResolvedValueOnce({ ...page(["5"], "4"), readThroughCreatedAtMs: 2000 })
+      .mockResolvedValueOnce({ ...page(["4"], null), readThroughCreatedAtMs: 1000 })
+      .mockResolvedValueOnce({ ...page(["6"], null), readThroughCreatedAtMs: null });
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    await adapter.loadNewest("account", "peer");
+    await adapter.loadOlder("account", "peer");
+    await adapter.refreshNewest("account", "peer");
+    expect(store.getState().entries[conversationKey("account", "peer")]?.readThroughCreatedAtMs)
+      .toBe(2000);
+  });
   it("uses null first, exact older cursor, and keeps decimal strings", async () => {
     const bridge = bridgeMock();
     bridge.getPage
@@ -669,6 +682,7 @@ function message(archiveSeq: string): ConversationMessageSnapshot {
     createdAtMs: 100,
     admittedAtMs: 101,
     archiveSeq,
+    pageCursor: archiveSeq,
     text: `message-${archiveSeq}`,
     replyTo: null,
     attachments: [],

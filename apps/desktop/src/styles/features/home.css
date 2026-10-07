@@ -162,8 +162,8 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
   margin-inline: 0;
   color: var(--hub-text-secondary);
   text-overflow: ellipsis;
@@ -347,16 +347,8 @@
   background: var(--hub-text-tertiary);
 }
 
-.hub-scope-home-devices.hub-part-state-dot[data-state="active"] {
+.hub-scope-home-devices.hub-part-state-dot[data-connection="online"] {
   background: var(--hub-positive);
-}
-
-.hub-scope-home-devices.hub-part-state-dot[data-state="conflict"] {
-  background: var(--hub-warning);
-}
-
-.hub-scope-home-devices.hub-part-state-dot[data-state="revoked"] {
-  background: var(--hub-danger);
 }
 
 .hub-scope-home-devices.hub-part-show-more {
@@ -434,6 +426,20 @@
 
 .hub-scope-home-nav.hub-part-item[data-state="syncing"] .hub-scope-nav-item.hub-part-root {
   color: var(--hub-text-tertiary);
+}
+
+/* A friend's presence at the end of their row: the avatar's presence colours. */
+.hub-scope-home-nav.hub-part-presence {
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: var(--hub-space-1);
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-text-tertiary);
+}
+
+.hub-scope-home-nav.hub-part-presence[data-presence="online"] {
+  background: var(--hub-positive);
 }
 
 .hub-scope-home-nav.hub-part-name {

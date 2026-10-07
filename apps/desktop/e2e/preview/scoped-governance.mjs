@@ -189,6 +189,16 @@ export function governanceHandlers(context) {
       context.invalidate(scope.space(space.spaceId));
       return { operationIds: [context.nextId("admin-removal")] };
     },
+    // P-SPACE-AUTHZ section 4: a member nobody's role change took anything of has nothing to cut.
+    scoped_cut_member_use(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (!permissionsOf(space, context.localAccountId()).includes("manage_roles")) refuse("scoped_rejected");
+      const member = subject(space, args.accountId);
+      if (member.cutPending !== true) return { operationIds: [] };
+      member.cutPending = false;
+      context.invalidate(scope.space(space.spaceId));
+      return { operationIds: [context.nextId("use-cut")] };
+    },
     scoped_space_moderation(args) {
       const space = context.memberSpace(args.spaceId);
       const held = permissionsOf(space, context.localAccountId());

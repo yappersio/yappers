@@ -37,6 +37,7 @@ function summary(spaceId: string, avatar: ScopedSpaceSummary["avatar"]): ScopedS
     channelCount: 0,
     avatar,
     archived: false,
+    updateRequired: false,
   };
 }
 

@@ -104,10 +104,7 @@ export interface RingFlightOptions {
 }
 
 /** Where the destination's landmark sits in its full-frame world at 1440 x 900 (the mockup's `focusOf`). */
-const LANDMARK_AT: Readonly<Record<"tokyo" | "istanbul", readonly [number, number]>> = {
-  istanbul: [841, 459],
-  tokyo: [1030, 330],
-};
+
 
 /** The lens stays empty until the ring is this wide (below it the counter-scale is huge and nothing shows). */
 const LENS_MIN_R = 60;
@@ -147,11 +144,7 @@ function nightText(doc: Document): typeof enNight | typeof trNight {
   return doc.documentElement.lang.toLowerCase().startsWith("tr") ? trNight : enNight;
 }
 
-function focusOf(place: PlaceRef, w: number, h: number): Point {
-  if (place.kind !== "artwork") return [w / 2, 0.467 * h];
-  const [x, y] = LANDMARK_AT[place.id];
-  return [(x / 1440) * w, (y / 900) * h];
-}
+function focusOf(_place:PlaceRef,w:number,h:number):Point {return [w/2,.5*h];}
 
 /** A rectangle measured in the page, in zoomed CSS px (design-system 8.8). */
 function zoomed(rect: DOMRect, zoom: number): DOMRect {

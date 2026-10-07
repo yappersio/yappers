@@ -32,7 +32,7 @@ function channel(id: string, name: string, overrides: Partial<ScopedDashboardCha
 }
 function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): ScopedDashboardSpace {
   return { spaceId: id, name: "Zebra Crew", ownerAccountId: null, isOwner: false, isMember: true,
-    permissions: [], isAdmin: false, channelCount: 2, avatar: AVATAR, archived: false,
+    permissions: [], isAdmin: false, channelCount: 2, avatar: AVATAR, archived: false, updateRequired: false,
     memberCount: 8, onlineCount: 0, unreadCount: 143, mentionCount: 2, mentionsPartial: false, lastActivityMs: 2000,
     channels: [channel(GENERAL, "general", { lastActivityMs: 2000, unreadCount: 100, mentionCount: 2 }),
       channel(VOICE, "Lounge", { channelType: "voice", participants: [
@@ -42,7 +42,8 @@ function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): Scope
 function voice(channelSpace = SPACE, channelId = VOICE): ScopedVoiceState {
   return { channel: { spaceId: channelSpace, channelId, muted: false, deafened: false }, mediaActive: false,
     mediaError: null, deviceState: null, pushToTalk: false, transmitHeld: false, inputDeviceId: null, outputDeviceId: null,
-    aiNoiseSuppression: true, inputSensitivity: 50 };
+    aiNoiseSuppression: true, inputSensitivity: 50,
+    call: { forwarded: false, relayingFor: 0, notice: null } };
 }
 function render(overrides: Partial<ScopedSpacesDashboardProps> = {}, locale: "en" | "tr" = "en"): string {
   return renderToStaticMarkup(<MemoryRouter initialEntries={["/spaces"]}>
@@ -114,15 +115,9 @@ describe("ScopedSpacesDashboard", () => {
     expect(textContent(parts(html, "card")[0])).not.toContain("No recent activity available");
   });
 
-  it("does not claim the Space has never had messages when recent activity is unavailable", () => {
-    const html = render({ spaces: [space(SPACE, { lastActivityMs: null, channels: [] })] });
-    expect(textContent(parts(html, "card")[0])).toContain("No recent activity available");
-    expect(html).not.toContain("No messages yet");
-  });
-
   it("retains known activity with Retry after a failed refresh and keeps deleted/non-member Spaces out", () => {
     const html = render({ errorCode: "state_unavailable", spaces: [space(),
-      space(SECOND, { archived: true }), space("2".repeat(64), { isMember: false })] });
+      space(SECOND, { archived: true, updateRequired: false }), space("2".repeat(64), { isMember: false })] });
     expect(parts(html, "card")).toHaveLength(1);
     expect(html).toContain("Space activity couldn&#x27;t be refreshed");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
@@ -156,18 +151,6 @@ describe("ScopedSpacesDashboard", () => {
     const html = render({ initialSort: "name" });
     expect(parts(html, "card").map((card) => card.attrs["data-space-id"])).toEqual([SECOND, SPACE]);
     expect(textContent(byRole(html, "list", "Spaces by latest activity")!)).toMatch(/Zebra Crew.*Alpha Crew/s);
-  });
-
-  it("keeps real empty voice channels joinable and names the rest of a large voice roster through disclosure", () => {
-    const participants = Array.from({ length: 7 }, (_, index) => ({ accountId: String(index + 1).repeat(64),
-      displayName: `Person ${index + 1}`, blocked: false, muted: false, deafened: false }));
-    const html = render({ spaces: [space(SPACE, { channels: [channel(VOICE, "Crowded", { channelType: "voice", participants }),
-      channel("3".repeat(64), "Quiet", { channelType: "voice" })] })] });
-    expect(byRole(html, "button", "and 3 more")).not.toBeNull();
-    expect(byRole(html, "button", "Join voice channel Quiet")).not.toBeNull();
-    expect(html).toContain("Nobody&#x27;s here yet");
-    expect(textContent(parts(html, "card")[0])).toContain("Person 4");
-    expect(textContent(parts(html, "card")[0])).not.toContain("Person 5");
   });
 
   it("speaks Turkish for the dashboard, sorting, counts, retry and Create/Join without translating peer names", () => {

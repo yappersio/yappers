@@ -6,13 +6,15 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
+    bounded::BoundedVec,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, ManifestId, RoomOperationId},
     limits::{
-        ROOM_SCOPE_PROOF_REF_BYTES, ROOM_SCOPED_AUTHORITY_BYTES, SIGNED_ROOM_OPERATION_BYTES,
+        ROOM_SCOPE_PROOF_REF_BYTES, ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_ANCHOR_HEADS,
+        ROOM_SCOPED_AUTHORITY_BYTES, SIGNED_ROOM_OPERATION_BYTES,
     },
     room_operation::{RoomOperationBody, RoomOperationCausalParents, RoomOperationKind},
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -74,6 +76,37 @@ pub struct RoomScopedOperationAuthority {
     pub space_proof: RoomScopeProofReference,
     pub channel_proof: Option<RoomScopeProofReference>,
     pub authorizing_grant: RoomScopedGrantReference,
+}
+
+/// The governance an operation was written under (P-SPACE-AUTHZ section 1):
+/// the Space-scope heads its author had admitted and, for a writer lane, its
+/// channel's authority-scope heads, each the newest
+/// [`ROOM_SCOPED_ANCHOR_HEADS`] when there are more, strictly ascending. A
+/// loss that does not state its subject's cut takes from an operation
+/// exactly when it lies in its anchor's causal past. A channel-scope record
+/// names its channel's heads as parents already, so its anchor names the
+/// Space's alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedAnchor {
+    pub space: BoundedVec<RoomOperationId, ROOM_SCOPED_ANCHOR_HEADS>,
+    pub channel: BoundedVec<RoomOperationId, ROOM_SCOPED_ANCHOR_HEADS>,
+}
+
+impl RoomScopedAnchor {
+    /// At least one Space head; every id nonzero, each part strictly
+    /// ascending.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedOperationShapeError> {
+        if self.space.is_empty() {
+            return Err(RoomScopedOperationShapeError::InvalidAnchor);
+        }
+        for part in [self.space.as_slice(), self.channel.as_slice()] {
+            let ascending = part.windows(2).all(|pair| pair[0] < pair[1]);
+            if !ascending || part.iter().any(|id| id.as_bytes() == &[0; 32]) {
+                return Err(RoomScopedOperationShapeError::InvalidAnchor);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +330,12 @@ macro_rules! canonical {
 }
 
 canonical!(
+    RoomScopedAnchor,
+    "room-scoped-anchor-v1",
+    ROOM_SCOPED_ANCHOR_BYTES,
+    validate_shape
+);
+canonical!(
     RoomScopeProofReference,
     "room-scope-proof-reference-v1",
     ROOM_SCOPE_PROOF_REF_BYTES,
@@ -343,4 +382,6 @@ pub enum RoomScopedOperationShapeError {
     InvalidPayload,
     #[error("scoped operation identifier mismatch")]
     IdentifierMismatch,
+    #[error("an anchor names no Space head, a zero id, or ids out of order")]
+    InvalidAnchor,
 }

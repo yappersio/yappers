@@ -42,7 +42,6 @@ import { useSpaceHeaderFacts } from "../../app/shell/spacePresence";
 import { spaceArrivalKey, useSpaceTravel, useTravelArrival } from "../../app/shell/spaceTravel";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
-import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
@@ -50,6 +49,7 @@ import { HorizonDockMotionContext } from "../../shared/experiences/horizon/decor
 import { useHubMotion } from "../../shared/ui/motion/useHubMotion";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
@@ -77,7 +77,8 @@ import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
-import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
+import { scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
@@ -104,7 +105,6 @@ import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
 import type { SceneRegion } from "./sceneParking";
 
-const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
 /**
  * The context column's content. `auto` is the default: Members beside a
@@ -297,8 +297,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const name = space?.name ?? "";
-  const isOwner = space?.isOwner ?? false;
-  const permissions = space?.permissions ?? NO_PERMISSIONS;
+  // A Space that needs an update offers no management (P-FORWARD-COMPAT slice 4).
+  const updateRequired = space?.updateRequired === true;
+  const isOwner = (space?.isOwner ?? false) && !updateRequired;
+  const permissions = usableScopedPermissions(space);
   const capabilities = scopedSpaceCapabilities(space);
   const canManageChannels = capabilities.manageChannels;
   const canOpenSettings = canOpenSpaceSettings(isOwner, permissions);
@@ -451,6 +453,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   useEffect(() => {
     if (settingsChannelId !== null) void fetchScopedChannelAccess(scopedSpaceQueryStore, spaceId, settingsChannelId);
   }, [settingsChannelId, spaceId]);
+
+  // P-PRESENCE-SCALE: the backend learns the Space and channel on screen, and that none is when
+  // this scene stops showing.
+  useEffect(() => {
+    if (!active) return undefined;
+    showOnScreen(spaceId, shownId);
+    return () => leaveOnScreen(spaceId);
+  }, [active, spaceId, shownId]);
 
   // -- landing: the channel on screen is remembered; a bare Space route follows it --
   useEffect(() => {
@@ -669,20 +679,24 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const nav = (
-    <ScopedChannelSidebar
-      accountId={accountId}
-      spaceId={spaceId}
-      entry={channelsEntry}
-      activeChannelId={shownId}
-      channelSettingsChannelId={settingsChannelId}
-      actions={channelListActions}
-      onOpenStage={openStage}
-    />
+    <>
+      {updateRequired && (
+        <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
+      )}
+      <ScopedChannelSidebar
+        accountId={accountId}
+        spaceId={spaceId}
+        entry={channelsEntry}
+        activeChannelId={shownId}
+        channelSettingsChannelId={settingsChannelId}
+        actions={channelListActions}
+        onOpenStage={openStage}
+      />
+    </>
   );
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
   useStageContextControls(active && textChannel !== null);
-  const position = textChannel === null ? 0 : ordered.findIndex((candidate) => candidate === textChannel) + 1;
   let stageHeader: ReactNode = null;
   if (textChannel !== null) {
     stageHeader = (
@@ -691,8 +705,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         spaceId={spaceId}
         channel={textChannel}
         categoryName={categories.find((category) => category.categoryId === textChannel.categoryId)?.name ?? null}
-        position={position}
-        place={place}
         membersOpen={membersShown}
         onToggleMembers={toggleMembers}
         pinsOpen={pinsShown}
@@ -818,7 +830,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               spaceName={space.name}
               avatar={space.avatar}
               ownerAccountId={space.ownerAccountId}
-              isOwner={space.isOwner}
+              isOwner={isOwner}
               permissions={permissions}
               channels={channels}
               categories={categories}

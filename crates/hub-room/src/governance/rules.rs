@@ -11,24 +11,26 @@ use std::{
 use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomOperationId},
+    limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
     room_category::derive_room_category_id,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
-        validate_category_created_context, validate_channel_access_revocation_context,
-        validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_device_revoked_context, validate_message_unpin_context,
-        validate_ownership_transfer_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        RoomGovernanceCheckpointAction, RoomScopedChainCutoffs, RoomScopedDenialKind,
+        validate_admin_removal_context, validate_category_created_context,
+        validate_channel_access_revocation_context, validate_channel_created_context,
+        validate_channel_key_epoch_context, validate_device_revoked_context,
+        validate_message_unpin_context, validate_ownership_transfer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
 };
 
 use super::{
-    FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
+    FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
     cuts::{Cuts, Precedence, named_precedence, ownership_of},
     graph::{Derived, Graph, Node, NodeId, Presence, Watch},
     subject::{GranteeId, OWNER, SubjectId, clock_for, conflict_class, holds},
@@ -37,6 +39,19 @@ use crate::{AccessLevel, ScopedRejectReason};
 
 /// A judgment, or the verdict that ends it early.
 type Judged<T> = Result<T, GovernanceVerdict>;
+
+/// Every bit stored channel content or a channel-scope record is judged by
+/// (P-SPACE-AUTHZ slice AZ1): reading and writing a channel, reacting,
+/// deleting others' messages and pinning, managing channels, and approving a
+/// held message. Kicks, bans, unbans, invites and role and Space management
+/// are judged in the Space scope, and voice against current standing, so a
+/// loss of those bits alone reaches no channel ([`Ctx::loss_reaches_channels`]).
+pub(super) const CHANNEL_JUDGED: RoomPermissions = RoomPermissions::VIEW_CHANNEL
+    .union(RoomPermissions::SEND_MESSAGE)
+    .union(RoomPermissions::ADD_REACTIONS)
+    .union(RoomPermissions::DELETE_OTHERS_MESSAGES)
+    .union(RoomPermissions::MANAGE_CHANNELS)
+    .union(RoomPermissions::MODERATE_MESSAGES);
 
 fn reject(reason: ScopedRejectReason) -> GovernanceVerdict {
     GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
@@ -797,6 +812,29 @@ impl<'a> Ctx<'a> {
             .unwrap_or(RoomPermissions::NONE)
     }
 
+    /// Whether a role or Admin loss taking `bits` from a grant of `role` --
+    /// `None` for an Admin appointment -- can change how anything in a
+    /// channel stands (P-SPACE-AUTHZ slice AZ1): an Admin loss always, a role
+    /// loss when `access_named` says an access grant names the role, or when
+    /// it takes a bit of [`CHANNEL_JUDGED`] the role ever gave.
+    /// Any other role loss is judged in the Space scope alone, and no channel
+    /// waits on a record of it.
+    pub(super) fn loss_reaches_channels(
+        &self,
+        role: Option<RoomOperationId>,
+        bits: RoomPermissions,
+        access_named: impl FnOnce(RoomOperationId) -> bool,
+    ) -> bool {
+        let Some(role) = role else {
+            return true;
+        };
+        access_named(role)
+            || bits
+                .intersection(self.role_had(role))
+                .intersection(CHANNEL_JUDGED)
+                != RoomPermissions::NONE
+    }
+
     /// Every bit the role's effective writes ever gave.
     pub(super) fn role_had(&self, role: RoomOperationId) -> RoomPermissions {
         self.role_writes(role)
@@ -988,7 +1026,11 @@ impl<'a> Ctx<'a> {
         let mut missing = Vec::new();
         for named_id in record.header.authority.as_slice().iter().skip(1) {
             let Some(named) = self.lookup(*named_id) else {
-                missing.push(*named_id);
+                // A role version pruned below a final checkpoint is settled:
+                // what it gave is in the versions kept above it.
+                if !self.graph.stubs.contains_key(named_id) {
+                    missing.push(*named_id);
+                }
                 continue;
             };
             let named_record = self.record(named);
@@ -1230,7 +1272,16 @@ impl<'a> Ctx<'a> {
             }
         }
         if records.is_empty() {
-            Kept::Missing
+            // P-SPACE-AUTHZ: with no record, an anchor holding the loss cuts
+            // the record at once, and a statement-free loss takes nothing
+            // else; any other waits for its record.
+            if self.anchor_holds(node, loss) {
+                Kept::Cuts
+            } else if self.record(loss).statement_free {
+                Kept::Keeps
+            } else {
+                Kept::Missing
+            }
         } else if records
             .iter()
             .all(|record| self.frontier_contains(*record, node))
@@ -1239,6 +1290,25 @@ impl<'a> Ctx<'a> {
         } else {
             Kept::Cuts
         }
+    }
+
+    /// Whether the loss `loss` lies in the governance the channel-scope
+    /// record `node` was written under (P-SPACE-AUTHZ section 2): a loss of
+    /// its own scope in its causal past, a Space loss one of its anchor's
+    /// heads is or rests on.
+    fn anchor_holds(&self, node: NodeId, loss: NodeId) -> bool {
+        let record = self.record(node);
+        if self.record(loss).body().scope == record.body().scope {
+            return self.graph.reaches(node, loss);
+        }
+        record.anchor_heads().any(|head| match self.lookup(head) {
+            Some(head) => head == loss || self.graph.reaches(head, loss),
+            None => self
+                .graph
+                .stubs
+                .get(&head)
+                .is_some_and(|stub| self.graph.stub_holds(stub, loss)),
+        })
     }
 
     /// Every valid revocation of the access grant `grant`.
@@ -1479,10 +1549,12 @@ impl<'a> Ctx<'a> {
         // be the one keeping it (erratum E4), so only a parent never admitted
         // makes a record wait.
         for parent in record.parents() {
-            let admitted = self.lookup(parent).is_some_and(|parent| {
-                let verdict = self.verdict(parent);
-                verdict.is_admitted() || *verdict == GovernanceVerdict::Held
-            });
+            let settled = self.graph.stubs.contains_key(&parent);
+            let admitted = settled
+                || self.lookup(parent).is_some_and(|parent| {
+                    let verdict = self.verdict(parent);
+                    verdict.is_admitted() || *verdict == GovernanceVerdict::Held
+                });
             if !admitted {
                 return dependency();
             }
@@ -1497,8 +1569,26 @@ impl<'a> Ctx<'a> {
         };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
-            _ => verdict,
+            // P-FORWARD-COMPAT slice 4: a rule this build cannot read may give
+            // the author what it lacks here, so while a critical record of one
+            // is present the record is kept, without effect.
+            _ => match verdict {
+                GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
+                    if reason.is_permission_denial() && self.critical_unknown_held() =>
+                {
+                    no_effect(reason)
+                }
+                verdict => verdict,
+            },
         }
+    }
+
+    /// Whether an admitted record this build cannot apply is critical
+    /// (P-FORWARD-COMPAT slice 4).
+    fn critical_unknown_held(&self) -> bool {
+        self.bucket(Watch::CriticalUnknown)
+            .iter()
+            .any(|critical| self.verdict(*critical).is_admitted())
     }
 
     /// How the losses of a record's author device judge a record that would
@@ -1679,6 +1769,20 @@ impl<'a> Ctx<'a> {
                 Reason::WordFilterPermissionDenied,
             ),
             Action::MessageApproved(_) => self.message_approved(node),
+            Action::GovernanceCheckpoint(checkpoint) => {
+                self.governance_checkpoint(node, checkpoint)
+            }
+            // P-FORWARD-COMPAT slice 4: kept, without effect, when its author
+            // stands as a member there, so no outsider fills the store.
+            Action::Unknown(_) => {
+                let verdict =
+                    self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
+                Ok(if verdict.is_effective() {
+                    no_effect(Reason::UnknownToThisBuild)
+                } else {
+                    verdict
+                })
+            }
         }
     }
 
@@ -2183,7 +2287,10 @@ impl<'a> Ctx<'a> {
 
     /// An epoch announcement (today's `authorize_channel_key_epoch`); a second
     /// initial one is its own subject and stands (see the parent module's
-    /// differences).
+    /// differences). Since P-KEY-BUNDLE an epoch names its line: a channel's,
+    /// announced in the channel's scope by a reader holding
+    /// `manage_channels`, or the Space's, announced in the Space scope by a
+    /// member holding it (D5); a line's previous epoch is of the same line.
     fn epoch_announced(
         &self,
         node: NodeId,
@@ -2192,12 +2299,13 @@ impl<'a> Ctx<'a> {
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
-        let Some(channel) = record.channel() else {
-            return Ok(reject(Reason::InvalidPayload));
-        };
-        self.channel_exists(channel)?;
+        let line = epoch.channel_id;
+        let channel = record.channel();
+        if let Some(channel) = channel {
+            self.channel_exists(channel)?;
+        }
         let previous_body = match previous {
-            Some(previous) => Some(self.epoch_standing(channel, previous)?),
+            Some(previous) => Some(self.epoch_standing(line, previous)?),
             None => None,
         };
         if validate_channel_key_epoch_context(&record.operation, previous_body.as_ref()).is_err() {
@@ -2213,11 +2321,12 @@ impl<'a> Ctx<'a> {
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
         }
-        self.require_channel(
-            node,
-            RoomPermissions::MANAGE_CHANNELS,
-            Reason::ChannelKeyEpochPermissionDenied,
-        )
+        let needed = RoomPermissions::MANAGE_CHANNELS;
+        let denied = Reason::ChannelKeyEpochPermissionDenied;
+        match channel {
+            Some(_) => self.require_channel(node, needed, denied),
+            None => self.require(node, needed, denied),
+        }
     }
 
     fn category_created(
@@ -2359,6 +2468,70 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// A governance checkpoint (P-SPACE-CHECKPOINTS sections 2 and 3, a
+    /// channel's since slice SC5): its author stands as a member at it, and
+    /// reads the channel for a channel's -- a checkpoint is no new authority,
+    /// so it needs no bit --, the previous checkpoint it names is one of its
+    /// scope in its causal past and has effect, it is due -- at least
+    /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above that one -- and
+    /// its counts and roots equal the recomputation at its causal frontier.
+    /// Every device holding its past reaches the same verdict, and one
+    /// lacking part of it keeps it waiting, as any record.
+    fn governance_checkpoint(
+        &self,
+        node: NodeId,
+        checkpoint: &RoomGovernanceCheckpointAction,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let previous = match checkpoint.previous {
+            Some(previous) => {
+                let previous = self.lookup(previous).ok_or_else(|| missing(previous))?;
+                let earlier = self.record(previous);
+                let follows = matches!(earlier.action, Action::GovernanceCheckpoint(_))
+                    && earlier.body().scope == record.body().scope
+                    && self.graph.in_past(node, previous);
+                if !follows {
+                    return Ok(reject(Reason::InvalidCheckpoint));
+                }
+                Some(previous)
+            }
+            None => None,
+        };
+        // A channel's checkpoint (slice SC5) needs its author to read the
+        // channel too.
+        let standing = if record.channel().is_some() {
+            self.require_channel(node, RoomPermissions::NONE, Reason::InvalidCheckpoint)?
+        } else {
+            self.require(node, RoomPermissions::NONE, Reason::InvalidCheckpoint)?
+        };
+        if !standing.is_effective() {
+            return Ok(standing);
+        }
+        if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
+            return Ok(no_effect(Reason::CheckpointNotDue));
+        }
+        if self.graph.nested {
+            return Ok(GovernanceVerdict::Effective);
+        }
+        let digest = checkpoint::of_record(self.graph, node);
+        let (base_records, base_bytes) = previous
+            .map(|previous| checkpoint::of_record(self.graph, previous))
+            .map_or((0, 0), |base| (base.covered_records, base.covered_bytes));
+        let due = digest.covered_records.saturating_sub(base_records)
+            >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
+            || digest.covered_bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
+        if !due {
+            return Ok(no_effect(Reason::CheckpointNotDue));
+        }
+        Ok(if digest.matches(checkpoint) {
+            GovernanceVerdict::Effective
+        } else {
+            no_effect(Reason::CheckpointMismatch)
+        })
+    }
+
     /// An approval of a held message (test round 1, T34): `moderate_messages`
     /// and access to its channel, which must exist. What it names is content
     /// governance never reads; a second approval of one revision changes
@@ -2379,6 +2552,8 @@ impl<'a> Ctx<'a> {
     /// Whether a loss's frontier covers every operation of `subject` (only
     /// `device`'s, for a device loss) in its causal past at or below the
     /// cutoffs it states: a cutoff states at least what its author had seen.
+    /// A chain of the loss's own scope it does not list is cut at its top in
+    /// the frontier (P-SPACE-AUTHZ slice AZ0), so it always covers.
     fn covers(
         &self,
         node: NodeId,
@@ -2389,29 +2564,26 @@ impl<'a> Ctx<'a> {
         let Some(frontier) = &self.record(node).frontier else {
             return false;
         };
-        frontier.maxima.iter().all(|(chain, maxima)| {
-            let chain = &self.graph.chains[*chain];
-            let other_device =
-                device.is_some_and(|device| device != (chain.device, chain.generation));
-            if chain.account != subject || other_device {
-                return true;
-            }
-            let top = maxima
-                .iter()
-                .map(|maximal| self.record(*maximal).seq())
-                .max()
-                .unwrap_or(0);
-            let stated = cutoffs
-                .as_slice()
-                .iter()
-                .find(|cutoff| {
-                    cutoff.writer_membership_operation_id.is_none()
-                        && cutoff.device_id == chain.device
-                        && cutoff.device_generation == chain.generation
-                })
-                .map_or(0, |cutoff| cutoff.author_seq);
-            top <= stated
-        })
+        self.graph
+            .frontier_tops(frontier)
+            .into_iter()
+            .all(|(chain, (top, _))| {
+                let chain = &self.graph.chains[chain];
+                let other_device =
+                    device.is_some_and(|device| device != (chain.device, chain.generation));
+                if chain.account != subject || other_device {
+                    return true;
+                }
+                cutoffs
+                    .as_slice()
+                    .iter()
+                    .find(|cutoff| {
+                        cutoff.writer_membership_operation_id.is_none()
+                            && cutoff.device_id == chain.device
+                            && cutoff.device_generation == chain.generation
+                    })
+                    .is_none_or(|cutoff| top <= cutoff.author_seq)
+            })
     }
 
     /// Whether `account` is an Admin to a record reading its incarnation's

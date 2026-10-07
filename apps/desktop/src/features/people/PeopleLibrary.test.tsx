@@ -57,9 +57,10 @@ describe("PeopleLibrary", () => {
     expect(hasPart(html, "person-row", "name")).toBe(true);
   });
 
-  it("prompts to prepare a friend invite when there is none yet", () => {
+  it("says the friend invite is preparing itself when there is none yet", () => {
     const html = render(null, null, []);
-    expect(byRole(html, "button", "Retry friend invite")).not.toBeNull();
+    expect(html).toContain("Preparing friend invite");
+    expect(byRole(html, "button", "Retry friend invite")).toBeNull();
   });
 
   it("offers the invite to copy and a QR button once one exists", () => {

@@ -46,26 +46,27 @@ export type ScopedLinkRedemptionResult =
 
 /**
  * Redeems a Space code or either link kind, chosen by its own prefix;
- * `displayName` is only meaningful for a join-link or code redemption (an
- * approval request's own requester-visible name) and is ignored for an
- * invite link, matching `scopedRedeemInviteLink`'s own single-argument
- * signature.
+ * `displayName` and `note` are only meaningful for a join-link or code
+ * redemption (an approval request's own name and note, shown to whoever
+ * decides it) and are ignored for an invite link, matching
+ * `scopedRedeemInviteLink`'s own single-argument signature.
  */
 export async function redeemScopedLinkText(
   linkText: string,
   displayName: string | null,
+  note: string | null,
 ): Promise<ScopedLinkRedemptionResult> {
   const input = parseInviteInput(linkText);
   if (input.kind === "malformed") return { outcome: "error", errorCode: "code_malformed" };
   const trimmed = linkText.trim();
   try {
-    if (input.kind === "code") return await joinSpaceByCode(input.code, displayName);
+    if (input.kind === "code") return await joinSpaceByCode(input.code, displayName, note);
     if (trimmed.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
       const response = await scopedRedeemInviteLink(trimmed);
       return { outcome: "joined", spaceId: response.spaceId };
     }
     if (trimmed.startsWith(SCOPED_JOIN_LINK_PREFIX)) {
-      const response = await scopedRedeemJoinLink(trimmed, displayName);
+      const response = await scopedRedeemJoinLink(trimmed, displayName, note);
       return response.outcome === "joined"
         ? { outcome: "joined", spaceId: response.spaceId }
         : { outcome: "requestPending", spaceId: response.spaceId };

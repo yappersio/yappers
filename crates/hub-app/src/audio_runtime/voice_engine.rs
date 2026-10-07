@@ -1,25 +1,66 @@
 //! The media core of one voice session, free of transport and keys: one
-//! [`VoiceSender`] fanned out to every link, one [`VoiceReceiver`] per
-//! link's remote sender and one [`VoiceMixer`] for playback, which plays each
-//! link's sender at the volume this device gave its person, and the sound of
-//! a screen share this device watches at the stream volume. The session
-//! runtime drives it with explicit frame times; so do its tests.
+//! [`VoiceSender`] fanned out to every link, one [`VoiceReceiver`] per remote
+//! speaker and one [`VoiceMixer`] for playback, which plays each speaker at
+//! the volume this device gave its person, and the sound of a screen share
+//! this device watches at the stream volume. The session runtime drives it
+//! with explicit frame times; so do its tests.
+//!
+//! ## Speakers and links
+//!
+//! A receiver belongs to a speaker, a remote device ([`VoiceSpeaker`]), and
+//! plays at the volume this device gave the speaker's account. A link is
+//! only a way its frames arrive. A mesh link carries its peer's voice;
+//! P-VOICE-FORWARDERS adds forwarder links that carry several speakers, and
+//! while a call switches between the two, one speaker's frames may arrive on
+//! both. Its receiver's jitter buffer drops the second copy of a frame by
+//! sequence, so the switch is never heard. A speaker's receiver takes the
+//! binding of the link it was first heard on, its home link, and its
+//! receiver reports go back on that link; a speaker stays while any link
+//! still names it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use hub_audio::{
     DecodedPlayout, MediaBinding, MediaDatagram, MeterReading, PeerVolume, PlayoutSource,
     ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig,
     VoiceReceiver, VoiceSender, VoiceTuning,
 };
+use hub_core::ids::{AccountId, DeviceId};
 
 use super::LiveAudioTransportError;
 
-/// Most peer links one voice session holds: every other member of a
-/// 100-member voice channel.
-pub const MAX_VOICE_PEER_LINKS: usize = 99;
+/// Whose voice a receiver plays: a remote participant's device, whichever
+/// link its frames arrive on.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct VoiceSpeaker {
+    pub(crate) account_id: AccountId,
+    pub(crate) device_id: DeviceId,
+}
+
+/// Most peer links one voice session holds: every other participant of a
+/// call of 75 (P-VOICE-FORWARDERS), a forwarder linked to all of them.
+pub const MAX_VOICE_PEER_LINKS: usize = 74;
 /// Most media forwarder links one voice session holds besides its peers.
 pub const MAX_VOICE_GATEWAY_LINKS: usize = 1;
+
+/// How long a speaker only forwarded to this device stays without a frame,
+/// in 20 ms ticks: ten seconds.
+const FORWARDED_IDLE_TICKS: u32 = 500;
+
+/// This device's last frame encoded to a packet, what a large call signs
+/// and sends its forwarders (P-VOICE-FORWARDERS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OwnFrame {
+    pub(super) sequence: u64,
+    pub(super) capture_timestamp_us: u64,
+    /// The frame's own HAU1 flags.
+    pub(super) flags: u16,
+    /// Its level as RFC 6464 counts it.
+    pub(super) level: u8,
+    /// It continues the packet before it.
+    pub(super) voiced: bool,
+    pub(super) payload: Vec<u8>,
+}
 
 /// What a voice link connects to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,8 +118,52 @@ impl LinkReceiveMetrics {
 struct EngineLink {
     kind: VoiceLinkKind,
     binding: MediaBinding,
+    /// The speaker whose voice the link carries itself: its peer.
+    peer: VoiceSpeaker,
+}
+
+/// One remote speaker (see the module doc).
+struct Speaker {
+    /// Its jitter buffer and decoder, under the binding of the link it was
+    /// first heard on, whatever link a frame arrives on.
     receiver: VoiceReceiver,
+    binding: MediaBinding,
+    /// The link its receiver reports go back on: the first that named it,
+    /// then, once that one leaves, another that still does.
+    home: VoiceLinkId,
+    /// Every link that names the speaker, the home link included.
+    links: BTreeSet<VoiceLinkId>,
     metrics: LinkReceiveMetrics,
+    /// Ticks since its last frame; a speaker only forwarded to this device
+    /// leaves after [`FORWARDED_IDLE_TICKS`] of them.
+    idle_ticks: u32,
+    /// No link carries it as its peer: its frames come from a forwarder.
+    forwarded: bool,
+}
+
+impl Speaker {
+    fn new(
+        link: VoiceLinkId,
+        binding: MediaBinding,
+        forwarded: bool,
+    ) -> Result<Self, VoiceMediaError> {
+        Ok(Self {
+            receiver: VoiceReceiver::new(binding)?,
+            binding,
+            home: link,
+            links: BTreeSet::from([link]),
+            metrics: LinkReceiveMetrics::default(),
+            idle_ticks: 0,
+            forwarded,
+        })
+    }
+
+    /// Counts the receiver's last report into the totals.
+    fn finish_report(&mut self) {
+        if let Some(report) = self.receiver.take_receiver_report() {
+            self.metrics.observe_report(report);
+        }
+    }
 }
 
 /// Muted, nothing is encoded or sent and receivers keep playing; the first
@@ -87,8 +172,9 @@ struct EngineLink {
 /// while sending still follows mute. Muting never touches a stream's sound.
 pub(super) struct VoiceEngine {
     sender: VoiceSender,
-    mixer: VoiceMixer,
+    mixer: VoiceMixer<VoiceSpeaker>,
     links: BTreeMap<VoiceLinkId, EngineLink>,
+    speakers: BTreeMap<VoiceSpeaker, Speaker>,
     muted: bool,
     deafened: bool,
     /// The last capture frame was voiced (plan slice V8): encoded to a packet
@@ -99,6 +185,9 @@ pub(super) struct VoiceEngine {
     /// The level and gate of the last capture frame the capture chain
     /// processed, `None` when the last one never reached it (muted).
     capture: Option<MeterReading>,
+    /// The last capture frame encoded to a packet, for a large call's signed
+    /// frame; `None` when the last one was not.
+    own: Option<OwnFrame>,
 }
 
 impl VoiceEngine {
@@ -110,22 +199,27 @@ impl VoiceEngine {
             sender: VoiceSender::new(processing, bitrate)?,
             mixer: VoiceMixer::new(),
             links: BTreeMap::new(),
+            speakers: BTreeMap::new(),
             muted: false,
             deafened: false,
             voiced: false,
             last_packet: None,
             capture: None,
+            own: None,
         })
     }
 
-    /// Adds a link with its own receiver and sending state, refusing one
-    /// beyond [`MAX_VOICE_PEER_LINKS`] peers or [`MAX_VOICE_GATEWAY_LINKS`]
-    /// gateways.
+    /// Adds a link with its sending state, carrying `peer`'s voice, refusing
+    /// one beyond [`MAX_VOICE_PEER_LINKS`] peers or
+    /// [`MAX_VOICE_GATEWAY_LINKS`] gateways. A speaker heard for the first
+    /// time gets its receiver under the link's binding; one already heard
+    /// keeps its own.
     pub(super) fn add_link(
         &mut self,
         link: VoiceLinkId,
         kind: VoiceLinkKind,
         binding: MediaBinding,
+        peer: VoiceSpeaker,
     ) -> Result<(), LiveAudioTransportError> {
         let capacity = match kind {
             VoiceLinkKind::Peer => MAX_VOICE_PEER_LINKS,
@@ -139,36 +233,84 @@ impl VoiceEngine {
         if holding >= capacity {
             return Err(LiveAudioTransportError::VoiceLinkCapacity);
         }
-        let receiver = VoiceReceiver::new(binding)?;
+        if self.links.contains_key(&link) {
+            return Err(VoiceMediaError::DuplicateLink.into());
+        }
+        let heard_first = if self.speakers.contains_key(&peer) {
+            None
+        } else {
+            Some(Speaker::new(link, binding, false)?)
+        };
         self.sender.add_link(link, binding.transport_epoch)?;
+        match heard_first {
+            Some(speaker) => {
+                self.speakers.insert(peer, speaker);
+            }
+            None => {
+                if let Some(speaker) = self.speakers.get_mut(&peer) {
+                    speaker.links.insert(link);
+                    speaker.forwarded = false;
+                }
+            }
+        }
         self.links.insert(
             link,
             EngineLink {
                 kind,
                 binding,
-                receiver,
-                metrics: LinkReceiveMetrics::default(),
+                peer,
             },
         );
         Ok(())
     }
 
-    /// Stops the link's receiver and sending to it, leaving every other link
-    /// as it was. Returns the link's final totals, or `None` for a link not
-    /// in the session.
+    /// Stops sending to the link and takes it from every speaker it names,
+    /// leaving every other link as it was. A speaker no other link names
+    /// leaves with it. Returns the totals of the link's peer, or `None` for a
+    /// link not in the session.
     pub(super) fn remove_link(
         &mut self,
         link: VoiceLinkId,
     ) -> Result<Option<LinkReceiveMetrics>, VoiceMediaError> {
-        let Some(mut state) = self.links.remove(&link) else {
+        let Some(state) = self.links.remove(&link) else {
             return Ok(None);
         };
-        self.mixer.forget(link);
         self.sender.remove_link(link)?;
-        if let Some(report) = state.receiver.take_receiver_report() {
-            state.metrics.observe_report(report);
+        let peer_metrics = self.speakers.get_mut(&state.peer).map(|speaker| {
+            speaker.finish_report();
+            speaker.metrics
+        });
+        self.drop_link_from_speakers(link);
+        self.rehome_speakers(link);
+        Ok(peer_metrics)
+    }
+
+    /// Takes `link` from every speaker that names it, dropping each speaker
+    /// no link names any more.
+    fn drop_link_from_speakers(&mut self, link: VoiceLinkId) {
+        let mut gone = Vec::new();
+        for (key, speaker) in &mut self.speakers {
+            if speaker.links.remove(&link) && speaker.links.is_empty() {
+                gone.push(*key);
+            }
         }
-        Ok(Some(state.metrics))
+        for key in gone {
+            self.speakers.remove(&key);
+            self.mixer.forget(key);
+        }
+    }
+
+    /// Gives each speaker whose home link `left` was a new home among the
+    /// links still naming it. Its receiver plays on as it was, so nothing of
+    /// it is lost or heard twice.
+    fn rehome_speakers(&mut self, left: VoiceLinkId) {
+        for speaker in self.speakers.values_mut() {
+            if speaker.home == left
+                && let Some(home) = speaker.links.first()
+            {
+                speaker.home = *home;
+            }
+        }
     }
 
     pub(super) fn set_muted(&mut self, muted: bool) {
@@ -179,11 +321,13 @@ impl VoiceEngine {
         self.deafened = deafened;
     }
 
-    /// Plays `link`'s remote sender at `volume` from its next frame on;
-    /// nothing for a link not in the session.
-    pub(super) fn set_link_volume(&mut self, link: VoiceLinkId, volume: PeerVolume) {
-        if self.links.contains_key(&link) {
-            self.mixer.set_volume(link, volume);
+    /// Plays every speaker of `account_id` at `volume` from its next frame
+    /// on; nothing for an account with no speaker in the session.
+    pub(super) fn set_account_volume(&mut self, account_id: AccountId, volume: PeerVolume) {
+        for speaker in self.speakers.keys() {
+            if speaker.account_id == account_id {
+                self.mixer.set_volume(*speaker, volume);
+            }
         }
     }
 
@@ -207,6 +351,7 @@ impl VoiceEngine {
     ) -> Result<Vec<(VoiceLinkId, MediaDatagram)>, VoiceMediaError> {
         self.voiced = false;
         self.capture = None;
+        self.own = None;
         if self.muted {
             return Ok(Vec::new());
         }
@@ -221,6 +366,14 @@ impl VoiceEngine {
             .last_packet
             .is_some_and(|last| frame.sequence == last.wrapping_add(1));
         self.last_packet = Some(frame.sequence);
+        self.own = Some(OwnFrame {
+            sequence: frame.sequence,
+            capture_timestamp_us: frame.capture_timestamp_us,
+            flags: frame.flags,
+            level: frame.level,
+            voiced: self.voiced,
+            payload: frame.payload.clone(),
+        });
         Ok(frame
             .recipients
             .iter()
@@ -248,18 +401,76 @@ impl VoiceEngine {
         self.capture
     }
 
-    /// Queues one frame from the link's remote sender. A frame for a link no
-    /// longer in the session was in flight when it left and is dropped.
+    /// The last capture frame [`Self::encode_capture`] encoded to a packet,
+    /// as a large call signs it; `None` when the last one was not.
+    pub(super) const fn last_encoded(&self) -> Option<&OwnFrame> {
+        self.own.as_ref()
+    }
+
+    /// Queues one frame from the link's peer. A frame for a link no longer in
+    /// the session was in flight when it left and is dropped; a copy of a
+    /// frame already queued from another link is dropped by its receiver.
     pub(super) fn ingest(
         &mut self,
         link: VoiceLinkId,
-        frame: MediaDatagram,
+        mut frame: MediaDatagram,
         arrival_timestamp_us: u64,
     ) -> Result<(), VoiceMediaError> {
-        if let Some(state) = self.links.get_mut(&link) {
-            state.receiver.ingest(frame, arrival_timestamp_us)?;
-        }
+        let Some(peer) = self.links.get(&link).map(|state| state.peer) else {
+            return Ok(());
+        };
+        let Some(speaker) = self.speakers.get_mut(&peer) else {
+            return Ok(());
+        };
+        // The link checked the frame against its own binding; the speaker's
+        // receiver may hold another link's.
+        frame.binding = speaker.binding;
+        speaker.idle_ticks = 0;
+        speaker.receiver.ingest(frame, arrival_timestamp_us)?;
         Ok(())
+    }
+
+    /// Queues one frame of `speaker`'s that a forwarder sent on `link`
+    /// (P-VOICE-FORWARDERS), its signature checked by the caller. A speaker
+    /// heard here first gets a receiver under the link's binding; its
+    /// reports go to that forwarder. Nothing for a link not in the session.
+    pub(super) fn ingest_forwarded(
+        &mut self,
+        link: VoiceLinkId,
+        speaker: VoiceSpeaker,
+        mut frame: MediaDatagram,
+        arrival_timestamp_us: u64,
+    ) -> Result<(), VoiceMediaError> {
+        let Some(binding) = self.links.get(&link).map(|state| state.binding) else {
+            return Ok(());
+        };
+        let heard = match self.speakers.entry(speaker) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Speaker::new(link, binding, true)?),
+        };
+        heard.links.insert(link);
+        frame.binding = heard.binding;
+        heard.idle_ticks = 0;
+        heard.receiver.ingest(frame, arrival_timestamp_us)?;
+        Ok(())
+    }
+
+    /// Whether `speaker` has a receiver in the session.
+    pub(super) fn has_speaker(&self, speaker: VoiceSpeaker) -> bool {
+        self.speakers.contains_key(&speaker)
+    }
+
+    /// Drops `speaker` when only forwarders carry it: it left the call or
+    /// may no longer be heard. A link's own peer stays with its link.
+    pub(super) fn forget_forwarded(&mut self, speaker: VoiceSpeaker) {
+        if self
+            .speakers
+            .get(&speaker)
+            .is_some_and(|state| state.forwarded)
+        {
+            self.speakers.remove(&speaker);
+            self.mixer.forget(speaker);
+        }
     }
 
     /// Plays a watched stream's sound at `volume` from its next frame on.
@@ -275,17 +486,28 @@ impl VoiceEngine {
         &mut self,
         stream: Option<&[i16]>,
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
-        let mut frames = Vec::with_capacity(self.links.len());
-        for (link, state) in &mut self.links {
-            if let DecodedPlayout::Frame { pcm, source, .. } = state.receiver.playout()? {
-                state.metrics.observe_playout(source);
-                frames.push((*link, pcm));
+        let mut frames = Vec::with_capacity(self.speakers.len());
+        for (key, speaker) in &mut self.speakers {
+            speaker.idle_ticks = speaker.idle_ticks.saturating_add(1);
+            if let DecodedPlayout::Frame { pcm, source, .. } = speaker.receiver.playout()? {
+                speaker.metrics.observe_playout(source);
+                frames.push((*key, pcm));
             }
+        }
+        let idle: Vec<VoiceSpeaker> = self
+            .speakers
+            .iter()
+            .filter(|(_, speaker)| speaker.forwarded && speaker.idle_ticks >= FORWARDED_IDLE_TICKS)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in idle {
+            self.speakers.remove(&key);
+            self.mixer.forget(key);
         }
         if self.deafened {
             return Ok(None);
         }
-        let played = frames.iter().map(|(link, pcm)| (*link, pcm.as_slice()));
+        let played = frames.iter().map(|(key, pcm)| (*key, pcm.as_slice()));
         let Some(mix) = self.mixer.mix(played, stream)? else {
             return Ok(None);
         };
@@ -293,15 +515,17 @@ impl VoiceEngine {
         Ok(Some(mix))
     }
 
-    /// Every link's receiver report for the frames played since the last
-    /// one, counted into that link's totals.
+    /// Every speaker's receiver report for the frames played since the last
+    /// one, counted into its totals, for the speaker's home link and under
+    /// that link's transport epoch, the one its sender expects there.
     pub(super) fn take_receiver_reports(&mut self) -> Vec<(VoiceLinkId, ReceiverReport)> {
-        self.links
-            .iter_mut()
-            .filter_map(|(link, state)| {
-                let report = state.receiver.take_receiver_report()?;
-                state.metrics.observe_report(report);
-                Some((*link, report))
+        self.speakers
+            .values_mut()
+            .filter_map(|speaker| {
+                let mut report = speaker.receiver.take_receiver_report()?;
+                speaker.metrics.observe_report(report);
+                report.transport_epoch = self.links.get(&speaker.home)?.binding.transport_epoch;
+                Some((speaker.home, report))
             })
             .collect()
     }

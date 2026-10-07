@@ -1,23 +1,24 @@
 /*
- * Aperture (`lens-light`) colour tokens: the 147 names of the colour contract
+ * Aperture (`lens-light`) colour tokens: the 148 names of the colour contract
  * (design-system 3.3) with the values of design-system 3.4.4. Imported into
  * hub.tokens by styles/imports/p1a.css; tokenParity.test.ts and
  * tokenContrast.test.ts read this file.
  */
 .hub-look-lens-light {
   color-scheme: light;
+  --hub-panel-opacity: 90%;
   --hub-bg-window: #efeeea;
-  --hub-surface-chrome: #efeeea;
+  --hub-surface-chrome: color-mix(in srgb, var(--hub-surface-chrome-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-chrome-solid: #efeeea;
-  --hub-surface-nav: #efeeea;
+  --hub-surface-nav: color-mix(in srgb, var(--hub-surface-nav-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-nav-solid: #efeeea;
-  --hub-surface-reading: #ffffff;
+  --hub-surface-reading: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-reading-solid: #ffffff;
-  --hub-surface-aside: #ffffff;
+  --hub-surface-aside: color-mix(in srgb, var(--hub-surface-aside-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-aside-solid: #ffffff;
   --hub-surface-raised: #ffffff;
   --hub-surface-sunken: #f6f6f4;
-  --hub-surface-overlay: #ffffff;
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
   --hub-surface-overlay-solid: #ffffff;
   --hub-surface-scrim: rgba(22, 23, 26, 0.32);
   --hub-surface-hover: #f6f6f4;
@@ -28,7 +29,7 @@
   --hub-text-primary: #16171a;
   --hub-text-body: #1c1d21;
   --hub-text-secondary: #43474f;
-  --hub-text-tertiary: #5d6269;
+  --hub-text-tertiary: #51565d;
   --hub-text-disabled: #9a9ea6;
   --hub-text-placeholder: #5d6269;
   --hub-text-on-accent: #ffffff;
@@ -66,7 +67,7 @@
   --hub-info-ink: #2349b5;
   --hub-positive: #1d9c54;
   --hub-positive-soft: #e6f6ec;
-  --hub-positive-ink: #157a41;
+  --hub-positive-ink: #10753c;
   --hub-warning: #b07409;
   --hub-warning-soft: #fff5e1;
   --hub-warning-ink: #8a5300;
@@ -81,7 +82,7 @@
   --hub-presence-online: #1fa85a;
   --hub-presence-away: #d08a12;
   --hub-presence-offline: #9a9ea6;
-  --hub-voice-live: #14733e;
+  --hub-voice-live: #04632e;
   --hub-voice-speaking: #18964f;
   --hub-voice-speaking-glow: rgba(31, 168, 90, 0.42);
   --hub-voice-panel-bg: #ffffff;
@@ -152,4 +153,15 @@
   --hub-match-fg: #16171a;
   --hub-skeleton: rgba(22, 23, 26, 0.06);
   --hub-caret: #2d5bd7;
+
+  /* Shared bird: approved palette, no per-component raw colors. */
+  --hub-logo-body: var(--hub-text-primary);
+  --hub-logo-beak: var(--hub-attention);
+  --hub-logo-gradient-start: var(--hub-text-primary);
+  --hub-logo-gradient-mid: var(--hub-text-primary);
+  --hub-logo-gradient-end: var(--hub-text-primary);
+  --hub-logo-stroke: var(--hub-text-primary);
+  --hub-logo-shade: var(--hub-text-primary);
+  --hub-logo-highlight: var(--hub-text-primary);
+  --hub-logo-rim: var(--hub-text-primary);
 }

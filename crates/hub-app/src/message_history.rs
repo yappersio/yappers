@@ -1,23 +1,31 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    bounded::{BoundedVec, LimitError},
+    bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageReply, DirectMessageText,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageAttachment, DirectMessageAttachments,
+        DirectMessageAttachmentsText, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
+        DirectMessageText,
+    },
+    dm_history::{
+        DecodedDmHistoryEntry, DmHistoryClear, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt,
+        DmHistoryEntry, DmHistoryMessage, DmHistoryRead,
     },
     ids::{AccountId, ContentId, DeliveryId, PacketId},
-    wire::{ContentType, ContentTypeError, WireVersion},
+    packet::PacketEnvelope,
+    wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, LocalMessageDirection, LocalMessageError, open_local_message,
     open_local_message_body,
 };
 use hub_store::{
-    ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchivePage,
-    MessageArchiveStoreError, MessageArchiveUsage,
+    ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE,
+    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchivePage, MessageArchiveStoreError,
+    MessageArchiveUsage, OutboxStoreError, ParkedUnknownCategory,
 };
 
 use crate::{
@@ -26,7 +34,20 @@ use crate::{
     shared_content::{
         MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, SHARED_CONTENT_SCAN_PAGE, message_links,
     },
+    supported_friend_content::shows_placeholder,
 };
+
+pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
+    envelope.kind == hub_core::wire::PacketKind::GENERIC
+        && matches!(
+            envelope.content_type.as_str(),
+            MESSAGE_ARCHIVE_CONTENT_TYPE
+                | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+                | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
+                | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+        )
+}
 
 /// How many characters of the replied-to message's first line a reply's
 /// excerpt keeps (test round 1, T20), in Space channels and DMs alike.
@@ -56,7 +77,15 @@ pub struct ConversationMessage {
     pub created_at_ms: u64,
     pub admitted_at_ms: u64,
     pub archive_seq: u64,
+    /// The opaque cursor of the page just older than this message
+    /// (P-MULTI-DEVICE-DM, D3), for a reader that keeps only part of what it
+    /// loaded and pages on from its oldest kept message.
+    pub page_cursor: String,
+    /// The DM's text, or a DM with files its caption: as its author last
+    /// edited it (P-MULTI-DEVICE-DM, D4).
     pub text: String,
+    /// When its author last edited the DM, `None` for one never edited.
+    pub edited_at_ms: Option<u64>,
     /// The DM this one answers (test round 1, T20), `None` for one that
     /// answers nothing.
     pub reply_to: Option<ConversationReply>,
@@ -96,12 +125,12 @@ pub enum DirectMessageSharedItem {
 }
 
 /// One page of a DM conversation's shared content (test round 1, T23),
-/// newest first; `next_before_seq` resumes older messages as a conversation
+/// newest first; `next_before` resumes older messages as a conversation
 /// page's does, `None` once the oldest was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectMessageSharedContentPage {
     pub entries: Vec<DirectMessageSharedEntry>,
-    pub next_before_seq: Option<u64>,
+    pub next_before: Option<String>,
 }
 
 /// An archived DM opened (test round 1, T29h): its text, and the files it
@@ -124,7 +153,7 @@ impl OpenedDirectMessage {
 
 /// The DM a conversation message answers (test round 1, T20), resolved from
 /// what this device's archive holds when the page is read, so an answered
-/// DM retention removed, or a cleared conversation, reads as missing.
+/// DM of a cleared conversation reads as missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationReply {
     /// The answered DM's delivery id, the id its conversation message
@@ -133,8 +162,8 @@ pub struct ConversationReply {
     pub state: ConversationReplyState,
 }
 
-/// Whether a reply's target is at hand (test round 1, T20). DMs have no
-/// deletion of their own, so a target is either archived here or missing.
+/// Whether a reply's target is at hand (test round 1, T20): archived here,
+/// or missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversationReplyState {
     /// The answered DM is archived in this conversation: who wrote it --
@@ -148,17 +177,22 @@ pub enum ConversationReplyState {
         mentions_reader: bool,
     },
     /// No DM of this conversation is archived under the id: never received,
-    /// removed by retention or clearing, or named from another conversation,
-    /// which reads exactly the same.
+    /// removed by clearing, deleted by its author (P-MULTI-DEVICE-DM, D4), or
+    /// named from another conversation, which reads exactly the same.
     Missing,
 }
 
-/// One bounded newest-first device-local conversation page.
+/// One bounded newest-first device-local conversation page, ordered by when
+/// each message was written (P-MULTI-DEVICE-DM, D3). `next_before` is the
+/// opaque cursor the next older page starts from, `None` once the oldest was
+/// read; `read_through_seq` is in archive sequence, which unread counting
+/// keeps.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConversationHistoryPage {
     pub messages: Vec<ConversationMessage>,
-    pub next_before_seq: Option<u64>,
+    pub next_before: Option<String>,
     pub read_through_seq: Option<u64>,
+    pub read_through_created_at_ms: Option<u64>,
 }
 
 /// The conversation page that holds one DM (test round 1, T20), for jumping
@@ -169,6 +203,16 @@ pub struct ConversationHistoryPage {
 pub struct ConversationAroundPage {
     pub page: ConversationHistoryPage,
     pub has_newer: bool,
+}
+
+/// P-FORWARD-COMPAT: a DM a newer build sent that this one parked, shown as
+/// a row saying it needs a newer version (`crate::supported_friend_content`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationPlaceholder {
+    pub delivery_id: DeliveryId,
+    pub packet_id: PacketId,
+    pub content_type: String,
+    pub created_at_ms: u64,
 }
 
 /// What one outgoing DM carries (test round 1, T20): a plain DM's bare UTF-8
@@ -189,20 +233,54 @@ impl<'app> MessageHistoryUseCases<'app> {
         Self { app }
     }
 
+    /// The newest-first page of the conversation with `peer` older than the
+    /// opaque cursor `before`, a previous page's `next_before`; the newest
+    /// page without one. A cursor this module did not hand out is
+    /// [`MessageHistoryError::InvalidCursor`].
     pub fn page(
         &self,
         device: &DeviceKeyBundle,
         local_account: AccountId,
         peer: AccountId,
-        before_seq: Option<u64>,
+        before: Option<&str>,
         limit: usize,
     ) -> Result<ConversationHistoryPage, MessageHistoryError> {
-        let page =
-            self.app
-                .store()
-                .message_archive()
-                .page(local_account, peer, before_seq, limit)?;
+        let before = before.map(decode_page_cursor).transpose()?;
+        let page = self
+            .app
+            .store()
+            .message_archive()
+            .page(local_account, peer, before, limit)?;
         self.open_page(device, local_account, peer, page)
+    }
+
+    /// The DMs `peer` sent `local_account` that this build parked and a
+    /// newer one shows (see [`ConversationPlaceholder`]), oldest parked
+    /// first: at most [`hub_store::MAX_PARKED_UNKNOWN_PER_PEER`].
+    pub fn placeholders(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+    ) -> Result<Vec<ConversationPlaceholder>, MessageHistoryError> {
+        let rows = self
+            .app
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageContent, peer)
+            .map_err(MessageArchiveStoreError::from)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let envelope = decode_canonical_body::<PacketEnvelope>(&row.bytes).ok()?;
+                let shown = envelope.to_account == local_account
+                    && shows_placeholder(envelope.content_type.as_str());
+                shown.then(|| ConversationPlaceholder {
+                    delivery_id: envelope.delivery_id,
+                    packet_id: envelope.packet_id,
+                    content_type: envelope.content_type.as_str().to_owned(),
+                    created_at_ms: envelope.created_at_ms,
+                })
+            })
+            .collect())
     }
 
     /// The page of the conversation with `peer` that holds the DM archived
@@ -255,6 +333,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             version: WireVersion::new(),
             reply_to,
             text: DirectMessageText::new(text.to_owned())?,
+            ext: Default::default(),
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_REPLY_CONTENT_TYPE.to_owned())?,
@@ -283,6 +362,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             reply_to,
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
+            ext: Default::default(),
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
@@ -290,11 +370,96 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
+    /// Frames an edit (P-MULTI-DEVICE-DM, D4) of the DM delivered as `target`:
+    /// one of the local account's own DMs in the conversation with `peer`,
+    /// which this device archives, else
+    /// [`MessageHistoryError::ChangeTargetUnavailable`]. `text` replaces its
+    /// text, or for a DM that carries files its caption; it may not be blank
+    /// ([`MessageHistoryError::EmptyEdit`]) or longer than the DM may carry
+    /// ([`MessageHistoryError::Limit`]).
+    pub fn edit_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        text: &str,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let message = self.own_message(local_account, peer, target)?;
+        if text.trim().is_empty() {
+            return Err(MessageHistoryError::EmptyEdit);
+        }
+        if message.body() == ArchivedMessageBody::Attachments
+            && text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
+        {
+            DirectMessageAttachmentsText::new(text.to_owned())?;
+        }
+        let edit = DirectMessageEdit {
+            version: WireVersion::new(),
+            target,
+            text: DirectMessageText::new(text.to_owned())?,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_EDIT_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&edit)?,
+        })
+    }
+
+    /// Frames a delete for everyone of an own archived DM without changing delivery state.
+    pub fn prepare_delete_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        self.own_message(local_account, peer, target)?;
+        let delete = DirectMessageDelete {
+            version: WireVersion::new(),
+            target,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_DELETE_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&delete)?,
+        })
+    }
+
+    /// Frames an own DM's delete and durably cancels a still-pending original delivery.
+    /// Serializes with retries; callers with a mailbox transport should run its cancellation
+    /// path first so it can capture and remove the original's mailbox copy.
+    pub async fn delete_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let lock = self
+            .app
+            .delivery_lock(target)
+            .ok_or(MessageHistoryError::CoordinationUnavailable)?;
+        let _guard = lock.lock().await;
+        let draft = self.prepare_delete_draft(local_account, peer, target)?;
+        let cancelled_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| MessageHistoryError::Clock)?
+            .as_millis();
+        let cancelled_at_ms =
+            u64::try_from(cancelled_at_ms).map_err(|_| MessageHistoryError::Clock)?;
+        self.app.store().outbox().cancel_pending_for_route(
+            local_account,
+            peer,
+            target,
+            cancelled_at_ms,
+        )?;
+        Ok(draft)
+    }
+
     /// The media, files or links shared in the conversation with `peer` (test
     /// round 1, T23), newest first, paged as `crate::shared_content`'s doc
-    /// says: `before_seq` resumes where a previous page's `next_before_seq`
-    /// stopped. A link counts once per DM; a file is listed with whether this
-    /// device holds it. `limit` is between 1 and
+    /// says: `before` resumes where a previous page's `next_before` stopped,
+    /// an opaque cursor as a conversation page's. A link counts once per DM;
+    /// a file is listed with whether this device holds it. `limit` is between
+    /// 1 and
     /// [`MAX_SHARED_CONTENT_PAGE`], else [`MessageHistoryError::InvalidPage`].
     pub fn shared_content(
         &self,
@@ -302,14 +467,14 @@ impl<'app> MessageHistoryUseCases<'app> {
         local_account: AccountId,
         peer: AccountId,
         kind: SharedContentKind,
-        before_seq: Option<u64>,
+        before: Option<&str>,
         limit: usize,
     ) -> Result<DirectMessageSharedContentPage, MessageHistoryError> {
         if !(1..=MAX_SHARED_CONTENT_PAGE).contains(&limit) {
             return Err(MessageHistoryError::InvalidPage);
         }
         let mut entries = Vec::new();
-        let mut before = before_seq;
+        let mut before = before.map(decode_page_cursor).transpose()?;
         let mut scanned = 0_usize;
         loop {
             let page = self.app.store().message_archive().page(
@@ -354,15 +519,143 @@ impl<'app> MessageHistoryUseCases<'app> {
                     );
                 }
             }
-            before = page.next_before_seq;
+            before = page.next_before;
             if before.is_none() || entries.len() >= limit || scanned >= MAX_SHARED_CONTENT_SCAN {
                 break;
             }
         }
         Ok(DirectMessageSharedContentPage {
             entries,
-            next_before_seq: before,
+            next_before: before.map(encode_page_cursor),
         })
+    }
+
+    /// The DM history log entry (P-MULTI-DEVICE-DM, D2) of `message`, a DM
+    /// this device archived, at `history_seq` of its log: the record opened
+    /// with this device's key and its body rebuilt as exactly the plaintext
+    /// of its original content type -- the bare text, the
+    /// [`DirectMessageReply`] that answers another DM, or the whole
+    /// [`DirectMessageAttachments`] of one that carries files.
+    pub fn history_message_entry(
+        &self,
+        device: &DeviceKeyBundle,
+        history_seq: u64,
+        message: &ArchivedMessage,
+    ) -> Result<DmHistoryEntry, MessageHistoryError> {
+        let binding = message.binding(device)?;
+        let (content_type, body) = match (message.body(), message.reply_to()) {
+            (ArchivedMessageBody::Text, None) => (
+                MESSAGE_ARCHIVE_CONTENT_TYPE,
+                open_local_message(device, &binding, message.sealed())?.into_bytes(),
+            ),
+            (ArchivedMessageBody::Text, Some(reply_to)) => {
+                let text = open_local_message(device, &binding, message.sealed())?;
+                let reply = DirectMessageReply {
+                    version: WireVersion::new(),
+                    reply_to,
+                    text: DirectMessageText::new(text)?,
+                    ext: Default::default(),
+                };
+                (
+                    DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+                    encode_canonical_body(&reply)?,
+                )
+            }
+            (ArchivedMessageBody::Attachments, _) => (
+                DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+                open_local_message_body(device, &binding, message.sealed())?,
+            ),
+        };
+        let entry = DmHistoryMessage {
+            direction: match message.direction() {
+                LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+                LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+            },
+            delivery_id: message.delivery_id(),
+            packet_id: message.packet_id(),
+            created_at_ms: message.created_at_ms(),
+            content_type: ContentType::new(content_type.to_owned())?,
+            body: BoundedBytes::new(body)?,
+            ext: Default::default(),
+        };
+        Ok(DmHistoryEntry::encode(
+            history_seq,
+            message.peer_account_id(),
+            &DecodedDmHistoryEntry::Message(entry),
+        )?)
+    }
+
+    pub(crate) fn history_entry(
+        &self,
+        device: &DeviceKeyBundle,
+        entry: &MessageArchiveHistoryEntry,
+    ) -> Result<DmHistoryEntry, MessageHistoryError> {
+        match entry {
+            MessageArchiveHistoryEntry::Message {
+                history_seq,
+                message,
+            } => self.history_message_entry(device, *history_seq, message),
+            MessageArchiveHistoryEntry::Edit { history_seq, edit } => {
+                let text = open_local_message(device, &edit.binding(device)?, edit.sealed())?;
+                let body = DmHistoryEdit {
+                    target: edit.target(),
+                    edit_delivery_id: edit.edit_delivery_id(),
+                    edit_packet_id: edit.edit_packet_id(),
+                    edited_at_ms: edit.edited_at_ms(),
+                    text: DirectMessageText::new(text)?,
+                    ext: DmHistoryEditExt {
+                        direction: Some(match edit.direction() {
+                            LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+                            LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+                        }),
+                        ..Default::default()
+                    },
+                };
+                Ok(DmHistoryEntry::encode(
+                    *history_seq,
+                    edit.peer_account_id(),
+                    &DecodedDmHistoryEntry::Edit(body),
+                )?)
+            }
+            MessageArchiveHistoryEntry::Delete {
+                history_seq,
+                peer_account_id,
+                target,
+                deleted_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+                    target: *target,
+                    deleted_at_ms: *deleted_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+            MessageArchiveHistoryEntry::Read {
+                history_seq,
+                peer_account_id,
+                through_created_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Read(DmHistoryRead {
+                    through_created_at_ms: *through_created_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+            MessageArchiveHistoryEntry::Clear {
+                history_seq,
+                peer_account_id,
+                through_created_at_ms,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::Clear(DmHistoryClear {
+                    through_created_at_ms: *through_created_at_ms,
+                    ext: Default::default(),
+                }),
+            )?),
+        }
     }
 
     pub fn mark_read_through(
@@ -371,11 +664,26 @@ impl<'app> MessageHistoryUseCases<'app> {
         peer: AccountId,
         archive_seq: u64,
     ) -> Result<u64, MessageHistoryError> {
-        self.app
+        let (read_through_seq, changed) = self
+            .app
             .store()
             .message_archive()
-            .mark_read_through(local_account, peer, archive_seq)
-            .map_err(Into::into)
+            .mark_read_through_with_outcome_at(
+                local_account,
+                peer,
+                archive_seq,
+                message_history_now_ms()?,
+            )?;
+        if changed {
+            self.app.notify_dm_history_changed(local_account);
+        }
+        tracing::info!(
+            local = %crate::latency_trace::Short(local_account.as_bytes()),
+            peer = %crate::latency_trace::Short(peer.as_bytes()),
+            read_through_seq,
+            "dm read marker: applied locally"
+        );
+        Ok(read_through_seq)
     }
 
     pub fn clear_conversation(
@@ -383,14 +691,17 @@ impl<'app> MessageHistoryUseCases<'app> {
         local_account: AccountId,
         peer: AccountId,
     ) -> Result<u64, MessageHistoryError> {
-        let removed = self
+        let (removed, changed) = self
             .app
             .store()
             .message_archive()
-            .clear_conversation(local_account, peer)?;
+            .clear_conversation_with_outcome_at(local_account, peer, message_history_now_ms()?)?;
         self.app
             .dm_pin_cleanup_requested
             .store(true, std::sync::atomic::Ordering::Release);
+        if changed {
+            self.app.notify_dm_history_changed(local_account);
+        }
         Ok(removed)
     }
 
@@ -404,6 +715,24 @@ impl<'app> MessageHistoryUseCases<'app> {
             .message_archive()
             .usage(local_account, peer)
             .map_err(Into::into)
+    }
+
+    /// The local account's own DM `target` of the conversation with `peer`.
+    fn own_message(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<ArchivedMessage, MessageHistoryError> {
+        self.app
+            .store()
+            .message_archive()
+            .message(local_account, target)?
+            .filter(|message| {
+                message.peer_account_id() == peer
+                    && message.direction() == LocalMessageDirection::Outgoing
+            })
+            .ok_or(MessageHistoryError::ChangeTargetUnavailable)
     }
 
     /// Refuses a reply to a DM this device archived in another conversation
@@ -425,9 +754,9 @@ impl<'app> MessageHistoryUseCases<'app> {
         Ok(())
     }
 
-    /// Opens every message of `page`, then resolves each reply's target:
-    /// from the page itself when it is there, else with one archive read
-    /// and one open per target.
+    /// Opens every message of `page` with its newest edit, then resolves
+    /// each reply's target: from the page itself when it is there, else with
+    /// one archive read and one open per target.
     fn open_page(
         &self,
         device: &DeviceKeyBundle,
@@ -435,14 +764,20 @@ impl<'app> MessageHistoryUseCases<'app> {
         peer: AccountId,
         page: MessageArchivePage,
     ) -> Result<ConversationHistoryPage, MessageHistoryError> {
+        let mut edits: BTreeMap<DeliveryId, ArchivedEdit> = page
+            .edits
+            .into_iter()
+            .map(|edit| (edit.target(), edit))
+            .collect();
         let mut opened = Vec::with_capacity(page.messages.len());
         for message in page.messages {
-            let body = open_archived(device, &message)?;
-            opened.push((message, body));
+            let edit = edits.remove(&message.delivery_id());
+            let body = open_edited(device, &message, edit.as_ref())?;
+            opened.push((message, body, edit.map(|edit| edit.edited_at_ms())));
         }
         let mut targets: BTreeMap<DeliveryId, (LocalMessageDirection, String)> = opened
             .iter()
-            .map(|(message, body)| {
+            .map(|(message, body, _)| {
                 (
                     message.delivery_id(),
                     (message.direction(), body.excerpt_source().to_owned()),
@@ -450,7 +785,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             })
             .collect();
         let mut messages = Vec::with_capacity(opened.len());
-        for (message, body) in opened {
+        for (message, body, edited_at_ms) in opened {
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
                     device,
@@ -470,19 +805,22 @@ impl<'app> MessageHistoryUseCases<'app> {
                 created_at_ms: message.created_at_ms(),
                 admitted_at_ms: message.admitted_at_ms(),
                 archive_seq: message.archive_seq(),
+                page_cursor: encode_page_cursor(message.cursor()),
                 attachments: body
                     .attachments
                     .iter()
                     .map(|attachment| conversation_attachment(self.app, attachment))
                     .collect(),
                 text: body.text,
+                edited_at_ms,
                 reply_to,
             });
         }
         Ok(ConversationHistoryPage {
             messages,
-            next_before_seq: page.next_before_seq,
+            next_before: page.next_before.map(encode_page_cursor),
             read_through_seq: page.read_through_seq,
+            read_through_created_at_ms: page.read_through_created_at_ms,
         })
     }
 
@@ -510,7 +848,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                     state: ConversationReplyState::Missing,
                 });
             };
-            let body = open_archived(device, &archived)?;
+            let edit = self
+                .app
+                .store()
+                .message_archive()
+                .edit(local_account, target)?;
+            let body = open_edited(device, &archived, edit.as_ref())?;
             entry.insert((archived.direction(), body.excerpt_source().to_owned()));
         }
         let (direction, text) = &known[&target];
@@ -528,6 +871,36 @@ impl<'app> MessageHistoryUseCases<'app> {
             },
         })
     }
+}
+
+/// The opaque string of a page cursor (P-MULTI-DEVICE-DM, D3): the creation
+/// time in the high 64 bits and the archive sequence in the low 64 bits of
+/// one decimal number, so it stays a plain sequence-like string at the UI
+/// boundary.
+fn encode_page_cursor(cursor: MessageArchiveCursor) -> String {
+    ((u128::from(cursor.created_at_ms) << 64) | u128::from(cursor.archive_seq)).to_string()
+}
+
+fn decode_page_cursor(value: &str) -> Result<MessageArchiveCursor, MessageHistoryError> {
+    if value.is_empty()
+        || value.starts_with('0')
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(MessageHistoryError::InvalidCursor);
+    }
+    let combined = value
+        .parse::<u128>()
+        .map_err(|_| MessageHistoryError::InvalidCursor)?;
+    let cursor = MessageArchiveCursor {
+        created_at_ms: u64::try_from(combined >> 64)
+            .map_err(|_| MessageHistoryError::InvalidCursor)?,
+        archive_seq: u64::try_from(combined & u128::from(u64::MAX))
+            .map_err(|_| MessageHistoryError::InvalidCursor)?,
+    };
+    if cursor.created_at_ms == 0 || cursor.archive_seq == 0 {
+        return Err(MessageHistoryError::InvalidCursor);
+    }
+    Ok(cursor)
 }
 
 /// Opens `message` by what its record says it seals (test round 1, T29h):
@@ -553,6 +926,20 @@ pub(crate) fn open_archived(
     })
 }
 
+/// Opens `message` as [`open_archived`] does, its text or caption replaced
+/// by `edit`'s, its newest edit (P-MULTI-DEVICE-DM, D4).
+fn open_edited(
+    device: &DeviceKeyBundle,
+    message: &ArchivedMessage,
+    edit: Option<&ArchivedEdit>,
+) -> Result<OpenedDirectMessage, MessageHistoryError> {
+    let mut opened = open_archived(device, message)?;
+    if let Some(edit) = edit {
+        opened.text = open_local_message(device, &edit.binding(device)?, edit.sealed())?;
+    }
+    Ok(opened)
+}
+
 pub(crate) fn conversation_attachment(
     app: &HubApp,
     attachment: &DirectMessageAttachment,
@@ -566,8 +953,22 @@ pub(crate) fn conversation_attachment(
     }
 }
 
+fn message_history_now_ms() -> Result<u64, MessageHistoryError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| MessageHistoryError::Clock)?
+        .as_millis();
+    u64::try_from(now).map_err(|_| MessageHistoryError::Clock)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MessageHistoryError {
+    #[error(transparent)]
+    Outbox(#[from] OutboxStoreError),
+    #[error("system clock is invalid")]
+    Clock,
+    #[error("delivery coordination is unavailable")]
+    CoordinationUnavailable,
     #[error(transparent)]
     Store(#[from] MessageArchiveStoreError),
     #[error(transparent)]
@@ -585,6 +986,16 @@ pub enum MessageHistoryError {
     /// than it may hold.
     #[error("shared content page request is invalid")]
     InvalidPage,
+    /// P-MULTI-DEVICE-DM, D4: an edit or delete names no own DM of the
+    /// conversation this device archives.
+    #[error("only an own message of the conversation can be changed")]
+    ChangeTargetUnavailable,
+    /// P-MULTI-DEVICE-DM, D4: an edit's text is blank.
+    #[error("an edit's text may not be blank")]
+    EmptyEdit,
+    /// P-MULTI-DEVICE-DM, D3: a page cursor this module did not hand out.
+    #[error("conversation page cursor is invalid")]
+    InvalidCursor,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

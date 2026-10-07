@@ -710,10 +710,10 @@
   text-transform: uppercase;
   overflow-wrap: anywhere;
   /* Below 1.15, this display font's own line box clips a Turkish capital's
-     dot (I) or cedilla (C, S): widen the clip box by .14em on each side
+     dot (I) or cedilla (C, S): widen the clip box by --hub-ink-room on each side
      without moving the door's layout (matching negative margin-block). */
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
 }
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-badge {
@@ -903,6 +903,9 @@
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-action-label {
   min-width: 0;
+  /* The clip reaches past the 1.0 line, so descenders and Turkish marks are never cut. */
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1078,6 +1081,7 @@
 
 /* The identity strip (the mockup's .me): full bleed, 60 tall, on black. */
 .hub-exp-relay .hub-scope-identity-strip.hub-part-root {
+  --hub-identity-avatar-size: 35px;
   column-gap: 11px;
 
   row-gap: 0;
@@ -1087,11 +1091,6 @@
   border-top: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-chrome-solid);
   box-shadow: none;
-}
-
-.hub-exp-relay .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-  width: 35px;
-  height: 35px;
 }
 
 .hub-exp-relay .hub-scope-identity-strip.hub-part-name {
@@ -1183,10 +1182,10 @@
   z-index: var(--hub-layer-local-overlay);
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
+  justify-content: flex-end;
 }
 
-/* The Space menu's plate chevron (`.place-actions button`), the node chip's neighbour. */
+/* The Space menu's plate chevron (`.place-actions button`) in the card's top corner. */
 .hub-exp-relay .hub-scope-space-header.hub-part-top .hub-scope-icon-button.hub-part-root {
   inline-size: 26px;
   block-size: 26px;
@@ -1198,25 +1197,6 @@
 .hub-exp-relay .hub-scope-space-header.hub-part-top .hub-scope-icon-button.hub-part-root:hover {
   background: var(--hub-accent);
   color: var(--hub-text-on-accent);
-}
-
-.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-home-hero).hub-part-node {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 7px;
-  color: var(--hub-text-primary);
-  background: var(--relay-chip);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  font-variant-ligatures: none;
-}
-
-.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-home-hero).hub-part-node :is(i, b) {
-  color: var(--hub-accent);
-  font-style: normal;
-  font-weight: 500;
 }
 
 .hub-exp-relay .hub-scope-space-header.hub-part-bottom {
@@ -1786,13 +1766,6 @@
   inset: 0;
   background: var(--relay-scanlines);
   opacity: 0.3;
-}
-
-.hub-exp-relay .hub-scope-home-hero.hub-part-node {
-  position: absolute;
-  inset-block-start: 10px;
-  inset-inline-start: 10px;
-  z-index: var(--hub-layer-local-raised);
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-content {

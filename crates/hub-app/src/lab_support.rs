@@ -1,0 +1,451 @@
+//! The scale lab's seam (`docs/design/proposals/P-SCALE-LAB.md`, step 2),
+//! compiled only with the `scale-lab` feature, which no shipped crate
+//! enables: the per-account scoped session runtime, crate-private
+//! everywhere else, started over a caller's transport so
+//! `crates/hub-scale-lab` can run many devices in one process over
+//! `hub_net::MemoryNetwork`, as this crate's own `b1_measurement_tests` and
+//! `g2_scale_tests` do.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use hub_core::ids::{AccountId, RoomId, RoomOperationId, RoomScopeId};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::{ScopedDialer, ScopedListener};
+use hub_store::LocalIdentity;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::{HubApp, scoped_room::ScopedRoomSessionRuntime};
+
+/// One account's scoped session runtime, as the account network runtime
+/// starts it, but over `dialer` and `listener`.
+pub struct LabSessionRuntime(ScopedRoomSessionRuntime);
+
+impl LabSessionRuntime {
+    /// Starts the runtime on the current tokio runtime.
+    #[must_use]
+    pub fn spawn(
+        app: Arc<HubApp>,
+        identity: LocalIdentity,
+        device: Arc<DeviceKeyBundle>,
+        dialer: Arc<dyn ScopedDialer>,
+        listener: Arc<dyn ScopedListener>,
+    ) -> Self {
+        Self(ScopedRoomSessionRuntime::spawn(
+            app, identity, device, dialer, listener,
+        ))
+    }
+
+    /// The accounts this runtime holds a live session with in `room_id`.
+    pub async fn connected_peers(&self, room_id: RoomId) -> Vec<AccountId> {
+        self.0.connected_peers(room_id).await
+    }
+
+    /// Stops the runtime; whether its tasks ended cleanly.
+    pub async fn shutdown(self) -> bool {
+        self.0.shutdown().await.is_ok()
+    }
+}
+
+/// How each operation one room newly admits on one device came to it, as
+/// it is admitted (`crate::scoped_room::lab_admission_paths`): what tells a
+/// delivery's path apart in a run.
+pub struct LabAdmissionPaths(UnboundedReceiver<(RoomOperationId, &'static str, Instant)>);
+
+impl LabAdmissionPaths {
+    /// Starts watching `room_id` on `app`, on the current tokio runtime.
+    #[must_use]
+    pub fn watch(app: &HubApp, room_id: RoomId) -> Self {
+        Self(crate::scoped_room::lab_admission_paths(app, room_id))
+    }
+
+    /// Every session event the process counted so far, as `name=count`
+    /// pairs: why sessions were dialed and ended and what the live path shed.
+    #[must_use]
+    pub fn session_events() -> String {
+        crate::scoped_room::lab_session_events()
+    }
+
+    /// Why `operation_id` last waited in `app`'s pending buffer, as its
+    /// pending reason reads, with the operations it was missing; `None`
+    /// when it never waited there.
+    #[must_use]
+    pub fn pending_reason(
+        app: &HubApp,
+        operation_id: RoomOperationId,
+    ) -> Option<(String, Vec<RoomOperationId>)> {
+        crate::scoped_room::lab_pending_reason(app, operation_id)
+    }
+
+    /// Every admission seen since the last call, in order: each operation,
+    /// its path and the watcher observation time (not producer admission time).
+    pub fn drain(&mut self) -> Vec<(RoomOperationId, &'static str, Instant)> {
+        let mut seen = Vec::new();
+        while let Ok(admitted) = self.0.try_recv() {
+            seen.push(admitted);
+        }
+        seen
+    }
+}
+
+/// How one repair ask's wait ended, as the liveness-tail report prints it;
+/// the strings are the report's contract, so scripts may match on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabRepairAnswer {
+    /// Something the ask named landed, the wanted operation among it.
+    IdsReturned,
+    /// An answer came back without the operation the ask wanted.
+    Empty,
+    /// The peer holds the asked chain only from a floor above the ask.
+    NotHeldFloor,
+    /// No answer within the ask's session timeout.
+    Timeout,
+}
+
+impl LabRepairAnswer {
+    /// The report's stable name for this class.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::IdsReturned => "ids-returned",
+            Self::Empty => "empty",
+            Self::NotHeldFloor => "not-held-floor",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Which side ended a session the rotation counter sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabRotationSide {
+    /// This device stopped it.
+    Local,
+    /// It ended from the peer's direction: the peer's close, refusal, a
+    /// protocol violation or the link.
+    Peer,
+}
+
+impl LabRotationSide {
+    /// The report's stable name for this side.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Peer => "peer",
+        }
+    }
+}
+
+/// Why a session ended, as the rotation counter attributes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabRotationReason {
+    /// The session runtime's own rotation closed it (`rotate_sessions` in
+    /// `scoped_room/session_runtime`).
+    RotateSessions,
+    /// This device closed it as excess now its Space left the screen.
+    Idle,
+    /// The peer closed it cleanly, its own rotation from this side's view.
+    EndedByPeer,
+    /// Every other end: policy stops, double dials, revoked or inactive
+    /// devices, protocol violations and link failures.
+    Other,
+}
+
+impl LabRotationReason {
+    /// The report's stable name for this reason.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RotateSessions => "rotate_sessions",
+            Self::Idle => "idle",
+            Self::EndedByPeer => "ended_by_peer",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// One liveness-tail counter record (`docs/design/proposals/P-SCALE-LAB.md`,
+/// "Liveness tail investigation", 2026-10-06), written at the exact decision
+/// point that decided it and drained by the lab once per measured window.
+/// Every record carries the device's account, since a lab run's devices
+/// share one process, and an [`Instant`] off the tokio clock the runtimes run
+/// on -- for latency only: nothing outside the lab reads these, and no
+/// decision anywhere reads the clock because they exist.
+#[derive(Clone, Debug)]
+pub enum LabCounterEvent {
+    /// A graft naming `operation` went out to `to` on `topic`
+    /// (`gossip`'s `GossipDriver::perform` and `send_deferred_grafts`).
+    GraftSent {
+        device: AccountId,
+        to: AccountId,
+        topic: RoomScopeId,
+        operation: RoomOperationId,
+        at: Instant,
+    },
+    /// One graft answer attempt: unique operations and frames accepted by at
+    /// least one writer queue, never a claim that the socket wrote them.
+    /// Zero-action attempts are recorded too.
+    GraftAnswered {
+        device: AccountId,
+        to: AccountId,
+        topic: RoomScopeId,
+        operations: u32,
+        frames: u32,
+        operation: Option<RoomOperationId>,
+        skipped_no_scope: u32,
+        /// Lookup failed without proof of a locally held operation outside cached scopes.
+        skipped_lookup_miss: u32,
+        skipped_object: u32,
+        refused: u32,
+        at: Instant,
+    },
+    GraftLost {
+        device: AccountId,
+        from: AccountId,
+        operation: Option<RoomOperationId>,
+        reason: &'static str,
+        at: Instant,
+    },
+    ForwardHeldBack {
+        device: AccountId,
+        operation: RoomOperationId,
+        kind: u16,
+        at: Instant,
+    },
+    RepairServed {
+        device: AccountId,
+        asker: AccountId,
+        asked: Vec<RoomOperationId>,
+        held: Vec<RoomOperationId>,
+        sent: Vec<RoomOperationId>,
+        not_held: u32,
+        at: Instant,
+    },
+    /// The asker folded the operation a graft asked for, `latency` after the
+    /// graft went out (`gossip`'s `GossipDriver::admitted`, the `Pushed`
+    /// path).
+    GraftAnswerAdmitted {
+        device: AccountId,
+        from: AccountId,
+        operation: RoomOperationId,
+        latency: Duration,
+        admitted: u32,
+        dropped: u32,
+        drop_reason: Option<&'static str>,
+        at: Instant,
+    },
+    /// A repair's request went out naming `operation`, a lane range
+    /// (`from`, `to`) when it is one (`repair`'s `RepairState::dispatch`).
+    RepairAsked {
+        device: AccountId,
+        room: RoomId,
+        peer: AccountId,
+        operation: RoomOperationId,
+        from: u64,
+        to: u64,
+        at: Instant,
+    },
+    /// A repair ask's wait ended as `class` (`repair`'s `expire`, `not_held`,
+    /// `admitted` and `arrived`), `ids` operations landing with it.
+    RepairAnswered {
+        device: AccountId,
+        room: RoomId,
+        peer: AccountId,
+        operation: RoomOperationId,
+        class: LabRepairAnswer,
+        ids: u32,
+        at: Instant,
+    },
+    /// One session close in a live room, with whether the room had admitted
+    /// anything in the last [`ROTATION_LIVE_TRAFFIC_WINDOW`] on this device.
+    Rotation {
+        device: AccountId,
+        peer: Option<AccountId>,
+        side: LabRotationSide,
+        reason: LabRotationReason,
+        room: RoomId,
+        carried_live_traffic: bool,
+        at: Instant,
+    },
+}
+
+/// The most counter records kept at once, the oldest leaving first: the lab
+/// drains once per window, so a store this full means a window went
+/// unmeasured, and no run's memory grows with its events.
+const COUNTER_CAPACITY: usize = 65_536;
+
+/// Every counter record since the last [`drain_counters`], oldest first.
+static COUNTERS: Mutex<VecDeque<LabCounterEvent>> = Mutex::new(VecDeque::new());
+
+/// The round-2 deferral window: a room whose device admitted anything in the
+/// last this long is taken to carry live traffic when a session in it ends.
+pub const ROTATION_LIVE_TRAFFIC_WINDOW: Duration = Duration::from_secs(10);
+
+/// When each room last admitted an operation on this device, as the gossip
+/// drivers note ([`note_room_admission`]); the rotation counter's cheapest
+/// admission timestamp.
+static LIVE_ROOMS: Mutex<BTreeMap<(AccountId, RoomId), Instant>> = Mutex::new(BTreeMap::new());
+
+/// Records one counter `event`. Never blocks its caller and never fails: one
+/// process-wide locked deque, bounded at [`COUNTER_CAPACITY`].
+pub fn record(event: LabCounterEvent) {
+    let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if counters.len() >= COUNTER_CAPACITY {
+        counters.pop_front();
+    }
+    counters.push_back(event);
+}
+
+/// Every counter record since the last call, oldest first: the lab's
+/// batch-per-window drain. Calling it at all clears the store, so a call
+/// that keeps nothing (a window's baseline) is fine.
+pub fn drain_counters() -> Vec<LabCounterEvent> {
+    let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    counters.drain(..).collect()
+}
+
+/// Drains only one run's nodes; unrelated concurrent runs keep their records.
+pub fn drain_counters_for(devices: &BTreeSet<AccountId>) -> Vec<LabCounterEvent> {
+    let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut selected = Vec::new();
+    let mut kept = VecDeque::new();
+    while let Some(event) = counters.pop_front() {
+        let device = match &event {
+            LabCounterEvent::GraftSent { device, .. }
+            | LabCounterEvent::GraftAnswered { device, .. }
+            | LabCounterEvent::GraftAnswerAdmitted { device, .. }
+            | LabCounterEvent::RepairAsked { device, .. }
+            | LabCounterEvent::RepairAnswered { device, .. }
+            | LabCounterEvent::Rotation { device, .. }
+            | LabCounterEvent::GraftLost { device, .. }
+            | LabCounterEvent::ForwardHeldBack { device, .. }
+            | LabCounterEvent::RepairServed { device, .. } => device,
+        };
+        if devices.contains(device) {
+            selected.push(event);
+        } else {
+            kept.push_back(event);
+        }
+    }
+    *counters = kept;
+    selected
+}
+
+/// Notes that `room_id` admitted an operation at `at` on this device, the
+/// rotation counter's live-traffic flag ([`record_rotation`]).
+pub fn note_room_admission(device: AccountId, room_id: RoomId, at: Instant) {
+    let mut live = LIVE_ROOMS.lock().unwrap_or_else(PoisonError::into_inner);
+    live.insert((device, room_id), at);
+}
+
+/// Records one session close, filling its `carried_live_traffic` flag from
+/// [`note_room_admission`]'s book: whether `room_id` admitted anything on
+/// this device in the last [`ROTATION_LIVE_TRAFFIC_WINDOW`] before `at`.
+pub fn record_rotation(
+    device: AccountId,
+    peer: Option<AccountId>,
+    room: RoomId,
+    side: LabRotationSide,
+    reason: LabRotationReason,
+    at: Instant,
+) {
+    let carried_live_traffic = LIVE_ROOMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(device, room))
+        .is_some_and(|admitted| {
+            at.saturating_duration_since(*admitted) < ROTATION_LIVE_TRAFFIC_WINDOW
+        });
+    record(LabCounterEvent::Rotation {
+        device,
+        peer,
+        side,
+        reason,
+        room,
+        carried_live_traffic,
+        at,
+    });
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+    #[test]
+    fn rotation_live_traffic_and_drains_are_isolated_per_device_and_room() {
+        let first = AccountId::from_bytes([0xc1; 32]);
+        let second = AccountId::from_bytes([0xc2; 32]);
+        let room = RoomId::from_bytes([0xc3; 32]);
+        let other_room = RoomId::from_bytes([0xc4; 32]);
+        let at = Instant::now();
+        note_room_admission(first, room, at);
+        record_rotation(
+            first,
+            None,
+            room,
+            LabRotationSide::Local,
+            LabRotationReason::RotateSessions,
+            at,
+        );
+        record_rotation(
+            second,
+            None,
+            room,
+            LabRotationSide::Peer,
+            LabRotationReason::EndedByPeer,
+            at,
+        );
+        record_rotation(
+            first,
+            None,
+            other_room,
+            LabRotationSide::Local,
+            LabRotationReason::Idle,
+            at,
+        );
+        let first_events = drain_counters_for(&BTreeSet::from([first]));
+        let flags: Vec<_> = first_events
+            .iter()
+            .filter_map(|event| match event {
+                LabCounterEvent::Rotation {
+                    carried_live_traffic,
+                    ..
+                } => Some(*carried_live_traffic),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags, vec![true, false]);
+        let second_events = drain_counters_for(&BTreeSet::from([second]));
+        assert!(matches!(
+            second_events.as_slice(),
+            [LabCounterEvent::Rotation {
+                carried_live_traffic: false,
+                ..
+            }]
+        ));
+    }
+}
+
+/// Selects an actual connected/readable peer for a controlled nonempty graft fixture.
+pub fn graft_probe_peers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    topic: RoomScopeId,
+) -> Result<Vec<AccountId>, crate::ScopedRoomError> {
+    app.scoped_rooms().lab_graft_probe_peers(room, topic)
+}
+
+/// Requests a held signed operation over the runtime's ordinary authenticated gossip queue.
+/// The fixture uses real frames and admissions; it never records a synthetic counter event.
+pub fn request_graft_probe(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    topic: RoomScopeId,
+    peer: AccountId,
+    operation: RoomOperationId,
+) -> Result<bool, crate::ScopedRoomError> {
+    app.scoped_rooms()
+        .lab_request_graft_probe(room, topic, peer, operation)
+}

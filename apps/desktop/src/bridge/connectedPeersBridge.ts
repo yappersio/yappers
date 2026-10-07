@@ -24,6 +24,12 @@ export interface ConnectedPeer {
   /** Shortest current reported round trip among this endpoint's held connections. */
   rttMs: number | null;
 }
+export interface DeviceConnectionObservation {
+  deviceId: string;
+  deviceGeneration: number;
+  online: boolean | null;
+  lastSeenMs: number | null;
+}
 export interface ConnectedPeersSnapshot extends ConnectedPeerBinding {
   capturedAtMs: number;
   /** False when this device's current endpoint has no observation registry. */
@@ -31,6 +37,8 @@ export interface ConnectedPeersSnapshot extends ConnectedPeerBinding {
   /** Observation capacity was reached; displayed peers are a lower bound. */
   partial: boolean;
   peers: ConnectedPeer[];
+  /** Absent on an older local native bridge; no invented observations. */
+  deviceConnections?: DeviceConnectionObservation[];
 }
 
 function peer(value: unknown): ConnectedPeer {
@@ -62,7 +70,7 @@ function peer(value: unknown): ConnectedPeer {
 export function parseConnectedPeers(value: unknown, binding: ConnectedPeerBinding): ConnectedPeersSnapshot {
   const row = record(value, "Connected peers");
   exactKeys(row, ["accountId", "localDeviceId", "localDeviceGeneration", "capturedAtMs",
-    "available", "partial", "peers"], "Connected peers");
+    "available", "partial", "peers", ...(row.deviceConnections === undefined ? [] : ["deviceConnections"])], "Connected peers");
   assertScopedId(row.accountId, "Connected local account");
   assertScopedId(row.localDeviceId, "Connected local device");
   assertSafeCount(row.localDeviceGeneration, "Connected local device generation", U32_MAX);
@@ -78,9 +86,24 @@ export function parseConnectedPeers(value: unknown, binding: ConnectedPeerBindin
   if (peers.some((item) => item.isSibling && (item.accountId !== row.accountId || item.deviceId === null))) {
     throw new Error("Invalid sibling identity");
   }
+  const deviceConnections = row.deviceConnections === undefined ? undefined : array(row.deviceConnections, "Device connection observations").map((value) => {
+    const item = record(value, "Device connection observation");
+    exactKeys(item, ["deviceId", "deviceGeneration", "online", "lastSeenMs"], "Device connection observation");
+    assertScopedId(item.deviceId, "Observed device");
+    assertSafeCount(item.deviceGeneration, "Observed generation", U32_MAX);
+    if (item.deviceGeneration === 0) throw new Error("Observed generation is zero");
+    if (item.online !== null) assertBoolean(item.online, "Observed online");
+    if (item.lastSeenMs !== null) assertSafeCount(item.lastSeenMs, "Observed last seen");
+    return { deviceId: item.deviceId, deviceGeneration: item.deviceGeneration,
+      online: item.online, lastSeenMs: item.lastSeenMs };
+  });
+  if (deviceConnections !== undefined && (deviceConnections.length > 256 ||
+    new Set(deviceConnections.map(item => `${item.deviceId}:${item.deviceGeneration}`)).size !== deviceConnections.length)) {
+    throw new Error("Invalid device connection observations");
+  }
   return { accountId: row.accountId, localDeviceId: row.localDeviceId,
     localDeviceGeneration: row.localDeviceGeneration, capturedAtMs: row.capturedAtMs,
-    available: row.available, partial: row.partial, peers };
+    available: row.available, partial: row.partial, peers, ...(deviceConnections === undefined ? {} : { deviceConnections }) };
 }
 
 export async function getConnectedPeers(binding: ConnectedPeerBinding): Promise<ConnectedPeersSnapshot> {

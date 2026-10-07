@@ -1,8 +1,9 @@
 //! Who speaks in one voice session (plan slice V8): the time of the last
-//! voiced frame this device encoded, and of the last voiced frame each link's
-//! remote sender delivered as the engine takes it. Discontinuous transmission
-//! leaves silence unsent, so a frame is voiced when it is sent and continues
-//! the sender's frame before it: the first packet after a pause does not
+//! voiced frame this device encoded, and of the last voiced frame each remote
+//! speaker delivered as the engine takes it, over whatever link.
+//! Discontinuous transmission leaves silence unsent, so a frame is voiced
+//! when it is sent and continues the sender's frame before it: the first
+//! packet after a pause does not
 //! count, since discontinuous transmission sends one such packet alone now
 //! and then to refresh comfort noise, and speech starts counting one frame
 //! later. A sender counts as speaking for [`VOICE_SPEAKING_HOLD`] after its
@@ -19,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use hub_audio::VoiceLinkId;
+use super::voice_engine::VoiceSpeaker;
 use tokio::{sync::Notify, time::Instant};
 
 /// How long a sender counts as speaking after its last voiced frame.
@@ -36,15 +37,14 @@ pub(crate) struct VoiceActivity {
 #[derive(Default)]
 struct ActivityState {
     local: Option<Instant>,
-    links: BTreeMap<VoiceLinkId, Instant>,
+    remote: BTreeMap<VoiceSpeaker, Instant>,
 }
 
-/// Who speaks at one instant: this device and each link's remote sender that
-/// does, with when each stops counting unless it speaks again.
+/// Who speaks at one instant: this device and each remote speaker that does, with when each stops counting unless it speaks again.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct VoiceSpeaking {
     pub(crate) local: Option<Instant>,
-    pub(crate) links: Vec<(VoiceLinkId, Instant)>,
+    pub(crate) remote: Vec<(VoiceSpeaker, Instant)>,
 }
 
 /// Whether a sender whose last voiced frame was at `last` speaks at `now`.
@@ -70,12 +70,12 @@ impl VoiceActivity {
         }
     }
 
-    /// `link`'s remote sender delivered a voiced frame at `at`.
-    pub(crate) fn voiced(&self, link: VoiceLinkId, at: Instant) {
+    /// `speaker` delivered a voiced frame at `at`.
+    pub(crate) fn voiced(&self, speaker: VoiceSpeaker, at: Instant) {
         let started = self
             .state()
-            .links
-            .insert(link, at)
+            .remote
+            .insert(speaker, at)
             .is_none_or(|last| !speaks(last, at));
         if started {
             self.changed.notify_one();
@@ -90,12 +90,12 @@ impl VoiceActivity {
         }
     }
 
-    /// `link` left the session.
-    pub(crate) fn forget(&self, link: VoiceLinkId) {
-        self.state().links.remove(&link);
+    /// `speaker` left the session.
+    pub(crate) fn forget(&self, speaker: VoiceSpeaker) {
+        self.state().remote.remove(&speaker);
     }
 
-    /// Who speaks at `now`, links in id order.
+    /// Who speaks at `now`, remote speakers in key order.
     pub(crate) fn speaking(&self, now: Instant) -> VoiceSpeaking {
         let state = self.state();
         VoiceSpeaking {
@@ -103,11 +103,11 @@ impl VoiceActivity {
                 .local
                 .filter(|last| speaks(*last, now))
                 .map(|last| last + VOICE_SPEAKING_HOLD),
-            links: state
-                .links
+            remote: state
+                .remote
                 .iter()
                 .filter(|(_, last)| speaks(**last, now))
-                .map(|(link, last)| (*link, *last + VOICE_SPEAKING_HOLD))
+                .map(|(speaker, last)| (*speaker, *last + VOICE_SPEAKING_HOLD))
                 .collect(),
         }
     }
@@ -121,21 +121,26 @@ impl VoiceActivity {
 
 #[cfg(test)]
 mod tests {
+    use hub_core::ids::{AccountId, DeviceId};
+
     use super::*;
 
     #[test]
     fn a_sender_speaks_for_the_hold_after_its_last_voiced_frame() {
         let activity = VoiceActivity::default();
         let start = Instant::now();
-        let link = VoiceLinkId::new(1);
-        activity.voiced(link, start);
-        activity.voiced(link, start + Duration::from_millis(100));
+        let speaker = VoiceSpeaker {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([1; 32]),
+        };
+        activity.voiced(speaker, start);
+        activity.voiced(speaker, start + Duration::from_millis(100));
         let until = start + Duration::from_millis(100) + VOICE_SPEAKING_HOLD;
         assert_eq!(
-            activity.speaking(until - Duration::from_millis(1)).links,
-            vec![(link, until)]
+            activity.speaking(until - Duration::from_millis(1)).remote,
+            vec![(speaker, until)]
         );
-        assert!(activity.speaking(until).links.is_empty());
+        assert!(activity.speaking(until).remote.is_empty());
     }
 
     #[test]

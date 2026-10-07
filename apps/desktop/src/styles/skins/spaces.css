@@ -96,7 +96,7 @@
 
   /* .chead__title h1: 700 17/1.2 */
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 700 17px/1.2 var(--hub-font-display);
     letter-spacing: -0.01em;
   }
@@ -565,7 +565,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 1px 0;
+    padding-block: calc(1px + var(--hub-ink-room)) var(--hub-ink-room);
     color: var(--hub-text-primary);
     font: 600 24px/1 var(--hub-font-display);
     letter-spacing: 0.01em;
@@ -940,25 +940,6 @@
     backdrop-filter: blur(18px) saturate(1.6);
   }
 
-  .hub-scope-channel-header.hub-part-place {
-    position: relative;
-    display: block;
-    flex: none;
-    inline-size: 176px;
-    block-size: 48px;
-    overflow: hidden;
-    border-radius: var(--hub-radius-pill);
-    background: var(--lens-window-sky, var(--hub-surface-sunken));
-    box-shadow: var(--lens-window-ring, var(--hub-surface-selected-edge));
-  }
-
-  .hub-scope-channel-header.hub-part-place > img {
-    display: block;
-    inline-size: 100%;
-    block-size: 100%;
-    object-fit: cover;
-  }
-
   .hub-scope-channel-header.hub-part-heading {
     gap: 3px;
   }
@@ -974,7 +955,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 600 17px/22px var(--hub-font-display);
     letter-spacing: -0.012em;
   }
@@ -1063,7 +1044,7 @@
     }
 
     /* .msgs: 104 px under the history, kept above the composer's live height */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-composer-growth: max(0px, calc(var(--space-composer-block, 72px) - 72px));
       --space-history-end: calc(104px + var(--space-composer-growth));
     }
@@ -1397,7 +1378,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 650 17px/22px var(--hub-font-display);
     letter-spacing: -0.01em;
   }
@@ -1529,7 +1510,7 @@
 
     /* .msgs: 104 px under the history, kept above the composer's live height; fades 26 px at the top and behind the
      * composer */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-composer-growth: max(0px, calc(var(--space-composer-block, 70px) - 70px));
       --space-history-end: calc(104px + var(--space-composer-growth));
     }
@@ -1930,7 +1911,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 700 17px/24px var(--hub-font-display);
   }
 
@@ -2437,15 +2418,6 @@
     text-transform: inherit;
   }
 
-  .hub-scope-channel-list.hub-part-category-number {
-    display: inline;
-  }
-
-  .hub-scope-channel-list.hub-part-category-rule {
-    color: var(--hub-accent);
-    white-space: pre;
-  }
-
   .hub-scope-channel-list.hub-part-category-name {
     color: var(--hub-text-secondary);
   }
@@ -2566,7 +2538,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 700 20px/1.1 var(--hub-font-display);
     font-stretch: 87.5%;
     letter-spacing: 0.025em;
@@ -2745,14 +2717,17 @@
       white-space: nowrap;
     }
 
-    /* The state in words on the newest message only (#mLast) */
+    /* The state in words on the newest message only (#mLast), and only where the tick runs on in
+       the text's line: the end column (a message of files only) has room for the tick alone. */
     .hub-scope-timeline.hub-part-item:last-child
       .hub-scope-message-row.hub-part-row:last-child
+      .hub-scope-message-row.hub-part-meta[data-placement="inline"]
       .hub-scope-space-message.hub-part-tick-label {
       display: inline;
     }
 
     .hub-scope-space-message.hub-part-tick-label {
+      white-space: nowrap;
       font: 500 9px/1 var(--hub-font-mono);
       letter-spacing: 0.12em;
       text-transform: uppercase;
@@ -2963,6 +2938,8 @@
       min-inline-size: 0;
       overflow: hidden;
       text-overflow: ellipsis;
+      padding-block: var(--hub-ink-room);
+      margin-block: calc(-1 * var(--hub-ink-room));
     }
 
     .hub-scope-composer.hub-part-hint
@@ -3155,13 +3132,51 @@
 }
 
 /* The overview follows each look's existing panel geometry and edges. */
-.hub-exp-sky { --hub-dashboard-card-radius: var(--hub-radius-panel); }
-.hub-exp-night { --hub-dashboard-card-radius: var(--hub-radius-lg); }
-.hub-exp-lens { --hub-dashboard-card-radius: var(--hub-radius-lg); }
-.hub-exp-horizon { --hub-dashboard-card-radius: var(--hub-radius-xl); }
-.hub-exp-pixel {
+.hub-exp-sky { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-panel); }
+.hub-exp-night { --hub-dashboard-card-height:29rem; --hub-dashboard-card-radius: var(--hub-radius-lg); }
+.hub-exp-lens { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-lg); }
+.hub-exp-horizon { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-xl); }
+.hub-exp-pixel { --hub-dashboard-card-height:29rem;
   --hub-dashboard-card-radius: 0;
   --hub-dashboard-card-line: var(--hub-px);
   --hub-dashboard-card-shadow: calc(var(--hub-px) * 2) calc(var(--hub-px) * 2) 0 var(--hub-line-strong);
 }
-.hub-exp-relay { --hub-dashboard-card-radius: 0; }
+.hub-exp-relay { --hub-dashboard-card-height:28rem; --hub-dashboard-card-radius: 0; }
+
+/* The stage, not the whole window, owns channel-header density. When a context
+ * panel narrows the message area, keep every action reachable and turn only the
+ * closed search affordance into its existing icon-button form. */
+@container hub-stage (width < 620px) {
+  .hub-scope-channel-header.hub-part-heading {
+    flex: 1 1 0;
+    overflow: hidden;
+  }
+
+  .hub-scope-channel-header.hub-part-kicker {
+    overflow: hidden;
+  }
+
+  .hub-scope-channel-header.hub-part-actions {
+    flex: none;
+    min-width: 0;
+  }
+
+  .hub-scope-space-search-field.hub-part-root[data-state="closed"] {
+    inline-size: var(--hub-control-md);
+    block-size: var(--hub-control-md);
+    margin-inline: 0;
+  }
+
+  .hub-scope-space-search-field.hub-part-root[data-state="closed"]
+    > .hub-scope-space-search-field.hub-part-trigger {
+    justify-content: center;
+    inline-size: 100%;
+    block-size: 100%;
+    padding: 0;
+  }
+
+  .hub-scope-space-search-field.hub-part-root[data-state="closed"]
+    .hub-scope-space-search-field.hub-part-placeholder {
+    display: none;
+  }
+}

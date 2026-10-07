@@ -81,7 +81,7 @@ export function ScopedChannelAccessSection({
 
   return (
     <section data-scope="space-channel-access" data-part="root" aria-label={text.channelAccessHeading}
-      className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-root"
+      className="hub-empty-body hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-root"
     >
       <h3 data-scope="space-channel-access" data-part="title"
         className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-title"

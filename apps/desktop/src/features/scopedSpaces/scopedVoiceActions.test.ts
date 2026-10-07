@@ -76,6 +76,7 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     outputDeviceId: null,
     aiNoiseSuppression: true,
     inputSensitivity: 0,
+    call: { forwarded: false, relayingFor: 0, notice: null },
     ...overrides,
   };
 }

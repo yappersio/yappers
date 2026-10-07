@@ -190,7 +190,7 @@ function harness(): Harness {
     navigated: () => navigated,
     request: {
       kind: "space",
-      from: { place: { kind: "artwork", id: "istanbul" }, label: "Home" },
+      from: { place: { kind: "catalog", id: "city-istanbul" }, label: "Home" },
       to: { place: { kind: "generated", seed: "tokyo", variant: 0 }, label: "Tokyo" },
       navigate: () => {
         navigated = true;

@@ -812,7 +812,11 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     )
     .await
     .unwrap();
-    assert_eq!(runtime.route_report().delivery_routes, 0);
+    assert!(
+        runtime.route_report().delivery_routes <= 1,
+        "an unresolved peer has at most one optional mailbox-only route"
+    );
+    assert_eq!(runtime.route_report().direct_only_peers, 0);
     assert_eq!(runtime.route_report().unresolved_delivery_peers, 1);
     assert_eq!(runtime.route_report().manifest_refresh_routes, 1);
     let mut refresh = runtime.manifest_refresh.subscribe();
@@ -855,6 +859,7 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             .any(|entry| entry.device_id == paired.device_id())
     );
     if late_refresh {
+        refresh.borrow_and_update();
         interrupt_peer_refresh(
             &observer,
             observer_account,
@@ -872,41 +877,21 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
                 .unwrap()
                 .is_none()
         );
-        observer
-            .app
-            .manifest_refresh()
-            .refresh_accepted_contact(
-                runtime.endpoint(),
-                peer_server.endpoint_addr(),
+        assert!(matches!(
+            observer.app.store().peer_destinations().prepare_current(
                 observer_account,
-                &observer_device,
                 peer_account,
-                peer_server.identity().device_id(),
-                peer_server.identity().device_generation(),
-                &mut OsEntropy,
-            )
-            .await
-            .unwrap();
-        assert!(
-            observer
-                .app
-                .store()
-                .peer_governance_refresh()
-                .marker(observer_account, peer_account)
-                .unwrap()
-                .is_none()
-        );
-        interrupt_peer_refresh(
-            &observer,
-            observer_account,
-            peer_account,
-            &observer_device,
-            &current,
-            &governance,
-        );
-        refresh.borrow_and_update();
+                None,
+            ),
+            Err(hub_store::PeerDestinationStoreError::RefreshRequired)
+        ));
         let rearmed = runtime.reconcile_routes().await.unwrap();
-        assert_eq!(rearmed.routes.delivery_routes, 0);
+        assert!(
+            rearmed.routes.delivery_routes <= 1,
+            "a rearmed unresolved peer has at most one optional mailbox-only route"
+        );
+        assert_eq!(rearmed.routes.direct_only_peers, 0);
+        assert_eq!(rearmed.routes.unresolved_delivery_peers, 1);
         assert_eq!(rearmed.routes.manifest_refresh_routes, 1);
         assert_eq!(rearmed.manifest_routes_applied, 1);
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -921,7 +906,16 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             }
         })
         .await
-        .expect("running network repairs a newly interrupted contact refresh");
+        .expect("running network repairs an interrupted contact refresh");
+        assert!(
+            observer
+                .app
+                .store()
+                .peer_governance_refresh()
+                .marker(observer_account, peer_account)
+                .unwrap()
+                .is_none()
+        );
     }
     let reconciled = runtime.reconcile_routes().await.unwrap();
     assert_eq!(reconciled.routes.delivery_routes, 1);

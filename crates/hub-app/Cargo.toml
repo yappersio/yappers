@@ -6,6 +6,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# P-SCALE-LAB step 2: `lab_support`, the session runtime seam the scale lab
+# (`crates/hub-scale-lab`) drives over an in-memory network. No shipped
+# crate enables it.
+scale-lab = []
+
 [dependencies]
 aho-corasick.workspace = true
 automerge.workspace = true

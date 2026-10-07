@@ -36,9 +36,9 @@ describe("Pixel City sprites", () => {
     for (const rows of [...Object.values(AVATAR_ROWS), ...Object.values(CLOUD_ROWS)]) expect(rectangular(rows)).toBe(true);
   });
 
-  it("gives Istanbul the Galata tower of both artworks, and Tokyo its lattice tower", () => {
-    expect(landmarkSprite(derivePlace({ kind: "artwork", id: "istanbul" }))).toBe(LANDMARK_SPRITES["round-tower"]);
-    expect(landmarkSprite(derivePlace({ kind: "artwork", id: "tokyo" }))).toBe(LANDMARK_SPRITES["lattice-tower"]);
+  it("does not reuse retired-image landmarks for catalog images", () => {
+    const istanbul=derivePlace({ kind:"catalog",id:"city-istanbul" });expect(landmarkSprite(istanbul)).toBe(LANDMARK_SPRITES[istanbul.landmark.kind]);
+    const copenhagen=derivePlace({ kind:"catalog",id:"city-copenhagen" });expect(landmarkSprite(copenhagen)).toBe(LANDMARK_SPRITES[copenhagen.landmark.kind]);
   });
 });
 

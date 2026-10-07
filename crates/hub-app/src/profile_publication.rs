@@ -27,9 +27,12 @@
 //! `StateInvalidationScope::AccountProjection` of the local account, which
 //! a profile write, a local or remote acceptance, a block and a manifest
 //! refresh all publish; a lagging subscription publishes too. When the
-//! profile revision moved since the last pass, it also announces the new
-//! redacted card to the Space sessions
-//! (`ScopedRoomUseCases::announce_member_profile`). Nothing polls.
+//! profile revision moved since the last pass, it also keeps the profile
+//! photo in the content store, where Space members fetch it by the hash
+//! their cards name (`crate::scoped_room::custody_own_member_photo`,
+//! P-PRESENCE-SCALE section 3), and announces the new redacted card to the
+//! Space sessions (`ScopedRoomUseCases::announce_member_profile`). Nothing
+//! polls.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -40,6 +43,7 @@ use hub_core::{
     wire::{ContactState, ContentType, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
+use hub_net::FilesystemBlobStore;
 use hub_store::{OutboxDelivery, ProfileCardPublication};
 use tokio::{
     sync::broadcast::error::RecvError,
@@ -174,15 +178,17 @@ pub(crate) struct ProfilePublicationRuntime {
 }
 
 impl ProfilePublicationRuntime {
-    /// Starts the runtime for `account_id`, signing with `device`.
+    /// Starts the runtime for `account_id`, signing with `device`, keeping
+    /// the profile photo in `blobs` when the account's content runtime runs.
     #[must_use]
     pub(crate) fn spawn(
         app: Arc<HubApp>,
         account_id: AccountId,
         device: Arc<DeviceKeyBundle>,
+        blobs: Option<FilesystemBlobStore>,
     ) -> Self {
         let cancel = CancellationToken::new();
-        let join = tokio::spawn(run(app, account_id, device, cancel.clone()));
+        let join = tokio::spawn(run(app, account_id, device, blobs, cancel.clone()));
         Self { cancel, join }
     }
 
@@ -197,12 +203,15 @@ async fn run(
     app: Arc<HubApp>,
     account_id: AccountId,
     device: Arc<DeviceKeyBundle>,
+    blobs: Option<FilesystemBlobStore>,
     cancel: CancellationToken,
 ) {
     // Subscribed before the first pass, so no change between them is missed.
     let mut invalidations = app.subscribe_state_invalidations();
     let mut announced = profile_revision(&app, account_id);
-    publish_pass(&app, account_id, &device, &mut announced);
+    // A photo kept before this start, or lost since, is kept now.
+    keep_member_photo(&app, blobs.as_ref()).await;
+    publish_pass(&app, account_id, &device, blobs.as_ref(), &mut announced).await;
     loop {
         let received = tokio::select! {
             () = cancel.cancelled() => return,
@@ -216,7 +225,7 @@ async fn run(
                         .as_slice()
                         .contains(&StateInvalidationScope::AccountProjection) => {}
             Ok(_) | Err(RecvError::Lagged(_)) => {
-                publish_pass(&app, account_id, &device, &mut announced);
+                publish_pass(&app, account_id, &device, blobs.as_ref(), &mut announced).await;
             }
             // The app is gone; nothing will change again.
             Err(RecvError::Closed) => return,
@@ -225,11 +234,12 @@ async fn run(
 }
 
 /// One pass: the friends' cards, and the Spaces' when the profile revision
-/// moved from `announced`.
-fn publish_pass(
+/// moved from `announced`, the photo kept first.
+async fn publish_pass(
     app: &Arc<HubApp>,
     account_id: AccountId,
     device: &DeviceKeyBundle,
+    blobs: Option<&FilesystemBlobStore>,
     announced: &mut Option<u64>,
 ) {
     match wall_clock_ms() {
@@ -244,6 +254,18 @@ fn publish_pass(
     if revision != *announced {
         *announced = revision;
         app.scoped_rooms().announce_member_profile(device);
+        keep_member_photo(app, blobs).await;
+    }
+}
+
+/// Keeps the profile photo in `blobs` for the Spaces, best effort (see the
+/// module doc's "The runtime").
+async fn keep_member_photo(app: &Arc<HubApp>, blobs: Option<&FilesystemBlobStore>) {
+    let Some(blobs) = blobs else {
+        return;
+    };
+    if let Err(error) = crate::scoped_room::custody_own_member_photo(app, blobs).await {
+        tracing::debug!(?error, "profile publication: the member photo was not kept");
     }
 }
 

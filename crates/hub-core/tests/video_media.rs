@@ -380,7 +380,7 @@ fn a_signed_frame_round_trips_and_names_its_payload() {
 #[test]
 fn a_video_frame_header_round_trips_and_keeps_its_bounds() {
     assert_eq!(VIDEO_FRAME_HEADER_BYTES, 41);
-    assert_eq!(STREAM_MAX_UNI_STREAMS, 32);
+    assert_eq!(STREAM_MAX_UNI_STREAMS, 128);
     let encoded = header().encode().unwrap();
     assert_eq!(&encoded[..4], b"HVF1");
     assert_eq!(VideoFrameHeader::decode(&encoded).unwrap(), header());

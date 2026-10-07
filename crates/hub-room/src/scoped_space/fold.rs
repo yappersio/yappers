@@ -529,29 +529,33 @@ use hub_core::{
         RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
         RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
         RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, validate_admin_removal_context,
-        validate_category_created_context, validate_channel_access_revocation_context,
-        validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_device_revoked_context, validate_message_unpin_context,
-        validate_ownership_transfer_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        RoomRoleUpdatedAction, RoomScopedChainCutoffs, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedJoinPolicy, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        validate_admin_removal_context, validate_category_created_context,
+        validate_channel_access_revocation_context, validate_channel_created_context,
+        validate_channel_key_epoch_context, validate_device_revoked_context,
+        validate_message_unpin_context, validate_ownership_transfer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
+    room_scoped_governance::decode_governance_record,
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
-        RoomScopedWriterActionKind, decode_room_scoped_writer_keys_sealed,
+        RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
+        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_keys_sealed_v2,
         decode_room_scoped_writer_opened, room_scoped_writer_action_kind,
     },
 };
 
 use super::{
     judge::{
-        ChannelAccess, RecordVerdict, Standing, both, channel_access, lane_device_cut,
-        lane_permission_at,
+        ChainAnchors, ChannelAccess, RecordVerdict, Standing, both, channel_access,
+        lane_device_cut, lane_permission_at,
     },
+    profile::lane_losses,
     *,
 };
 
@@ -3226,8 +3230,14 @@ fn device_cut(
     if body.scope.kind == RoomScopeKind::WRITER_LANE
         && let Some(membership) = body.scope.authority_grant_id
     {
-        let position = LaneChainId::in_lane(operation, channel_id, membership).at(body.author_seq);
-        return lane_device_cut(state, &position, StatementReading::Kept);
+        let chain = LaneChainId::in_lane(operation, channel_id, membership);
+        let anchors = chain_anchors(state, &chain);
+        return lane_device_cut(
+            state,
+            &anchors,
+            &chain.at(body.author_seq),
+            StatementReading::Kept,
+        );
     }
     let mut missing = false;
     for (loss_id, _) in state.enforced.device_losses.of(device) {
@@ -3381,6 +3391,17 @@ fn authorize_governance(
         ),
         DecodedRoomScopedControlAction::MessageApproved(_) => {
             authorize_message_approved(state, operation)
+        }
+        // P-SPACE-CHECKPOINTS: this fold, the subject model's oracle, does
+        // not recompute checkpoints; it keeps one without effect, as a build
+        // from before them does.
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::UnknownToThisBuild)
+        }
+        // P-FORWARD-COMPAT slice 4: kept without effect, as the subject
+        // model keeps it.
+        DecodedRoomScopedControlAction::Unknown(_) => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::UnknownToThisBuild)
         }
     }
 }
@@ -5555,6 +5576,12 @@ impl GovernanceView for ScopedSpaceState {
             .get(&(loss_id, channel_id, account_id))
             .map(|record| &record.cutoffs)
     }
+
+    fn statement_free(&self, loss_id: RoomOperationId) -> bool {
+        self.admitted.get(&loss_id).is_some_and(|loss| {
+            decode_governance_record(loss).is_ok_and(|record| record.action.is_statement_free())
+        })
+    }
 }
 
 /// Where one operation sits among its author's chains in its channel: what
@@ -5958,6 +5985,40 @@ fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperati
     dependencies
 }
 
+/// `cutoffs` as the loss or record `operation` states them, with each chain
+/// of its own scope they leave out cut at `subject`'s top there in its
+/// causal past (P-SPACE-AUTHZ slice AZ0) -- only `device`'s, for a device
+/// loss -- as the subject model derives them from its frontier.
+fn stated_cutoffs(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    device: Option<(DeviceId, u32)>,
+    cutoffs: &RoomScopedChainCutoffs,
+) -> ScopedChainCutoffs {
+    let scope = operation.unsigned.id_body.scope;
+    let mut tops: BTreeMap<(DeviceId, u32), (u64, RoomOperationId)> = BTreeMap::new();
+    for ancestor_id in causal_past(state, operation) {
+        let Some(ancestor) = state.admitted.get(&ancestor_id) else {
+            continue;
+        };
+        let body = &ancestor.unsigned.id_body;
+        let chain = (body.author_device_id, body.author_device_generation);
+        if body.author_account_id != subject
+            || body.scope != scope
+            || device.is_some_and(|device| device != chain)
+        {
+            continue;
+        }
+        let top = tops.entry(chain).or_insert((body.author_seq, ancestor_id));
+        *top = (*top).max((body.author_seq, ancestor_id));
+    }
+    ScopedChainCutoffs::from_list(cutoffs).with_scope_chains(
+        tops.into_iter()
+            .map(|((device_id, generation), (seq, tip))| (device_id, generation, seq, tip)),
+    )
+}
+
 /// Whether `cutoffs` keep every operation of `subject` in `operation`'s own
 /// scope and causal past (ADR 0055 owner decisions 28 and 33): a denial or a
 /// revocation cutoff record states at least what its author had admitted, so
@@ -6069,7 +6130,13 @@ fn authorize_denial(
             return ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch);
         }
     }
-    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    let cutoffs = stated_cutoffs(
+        state,
+        operation,
+        action.subject_account_id,
+        None,
+        &action.cutoffs,
+    );
     if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, None, &cutoffs) {
         return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
     }
@@ -6220,7 +6287,13 @@ fn authorize_revocation_cutoff(
         .device_losses
         .get(action.revocation_id)
         .map(|loss| (loss.device_id, loss.device_generation));
-    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    let cutoffs = stated_cutoffs(
+        state,
+        operation,
+        action.subject_account_id,
+        device,
+        &action.cutoffs,
+    );
     if !cutoffs_cover_causal_past(
         state,
         operation,
@@ -6287,7 +6360,13 @@ fn authorize_device_revoked(
         return ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossNotMember);
     }
     let device = Some((action.device_id, action.device_generation));
-    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    let cutoffs = stated_cutoffs(
+        state,
+        operation,
+        action.subject_account_id,
+        device,
+        &action.cutoffs,
+    );
     if !cutoffs_cover_causal_past(
         state,
         operation,
@@ -6685,9 +6764,62 @@ fn lane_standing(
     channel_id: RoomChannelId,
     membership: RoomOperationId,
 ) -> Result<Standing, ScopedAuthorization> {
-    let position = LaneChainId::in_lane(operation, channel_id, membership)
-        .at(operation.unsigned.id_body.author_seq);
-    lane_permission_at(state, &position, StatementReading::Kept)
+    let chain = LaneChainId::in_lane(operation, channel_id, membership);
+    let anchors = chain_anchors(state, &chain);
+    lane_permission_at(
+        state,
+        &anchors,
+        &chain.at(operation.unsigned.id_body.author_seq),
+        StatementReading::Kept,
+    )
+}
+
+/// `chain`'s anchors as the content index reads them (P-SPACE-AUTHZ): its
+/// admitted `OPENED` and `ANCHORED` operations naming one, each anchor
+/// holding a loss reaching the lane when the loss is one of its heads or lies
+/// in a head's causal past.
+fn chain_anchors(state: &ScopedSpaceState, chain: &LaneChainId) -> ChainAnchors {
+    let mut anchored: Vec<(u64, Vec<RoomOperationId>)> = state
+        .admitted
+        .values()
+        .filter_map(|operation| {
+            if LaneChainId::of(operation) != Some(*chain) {
+                return None;
+            }
+            let anchor = match decode_room_scoped_writer_anchored(operation) {
+                Ok(action) => action.anchor,
+                Err(_) => {
+                    decode_room_scoped_writer_opened(operation)
+                        .ok()?
+                        .ext
+                        .anchor?
+                }
+            };
+            let mut heads = anchor.space.into_inner();
+            heads.extend(anchor.channel.into_inner());
+            Some((operation.unsigned.id_body.author_seq, heads))
+        })
+        .collect();
+    anchored.sort_by_key(|(author_seq, _)| *author_seq);
+    let mut anchors = ChainAnchors {
+        anchored_from: anchored.first().map(|(author_seq, _)| *author_seq),
+        holds_from: BTreeMap::new(),
+    };
+    for loss_id in lane_losses(state, chain) {
+        let first = anchored.iter().find(|(_, heads)| {
+            heads.iter().any(|head| {
+                *head == loss_id
+                    || state
+                        .admitted
+                        .get(head)
+                        .is_some_and(|head| causal_past(state, head).contains(&loss_id))
+            })
+        });
+        if let Some((author_seq, _)) = first {
+            anchors.holds_from.insert(loss_id, *author_seq);
+        }
+    }
+    anchors
 }
 
 /// The checks every content operation starts with: its writer lane context,
@@ -6827,13 +6959,19 @@ fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED) {
+    let kind = room_scoped_writer_action_kind(operation);
+    if kind == Ok(RoomScopedWriterActionKind::KEYS_SEALED)
+        || kind == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
+    {
         return authorize_keys_sealed(state, operation);
     }
+    // P-SPACE-AUTHZ: an `ANCHORED` needs lane standing alone, as an `OPENED`
+    // does; what it anchors is read by the lane judgments after it.
+    let anchored = decode_room_scoped_writer_anchored(operation).is_ok();
     // ROLLED/REPAIRED transitions decode to a different, larger payload shape
     // than OPENED; rollover/repair is deferred (M04), so anything this OPENED
     // decoder rejects is out of this slice's scope, not a panic.
-    if decode_room_scoped_writer_opened(operation).is_err() {
+    if !anchored && decode_room_scoped_writer_opened(operation).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
     }
     match content_standing(state, operation) {
@@ -6856,10 +6994,17 @@ fn authorize_keys_sealed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let Ok(action) = decode_room_scoped_writer_keys_sealed(operation) else {
-        return ScopedAuthorization::Reject(
-            ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
-        );
+    // P-KEY-BUNDLE D4: a `KEYS_SEALED_V2` is judged exactly as a `KEYS_SEALED`.
+    let epoch_id = match decode_room_scoped_writer_keys_sealed(operation) {
+        Ok(action) => action.epoch_id,
+        Err(_) => match decode_room_scoped_writer_keys_sealed_v2(operation) {
+            Ok(action) => action.epoch_id,
+            Err(_) => {
+                return ScopedAuthorization::Reject(
+                    ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
+                );
+            }
+        },
     };
     let standing = match content_standing(state, operation) {
         Ok(standing) => standing,
@@ -6868,7 +7013,7 @@ fn authorize_keys_sealed(
     let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
-    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, action.epoch_id) {
+    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, epoch_id) {
         return verdict;
     }
     standing
@@ -7642,7 +7787,13 @@ fn apply_admitted_governance(
                 ScopedSpaceDenial {
                     kind: action.kind,
                     subject_account_id: action.subject_account_id,
-                    cutoffs: ScopedChainCutoffs::from_list(&action.cutoffs),
+                    cutoffs: stated_cutoffs(
+                        state,
+                        operation,
+                        action.subject_account_id,
+                        None,
+                        &action.cutoffs,
+                    ),
                     ended,
                     place,
                 },
@@ -7679,7 +7830,13 @@ fn apply_admitted_governance(
                     device_id: action.device_id,
                     device_generation: action.device_generation,
                     revoking_manifest_id: action.revoking_manifest_id,
-                    cutoffs: ScopedChainCutoffs::from_list(&action.cutoffs),
+                    cutoffs: stated_cutoffs(
+                        state,
+                        operation,
+                        action.subject_account_id,
+                        Some((action.device_id, action.device_generation)),
+                        &action.cutoffs,
+                    ),
                     space_past,
                 },
             );
@@ -7691,7 +7848,17 @@ fn apply_admitted_governance(
         DecodedRoomScopedControlAction::RevocationCutoff(action) => {
             if let Some(channel_id) = body.scope.channel_id {
                 let key = (action.revocation_id, channel_id, action.subject_account_id);
-                let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+                let device = state
+                    .device_losses
+                    .get(action.revocation_id)
+                    .map(|loss| (loss.device_id, loss.device_generation));
+                let cutoffs = stated_cutoffs(
+                    state,
+                    operation,
+                    action.subject_account_id,
+                    device,
+                    &action.cutoffs,
+                );
                 let authority_past: BTreeSet<RoomOperationId> =
                     match state.device_losses.get(action.revocation_id) {
                         Some(loss) => {
@@ -7900,7 +8067,9 @@ fn apply_admitted_governance(
         // state this fold reads; the subject model's state carries them.
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
-        | DecodedRoomScopedControlAction::MessageApproved(_) => {}
+        | DecodedRoomScopedControlAction::MessageApproved(_)
+        | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
+        | DecodedRoomScopedControlAction::Unknown(_) => {}
     }
 }
 

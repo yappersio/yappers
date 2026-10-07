@@ -6,7 +6,8 @@
 // it opens in that dialog's modal root, a child layer of the top modal that
 // stays live, as the Windows system menu works over modal dialogs.
 
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Square } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import { closeWindow, minimizeWindow, toggleMaximizeWindow } from "../../bridge/windowChromeBridge";
@@ -83,7 +84,7 @@ export function WindowMenu({ maximized }: { maximized: boolean }) {
     {
       id: "close",
       label: text.close,
-      icon: <X {...ICON} />,
+      icon: <CloseIcon {...ICON} />,
       shortcut: [messages.shell.keys.alt, "F4"],
       keyShortcuts: "Alt+F4",
       onSelect: () => void closeWindow(),

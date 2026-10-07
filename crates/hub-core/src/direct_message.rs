@@ -23,16 +23,30 @@
 //! encryption, as a Signal attachment's does, so a device that can read the
 //! DM can fetch and open the file and nothing else can; the ciphertext itself
 //! never travels through the mailbox.
+//!
+//! An author edits or deletes one of its own DMs (P-MULTI-DEVICE-DM, D4)
+//! with [`DIRECT_MESSAGE_EDIT_CONTENT_TYPE`] and
+//! [`DIRECT_MESSAGE_DELETE_CONTENT_TYPE`], whose plaintexts are one canonical
+//! [`DirectMessageEdit`] or [`DirectMessageDelete`] naming the target DM's
+//! delivery id. What depends on the target -- that its author sent the edit,
+//! that an attachments DM's new caption fits
+//! [`DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES`], and that the target is not the
+//! edit's own delivery -- is checked where the target is known, never here.
+//!
+//! Every content body ends with its extension region (P-FORWARD-COMPAT): a
+//! newer sender's ignorable fields are kept and ignored, and a critical one
+//! makes the body unknown. Each body's bound is its core worst case plus
+//! [`FRAME_EXTENSION_BYTES`].
 
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, private},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
     ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
-    limits::ROOM_ATTACHMENT_REFS,
+    limits::{FRAME_EXTENSION_BYTES, ROOM_ATTACHMENT_REFS},
     wire::{ContentType, WireVersion},
 };
 
@@ -61,6 +75,7 @@ pub struct DirectMessageReply {
     pub version: WireVersion,
     pub reply_to: DeliveryId,
     pub text: DirectMessageText,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageReply {
@@ -78,7 +93,11 @@ impl DirectMessageReply {
 impl private::Sealed for DirectMessageReply {}
 impl CanonicalBody for DirectMessageReply {
     const BODY_NAME: &'static str = "direct-message-reply-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES;
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REPLY_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid direct message reply"))
@@ -202,6 +221,7 @@ pub struct DirectMessageAttachments {
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageAttachmentsText,
     pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,
+    pub ext: OpaqueExtensions,
 }
 
 impl DirectMessageAttachments {
@@ -232,7 +252,11 @@ impl DirectMessageAttachments {
 impl private::Sealed for DirectMessageAttachments {}
 impl CanonicalBody for DirectMessageAttachments {
     const BODY_NAME: &'static str = "direct-message-attachments-v1";
-    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_ATTACHMENTS_BYTES;
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid direct message attachments"))
@@ -251,4 +275,100 @@ pub enum DirectMessageAttachmentsError {
     InvalidAttachment,
     #[error("direct message attachment sizes are out of bounds")]
     InvalidSize,
+}
+
+/// The friend-packet content type of an edit of an earlier DM.
+pub const DIRECT_MESSAGE_EDIT_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-edit.v1";
+
+/// The friend-packet content type of a delete-for-everyone of an earlier DM.
+pub const DIRECT_MESSAGE_DELETE_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-delete.v1";
+
+/// One encoded [`DirectMessageEdit`]'s exact worst case, laid out as a
+/// reply's: `version` (1) + `target` (16) + the text's length varint (3) + the
+/// text (16384). 1 + 16 + 3 + 16384 = 16404.
+pub const DIRECT_MESSAGE_EDIT_BYTES: usize = 16_404;
+
+/// One encoded [`DirectMessageDelete`]'s exact size: `version` (1) +
+/// `target` (16).
+pub const DIRECT_MESSAGE_DELETE_BYTES: usize = 1 + DeliveryId::BYTE_LEN;
+
+/// An edit of the DM delivered as `target`: its new text, never empty or
+/// blank, and for a DM that carries files its new caption.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageEdit {
+    pub version: WireVersion,
+    pub target: DeliveryId,
+    pub text: DirectMessageText,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessageEdit {
+    pub fn validate_shape(&self) -> Result<(), DirectMessageEditError> {
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessageEditError::InvalidTarget);
+        }
+        if self.text.as_str().trim().is_empty() {
+            return Err(DirectMessageEditError::EmptyText);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessageEdit {}
+impl CanonicalBody for DirectMessageEdit {
+    const BODY_NAME: &'static str = "direct-message-edit-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_EDIT_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message edit"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessageEditError {
+    #[error("direct message edit names no delivery")]
+    InvalidTarget,
+    #[error("direct message edit text is empty")]
+    EmptyText,
+}
+
+/// A delete for everyone of the DM delivered as `target`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageDelete {
+    pub version: WireVersion,
+    pub target: DeliveryId,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessageDelete {
+    pub fn validate_shape(&self) -> Result<(), DirectMessageDeleteError> {
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessageDeleteError::InvalidTarget);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessageDelete {}
+impl CanonicalBody for DirectMessageDelete {
+    const BODY_NAME: &'static str = "direct-message-delete-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_DELETE_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message delete"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessageDeleteError {
+    #[error("direct message delete names no delivery")]
+    InvalidTarget,
 }

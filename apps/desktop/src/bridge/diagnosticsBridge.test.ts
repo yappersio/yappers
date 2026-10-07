@@ -273,7 +273,7 @@ describe("getAccountSyncDiagnostic", () => {
     vi.mocked(invoke).mockResolvedValue(syncDiagnostic());
     await expect(getAccountSyncDiagnostic()).resolves.toEqual({
       trigger: "startup",
-      report: SYNC_REPORT,
+      report: { ...SYNC_REPORT, skippedContacts: 0, lastPeerGovernanceFailure: null },
       routes: ROUTES,
       deviceSync: [
         {
@@ -305,11 +305,27 @@ describe("getAccountSyncDiagnostic", () => {
     });
   });
 
+  it("reads the skipped contacts and the last peer governance failure, absent as none", async () => {
+    vi.mocked(invoke).mockResolvedValue(syncDiagnostic({}));
+    await expect(getAccountSyncDiagnostic()).resolves.toMatchObject({
+      report: { skippedContacts: 0, lastPeerGovernanceFailure: null },
+    });
+    vi.mocked(invoke).mockResolvedValue(
+      syncDiagnostic({
+        report: { ...SYNC_REPORT, skippedContacts: 3, lastPeerGovernanceFailure: "authority_mismatch" },
+      }),
+    );
+    await expect(getAccountSyncDiagnostic()).resolves.toMatchObject({
+      report: { skippedContacts: 3, lastPeerGovernanceFailure: "authority_mismatch" },
+    });
+  });
+
   it.each([
     ["a missing report", { report: undefined }],
     ["a report counter below zero", { report: { ...SYNC_REPORT, failed: -1 } }],
     ["a report counter past 32 bits", { report: { ...SYNC_REPORT, succeeded: 4_294_967_296 } }],
     ["a last failure that is not a code", { report: { ...SYNC_REPORT, lastCatalogFailure: "a b" } }],
+    ["a skipped count below zero", { report: { ...SYNC_REPORT, skippedContacts: -1 } }],
     ["a trigger that is not a string", { trigger: 1 }],
     ["records that are not a list", { deviceSync: null }],
     [

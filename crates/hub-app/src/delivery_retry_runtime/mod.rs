@@ -74,6 +74,7 @@ pub struct DeliveryRetryRoute {
     mailbox: Option<DeliveryMailboxTarget>,
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
     owned_removals_only: bool,
+    mailbox_only: bool,
 }
 
 impl DeliveryRetryRoute {
@@ -103,6 +104,51 @@ impl DeliveryRetryRoute {
             now_ms,
             Some(peer_card),
         )
+    }
+
+    // A mailbox-only fallback seed is a current root endpoint, not a data-dial permit.
+    pub(crate) fn new_mailbox_fallback(
+        app: &HubApp,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
+        local_account: AccountId,
+        peer_account: AccountId,
+        mailbox_destination: IrohEndpointAddr,
+    ) -> Result<Self, DeliveryRetryRuntimeError> {
+        crate::friend_packet_authoring::require_accepted_contact(app, local_account, peer_account)
+            .map_err(DeliveryRetryError::from)?;
+        let mailbox = DeliveryMailboxTarget::new(
+            app,
+            local_account,
+            peer_account,
+            mailbox_destination,
+            Arc::clone(&local_device),
+        )?;
+        let manifest = crate::delivery_retry::recipient_devices::current_manifest(
+            app,
+            local_account,
+            peer_account,
+        )
+        .map_err(DeliveryRetryError::from)?;
+        let endpoint = manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .first()
+            .ok_or(DeliveryRetryRuntimeError::InvalidRoute)?
+            .iroh_endpoint_id;
+        let destination = hub_net::IrohEndpointId::from_bytes(endpoint.as_bytes())
+            .map(IrohEndpointAddr::new)
+            .map_err(|_| DeliveryRetryRuntimeError::InvalidRoute)?;
+        Ok(Self {
+            local_device,
+            local_account,
+            peer_account,
+            destination,
+            mailbox: Some(mailbox),
+            manifest_refresh: None,
+            owned_removals_only: false,
+            mailbox_only: true,
+        })
     }
 
     fn new_inner(
@@ -151,6 +197,7 @@ impl DeliveryRetryRoute {
             mailbox: None,
             manifest_refresh: None,
             owned_removals_only: false,
+            mailbox_only: false,
         })
     }
 
@@ -209,6 +256,7 @@ impl DeliveryRetryRoute {
         self.local_account == other.local_account
             && self.peer_account == other.peer_account
             && self.owned_removals_only == other.owned_removals_only
+            && self.mailbox_only == other.mailbox_only
             && self.destination == other.destination
             && self.local_device.device_id() == other.local_device.device_id()
             && self.local_device.generation() == other.local_device.generation()
@@ -252,7 +300,8 @@ impl DeliveryRetryRoute {
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
                 DeliveryRetryBatch::route(now_ms, limit, reset_backoff)
-                    .with_owned_removals_only(self.owned_removals_only),
+                    .with_owned_removals_only(self.owned_removals_only)
+                    .with_mailbox_only(self.mailbox_only),
             )
             .await
     }
@@ -270,7 +319,8 @@ impl DeliveryRetryRoute {
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
                 DeliveryRetryBatch::delivery(now_ms, delivery_id)
-                    .with_owned_removals_only(self.owned_removals_only),
+                    .with_owned_removals_only(self.owned_removals_only)
+                    .with_mailbox_only(self.mailbox_only),
             )
             .await
     }

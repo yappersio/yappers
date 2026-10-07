@@ -4,7 +4,8 @@
 // neon flash fading behind the glyph. The first render never animates
 // (HubDeliveryTick marks a state change with `data-changed`).
 
-import { Check, CheckCheck, CircleAlert, Clock, type LucideIcon } from "lucide-react";
+import { Check, CheckCheck, Clock, type LucideIcon } from "lucide-react";
+import { AlertIcon } from "../../../ui/icons/HubIcons";
 import { useLayoutEffect, useRef } from "react";
 import { useStore } from "zustand";
 
@@ -17,7 +18,7 @@ const GLYPHS: Record<DeliveryTickState, LucideIcon> = {
   queued: Clock,
   sent: Check,
   delivered: CheckCheck,
-  failed: CircleAlert,
+  failed: AlertIcon,
   degraded: Check,
 };
 

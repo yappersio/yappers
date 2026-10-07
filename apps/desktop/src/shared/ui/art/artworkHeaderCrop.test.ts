@@ -175,3 +175,16 @@ describe("header replacement controller", () => {
     expect(adopt).not.toHaveBeenCalled(); cache.clear();
   });
 });
+
+describe("catalog cover opt-in",()=>{
+  it("uses each observed box's cover framing with unchanged DPR and releases pending/adopted owners",async()=>{
+    const made:HeaderImageSpec[]=[];const release=vi.fn();let resize!:(width:number,height:number)=>void;
+    const cache={acquire:(next:HeaderImageSpec)=>{made.push(next);return {ready:Promise.resolve("blob:cover"),isActive:()=>true,release};}};
+    const element={} as HTMLElement;
+    const controller=observeHeaderImage(element,{source:"catalog-url",sourceWidth:2944,sourceHeight:1648,dpr:2,fit:"cover",framing:{positionX:.5,positionY:.5,displayHeight:1}},()=>undefined,{cache,observe:(_element,callback)=>{resize=callback;return ()=>undefined;}});
+    resize(180,137);await Promise.resolve();resize(520,137);await Promise.resolve();
+    expect(made[0]).toMatchObject({boxWidth:180,boxHeight:137,dpr:2,framing:{positionX:.5,positionY:.5,displayHeight:137}});
+    expect(made[1].framing.displayHeight).toBeCloseTo(520*1648/2944,9);expect(headerImagePlacement(made[1]).left).toBeCloseTo(0,9);expect(headerImagePlacement(made[1]).outputWidth).toBe(1040);
+    controller.dispose();expect(release).toHaveBeenCalledTimes(2);
+  });
+});

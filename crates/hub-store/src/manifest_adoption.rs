@@ -309,7 +309,7 @@ fn apply_prepared_same_account_manifest_adoption(
         || device_route.as_ref().is_some_and(|report| report.changed())
         || route_changed;
     if changed {
-        crate::account_view::invalidate_in_write(&write, prepared.account_id)?;
+        crate::account_evidence::touch_in_write(&write, prepared.account_id)?;
     }
     if inject_fault {
         return Err(SameAccountManifestAdoptionError::InjectedWriteFault);

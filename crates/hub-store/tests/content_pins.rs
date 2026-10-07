@@ -1,10 +1,9 @@
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     CONTENT_GC_GRACE_MS, ContentLeaseKind, ContentLeaseToken, ContentPinOwnerId, ContentPinReason,
-    ContentPinReference, ContentPinStoreError, MAX_CONTENT_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_BYTES_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobGcClaimToken,
-    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError, Store,
-    StoreError,
+    ContentPinReference, ContentPinStoreError, MAX_CONTENT_LEASE_TTL_MS, PHYSICAL_BLOB_GC_GRACE_MS,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobStoreError, Store, StoreTableState,
 };
 use redb::{ReadableTable, TableDefinition};
 
@@ -70,8 +69,27 @@ fn physical_key(blob_hash: CiphertextBlobHash) -> PhysicalBlobKey {
     PhysicalBlobKey::from_bytes(*blob_hash.as_bytes())
 }
 
+/// Reopens the store, runs the checks it leaves for after open, and returns
+/// what they reported for `table`.
+fn table_state_after_reopen(path: &std::path::Path, table: &str) -> Option<StoreTableState> {
+    let store = Store::open(Some(path)).unwrap();
+    store.run_deferred_audits();
+    table_state(&store, table)
+}
+
+fn table_state(store: &Store, table: &str) -> Option<StoreTableState> {
+    store
+        .health()
+        .unwrap()
+        .tables
+        .into_iter()
+        .rev()
+        .find(|entry| entry.table == table)
+        .map(|entry| entry.state)
+}
+
 #[test]
-fn startup_rejects_corrupt_content_pin_row() {
+fn corrupt_content_pin_row_opens_degraded() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     store
@@ -88,10 +106,10 @@ fn startup_rejects_corrupt_content_pin_row() {
     drop(store);
     corrupt_row(&path, CONTENT_PINS, content(20).as_bytes());
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("content pin audit failed"))
-    ));
+    assert_eq!(
+        table_state_after_reopen(directory.path(), "content_pins"),
+        Some(StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -220,7 +238,7 @@ fn physical_binding_conflict_rolls_back_logical_reference() {
 }
 
 #[test]
-fn startup_cross_audit_rejects_missing_or_extra_content_owner() {
+fn cross_audit_reports_missing_or_extra_content_owner() {
     for missing in [true, false] {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
@@ -264,10 +282,10 @@ fn startup_cross_audit_rejects_missing_or_extra_content_owner() {
         }
         drop(store);
 
-        assert!(matches!(
-            Store::open(Some(directory.path())),
-            Err(StoreError::Corrupt("content pin audit failed"))
-        ));
+        assert_eq!(
+            table_state_after_reopen(directory.path(), "content_pins"),
+            Some(StoreTableState::Degraded)
+        );
     }
 }
 
@@ -550,7 +568,7 @@ fn alias_operations_clamp_to_shared_physical_clock() {
 }
 
 #[test]
-fn startup_rejects_corrupt_content_lease_row() {
+fn corrupt_content_lease_row_is_dropped_when_the_store_opens() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let token = ContentLeaseToken::from_bytes([23; 16]);
@@ -570,14 +588,28 @@ fn startup_rejects_corrupt_content_lease_row() {
     drop(store);
     corrupt_row(&path, CONTENT_LEASES, token.as_bytes());
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("content lease recovery failed"))
-    ));
+    // A lease belongs to the process that took it, so the open drops the
+    // unreadable row with the others and arms the content it held.
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        table_state(&reopened, "content_leases"),
+        Some(StoreTableState::Repaired)
+    );
+    assert!(
+        reopened
+            .content_pins()
+            .get(content(24))
+            .unwrap()
+            .unwrap()
+            .eligible_after_ms
+            .is_some()
+    );
+    reopened.run_deferred_audits();
+    assert_eq!(reopened.health().unwrap().tables.len(), 1);
 }
 
 #[test]
-fn startup_rejects_corrupt_content_quarantine_row() {
+fn corrupt_content_quarantine_row_opens_degraded() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     store
@@ -588,10 +620,10 @@ fn startup_rejects_corrupt_content_quarantine_row() {
     drop(store);
     corrupt_row(&path, CONTENT_QUARANTINES, content(30).as_bytes());
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("content pin audit failed"))
-    ));
+    assert_eq!(
+        table_state_after_reopen(directory.path(), "content_pins"),
+        Some(StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -889,67 +921,6 @@ fn orphan_quarantine_is_idempotent_and_records_grace_deadline() {
 
     assert_eq!(repeated, first);
     assert_eq!(first.eligible_after_ms, Some(NOW_MS + CONTENT_GC_GRACE_MS));
-}
-
-#[test]
-fn physical_quota_deduplicates_owned_aliases_and_preserves_quarantine_reserve() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let quarter = MAX_PHYSICAL_BLOB_BYTES_TOTAL / 4;
-    for marker in 1_u8..=4 {
-        store
-            .content_pins()
-            .add_reference(
-                content(marker),
-                hash(marker),
-                quarter,
-                reference(marker, ContentPinReason::User, None, NOW_MS),
-                NOW_MS,
-            )
-            .unwrap();
-    }
-    store
-        .content_pins()
-        .add_reference(
-            content(10),
-            hash(1),
-            quarter,
-            reference(10, ContentPinReason::User, None, NOW_MS),
-            NOW_MS,
-        )
-        .unwrap();
-    assert!(matches!(
-        store.content_pins().add_reference(
-            content(12),
-            hash(12),
-            1,
-            reference(12, ContentPinReason::User, None, NOW_MS),
-            NOW_MS,
-        ),
-        Err(ContentPinStoreError::PhysicalBlob(
-            PhysicalBlobStoreError::ByteQuota
-        ))
-    ));
-    assert!(store.content_pins().get(content(12)).unwrap().is_none());
-
-    store
-        .content_pins()
-        .quarantine_orphan(content(11), hash(11), 1, NOW_MS)
-        .unwrap();
-    assert!(matches!(
-        store.content_pins().add_reference(
-            content(11),
-            hash(11),
-            1,
-            reference(11, ContentPinReason::User, None, NOW_MS),
-            NOW_MS,
-        ),
-        Err(ContentPinStoreError::PhysicalBlob(
-            PhysicalBlobStoreError::ByteQuota
-        ))
-    ));
-    drop(store);
-    Store::open(Some(directory.path())).unwrap();
 }
 
 #[test]

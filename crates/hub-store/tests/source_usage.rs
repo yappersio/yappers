@@ -5,7 +5,7 @@ use hub_core::{
     codec::encode_canonical_body, governance::SignedOp, ids::OperationId,
     limits::SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
 };
-use hub_store::{MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
+use hub_store::{MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreTableState};
 use redb::TableDefinition;
 use source_support::LocalSourceAuthor;
 
@@ -101,8 +101,10 @@ fn local_append_accounts_bytes_and_failed_append_rolls_back_usage() {
     assert_eq!(usage.operation_count, 3);
 }
 
+/// R-STORE-3 phase 2: the open no longer reads the source log; the deferred audit finds a wrong
+/// usage row and rebuilds it.
 #[test]
-fn restart_rejects_local_usage_mismatch() {
+fn deferred_audit_rebuilds_a_wrong_local_usage_row() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let author = LocalSourceAuthor::new(4);
@@ -128,14 +130,23 @@ fn restart_rejects_local_usage_mismatch() {
         .unwrap();
     write.commit().unwrap();
     drop(database);
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("source usage audit failed"))
-    ));
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert!(store.run_deferred_audits().iter().any(|finding| {
+        finding.table == "local_source_usage" && finding.state == StoreTableState::Repaired
+    }));
+    assert_eq!(
+        store
+            .local_sources()
+            .usage_snapshot(selector.account_id)
+            .unwrap(),
+        usage
+    );
 }
 
+/// A log without its head, or a head without its log, cannot be rebuilt from: the open still
+/// succeeds, and the deferred audit reports the source usage degraded.
 #[test]
-fn restart_rejects_local_log_without_head_and_head_without_log() {
+fn deferred_audit_reports_local_log_without_head_and_head_without_log() {
     for remove_head in [true, false] {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
@@ -162,10 +173,10 @@ fn restart_rejects_local_log_without_head_and_head_without_log() {
         }
         write.commit().unwrap();
         drop(database);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt("source usage audit failed"))
-        ));
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert!(store.run_deferred_audits().iter().any(|finding| {
+            finding.table == "local_source_usage" && finding.state == StoreTableState::Degraded
+        }));
     }
 }
 

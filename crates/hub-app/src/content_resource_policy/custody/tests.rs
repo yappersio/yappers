@@ -81,7 +81,7 @@ fn set_limits(app: &HubApp, max_disk_bytes: u64, max_content_count: u32, retenti
 }
 
 #[test]
-fn usage_counts_space_and_dm_copies_apart_from_own_uploads() {
+fn usage_counts_space_copies_apart_from_own_uploads_and_dm_files() {
     let (_directory, app) = open();
     hold_scoped(&app, 1, 100, false, HOUR_MS);
     hold_scoped(&app, 2, 200, true, HOUR_MS);
@@ -89,17 +89,33 @@ fn usage_counts_space_and_dm_copies_apart_from_own_uploads() {
     hold_dm_file(&app, 4, 400, ContentPinReason::ReceivedCopy, HOUR_MS);
 
     let usage = usage(&app, 1).unwrap();
-    assert_eq!(usage.ciphertext_bytes, 500);
-    assert_eq!(usage.content_count, 2);
-    assert_eq!(usage.own_ciphertext_bytes, 500);
-    assert_eq!(usage.own_content_count, 2);
+    assert_eq!(usage.ciphertext_bytes, 100);
+    assert_eq!(usage.content_count, 1);
+    assert_eq!(usage.own_ciphertext_bytes, 900);
+    assert_eq!(usage.own_content_count, 3);
     assert_eq!(usage.active_serves, 1);
+}
+
+/// A received DM file is the user's own data: its sender may be gone, so it
+/// could never be fetched again. No limit or retention releases it.
+#[tokio::test]
+async fn a_received_dm_file_is_never_released() {
+    let (_directory, app) = open();
+    set_limits(&app, 0, 0, 1);
+    hold_dm_file(&app, 1, 100, ContentPinReason::ReceivedCopy, HOUR_MS);
+    hold_dm_file(&app, 2, 100, ContentPinReason::Reseed, HOUR_MS);
+
+    let report = enforce_content_custody(&app, 100 * HOUR_MS).await.unwrap();
+    assert_eq!(report.released_count, 0);
+    assert!(held(&app, 1) && held(&app, 2));
+    let usage = usage(&app, 0).unwrap();
+    assert_eq!((usage.content_count, usage.own_content_count), (0, 2));
 }
 
 #[tokio::test]
 async fn the_least_recently_used_copies_go_first_and_own_uploads_never() {
     let (_directory, app) = open();
-    set_limits(&app, 250, 10, 0);
+    set_limits(&app, 150, 10, 0);
     hold_scoped(&app, 1, 100, false, HOUR_MS);
     hold_dm_file(&app, 2, 100, ContentPinReason::ReceivedCopy, 2 * HOUR_MS);
     hold_scoped(&app, 3, 100, false, 3 * HOUR_MS);
@@ -123,27 +139,15 @@ async fn the_least_recently_used_copies_go_first_and_own_uploads_never() {
 
     set_limits(&app, 0, 10, 0);
     let report = enforce_content_custody(&app, 10 * HOUR_MS).await.unwrap();
-    assert_eq!((report.released_count, report.released_bytes), (2, 200));
-    assert!(
-        !held(&app, 2) && !held(&app, 3),
-        "a limit of 0 keeps no copy"
-    );
-    let received = app
-        .store()
-        .content_pins()
-        .get(ContentId::from_bytes([2; 32]))
-        .unwrap()
-        .unwrap();
-    assert!(
-        !received.has_live_reference(10 * HOUR_MS),
-        "a received DM file shows as not downloaded once released"
-    );
+    assert_eq!((report.released_count, report.released_bytes), (1, 100));
+    assert!(!held(&app, 3), "a limit of 0 keeps no copy");
+    assert!(held(&app, 2), "a received DM file is never released");
     assert!(held(&app, 4) && held(&app, 5));
     let usage = usage(&app, 0).unwrap();
     assert_eq!((usage.ciphertext_bytes, usage.content_count), (0, 0));
     assert_eq!(
         (usage.own_ciphertext_bytes, usage.own_content_count),
-        (2_000, 2)
+        (2_100, 3)
     );
 }
 
@@ -240,12 +244,12 @@ async fn zero_custody_limits_release_recent_copies_but_preserve_owned_uploads_an
             })
             .unwrap();
         let report = enforce_content_custody(&app, HOUR_MS + 1).await.unwrap();
-        assert_eq!((report.released_count, report.released_bytes), (2, 30));
-        assert!(!held(&app, 1) && !held(&app, 2));
-        for byte in 3..=7 {
+        assert_eq!((report.released_count, report.released_bytes), (1, 10));
+        assert!(!held(&app, 1));
+        for byte in 2..=7 {
             assert!(
                 held(&app, byte),
-                "own/mixed ownership or pending lease must remain"
+                "DM files, own/mixed ownership or a pending lease must remain"
             );
         }
         let remaining = usage(&app, 0).unwrap();
@@ -255,7 +259,7 @@ async fn zero_custody_limits_release_recent_copies_but_preserve_owned_uploads_an
         );
         assert_eq!(
             (remaining.own_content_count, remaining.own_ciphertext_bytes),
-            (4, 180)
+            (5, 200)
         );
         app.store()
             .physical_blobs()
@@ -303,7 +307,7 @@ async fn zero_custody_limits_do_not_invalidate_live_physical_or_content_leases()
         )
         .unwrap();
     let report = enforce_content_custody(&app, HOUR_MS + 1).await.unwrap();
-    assert_eq!(report.released_count, 2);
+    assert_eq!(report.released_count, 1);
     assert_eq!(usage(&app, 0).unwrap().content_count, 0);
     assert!(
         held(&app, 1) && held(&app, 2),
@@ -349,10 +353,8 @@ async fn zero_custody_limits_do_not_invalidate_live_physical_or_content_leases()
         .content_pins()
         .release_lease(ContentId::from_bytes([2; 32]), dm_token, HOUR_MS + 3)
         .unwrap();
-    assert!(
-        !held(&app, 1) && !held(&app, 2),
-        "unleased copies become GC candidates"
-    );
+    assert!(!held(&app, 1), "an unleased copy becomes a GC candidate");
+    assert!(held(&app, 2), "a received DM file stays");
 }
 
 #[tokio::test]
@@ -434,7 +436,7 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
             preview.remaining_count,
             preview.remaining_bytes
         ),
-        (3, 900, 0, 0)
+        (2, 600, 0, 0)
     );
     assert_eq!(app.store().physical_blobs().custody().unwrap(), before);
     assert_eq!(app.store().content_pins().list().unwrap(), pins);
@@ -445,7 +447,7 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
         (actual.released_count, actual.released_bytes),
         (preview.release_count, preview.release_bytes)
     );
-    assert!(held(&app, 2) && held(&app, 4) && held(&app, 6));
+    assert!(held(&app, 2) && held(&app, 3) && held(&app, 4) && held(&app, 6));
     assert!(!held(&app, 5), "the recent copy cannot bypass a zero quota");
 }
 
@@ -512,7 +514,7 @@ fn shared_custody_decision_keeps_failed_release_in_usage_and_tries_later_candida
     };
     let mut seen = Vec::new();
     let (report, bytes, count) = super::walk_copies(
-        super::copy_entries(&app, 10 * HOUR_MS).unwrap(),
+        super::copy_entries(&app).unwrap(),
         draft,
         10 * HOUR_MS,
         |blob, _| {

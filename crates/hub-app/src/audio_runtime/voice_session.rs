@@ -9,6 +9,13 @@
 //!
 //! A link is a DIRECT call's live-audio session ([`DirectLink`]) or a Space
 //! voice link ([`SpaceLink`], plan slice V5b); the session drives both alike.
+//!
+//! In a large call (P-VOICE-FORWARDERS) the link manager hands the session a
+//! [`ForwardingPlan`]: the session then signs each frame it encodes once and
+//! sends it as a bundle to every forwarder, takes the bundles of its home
+//! forwarder speaker by speaker, and, while it forwards itself, sends each of
+//! its listeners the loudest speakers it hears (`voice_forwarding`). A link
+//! the plan does not name stays a mesh link.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,17 +25,19 @@ use std::{
 
 use hub_audio::{
     FLAG_DISCONTINUOUS, MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId,
-    VoiceProcessingConfig,
+    VoiceMediaError, VoiceProcessingConfig,
 };
 use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     audio_session::AudioReceiverReport,
     ids::{AccountId, DeviceId},
+    voice_bundle::{VoiceBundleEntry, VoiceFrameFlags},
+    voice_state::VoiceJoinId,
 };
 use hub_net::live_audio::LiveAudioSession;
 use tokio::{
     sync::{mpsc, oneshot},
-    time::{Instant, MissedTickBehavior, interval_at},
+    time::{Instant, MissedTickBehavior, interval_at, sleep_until},
 };
 
 use super::{
@@ -37,10 +46,14 @@ use super::{
     media_settings::VoiceMediaSettings,
     runtime_time_ms,
     screen_share::StreamAudioOutput,
-    space_link::{SpaceLink, SpaceLinkSetup},
+    space_link::{SpaceIncoming, SpaceLink, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
-    voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind},
+    voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind, VoiceSpeaker},
+    voice_forwarding::{
+        forwarder::{ForwardingState, entry_datagram},
+        plan::ForwardingPlan,
+    },
 };
 use crate::HubApp;
 
@@ -99,6 +112,9 @@ pub(super) enum LinkCommand {
         link: VoiceLinkId,
         reply: oneshot::Sender<Result<(), LiveAudioTransportError>>,
     },
+    /// P-VOICE-FORWARDERS: the large call's plan from now on; `None` for a
+    /// mesh.
+    Forwarding { plan: Option<Box<ForwardingPlan>> },
 }
 
 /// Joins and leaves links on a running [`VoiceSession`]. Once every clone
@@ -144,6 +160,20 @@ impl VoiceSessionLinks {
         response
             .await
             .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?
+    }
+
+    /// P-VOICE-FORWARDERS: what each link is for in a large call from now
+    /// on; `None` makes every link a mesh link again.
+    pub(crate) async fn set_forwarding(
+        &self,
+        plan: Option<ForwardingPlan>,
+    ) -> Result<(), LiveAudioTransportError> {
+        self.commands
+            .send(LinkCommand::Forwarding {
+                plan: plan.map(Box::new),
+            })
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)
     }
 
     /// Removes a link as its peer leaves; the other links are undisturbed.
@@ -216,11 +246,16 @@ struct SessionCore {
     /// The media settings: how loud each person plays here.
     settings: VoiceMediaSettings,
     links: BTreeMap<VoiceLinkId, SessionLink>,
-    /// The account behind each link, whose volume its sender plays at.
+    /// The account behind each link, the speaker whose volume its frames
+    /// play at.
     link_accounts: BTreeMap<VoiceLinkId, AccountId>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
     next_link: u64,
+    /// The large call's data plane while the call runs on forwarders.
+    forwarding: Option<ForwardingState>,
+    /// The origin of the milliseconds the data plane counts in.
+    started: Instant,
 }
 
 /// One link of a voice session: a DIRECT call or a Space voice link.
@@ -239,11 +274,17 @@ impl SessionLink {
         }
     }
 
-    /// The account whose voice this link carries.
-    const fn peer_account_id(&self) -> AccountId {
+    /// The device whose voice this link carries.
+    const fn peer(&self) -> VoiceSpeaker {
         match self {
-            Self::Direct(direct) => direct.peer_account_id(),
-            Self::Space(space) => space.peer_account_id(),
+            Self::Direct(direct) => VoiceSpeaker {
+                account_id: direct.peer_account_id(),
+                device_id: direct.peer_device_id(),
+            },
+            Self::Space(space) => VoiceSpeaker {
+                account_id: space.peer_account_id(),
+                device_id: space.peer_device_id(),
+            },
         }
     }
 
@@ -262,10 +303,34 @@ impl SessionLink {
         &mut self,
         envelope: &EncryptedMediaDatagram,
         now_ms: u64,
-    ) -> Result<Option<MediaDatagram>, LiveAudioTransportError> {
+    ) -> Result<Option<SpaceIncoming>, LiveAudioTransportError> {
         match self {
-            Self::Direct(direct) => direct.open_media(envelope, now_ms),
+            Self::Direct(direct) => Ok(direct
+                .open_media(envelope, now_ms)?
+                .map(SpaceIncoming::Frame)),
             Self::Space(space) => space.open_media(envelope, now_ms),
+        }
+    }
+
+    /// The join a Space voice link's peer signs its own frames under;
+    /// `None` on a DIRECT call, which carries no bundles.
+    const fn peer_join_id(&self) -> Option<VoiceJoinId> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Space(space) => Some(space.peer_join_id()),
+        }
+    }
+
+    /// Sends one bundle of signed frames on a Space voice link; nothing on a
+    /// DIRECT call.
+    fn send_bundle(
+        &mut self,
+        entries: &[VoiceBundleEntry],
+        now_ms: u64,
+    ) -> Result<(), LiveAudioTransportError> {
+        match self {
+            Self::Direct(_) => Ok(()),
+            Self::Space(space) => space.send_bundle(entries, now_ms),
         }
     }
 
@@ -371,6 +436,8 @@ impl VoiceSession {
                 finished: Vec::new(),
                 event_sender,
                 next_link: 1,
+                forwarding: None,
+                started: Instant::now(),
             },
             media,
             settings,
@@ -472,7 +539,7 @@ impl VoiceSession {
                     if self.core.engine.last_frame_voiced() {
                         self.core.activity.voiced_local(Instant::now());
                     }
-                    if outgoing.is_empty() {
+                    if outgoing.is_empty() && !self.core.sends_signed_frames() {
                         continue;
                     }
                     let Some(_transmit_permit) = self.media.transmit_permit() else {
@@ -507,6 +574,14 @@ impl VoiceSession {
                         }
                         Ok(None) => {}
                         Err(error) => break Err(error.into()),
+                    }
+                    if let Err(error) = self.core.forwarding_tick() {
+                        break Err(error);
+                    }
+                }
+                () = until(self.core.flush_due()) => {
+                    if let Err(error) = self.core.flush_forwarding() {
+                        break Err(error);
                     }
                 }
                 () = self.settings.volumes_changed() => {
@@ -573,33 +648,27 @@ impl SessionCore {
         link: VoiceLinkId,
         entry: SessionLink,
     ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        let peer = entry.peer();
         if let Err(error) = self
             .engine
-            .add_link(link, VoiceLinkKind::Peer, entry.binding())
+            .add_link(link, VoiceLinkKind::Peer, entry.binding(), peer)
         {
             entry.close();
             return Err(error);
         }
-        self.link_accounts.insert(link, entry.peer_account_id());
+        self.link_accounts.insert(link, peer.account_id);
         self.links.insert(link, entry);
-        self.apply_volume(link);
+        self.engine
+            .set_account_volume(peer.account_id, self.settings.peer_volume(peer.account_id));
         Ok(link)
     }
 
-    /// Plays `link` sender at the volume its person has now.
-    fn apply_volume(&mut self, link: VoiceLinkId) {
-        if let Some(account_id) = self.link_accounts.get(&link) {
-            self.engine
-                .set_link_volume(link, self.settings.peer_volume(*account_id));
-        }
-    }
-
-    /// Plays every link sender at the volume its person has now, as a
-    /// volume changed.
+    /// Plays every speaker at the volume its person has now, as a volume
+    /// changed.
     fn apply_volumes(&mut self) {
-        for (link, account_id) in &self.link_accounts {
+        for account_id in self.link_accounts.values() {
             self.engine
-                .set_link_volume(*link, self.settings.peer_volume(*account_id));
+                .set_account_volume(*account_id, self.settings.peer_volume(*account_id));
         }
     }
 
@@ -620,12 +689,99 @@ impl SessionCore {
                 };
                 let _ = reply.send(outcome);
             }
+            LinkCommand::Forwarding { plan } => self.set_forwarding(plan.map(|plan| *plan)),
         }
         Ok(())
     }
 
-    /// Seals and sends one frame per link. A link that fails to send ends;
-    /// the others are undisturbed.
+    /// Milliseconds since the session started, the large call's clock.
+    fn clock_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Takes the large call's plan; the speakers it no longer names leave.
+    fn set_forwarding(&mut self, plan: Option<ForwardingPlan>) {
+        let now_ms = self.clock_ms();
+        let Some(plan) = plan else {
+            self.forwarding = None;
+            return;
+        };
+        let gone = if let Some(state) = self.forwarding.as_mut() {
+            state.replace_plan(plan, now_ms)
+        } else {
+            self.forwarding = Some(ForwardingState::new(plan, now_ms));
+            Vec::new()
+        };
+        for speaker in gone {
+            self.engine.forget_forwarded(speaker);
+            if !self.engine.has_speaker(speaker) {
+                self.activity.forget(speaker);
+            }
+        }
+    }
+
+    /// Whether this device's last encoded frame goes out signed: the call
+    /// runs on forwarders.
+    fn sends_signed_frames(&self) -> bool {
+        self.forwarding.is_some() && self.engine.last_encoded().is_some()
+    }
+
+    /// When the forwarded tick flushes, if anything waits.
+    fn flush_due(&self) -> Option<Instant> {
+        let at_ms = self.forwarding.as_ref()?.flush_at_ms()?;
+        Some(self.started + Duration::from_millis(at_ms))
+    }
+
+    /// Sends every listener its bundle of the gathered tick.
+    fn flush_forwarding(&mut self) -> Result<(), LiveAudioTransportError> {
+        let now_ms = self.clock_ms();
+        let Some(state) = self.forwarding.as_mut() else {
+            return Ok(());
+        };
+        let bundles = state.flush(now_ms);
+        self.send_bundles(bundles)
+    }
+
+    /// Each playout tick: a silent home is told, and every listener sent
+    /// nothing for a while gets an empty bundle.
+    fn forwarding_tick(&mut self) -> Result<(), LiveAudioTransportError> {
+        let now_ms = self.clock_ms();
+        let Some(state) = self.forwarding.as_mut() else {
+            return Ok(());
+        };
+        state.check_home(now_ms);
+        let keepalives = state
+            .keepalives(now_ms)
+            .into_iter()
+            .map(|link| (link, Vec::new()))
+            .collect();
+        self.send_bundles(keepalives)
+    }
+
+    /// Sends each bundle on its link; a link that fails to send ends.
+    fn send_bundles(
+        &mut self,
+        bundles: Vec<(VoiceLinkId, Vec<VoiceBundleEntry>)>,
+    ) -> Result<(), LiveAudioTransportError> {
+        if bundles.is_empty() {
+            return Ok(());
+        }
+        let now_ms = runtime_time_ms()?;
+        let mut failed = Vec::new();
+        for (link, entries) in bundles {
+            if let Some(entry) = self.links.get_mut(&link)
+                && let Err(error) = entry.send_bundle(&entries, now_ms)
+            {
+                failed.push((link, error));
+            }
+        }
+        self.finish_failed(failed)
+    }
+
+    /// Seals and sends one frame per mesh link. In a large call the frame
+    /// is also signed once and goes as a bundle to every forwarder, and a
+    /// forwarder adds it to the tick it forwards. A link that fails to send
+    /// ends; the others are undisturbed.
     fn send_media(
         &mut self,
         outgoing: Vec<(VoiceLinkId, hub_audio::MediaDatagram)>,
@@ -633,10 +789,36 @@ impl SessionCore {
         let now_ms = runtime_time_ms()?;
         let mut failed = Vec::new();
         for (link, frame) in outgoing {
-            if let Some(entry) = self.links.get_mut(&link)
+            let mesh = self
+                .forwarding
+                .as_ref()
+                .is_none_or(|state| state.role(link).is_none());
+            if mesh
+                && let Some(entry) = self.links.get_mut(&link)
                 && let Err(error) = entry.send_media(&frame, now_ms)
             {
                 failed.push((link, error));
+            }
+        }
+        let signed = match (&self.forwarding, self.engine.last_encoded()) {
+            (Some(state), Some(own)) => Some((
+                state.sign_own(own)?,
+                state.forwarder_links(),
+                state.local_speaker(),
+            )),
+            _ => None,
+        };
+        if let Some((entry, forwarders, speaker)) = signed {
+            for link in forwarders {
+                if let Some(link_entry) = self.links.get_mut(&link)
+                    && let Err(error) = link_entry.send_bundle(std::slice::from_ref(&entry), now_ms)
+                {
+                    failed.push((link, error));
+                }
+            }
+            let clock_ms = self.clock_ms();
+            if let Some(state) = self.forwarding.as_mut() {
+                state.observe(speaker, entry, clock_ms);
             }
         }
         self.finish_failed(failed)
@@ -652,19 +834,37 @@ impl SessionCore {
             return Ok(());
         };
         let now_ms = runtime_time_ms()?;
+        let clock_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = match kind {
             LinkEventKind::Media(envelope) => match entry.open_media(&envelope, now_ms) {
-                Ok(Some(frame)) => {
+                Ok(Some(SpaceIncoming::Frame(frame))) => {
                     // Voiced: it continues the sender's packet before it,
                     // unlike the first packet after a pause, which may be
                     // discontinuous transmission refreshing comfort noise.
                     let voiced = frame.flags & FLAG_DISCONTINUOUS == 0;
                     let ingested = self.engine.ingest(link, frame, arrival_us);
                     if ingested.is_ok() && voiced {
-                        self.activity.voiced(link, Instant::now());
+                        self.activity.voiced(entry.peer(), Instant::now());
                     }
                     ingested.map_err(Into::into)
                 }
+                Ok(Some(SpaceIncoming::Bundle(bundle))) => match entry.peer_join_id() {
+                    Some(peer_join) => ingest_bundle(
+                        &mut self.forwarding,
+                        &mut self.engine,
+                        &self.activity,
+                        Arrival {
+                            link,
+                            peer_join,
+                            binding: entry.binding(),
+                            arrival_us,
+                            clock_ms,
+                        },
+                        bundle,
+                    )
+                    .map_err(Into::into),
+                    None => Ok(()),
+                },
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
             },
@@ -676,10 +876,18 @@ impl SessionCore {
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
             },
-            LinkEventKind::Feedback(feedback) => self
-                .engine
-                .apply_receiver_report(link, feedback)
-                .map_err(Into::into),
+            // A listener's reports are about the speakers this device
+            // forwards it, for its ladder, never about this device's encoder.
+            LinkEventKind::Feedback(feedback) => match self.forwarding.as_mut() {
+                Some(state) if state.is_listener(link) => {
+                    state.listener_report(link, &feedback, clock_ms);
+                    Ok(())
+                }
+                _ => self
+                    .engine
+                    .apply_receiver_report(link, feedback)
+                    .map_err(Into::into),
+            },
             LinkEventKind::MediaKeyGrant(grant) => entry.accept_key_grant(&grant, now_ms),
             LinkEventKind::Failed(error) => Err(error),
         };
@@ -759,7 +967,6 @@ impl SessionCore {
             return Ok(());
         };
         tracing::debug!(?link, ?end, "voice session: a link ended");
-        self.activity.forget(link);
         self.link_accounts.remove(&link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),
@@ -768,6 +975,10 @@ impl SessionCore {
                 return Err(error.into());
             }
         };
+        let peer = entry.peer();
+        if !self.engine.has_speaker(peer) {
+            self.activity.forget(peer);
+        }
         let outcome = match end {
             Ok(end) => Ok(entry.finish(end, receive)),
             Err(error) => {
@@ -797,6 +1008,57 @@ impl SessionCore {
 async fn next_command(commands: &mut Option<mpsc::Receiver<LinkCommand>>) -> Option<LinkCommand> {
     match commands {
         Some(commands) => commands.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Where and when one bundle arrived.
+struct Arrival {
+    link: VoiceLinkId,
+    /// The join the link's peer signs its own frames under.
+    peer_join: VoiceJoinId,
+    binding: MediaBinding,
+    arrival_us: u64,
+    /// The large call's clock.
+    clock_ms: u64,
+}
+
+/// Takes one bundle (P-VOICE-FORWARDERS): every entry the data plane accepts
+/// plays when its speaker is heard here, and a speaker heard directly joins
+/// the tick this device forwards. Outside a large call a bundle is dropped.
+fn ingest_bundle(
+    forwarding: &mut Option<ForwardingState>,
+    engine: &mut VoiceEngine,
+    activity: &VoiceActivity,
+    arrival: Arrival,
+    bundle: Vec<VoiceBundleEntry>,
+) -> Result<(), VoiceMediaError> {
+    let Some(state) = forwarding.as_mut() else {
+        return Ok(());
+    };
+    state.heard_on(arrival.link, arrival.clock_ms);
+    for entry in bundle {
+        let Some(directed) = state.accept(arrival.link, arrival.peer_join, &entry) else {
+            continue;
+        };
+        if directed.heard {
+            let frame = entry_datagram(&entry, arrival.binding);
+            engine.ingest_forwarded(arrival.link, directed.speaker, frame, arrival.arrival_us)?;
+            if entry.flags.contains(VoiceFrameFlags::VOICED) {
+                activity.voiced(directed.speaker, Instant::now());
+            }
+        }
+        if entry.join_id == arrival.peer_join && directed.speaks {
+            state.observe(directed.speaker, entry, arrival.clock_ms);
+        }
+    }
+    Ok(())
+}
+
+/// Resolves at `deadline`, or never without one.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
         None => std::future::pending().await,
     }
 }

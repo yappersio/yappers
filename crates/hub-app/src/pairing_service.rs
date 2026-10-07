@@ -45,6 +45,7 @@ const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const AUTHORIZATION_STAGE_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const VALIDATION_STAGE_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const BOOTSTRAP_INSTALL_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
+const DEVICE_LIMIT_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingBootstrapInstalled {
@@ -60,6 +61,12 @@ pub struct PairingAuthorizationStaged {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingValidationStarted {
+    pub session_id: PairingSessionId,
+}
+
+/// P-DEVICE-CAP: the session's approver refused it, its account already having its most devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingDeviceLimitReached {
     pub session_id: PairingSessionId,
 }
 
@@ -217,6 +224,7 @@ pub struct PairingConfirmationService<E, C> {
     validation_started: broadcast::Sender<PairingValidationStarted>,
     authorization_staged: broadcast::Sender<PairingAuthorizationStaged>,
     bootstrap_installs: broadcast::Sender<PairingBootstrapInstalled>,
+    device_limit_refusals: broadcast::Sender<PairingDeviceLimitReached>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
 }
@@ -230,6 +238,7 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
             validation_started: self.validation_started.clone(),
             authorization_staged: self.authorization_staged.clone(),
             bootstrap_installs: self.bootstrap_installs.clone(),
+            device_limit_refusals: self.device_limit_refusals.clone(),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
         }
@@ -242,6 +251,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         let (validation_started, _) = broadcast::channel(VALIDATION_STAGE_EVENT_CAPACITY);
         let (authorization_staged, _) = broadcast::channel(AUTHORIZATION_STAGE_EVENT_CAPACITY);
         let (bootstrap_installs, _) = broadcast::channel(BOOTSTRAP_INSTALL_EVENT_CAPACITY);
+        let (device_limit_refusals, _) = broadcast::channel(DEVICE_LIMIT_EVENT_CAPACITY);
         Self {
             initiator,
             bootstrap_store: None,
@@ -249,6 +259,7 @@ impl<E, C> PairingConfirmationService<E, C> {
             validation_started,
             authorization_staged,
             bootstrap_installs,
+            device_limit_refusals,
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
                 entropy,
@@ -290,6 +301,13 @@ impl<E, C> PairingConfirmationService<E, C> {
     #[must_use]
     pub fn subscribe_validation_started(&self) -> broadcast::Receiver<PairingValidationStarted> {
         self.validation_started.subscribe()
+    }
+
+    #[must_use]
+    pub fn subscribe_device_limit_refusals(
+        &self,
+    ) -> broadcast::Receiver<PairingDeviceLimitReached> {
+        self.device_limit_refusals.subscribe()
     }
 
     pub fn create_local(
@@ -614,6 +632,19 @@ where
         PairingConfirmationService::authorization_proposal(self, peer, &request)
             .await
             .map_err(|_| PairingServiceError::Rejected)
+    }
+
+    fn device_limit_reached(&self, peer: AuthenticatedTransportPeer) {
+        let Ok(state) = self.lock_state() else {
+            return;
+        };
+        for (session_id, handoff) in &state.authenticated {
+            if handoff.claim.transcript().challenge.approver_endpoint_id == peer.endpoint_id() {
+                let _ = self.device_limit_refusals.send(PairingDeviceLimitReached {
+                    session_id: *session_id,
+                });
+            }
+        }
     }
 }
 

@@ -187,6 +187,7 @@ describe("SpaceScene without the shell", () => {
               channelCount: 0,
               avatar: null,
               archived: false,
+              updateRequired: false,
             }}
             code="TKY"
             channelId={null}

@@ -15,7 +15,7 @@ use crate::state::{
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersResponse, ScopedTargetedInvitesResponse,
+    ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -114,24 +114,27 @@ pub async fn scoped_channel_messages_around(
 }
 
 /// `reply_to`, a create operation id, makes the message a reply (test round
-/// 1, T20).
+/// 1, T20); `mentions`, the account ids the mention picker picked, are told
+/// of it (P-PRESENCE-SCALE D4).
 #[tauri::command]
 pub async fn scoped_send_message(
     space_id: String,
     channel_id: String,
     text: String,
     reply_to: Option<String>,
+    mentions: Option<Vec<String>>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
-    match reply_to {
-        Some(reply_to) => {
-            state
-                .scoped_send_reply(space_id, channel_id, text, reply_to)
-                .await
-        }
-        None => state.scoped_send_message(space_id, channel_id, text).await,
-    }
-    .map_err(Into::into)
+    state
+        .scoped_send_text(
+            space_id,
+            channel_id,
+            text,
+            reply_to,
+            mentions.unwrap_or_default(),
+        )
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -174,14 +177,57 @@ pub async fn scoped_mark_channel_read(
         .map_err(Into::into)
 }
 
+/// P-PRESENCE-SCALE section 3: one page of a Space's members, `after` the
+/// previous page's `next`.
 #[tauri::command]
-pub async fn scoped_space_members(
+pub async fn scoped_space_members_page(
     space_id: String,
+    after: Option<String>,
+    limit: usize,
     state: State<'_, DesktopState>,
-) -> Result<ScopedSpaceMembersResponse, CommandError> {
+) -> Result<ScopedSpaceMembersPageResponse, CommandError> {
     state
-        .scoped_space_members(space_id)
+        .scoped_space_members_page(space_id, after, limit)
         .await
+        .map_err(Into::into)
+}
+
+/// P-PRESENCE-SCALE section 3: asks for the newer cards of the member rows
+/// on screen.
+#[tauri::command]
+pub async fn scoped_request_member_cards(
+    space_id: String,
+    account_ids: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .scoped_request_member_cards(space_id, account_ids)
+        .map_err(Into::into)
+}
+
+/// P-PRESENCE-SCALE section 3: the photo a member shows in a Space, as raw
+/// bytes (a [`tauri::ipc::Response`], an `ArrayBuffer` in the webview);
+/// empty when it shows none. Fetched first when this device lacks it.
+#[tauri::command]
+pub async fn scoped_member_photo(
+    space_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let bytes = state.scoped_member_photo(space_id, account_id).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// P-PRESENCE-SCALE section 5 and D2: what the window shows -- a Space and
+/// its open channel, or nothing.
+#[tauri::command]
+pub async fn scoped_set_on_screen(
+    space_id: Option<String>,
+    channel_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .scoped_set_on_screen(space_id, channel_id)
         .map_err(Into::into)
 }
 

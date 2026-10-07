@@ -28,23 +28,10 @@
   --messages-fill: var(--messages-accent-fill, var(--hub-accent-soft));
 }
 
-/* Solid: the look's reading surface at the chosen opacity (never below the readability floor). */
-[data-appearance-material] {
-  --messages-plate: color-mix(in srgb, var(--hub-surface-reading-solid) var(--messages-surface-opacity-percent, 100%), transparent);
-  --messages-plate-rim: none;
-}
-
-/*
- * Soft glass: the reading colour at most 80 % opaque (never under the 72 %
- * floor), lit by the look's rim. Built from the solid colour token, never a
- * look's paint (a gradient in Horizon).
- */
-[data-appearance-material="soft-glass"] {
-  --messages-plate: color-mix(
-    in srgb,
-    var(--hub-surface-reading-solid) clamp(72%, var(--messages-surface-opacity-percent, 100%), 80%),
-    transparent
-  );
+/* One look-owned panel fill. Legacy per-view opacity/material values still
+ * round-trip in the stored UI document, but cannot bypass this uniform readable fill. */
+[data-appearance-background] {
+  --messages-plate: var(--hub-surface-reading);
   --messages-plate-rim: var(--hub-rim);
 }
 

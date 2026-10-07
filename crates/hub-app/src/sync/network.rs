@@ -96,7 +96,9 @@ impl DeviceSyncHandler {
                 .decode_sync_open()?;
             let descriptor = descriptor_from_open(&remote_open)?;
             let invalidation = SyncInvalidationBaseline::capture(self.app.as_ref(), &descriptor)?;
-            let rebuild_retention = matches!(
+            // An account-core session rebuilds the responder's view before its final record, so
+            // the initiator sees the view current once the session closes.
+            let rebuild_view = matches!(
                 &descriptor,
                 SelectedDocument::Account(descriptor)
                     if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
@@ -163,11 +165,11 @@ impl DeviceSyncHandler {
                     )?)
                 }
             };
-            let retention = rebuild_retention.then_some((self.app.as_ref(), account_id));
+            let rebuild = rebuild_view.then_some((self.app.as_ref(), account_id));
             let result =
-                run_responder_turns(&mut stream, &mut session, limits, retention, report).await;
+                run_responder_turns(&mut stream, &mut session, limits, rebuild, report).await;
             if result.is_err()
-                && rebuild_retention
+                && rebuild_view
                 && account_view_rebuild_needed(self.app.as_ref(), account_id, report)
                     .unwrap_or(true)
             {
@@ -292,7 +294,6 @@ impl DeviceSyncClient {
             target,
             local_device,
             descriptor,
-            None,
             false,
             on_connected,
         )
@@ -306,7 +307,6 @@ impl DeviceSyncClient {
         target: DeviceSyncTarget,
         local_device: &DeviceKeyBundle,
         descriptor: AccountDocumentDescriptor,
-        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         self.sync_document_inner(
             app,
@@ -314,7 +314,6 @@ impl DeviceSyncClient {
             target,
             local_device,
             descriptor,
-            activity_admission,
             true,
             || async {},
         )
@@ -329,7 +328,6 @@ impl DeviceSyncClient {
         target: DeviceSyncTarget,
         local_device: &DeviceKeyBundle,
         descriptor: AccountDocumentDescriptor,
-        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
         managed: bool,
         on_connected: F,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError>
@@ -386,7 +384,6 @@ impl DeviceSyncClient {
                 selected,
                 context,
                 self.config,
-                activity_admission,
                 &mut report,
             )
             .await
@@ -502,7 +499,6 @@ impl DeviceSyncClient {
                 selected,
                 context,
                 self.config,
-                None,
                 &mut report,
             ),
         )
@@ -543,7 +539,6 @@ pub struct DeviceSyncReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceSyncAppliedDocument {
     AccountCore,
-    Activity,
     OtherAccount,
     Relationship,
 }
@@ -555,8 +550,6 @@ impl DeviceSyncReport {
     }
 }
 
-// Preserve the selected document, authenticated peer and separate admission/budget inputs.
-#[allow(clippy::too_many_arguments)]
 async fn run_initiator(
     app: &HubApp,
     connection: &HubConnection,
@@ -564,7 +557,6 @@ async fn run_initiator(
     descriptor: SelectedDocument,
     context: super::AuthorizedPeerContext,
     config: DeviceSyncRuntimeConfig,
-    activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
@@ -575,12 +567,9 @@ async fn run_initiator(
     let mut stream = connection.open_bi().await?;
     app.revalidate_sync_peer(&context)?;
     let local_open = match &descriptor {
-        SelectedDocument::Account(descriptor) => app.build_managed_document_sync_open(
-            descriptor,
-            local_device,
-            config.budget,
-            activity_admission.as_ref(),
-        )?,
+        SelectedDocument::Account(descriptor) => {
+            app.build_document_sync_open(descriptor, local_device, config.budget)?
+        }
         SelectedDocument::Relationship(descriptor) => {
             app.build_relationship_sync_open(descriptor, local_device, config.budget)?
         }
@@ -608,21 +597,14 @@ async fn run_initiator(
     }
     let mut session = match descriptor {
         SelectedDocument::Account(descriptor) => {
-            app.validate_managed_sync_open(
-                &context,
-                &remote_open,
-                &descriptor,
-                config.budget,
-                activity_admission.as_ref(),
-            )?;
-            ActiveSyncSession::Account(app.open_managed_document_sync_session(
+            app.validate_sync_open(&context, &remote_open, &descriptor, config.budget)?;
+            ActiveSyncSession::Account(app.open_document_sync_session(
                 context,
                 &remote_open,
                 descriptor,
                 local_actor(local_device)?,
                 config.document_limits,
                 config.budget,
-                activity_admission,
             )?)
         }
         SelectedDocument::Relationship(descriptor) => {
@@ -664,13 +646,13 @@ async fn run_responder_turns(
     stream: &mut HubBiStream,
     session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
-    retention: Option<(&HubApp, hub_core::ids::AccountId)>,
+    rebuild: Option<(&HubApp, hub_core::ids::AccountId)>,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
         let remote_close = receive_turn(stream, session, limits, report).await?;
         let (record, local_close) = next_turn_record(session, report)?;
-        if let Some((app, account_id)) = retention {
+        if let Some((app, account_id)) = rebuild {
             let rebuild_needed = local_close
                 && remote_close
                 && account_view_rebuild_needed(app, account_id, report)?;
@@ -1200,11 +1182,6 @@ impl SelectedDocument {
             {
                 DeviceSyncAppliedDocument::AccountCore
             }
-            Self::Account(descriptor)
-                if descriptor.body.document_kind == DocumentKind::ACTIVITY =>
-            {
-                DeviceSyncAppliedDocument::Activity
-            }
             Self::Account(_) => DeviceSyncAppliedDocument::OtherAccount,
             Self::Relationship(_) => DeviceSyncAppliedDocument::Relationship,
         }
@@ -1317,24 +1294,6 @@ impl SyncInvalidationBaseline {
                     )
                 },
             ),
-            DeviceSyncAppliedDocument::Activity => self.checkpoint.as_ref().map_or_else(
-                || {
-                    (
-                        rebuilt.snapshot.id_body.activity_retention.is_some()
-                            || !rebuilt.snapshot.id_body.activity.is_empty(),
-                        false,
-                    )
-                },
-                |checkpoint| {
-                    (
-                        checkpoint.snapshot.id_body.activity_retention
-                            != rebuilt.snapshot.id_body.activity_retention
-                            || checkpoint.snapshot.id_body.activity
-                                != rebuilt.snapshot.id_body.activity,
-                        false,
-                    )
-                },
-            ),
             DeviceSyncAppliedDocument::Relationship => self.checkpoint.as_ref().map_or_else(
                 || {
                     let changed = !rebuilt.snapshot.id_body.relationship_heads.is_empty()
@@ -1360,7 +1319,6 @@ impl SyncInvalidationBaseline {
         let mut scopes = Vec::with_capacity(2);
         if projection_changed {
             scopes.push(match self.applied_document {
-                DeviceSyncAppliedDocument::Activity => crate::StateInvalidationScope::Activity,
                 DeviceSyncAppliedDocument::AccountCore
                 | DeviceSyncAppliedDocument::Relationship => {
                     crate::StateInvalidationScope::AccountProjection

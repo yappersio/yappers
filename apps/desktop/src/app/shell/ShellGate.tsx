@@ -8,7 +8,7 @@ import {
 } from "react";
 import { RouterProvider } from "react-router/dom";
 
-import type { AppSnapshot } from "../../bridge/backend";
+import { retryStartupOpen, type AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
 import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
 import { shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
@@ -103,7 +103,12 @@ export function ShellGate({
       <AppContent
         state={state}
         onboardingStage={stage}
-        onRetry={() => void coordinator.retryStartup()}
+        // A failed open is opened again first; its new failure, if any, is what the snapshot reads.
+        onRetry={() =>
+          void retryStartupOpen()
+            .catch(() => undefined)
+            .then(() => coordinator.retryStartup())
+        }
         onRefresh={() => coordinator.refresh()}
       />
     </GateFrame>

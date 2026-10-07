@@ -4,7 +4,7 @@ use hub_core::{
     audio_media::{
         EncryptedMediaDatagram, MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant,
     },
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     ids::{
         AccountId, EncryptionKeyId, IrohEndpointId as CoreEndpointId, ManifestId, RoomChannelId,
         RoomId,
@@ -16,9 +16,9 @@ use hub_core::{
         VideoFrameFlags, VideoFrameHeader,
     },
     voice_link::{
-        SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
-        VoiceLinkHello, VoiceLinkReady, VoiceLinkReceiverReport, VoiceLinkRole,
-        VoiceLinkTranscript,
+        ForwardControl, ForwardDetachReason, ForwardRefusal, SignedVoiceLinkProof,
+        VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind, VoiceLinkHello, VoiceLinkReady,
+        VoiceLinkReceiverReport, VoiceLinkRole, VoiceLinkTranscript,
     },
     voice_state::VoiceJoinId,
     wire::{
@@ -551,6 +551,68 @@ async fn malformed_or_out_of_order_control_frames_close_the_link() {
         );
         initiator.transport.close(0, b"");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
+    let fixture = Fixture::new();
+    let (mut initiator, bob) = tokio::join!(
+        RawInitiator::start(&fixture, VOICE_LINK_EXPORTER_LABEL),
+        fixture.accept()
+    );
+    initiator.finish().await;
+    let bob = bob.unwrap();
+    // Tag 11 with a body this build cannot read, then a heartbeat.
+    write_body(&mut initiator.send, &[0x01, 0x0b, 0x2a, 0x07]).await;
+    initiator
+        .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
+        .await;
+    assert_eq!(
+        bob.recv_control().await.unwrap(),
+        VoiceLinkControl::Heartbeat
+    );
+    let answer = read_body(&mut initiator.recv).await;
+    assert_eq!(
+        decode_canonical_body::<VoiceLinkFrame>(&answer)
+            .unwrap()
+            .kind,
+        VoiceLinkFrameKind::Unsupported { tag: 11 }
+    );
+    initiator.transport.close(0, b"");
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_controls_and_unsupported_answers_reach_the_peer() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+    let attach = ForwardControl::Attach {
+        generation: 0x5151,
+        ext: OpaqueExtensions::default(),
+    };
+    alice.send_forward_control(attach.clone()).await.unwrap();
+    assert_eq!(
+        bob.recv_control().await.unwrap(),
+        VoiceLinkControl::Forward(attach)
+    );
+    let refused = ForwardControl::Refused {
+        generation: 0x5151,
+        reason: ForwardRefusal::FULL,
+    };
+    bob.send_forward_control(refused.clone()).await.unwrap();
+    assert_eq!(
+        alice.recv_control().await.unwrap(),
+        VoiceLinkControl::Forward(refused)
+    );
+    // A zero generation is refused before it is sent.
+    assert!(matches!(
+        alice
+            .send_forward_control(ForwardControl::Detach {
+                generation: 0,
+                reason: ForwardDetachReason::LEAVING,
+            })
+            .await,
+        Err(VoiceLinkError::Canonical(_))
+    ));
 }
 
 #[tokio::test(start_paused = true)]

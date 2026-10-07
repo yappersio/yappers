@@ -4,14 +4,13 @@ use hub_core::{
     ids::{AccountId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, ReducedContactViews,
-        SpaceDirectoryViews, TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ReducedContactViews, SpaceDirectoryViews,
+        TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
     },
     wire::WireVersion,
 };
 
 use crate::{
-    activity::{ActivityProjection, project_activity},
     contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
     domain::{DocumentCatalog, DomainDecodeResult, decode_domain_operation_iter},
     error::ManifestError,
@@ -19,7 +18,7 @@ use crate::{
     governance::CompleteGovernance,
     profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external_causal},
     source::SourceReduction,
-    space_directory::{SpaceDirectoryReduceError, SpaceDirectoryReduction, reduce_space_directory},
+    space_directory::{SpaceDirectoryReduction, reduce_space_directory},
 };
 
 pub const MAX_ACCOUNT_SOURCE_OPERATIONS: usize = 1_000_000;
@@ -53,7 +52,6 @@ pub struct AccountReduction {
     domain: DomainDecodeResult,
     profile: ProfileReduction,
     contacts: ContactProjection,
-    activity: ActivityProjection,
     space_directory: SpaceDirectoryReduction,
     accepted_source_operations: BTreeSet<OperationId>,
 }
@@ -77,11 +75,6 @@ impl AccountReduction {
     #[must_use]
     pub fn contacts(&self) -> &ContactProjection {
         &self.contacts
-    }
-
-    #[must_use]
-    pub fn activity(&self) -> &ActivityProjection {
-        &self.activity
     }
 
     #[must_use]
@@ -125,8 +118,6 @@ pub enum AccountReduceError {
     Profile(#[from] ProfileReduceError),
     #[error(transparent)]
     Contacts(#[from] ContactProjectionError),
-    #[error(transparent)]
-    SpaceDirectory(#[from] SpaceDirectoryReduceError),
     #[error("account snapshot exceeds a bounded vector limit")]
     SnapshotLimit,
     #[error("account view identifier encoding failed")]
@@ -179,7 +170,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes().len(),
         limits.max_domain_evidence,
     )?;
-    let mut domain = decode_domain_operation_iter(
+    let domain = decode_domain_operation_iter(
         input.account_id,
         input
             .sources
@@ -209,11 +200,7 @@ fn reduce_account_with_limits(
         &domain.causal_nodes,
         input.external_contacts.causal_nodes(),
     )?;
-    let activity = project_activity(input.account_id, &domain.decoded);
-    let space_directory = reduce_space_directory(input.account_id, &domain.decoded)?;
-    domain
-        .decoded
-        .retain(|operation| activity.retains(operation));
+    let space_directory = reduce_space_directory(input.account_id, &domain.decoded);
     let id_body = AccountReductionIdBody {
         version: WireVersion::new(),
         account_id: input.account_id,
@@ -224,12 +211,6 @@ fn reduce_account_with_limits(
         contacts: ReducedContactViews::new(contacts.contacts.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         space_directory: SpaceDirectoryViews::new(space_directory.entries().to_vec())
-            .map_err(|_| AccountReduceError::SnapshotLimit)?,
-        activity_retention: activity
-            .retention_floor
-            .as_ref()
-            .map(crate::activity::ActivityRetentionFloor::as_view),
-        activity: ActivityViews::new(activity.activity.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
     };
     let snapshot = AccountReductionSnapshot {
@@ -247,7 +228,6 @@ fn reduce_account_with_limits(
         domain,
         profile,
         contacts,
-        activity,
         space_directory,
         accepted_source_operations,
     })
@@ -292,6 +272,12 @@ fn collect_sources(
                 });
             }
             let candidate = (body.source_seq, operation.unsigned.operation_id);
+            head = Some(head.map_or(candidate, |current| current.max(candidate)));
+        }
+        // A covered head stands for the pruned activity operations up to it, so a store with and
+        // without them holds the same heads.
+        if let Some(covered) = source.covered() {
+            let candidate = (covered.source_seq, covered.operation_id);
             head = Some(head.map_or(candidate, |current| current.max(candidate)));
         }
         if let Some((source_seq, operation_id)) = head {

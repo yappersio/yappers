@@ -507,7 +507,7 @@ mod tests {
         account_id: &str,
     ) -> ScopedChannelGranteeInput {
         let members = state
-            .scoped_space_members(space_id.to_owned())
+            .scoped_space_members_page(space_id.to_owned(), None, 500)
             .await
             .unwrap();
         let members = serde_json::to_value(members).unwrap();

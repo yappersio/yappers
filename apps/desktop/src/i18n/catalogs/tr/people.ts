@@ -9,7 +9,8 @@ export const peopleMessages: MessageCatalog["people"] = {
   addFriend: "Kişi ekle",
   friendInvite: "Arkadaş daveti",
   prepareFriendInvite: "Tekrar dene",
-  friendInviteUnavailable: "Uzun davet bağlantısı hazır değil.",
+  friendInviteUnavailable: "Arkadaş daveti hazırlanamadı.",
+  friendInvitePreparing: "Arkadaş daveti hazırlanıyor…",
   showFriendInviteQr: "Davet QR kodu",
   friendInviteQr: "Arkadaş daveti QR kodu",
   friendInviteQrDetail:
@@ -125,14 +126,13 @@ export const peopleMessages: MessageCatalog["people"] = {
   sendRequest: "İstek gönder",
   aboutLabel: "Hakkında",
   accountIdLabel: "Hesap kimliği",
-  notProvided: "Belirtilmedi",
   contextEmpty: "Profilini burada görmek için bir kişi seç.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "pending":
         return "Beklemede";
       case "accepted":
-        return "Kabul edildi";
+        return "Arkadaş";
       case "ignored":
         return "Yok sayıldı";
       case "blocked":
@@ -145,8 +145,6 @@ export const peopleMessages: MessageCatalog["people"] = {
     const shortCodeError = shortCodeErrorMessage(code);
     if (shortCodeError !== null) return shortCodeError;
     switch (code) {
-      case "contact_capacity":
-        return "Kişi listen dolu, bu yüzden başka kimseyi engelleyemezsin.";
       case "invalid_friend_invite":
         return "Arkadaş daveti geçersiz.";
       case "legacy_friend_code_unsupported":

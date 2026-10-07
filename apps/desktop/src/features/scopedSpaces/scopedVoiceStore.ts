@@ -19,6 +19,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type {
+  ScopedVoiceCallNotice,
   ScopedVoiceDevicesResponse,
   ScopedVoiceSpeakers,
   ScopedVoiceState,
@@ -86,6 +87,27 @@ export interface ScopedVoiceSessionState {
 
 export type ScopedVoiceStore = StoreApi<ScopedVoiceSessionState>;
 
+/** The refusals of a large call with no room for this device (P-VOICE-FORWARDERS). */
+export const SCOPED_VOICE_CALL_FULL_CODES: readonly string[] = [
+  "scoped_voice_call_full",
+  "scoped_voice_call_full_capacity",
+  "scoped_voice_call_needs_update",
+];
+
+/** The refusal a large call's notice stands for when the call left this device for being full. */
+function callFullCode(notice: ScopedVoiceCallNotice | null): string | null {
+  switch (notice) {
+    case "full":
+      return "scoped_voice_call_full";
+    case "full_capacity":
+      return "scoped_voice_call_full_capacity";
+    case "needs_update":
+      return "scoped_voice_call_needs_update";
+    default:
+      return null;
+  }
+}
+
 let voiceGenerationCounter = 0;
 
 /** One process-wide counter: generations only need to be unique and increasing. */
@@ -129,9 +151,17 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
         globalShortcutStatus: "inactive",
       }),
     applyVoice: (generation, voice) =>
-      set((state) =>
-        generation > state.appliedGeneration ? { voice, appliedGeneration: generation } : state,
-      ),
+      set((state) => {
+        if (generation <= state.appliedGeneration) return state;
+        // A large call that left this device for being full shows as a refused join.
+        const leftFull =
+          state.voice?.channel != null && voice.channel === null
+            ? callFullCode(voice.call.notice)
+            : null;
+        return leftFull === null
+          ? { voice, appliedGeneration: generation }
+          : { voice, appliedGeneration: generation, errorCode: leftFull };
+      }),
     setSpeakers: (speakers) => set({ speakers }),
     setDevices: (devicesStatus, devices, devicesErrorCode) =>
       set((state) => ({

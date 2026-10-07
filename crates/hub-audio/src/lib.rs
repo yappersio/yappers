@@ -31,8 +31,9 @@ pub use capture::{CaptureQueue, CaptureQueuePush, MAX_CAPTURE_QUEUE_FRAMES};
 pub use chain::{CaptureChain, ProcessedCapture};
 pub use gate::{GATE_HOLD_FRAMES, VoiceGate, frame_level};
 pub use jitter::{
-    INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterPush, MAX_JITTER_BUFFER_FRAMES,
-    MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout, UNDERRUN_CONCEALMENT_FRAMES,
+    INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterProfile, JitterPush,
+    MAX_JITTER_BUFFER_FRAMES, MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout,
+    UNDERRUN_CONCEALMENT_FRAMES,
 };
 pub use lifecycle::{
     AudioLifecycleEnd, AudioLifecycleError, AudioLifecycleState, CaptureLifecycle, CaptureSubmit,
@@ -43,7 +44,7 @@ pub use media::{
     MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
     MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
 };
-pub use meter::{CaptureMeter, MeterReading};
+pub use meter::{CaptureMeter, MeterReading, level_dbov};
 pub use mixer::{MAX_MIX_SAMPLE, MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMixer};
 pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
 pub use processing::{

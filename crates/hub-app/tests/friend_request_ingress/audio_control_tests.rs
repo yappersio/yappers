@@ -539,12 +539,12 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
     let sender_activity_before = pair
         .sender_app
         .activity()
-        .current(pair.sender_account)
+        .recent(pair.sender_account, 50)
         .unwrap();
     let receiver_activity_before = pair
         .receiver_app
         .activity()
-        .current(pair.receiver_account)
+        .recent(pair.receiver_account, 50)
         .unwrap();
     let sender_diagnostics_before = pair
         .sender_app
@@ -664,14 +664,14 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
     assert_eq!(
         pair.sender_app
             .activity()
-            .current(pair.sender_account)
+            .recent(pair.sender_account, 50)
             .unwrap(),
         sender_activity_before
     );
     assert_eq!(
         pair.receiver_app
             .activity()
-            .current(pair.receiver_account)
+            .recent(pair.receiver_account, 50)
             .unwrap(),
         receiver_activity_before
     );

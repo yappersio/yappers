@@ -7,7 +7,8 @@ export const peopleMessages = {
   addFriend: "Add person",
   friendInvite: "Friend invite",
   prepareFriendInvite: "Retry friend invite",
-  friendInviteUnavailable: "The long invite link isn't ready.",
+  friendInviteUnavailable: "The friend invite couldn't be prepared.",
+  friendInvitePreparing: "Preparing friend invite…",
   showFriendInviteQr: "Show friend invite QR",
   friendInviteQr: "Friend invite QR",
   friendInviteQrDetail:
@@ -134,14 +135,13 @@ export const peopleMessages = {
   sendRequest: "Send request",
   aboutLabel: "About",
   accountIdLabel: "Account ID",
-  notProvided: "Not provided",
   contextEmpty: "Select a person to see their profile here.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "pending":
         return "Pending";
       case "accepted":
-        return "Accepted";
+        return "Friend";
       case "ignored":
         return "Ignored";
       case "blocked":
@@ -154,8 +154,6 @@ export const peopleMessages = {
     const shortCodeError = shortCodeErrorMessage(code);
     if (shortCodeError !== null) return shortCodeError;
     switch (code) {
-      case "contact_capacity":
-        return "Your contact list is full, so no one else can be blocked.";
       case "invalid_friend_invite":
         return "Friend invite is invalid.";
       case "legacy_friend_code_unsupported":

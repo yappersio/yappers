@@ -331,7 +331,7 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
         .expect("schema mismatch must not create desktop state");
         assert_eq!(
             DesktopStartupFailure::from_open_error(&error),
-            Some(DesktopStartupFailure::SchemaResetRequired)
+            DesktopStartupFailure::SchemaResetRequired
         );
         assert_eq!(
             std::fs::read(&identity).unwrap(),
@@ -346,12 +346,148 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
                 .starts_with("incompatible-data-")
         }));
     }
+}
+
+/// R-DESK-3: every open error has a startup failure, so setup never fails and the window always
+/// opens on the startup error screen with a stable code.
+#[test]
+fn every_open_error_maps_to_a_startup_failure() {
+    let io = || std::io::Error::other("fixture");
+    let database_open = |source| StoreError::DatabaseOpen {
+        path: PathBuf::from("hub.redb"),
+        source,
+    };
+    let cases = [
+        (
+            DesktopOpenError::Store(StoreError::MissingSchema),
+            DesktopStartupFailure::SchemaResetRequired,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::DataDir(io())),
+            DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::DataDirLocked(PathBuf::from("data"))),
+            DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::Storage(redb::StorageError::Io(io()))),
+            DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::Storage(
+                redb::StorageError::Io(io()),
+            ))),
+            DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::Corrupt("fixture")),
+            DesktopStartupFailure::StoreCorrupt,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::VaultCorrupt { reason: "fixture" }),
+            DesktopStartupFailure::StoreCorrupt,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::Storage(
+                redb::StorageError::Corrupted("fixture".to_owned()),
+            ))),
+            DesktopStartupFailure::StoreCorrupt,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::RepairAborted)),
+            DesktopStartupFailure::StoreCorrupt,
+        ),
+        (
+            DesktopOpenError::Store(database_open(redb::DatabaseError::UpgradeRequired(1))),
+            DesktopStartupFailure::StoreOpen,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::VaultConflict {
+                expected: 1,
+                actual: 2,
+            }),
+            DesktopStartupFailure::StoreOpen,
+        ),
+        (
+            DesktopOpenError::PairingRecovery(hub_app::PairingRecoveryError::BootstrapMissing),
+            DesktopStartupFailure::PairingJournal,
+        ),
+        (
+            DesktopOpenError::PairingRecovery(hub_app::PairingRecoveryError::Store(
+                StoreError::Corrupt("fixture"),
+            )),
+            DesktopStartupFailure::PairingJournal,
+        ),
+        (
+            DesktopOpenError::PairingRecovery(hub_app::PairingRecoveryError::Store(
+                StoreError::DataDir(io()),
+            )),
+            DesktopStartupFailure::StoreIo,
+        ),
+        (
+            DesktopOpenError::ContentStorage(DesktopContentInitializationError::ShuttingDown),
+            DesktopStartupFailure::StoreOpen,
+        ),
+    ];
+    for (error, failure) in cases {
+        assert_eq!(
+            DesktopStartupFailure::from_open_error(&error),
+            failure,
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn startup_failure_codes_are_stable_and_only_damaged_stores_offer_a_fresh_start() {
+    let failures = [
+        (
+            DesktopStartupFailure::SchemaResetRequired,
+            "store_schema_reset_required",
+            false,
+        ),
+        (
+            DesktopStartupFailure::WipeUnfinished,
+            "deadhand_wipe_unfinished",
+            false,
+        ),
+        (DesktopStartupFailure::StoreIo, "store_io_failed", false),
+        (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),
+        (
+            DesktopStartupFailure::PairingJournal,
+            "pairing_journal_failed",
+            false,
+        ),
+        (DesktopStartupFailure::StoreOpen, "store_open_failed", true),
+    ];
+    for (failure, code, fresh_start) in failures {
+        assert_eq!(failure.code(), code);
+        assert_eq!(failure.allows_fresh_start(), fresh_start, "{code}");
+    }
+}
+
+/// A data folder that is a file cannot be opened: the start reports an I/O failure, never a
+/// setup error, and the file is left as it was.
+#[tokio::test]
+async fn an_unusable_data_folder_reports_store_io() {
+    let directory = tempfile::tempdir().unwrap();
+    let blocked = directory.path().join("data");
+    std::fs::write(&blocked, b"not a folder").unwrap();
+    let error = DesktopState::open_embedded_with_options(
+        Some(&blocked),
+        false,
+        EndpointMode::LocalOnly,
+        None,
+    )
+    .await
+    .err()
+    .expect("a file cannot be the data folder");
     assert_eq!(
-        DesktopStartupFailure::from_open_error(&DesktopOpenError::Store(StoreError::Corrupt(
-            "fixture"
-        ))),
-        None
+        DesktopStartupFailure::from_open_error(&error),
+        DesktopStartupFailure::StoreIo
     );
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"not a folder");
 }
 
 #[test]
@@ -3391,7 +3527,8 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
         data_encoding::HEXLOWER.encode(after_revoke.0.as_bytes()),
         revoked["manifestId"].as_str().unwrap()
     );
-    assert!(after_revoke.1 > before_revoke.1);
+    // A sibling's revoke is applied in place (R-PAIR-4): the runtime keeps running.
+    assert_eq!(after_revoke.1, before_revoke.1);
     assert!(
         revoked["snapshot"]["account"]["devices"]["items"]
             .as_array()

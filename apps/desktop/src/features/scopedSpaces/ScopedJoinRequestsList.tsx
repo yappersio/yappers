@@ -17,8 +17,8 @@ import { scopedListPhase } from "./scopedSpaceViewModel";
 /**
  * Pending join requests under Ask to join (design-system 10.5, ADR 0055 plan
  * slice S7b2c): each by the name the requester gave ("unnamed" without one)
- * and when they asked, with Approve and Deny and the row's reserved error
- * line; loading, error with Retry, and empty. `entry` is the route's
+ * and when they asked, their note when they wrote one, with Approve and Deny
+ * and the row's reserved error line; loading, error with Retry, and empty. `entry` is the route's
  * `scopedJoinRequestsKey` entry, refetched on the Space's `space`
  * invalidation.
  */
@@ -132,6 +132,13 @@ function ScopedJoinRequestRow({
           {text.denyRequest}
         </HubButton>
       </span>
+      {request.note !== null && (
+        <p data-scope="space-join-requests" data-part="note" lang={userTextLang(request.note)}
+          className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-note"
+        >
+          {request.note}
+        </p>
+      )}
       <p
         data-scope="space-join-requests"
         data-part="message"

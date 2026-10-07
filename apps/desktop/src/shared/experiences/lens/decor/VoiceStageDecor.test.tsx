@@ -5,7 +5,7 @@ const deps = vi.hoisted(() => ({ acquire: vi.fn(), bokeh: vi.fn() }));
 vi.mock("./aperture", () => ({ acquireApertureBitmap: deps.acquire }));
 vi.mock("../art/bokeh", () => ({ STAGE_BOKEH: [], drawBokeh: deps.bokeh }));
 const tones = { base: "#D9E3F1", veil: "255,255,255" } as const;
-const place = { kind: "artwork", id: "tokyo" } as const;
+const place = { kind: "catalog", id: "city-copenhagen" } as const;
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; }
 function harness(fail = false) {
   const picture = { width: 140, height: 120, close: vi.fn() } as unknown as ImageBitmap;

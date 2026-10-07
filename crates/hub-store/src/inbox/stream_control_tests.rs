@@ -293,6 +293,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms,
+                ext: Default::default(),
             })
             .unwrap();
         verify_receipt_for_manifest(&receipt, &self.answerer_manifest).unwrap()
@@ -829,8 +830,6 @@ fn put_accepted_checkpoint(
         }])
         .unwrap(),
         space_directory: BoundedVec::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),

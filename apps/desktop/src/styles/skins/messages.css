@@ -170,20 +170,6 @@
     --hub-author-color: var(--hub-accent);
   }
 
-  .hub-scope-messages-nav.hub-part-root {
-    counter-reset: messages-relay-section;
-  }
-
-  .hub-scope-messages-nav.hub-part-section {
-    counter-increment: messages-relay-section;
-  }
-
-  .hub-scope-messages-nav.hub-part-section-title::before {
-    /* Decoration only: the empty alternative text keeps it out of the heading's name. */
-    content: counter(messages-relay-section, decimal-leading-zero) " // " / "";
-    color: var(--hub-text-tertiary);
-  }
-
   /* The current row as a channel's: the selected wash, a 3 px lime bar 8 px outside the row. */
   .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     background: var(--hub-surface-selected);
@@ -214,12 +200,6 @@
   .hub-scope-messages-canvas.hub-part-resize-handle::after,
   .hub-scope-messages-canvas.hub-part-preview-name {
     border-radius: 0;
-  }
-
-  /* The focused panel: an inset lime line inside the chamfer. */
-  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-    outline: var(--hub-focus-width) solid var(--hub-accent);
-    outline-offset: calc(-1 * var(--hub-focus-width));
   }
 
   @media (forced-colors: active) {

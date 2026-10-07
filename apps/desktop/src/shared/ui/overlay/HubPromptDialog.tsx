@@ -54,7 +54,7 @@ export function HubPromptDialog({
         return onSubmit(value);
       }}
     >
-      <HubField label={fieldLabel} error={error} messageLines={2}>
+      <HubField label={fieldLabel} error={error}>
         <HubTextField
           ref={inputRef}
           value={value}

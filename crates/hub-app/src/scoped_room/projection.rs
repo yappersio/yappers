@@ -47,19 +47,15 @@
 //!
 //! # Room/channel discovery
 //!
-//! [`ScopedRoomUseCases::list_spaces`] and [`ScopedRoomUseCases::channels`]
-//! discover which rooms/channels this store has local state for through
-//! [`hub_store::Store::room_scoped_known_rooms`] /
-//! [`hub_store::Store::room_scoped_known_scopes`] -- durable, per-store reads
-//! over the same `ROOM_SCOPED_ADMISSION_SCOPES` registry
-//! [`hub_store::Store::commit_room_scoped_admission`] already populates as a
-//! side effect of admitting anything for a scope. A channel's ID is read
-//! back out of its `CHANNEL_AUTHORITY`-kind known scope. Every summary this
-//! module returns is still re-derived fresh from the governance on top of
-//! that discovery, never trusted on its own: a room the local account is not
-//! a member of, or a channel the governance does not confirm exists, is silently
-//! omitted rather than reported as a foreign or empty entry (see the
-//! per-method docs).
+//! [`ScopedRoomUseCases::list_spaces`] discovers which rooms this store has
+//! local state for through [`hub_store::Store::room_scoped_known_rooms`], a
+//! durable read of the registry [`hub_store::Store::commit_room_scoped_admission`]
+//! populates as a side effect of admitting anything for a room. A room's
+//! channels come from its governance (P2.1, ADR 0057 D10): every channel
+//! with an effective creation, never the room's known scopes, which hold a
+//! writer lane per member and channel. A room the local account is not a
+//! member of is silently omitted rather than reported as a foreign or empty
+//! entry (see the per-method docs).
 //!
 //! # Space membership (ADR 0055 plan slice S7a)
 //!
@@ -157,7 +153,6 @@ use hub_core::{
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
     room_permissions::RoomPermissions,
-    room_scope::RoomScopeKind,
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomIconId, RoomRoleColor,
     },
@@ -165,10 +160,8 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_net::HubTransportPath;
 use hub_room::{
-    GovernanceState, ScopedChannelHistory, ScopedRejectReason, ScopedSpaceMailboxRoute,
-    ScopedSpaceRole, ScopedVoiceStanding,
+    GovernanceState, ScopedChannelHistory, ScopedRejectReason, ScopedSpaceRole, ScopedVoiceStanding,
 };
-use hub_store::Store;
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
@@ -228,6 +221,11 @@ pub struct ScopedSpaceSummary {
     /// decision 72): its members see it as deleted and remove it by leaving.
     /// The owner's own deleted Space is never listed.
     pub archived: bool,
+    /// Whether the Space holds a critical governance record this build
+    /// cannot apply (P-FORWARD-COMPAT slice 4): it shows "Update to manage
+    /// this Space" and offers no management, while reading and posting go
+    /// on.
+    pub update_required: bool,
 }
 
 /// How this device is getting on with a Space the local account's directory
@@ -312,15 +310,28 @@ pub struct ScopedSpaceMember {
     /// otherwise (test round 1, T10).
     pub role_ids: Vec<RoomOperationId>,
     /// Whether the card this device holds of `account_id` (the local
-    /// account's own profile, for the local account) carries a profile
-    /// photo (test round 1, T9). A view reads the photo itself once, keyed
-    /// by [`Self::profile_revision`], through `HubApp::profile_avatar`.
+    /// account's own profile, for the local account) names a profile photo
+    /// (test round 1, T9). A view reads the photo itself once, keyed by
+    /// [`Self::profile_revision`], through
+    /// [`ScopedRoomUseCases::member_photo`].
     pub has_avatar: bool,
     /// The profile revision of that card; `None` while this device holds no
     /// card of `account_id`. It moves whenever the member changes its
     /// profile -- its photo included -- so it says when a photo read is
     /// stale.
     pub profile_revision: Option<u64>,
+}
+
+/// P-PRESENCE-SCALE section 3: one page of a Space's members
+/// ([`ScopedRoomUseCases::space_members_page`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceMemberPage {
+    /// The page's members, in ascending account order.
+    pub members: Vec<ScopedSpaceMember>,
+    /// The account the next page starts after; `None` on the last page.
+    pub next: Option<AccountId>,
+    /// How many current members the Space has.
+    pub total: usize,
 }
 
 /// One of a Space's roles, summarised for a role list (ADR 0055 plan slice
@@ -1035,7 +1046,7 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let mut channel_count = 0;
-            for channel_id in known_channel_ids(store, room_id)? {
+            for (channel_id, _) in state.channels() {
                 if archived {
                     break;
                 }
@@ -1071,6 +1082,7 @@ impl ScopedRoomUseCases {
                 channel_count,
                 avatar,
                 archived,
+                update_required: state.update_required(),
             });
         }
         Ok(summaries)
@@ -1153,11 +1165,10 @@ impl ScopedRoomUseCases {
         Ok(categories)
     }
 
-    /// Every channel of `room_id` this store has locally admitted a
-    /// `CHANNEL_AUTHORITY` scope for
-    /// ([`hub_store::Store::room_scoped_known_scopes`]) that the room's
-    /// governance confirms actually exists, with whether the local account
-    /// currently holds access to each. A deleted channel, and every channel
+    /// Every channel of `room_id` the room's governance names (P2.1, ADR
+    /// 0057 D10: never a read of the room's known scopes), with whether the
+    /// local account currently holds access to each, and its unread count
+    /// read off its counter row (`index`'s "Unread counters"). A deleted channel, and every channel
     /// of a deleted Space, is left out (ADR 0055 plan slice S41c).
     ///
     /// **Order (ADR 0055 plan slice S20).** The returned list is grouped and
@@ -1190,7 +1201,6 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<ScopedChannelSummary>, ScopedProjectionError> {
-        let store = self.app.store();
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: a deleted Space lists no channel.
@@ -1198,10 +1208,7 @@ impl ScopedRoomUseCases {
             return Ok(Vec::new());
         }
         let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
-        for channel_id in known_channel_ids(store, room_id)? {
-            let Some(channel) = state.channel(channel_id) else {
-                continue;
-            };
+        for (channel_id, channel) in state.channels() {
             // ADR 0055 plan slice S41c: nor is a deleted channel listed.
             if channel.archived.is_some() {
                 continue;
@@ -1334,36 +1341,111 @@ impl ScopedRoomUseCases {
             }
             .into());
         }
-        let owner_account_id = state.owner_account_id();
-        let names =
-            member_profiles::member_display_names(&self.app, room_id, &state, local_account_id);
-        let photos =
-            member_profiles::member_photo_marks(&self.app, room_id, &state, local_account_id);
-        let rank: BTreeMap<RoomOperationId, usize> = self
-            .space_role_order(room_id, &state)?
-            .iter()
-            .enumerate()
-            .map(|(rank, role)| (role.role_id, rank))
-            .collect();
+        let rank = self.space_role_ranks(room_id, &state)?;
         Ok(state
             .members()
             .map(|(account_id, membership_operation_id)| {
-                let mut role_ids: Vec<RoomOperationId> =
-                    state.member_roles(account_id).into_iter().collect();
-                role_ids.sort_by_key(|role_id| rank.get(role_id).copied().unwrap_or(usize::MAX));
-                ScopedSpaceMember {
+                self.space_member(
+                    room_id,
+                    &state,
+                    &rank,
+                    local_account_id,
                     account_id,
-                    is_owner: owner_account_id == Some(account_id),
-                    is_local: account_id == local_account_id,
-                    display_name: names.get(&account_id).cloned(),
                     membership_operation_id,
-                    is_admin: state.is_admin(account_id),
-                    role_ids,
-                    has_avatar: photos.get(&account_id).is_some_and(|mark| mark.has_avatar),
-                    profile_revision: photos.get(&account_id).map(|mark| mark.profile_revision),
-                }
+                )
             })
             .collect())
+    }
+
+    /// P-PRESENCE-SCALE section 3: [`Self::space_members`] one page at a
+    /// time, for a virtualized member list: at most `limit` members, those
+    /// after `after` in ascending account order, each named from its names
+    /// row alone, with the account the next page starts after and the
+    /// Space's member count. The same refusal as [`Self::space_members`].
+    pub fn space_members_page(
+        &self,
+        room_id: RoomId,
+        after: Option<AccountId>,
+        limit: usize,
+    ) -> Result<ScopedSpaceMemberPage, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        let rank = self.space_role_ranks(room_id, &state)?;
+        let mut rest = state
+            .members()
+            .skip_while(|(account_id, _)| after.is_some_and(|after| *account_id <= after));
+        let members: Vec<ScopedSpaceMember> = rest
+            .by_ref()
+            .take(limit)
+            .map(|(account_id, membership_operation_id)| {
+                self.space_member(
+                    room_id,
+                    &state,
+                    &rank,
+                    local_account_id,
+                    account_id,
+                    membership_operation_id,
+                )
+            })
+            .collect();
+        let next = rest
+            .next()
+            .and(members.last().map(|member| member.account_id));
+        Ok(ScopedSpaceMemberPage {
+            members,
+            next,
+            total: state.members().count(),
+        })
+    }
+
+    /// Each of `room_id`'s roles by its place in the Space's role order.
+    fn space_role_ranks(
+        &self,
+        room_id: RoomId,
+        state: &GovernanceState,
+    ) -> Result<BTreeMap<RoomOperationId, usize>, ScopedProjectionError> {
+        Ok(self
+            .space_role_order(room_id, state)?
+            .iter()
+            .enumerate()
+            .map(|(rank, role)| (role.role_id, rank))
+            .collect())
+    }
+
+    /// The member list row of `account_id`, a current member of `room_id`
+    /// by `membership_operation_id`: its roles in `rank`'s order, named from
+    /// its names row.
+    fn space_member(
+        &self,
+        room_id: RoomId,
+        state: &GovernanceState,
+        rank: &BTreeMap<RoomOperationId, usize>,
+        local_account_id: AccountId,
+        account_id: AccountId,
+        membership_operation_id: RoomOperationId,
+    ) -> ScopedSpaceMember {
+        let mut role_ids: Vec<RoomOperationId> =
+            state.member_roles(account_id).into_iter().collect();
+        role_ids.sort_by_key(|role_id| rank.get(role_id).copied().unwrap_or(usize::MAX));
+        let named = member_profiles::member_name(&self.app, room_id, account_id, local_account_id);
+        ScopedSpaceMember {
+            account_id,
+            is_owner: state.owner_account_id() == Some(account_id),
+            is_local: account_id == local_account_id,
+            display_name: named.as_ref().map(|(name, _)| name.clone()),
+            membership_operation_id,
+            is_admin: state.is_admin(account_id),
+            role_ids,
+            has_avatar: named.as_ref().is_some_and(|(_, mark)| mark.has_avatar),
+            profile_revision: named.as_ref().map(|(_, mark)| mark.profile_revision),
+        }
     }
 
     /// `room_id`'s roles (ADR 0055 plan slice S33b, owner decision 30) in the
@@ -1432,34 +1514,6 @@ impl ScopedRoomUseCases {
         }
         ordered.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(ordered.into_iter().map(|(_, role)| role).collect())
-    }
-
-    /// `room_id`'s live Space mailbox routes (plan slice M07d, owner decision
-    /// 41): every current member's latest route of its current membership
-    /// incarnation, keyed by account, as
-    /// [`hub_room::GovernanceState::mailbox_routes`] states them -- the
-    /// hosted mailboxes a Space mailbox entry reaches a member at while it is
-    /// offline. A member that advertises none, as one whose only mailbox is
-    /// embedded never does, is left out. Requires the local account to
-    /// currently be a Space member, the same refusal [`Self::space_members`]
-    /// gives ([`ScopedRoomError::NotSpaceMember`]).
-    pub fn space_mailbox_routes(
-        &self,
-        room_id: RoomId,
-    ) -> Result<BTreeMap<AccountId, ScopedSpaceMailboxRoute>, ScopedProjectionError> {
-        let local_account_id = self.local_account_id()?;
-        let state = governance::state(&self.app, room_id)?;
-        if !state.is_member(local_account_id) {
-            return Err(ScopedRoomError::NotSpaceMember {
-                room_id,
-                account_id: local_account_id,
-            }
-            .into());
-        }
-        Ok(state
-            .mailbox_routes()
-            .map(|(account_id, route)| (account_id, *route))
-            .collect())
     }
 
     /// `channel_id`'s access list (ADR 0055 plan slice S36c, owner decision
@@ -1696,7 +1750,7 @@ impl ScopedRoomUseCases {
     /// method's own newest-first list to find one specific message. This is
     /// what lets the attachment fetch use case
     /// (`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`,
-    /// reached through `AccountNetworkRuntime::fetch_scoped_attachment`)
+    /// reached through `AccountAttachmentFetcher::fetch_scoped_attachment`)
     /// treat "the message's own decrypted payload, via the projection" as
     /// the sole local authority for one attachment reference: it resolves
     /// this exact view, then reads the matching entry out of
@@ -2163,26 +2217,16 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// The channel IDs of every `CHANNEL_AUTHORITY`-kind scope
-/// [`hub_store::Store::room_scoped_known_scopes`] has recorded for
-/// `room_id`. A scope of that kind always carries a `channel_id` (the S1
-/// carrier that registers it, `CHANNEL_CREATED`, has no other shape), so
-/// this never silently drops a channel for lacking one; it exists only to
-/// turn `room_scoped_known_scopes`'s general scope listing into exactly the
-/// IDs [`ScopedRoomUseCases::list_spaces`] and [`ScopedRoomUseCases::channels`]
-/// need to read state for.
-///
-/// `pub(super)`: `super::sync` (ADR 0055 plan slice S11b1) reuses this exact
-/// discovery to build its own G12 visibility filter over every locally known
-/// channel, rather than re-deriving the same registry scan.
+/// Every channel `room_id`'s governance names -- each with an effective
+/// `CHANNEL_CREATED`, deleted ones included -- in id order (P2.1, ADR 0057
+/// D10): read off the Space's state, never off the room's registry of known
+/// scopes, which holds a writer lane per member and channel.
 pub(super) fn known_channel_ids(
-    store: &Store,
+    app: &crate::HubApp,
     room_id: RoomId,
 ) -> Result<Vec<RoomChannelId>, ScopedRoomError> {
-    let scopes = store.room_scoped_known_scopes(room_id)?;
-    Ok(scopes
-        .into_iter()
-        .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
-        .filter_map(|scope| scope.channel_id)
+    Ok(governance::state(app, room_id)?
+        .channels()
+        .map(|(channel_id, _)| channel_id)
         .collect())
 }

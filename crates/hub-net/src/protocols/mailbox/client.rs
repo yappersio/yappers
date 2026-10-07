@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
@@ -17,32 +17,33 @@ use hub_core::{
     },
     manifest::DeviceRouteEnvelope,
     sender_authority::ArtifactAuthorityPagePlan,
-    space_mailbox::SpaceMailboxObject,
-    space_mailbox_wire::{
-        SpaceMailboxBodyResponse, SpaceMailboxCancelRequest, SpaceMailboxCancelResponse,
-        SpaceMailboxFetchItem, SpaceMailboxSubmitRequest, SpaceMailboxSubmitResponse,
-    },
     wire::{MailboxItemKind, MailboxOperation, MailboxRecordRole},
 };
 
+use super::super::connection_pool::ConnectionPool;
 use super::{
     FINISH_TIMEOUT, MailboxFetchFrames, MailboxItemFrame, MailboxProtocolRequest,
-    MailboxProtocolResponse, MailboxSpaceFetchItems, ResponseExpectation,
-    UnverifiedMailboxFetchFrame, validate_fetch_metadata, validate_response,
+    MailboxProtocolResponse, ResponseExpectation, UnverifiedMailboxFetchFrame,
+    validate_fetch_metadata, validate_response,
 };
 use crate::{
     AuthorityExchangeDeadline, AuthorityExchangeFrameBudget, AuthorityExchangePolicy,
-    AuthorityTransferPermit, FrameIoError, HubConnectError, HubConnectionEvents, HubDialer,
-    HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits,
-    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
-    write_wire_body,
+    AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnectError, HubConnection,
+    HubConnectionEvents, HubDialer, HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, read_frame_with_authority_exchange_admission,
+    read_frame_with_authority_exchange_budget, write_wire_body,
 };
 
+/// A mailbox client. Clones share one connection per local endpoint and
+/// mailbox, which every request to that mailbox reuses (polls, submits and
+/// receipt returns alike), reconnecting once it closed or idled
+/// ([`ConnectionPool`]).
 #[derive(Clone, Debug)]
 pub struct MailboxClient {
     dialer: HubDialer,
     fetch_response_byte_limit: usize,
     deadline_policy: AuthorityExchangePolicy,
+    connections: ConnectionPool,
 }
 
 impl MailboxClient {
@@ -52,6 +53,7 @@ impl MailboxClient {
             dialer: HubDialer::new(HubProtocol::Mailbox),
             fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
             deadline_policy: mailbox_deadline_policy(),
+            connections: ConnectionPool::default(),
         }
     }
 
@@ -61,6 +63,7 @@ impl MailboxClient {
             dialer: HubDialer::new(HubProtocol::Mailbox).with_connection_events(connection_events),
             fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
             deadline_policy: mailbox_deadline_policy(),
+            connections: ConnectionPool::default(),
         }
     }
 
@@ -146,16 +149,14 @@ impl MailboxClient {
         validate_submit(request, item, authority)?;
         let session_bytes = submit_session_wire_bytes(request_id, request, item, authority)?;
         let limits = self.dialer.limits();
-        let (connection, mut stream) =
-            tokio::time::timeout(limits.post_alpn_accept_timeout, async {
-                let connection = self.dialer.connect(endpoint, destination).await?;
-                let stream = connection.open_bi().await?;
-                Ok::<_, MailboxClientError>((connection, stream))
-            })
-            .await
-            .map_err(|_| MailboxClientError::Timeout)??;
-        let deadline =
-            AuthorityExchangeDeadline::start(self.deadline_policy).map_err(FrameIoError::from)?;
+        let (connection, mut stream) = self.open_stream(endpoint, destination).await?;
+        let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.connections.settle(endpoint.id(), &connection, false);
+                return Err(FrameIoError::from(error).into());
+            }
+        };
         let result = match tokio::time::timeout_at(deadline.hard_deadline(), async {
             write_submit_request(&mut stream, request_id, request, item, authority, limits).await?;
             stream.finish_request()?;
@@ -173,7 +174,8 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        connection.close(0u8.into(), b"mailbox complete");
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
         result
     }
 
@@ -190,19 +192,10 @@ impl MailboxClient {
                 authorized_request(MailboxOperation::FETCH, request)?,
             )
             .await?;
-        let MailboxClientResponse::Fetch {
-            items,
-            space_items,
-            complete,
-        } = response
-        else {
+        let MailboxClientResponse::Fetch { items, complete } = response else {
             return Err(MailboxClientError::InvalidResponse);
         };
-        Ok(UnverifiedMailboxFetchResult {
-            items,
-            space_items,
-            complete,
-        })
+        Ok(UnverifiedMailboxFetchResult { items, complete })
     }
 
     pub async fn lease_ack(
@@ -223,100 +216,6 @@ impl MailboxClient {
     ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         self.control(endpoint, destination, MailboxOperation::BLOCK, request)
             .await
-    }
-
-    /// Submits a signed Space request and the object it names. The response
-    /// answers each submission unless the whole request was refused.
-    pub async fn space_submit(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        request_id: MailboxRequestId,
-        request: &SpaceMailboxSubmitRequest,
-        object: &SpaceMailboxObject,
-    ) -> Result<SpaceMailboxSubmitResponse, MailboxClientError> {
-        let response = self
-            .execute(
-                endpoint,
-                destination,
-                MailboxProtocolRequest::SpaceSubmit {
-                    request_id,
-                    request: Box::new(request.clone()),
-                    object: Box::new(object.clone()),
-                },
-            )
-            .await?;
-        let MailboxClientResponse::Protocol(MailboxProtocolResponse::SpaceSubmit {
-            response, ..
-        }) = response
-        else {
-            return Err(MailboxClientError::InvalidResponse);
-        };
-        Ok(response)
-    }
-
-    /// Reads one leased Space entry's body with a `SPACE_BODY` device command.
-    pub async fn space_body(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequest,
-    ) -> Result<SpaceMailboxBodyResponse, MailboxClientError> {
-        let response = self
-            .execute(
-                endpoint,
-                destination,
-                authorized_request(MailboxOperation::SPACE_BODY, request)?,
-            )
-            .await?;
-        let MailboxClientResponse::Protocol(MailboxProtocolResponse::SpaceBody {
-            response, ..
-        }) = response
-        else {
-            return Err(MailboxClientError::InvalidResponse);
-        };
-        Ok(*response)
-    }
-
-    pub async fn space_cancel(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        request_id: MailboxRequestId,
-        request: &SpaceMailboxCancelRequest,
-    ) -> Result<SpaceMailboxCancelResponse, MailboxClientError> {
-        let response = self
-            .execute(
-                endpoint,
-                destination,
-                MailboxProtocolRequest::SpaceCancel {
-                    request_id,
-                    request: Box::new(request.clone()),
-                },
-            )
-            .await?;
-        let MailboxClientResponse::Protocol(MailboxProtocolResponse::SpaceCancel {
-            response, ..
-        }) = response
-        else {
-            return Err(MailboxClientError::InvalidResponse);
-        };
-        Ok(response)
-    }
-
-    pub async fn space_intake_registration(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequest,
-    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
-        self.control(
-            endpoint,
-            destination,
-            MailboxOperation::SPACE_INTAKE_REGISTRATION,
-            request,
-        )
-        .await
     }
 
     pub async fn refresh(
@@ -413,16 +312,14 @@ impl MailboxClient {
         let limits = self.dialer.limits();
         let request_id = request.command.unsigned.request_id;
         let session_bytes = mutation_session_wire_bytes(operation, request, &carrier, authority)?;
-        let (connection, mut stream) =
-            tokio::time::timeout(limits.post_alpn_accept_timeout, async {
-                let connection = self.dialer.connect(endpoint, destination).await?;
-                let stream = connection.open_bi().await?;
-                Ok::<_, MailboxClientError>((connection, stream))
-            })
-            .await
-            .map_err(|_| MailboxClientError::Timeout)??;
-        let deadline =
-            AuthorityExchangeDeadline::start(self.deadline_policy).map_err(FrameIoError::from)?;
+        let (connection, mut stream) = self.open_stream(endpoint, destination).await?;
+        let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.connections.settle(endpoint.id(), &connection, false);
+                return Err(FrameIoError::from(error).into());
+            }
+        };
         let result = match tokio::time::timeout_at(deadline.hard_deadline(), async {
             write_mutation_request(&mut stream, operation, request, &carrier, authority, limits)
                 .await?;
@@ -434,7 +331,8 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        connection.close(0u8.into(), b"mailbox complete");
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
         result
     }
 
@@ -447,17 +345,16 @@ impl MailboxClient {
         validate_client_request(&request)?;
         let request_wire_bytes = request_session_wire_bytes(&request)?;
         let limits = self.dialer.limits();
-        let (connection, stream) = tokio::time::timeout(limits.post_alpn_accept_timeout, async {
-            let connection = self.dialer.connect(endpoint, destination).await?;
-            let stream = connection.open_bi().await?;
-            Ok::<_, MailboxClientError>((connection, stream))
-        })
-        .await
-        .map_err(|_| MailboxClientError::Timeout)??;
+        let (connection, stream) = self.open_stream(endpoint, destination).await?;
         let mut authority_admission = (request.operation() == MailboxOperation::FETCH)
             .then(|| connection.authority_transfer_resources().begin_transfer());
-        let deadline =
-            AuthorityExchangeDeadline::start(self.deadline_policy).map_err(FrameIoError::from)?;
+        let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.connections.settle(endpoint.id(), &connection, false);
+                return Err(FrameIoError::from(error).into());
+            }
+        };
         let result = match tokio::time::timeout_at(
             deadline.hard_deadline(),
             exchange(
@@ -475,8 +372,34 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        connection.close(0u8.into(), b"mailbox complete");
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
         result
+    }
+
+    /// A stream to `destination` on the pooled connection, or on a new one
+    /// when none is pooled or the pooled one no longer opens streams.
+    async fn open_stream(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+    ) -> Result<(Arc<HubConnection>, HubBiStream), MailboxClientError> {
+        let local = endpoint.id();
+        let deadline = self.dialer.limits().post_alpn_accept_timeout;
+        tokio::time::timeout(deadline, async {
+            if let Some(connection) = self.connections.checkout(local, destination.id) {
+                match connection.open_bi().await {
+                    Ok(stream) => return Ok((connection, stream)),
+                    Err(_) => self.connections.settle(local, &connection, false),
+                }
+            }
+            let connection = Arc::new(self.dialer.connect(endpoint, destination).await?);
+            let stream = connection.open_bi().await?;
+            self.connections.insert(local, Arc::clone(&connection));
+            Ok((connection, stream))
+        })
+        .await
+        .map_err(|_| MailboxClientError::Timeout)?
     }
 }
 
@@ -495,9 +418,6 @@ pub struct UnverifiedMailboxResolveResult {
 
 pub struct UnverifiedMailboxFetchResult {
     pub items: MailboxFetchFrames,
-    /// Leased Space entries beside the direct items; each carries its header
-    /// part, never the body.
-    pub space_items: MailboxSpaceFetchItems,
     pub complete: MailboxFetchComplete,
 }
 
@@ -580,18 +500,6 @@ async fn write_request(
             request_id,
             request.as_ref(),
         )?,
-        MailboxProtocolRequest::SpaceSubmit { request, .. } => MailboxRecord::from_selected(
-            MailboxRecordRole::REQUEST,
-            operation,
-            request_id,
-            request.as_ref(),
-        )?,
-        MailboxProtocolRequest::SpaceCancel { request, .. } => MailboxRecord::from_selected(
-            MailboxRecordRole::REQUEST,
-            operation,
-            request_id,
-            request.as_ref(),
-        )?,
         MailboxProtocolRequest::Submit { .. } => return Err(MailboxClientError::InvalidRequest),
     };
     write_record(stream, &record, limits).await?;
@@ -601,19 +509,6 @@ async fn write_request(
             for page in pages {
                 write_wire_body(stream.send_mut(), page, limits.frame_write_timeout).await?;
             }
-        }
-        MailboxProtocolRequest::SpaceSubmit { object, .. } => {
-            write_record(
-                stream,
-                &MailboxRecord::from_selected(
-                    MailboxRecordRole::ITEM,
-                    operation,
-                    request_id,
-                    object.as_ref(),
-                )?,
-                limits,
-            )
-            .await?;
         }
         MailboxProtocolRequest::Submit { .. } => return Err(MailboxClientError::InvalidRequest),
         _ => {}
@@ -628,7 +523,6 @@ enum PendingMailboxProtocolResponse {
     },
     Fetch {
         items: Vec<PendingMailboxFetchFrame>,
-        space_items: Vec<SpaceMailboxFetchItem>,
         complete: MailboxFetchComplete,
         max_items: u16,
         phase_deadline: tokio::time::Instant,
@@ -639,7 +533,6 @@ enum MailboxClientResponse {
     Protocol(MailboxProtocolResponse),
     Fetch {
         items: MailboxFetchFrames,
-        space_items: MailboxSpaceFetchItems,
         complete: MailboxFetchComplete,
     },
 }
@@ -664,7 +557,6 @@ impl PendingMailboxProtocolResponse {
             Self::Ready { response, .. } => Ok(MailboxClientResponse::Protocol(response)),
             Self::Fetch {
                 items,
-                space_items,
                 complete,
                 max_items,
                 ..
@@ -684,15 +576,12 @@ impl PendingMailboxProtocolResponse {
                     .collect::<Result<Vec<_>, MailboxClientError>>()?;
                 validate_fetch_metadata(
                     items.iter().map(|item| &item.header),
-                    &space_items,
                     &complete,
                     max_items,
                 )
                 .map_err(|_| MailboxClientError::InvalidResponse)?;
                 Ok(MailboxClientResponse::Fetch {
                     items: hub_core::bounded::BoundedVec::new(items)
-                        .map_err(|_| MailboxClientError::InvalidResponse)?,
-                    space_items: hub_core::bounded::BoundedVec::new(space_items)
                         .map_err(|_| MailboxClientError::InvalidResponse)?,
                     complete,
                 })
@@ -808,66 +697,6 @@ async fn read_response(
                 phase_deadline,
             })
         }
-        ResponseExpectation::SpaceSubmit(request_id, _) => {
-            let (record, phase_deadline) = read_single_response_record(
-                stream,
-                MailboxOperation::SPACE_SUBMIT,
-                request_id,
-                deadline,
-                request_wire_bytes,
-            )
-            .await?;
-            let DecodedMailboxRecord::SpaceSubmitResponse(response) = record else {
-                return Err(MailboxClientError::InvalidResponse);
-            };
-            Ok(PendingMailboxProtocolResponse::Ready {
-                response: MailboxProtocolResponse::SpaceSubmit {
-                    request_id,
-                    response,
-                },
-                phase_deadline,
-            })
-        }
-        ResponseExpectation::SpaceBody(request_id) => {
-            let (record, phase_deadline) = read_single_response_record(
-                stream,
-                MailboxOperation::SPACE_BODY,
-                request_id,
-                deadline,
-                request_wire_bytes,
-            )
-            .await?;
-            let DecodedMailboxRecord::SpaceBodyResponse(response) = record else {
-                return Err(MailboxClientError::InvalidResponse);
-            };
-            Ok(PendingMailboxProtocolResponse::Ready {
-                response: MailboxProtocolResponse::SpaceBody {
-                    request_id,
-                    response,
-                },
-                phase_deadline,
-            })
-        }
-        ResponseExpectation::SpaceCancel(request_id) => {
-            let (record, phase_deadline) = read_single_response_record(
-                stream,
-                MailboxOperation::SPACE_CANCEL,
-                request_id,
-                deadline,
-                request_wire_bytes,
-            )
-            .await?;
-            let DecodedMailboxRecord::SpaceCancelResponse(response) = record else {
-                return Err(MailboxClientError::InvalidResponse);
-            };
-            Ok(PendingMailboxProtocolResponse::Ready {
-                response: MailboxProtocolResponse::SpaceCancel {
-                    request_id,
-                    response,
-                },
-                phase_deadline,
-            })
-        }
         ResponseExpectation::Fetch(request_id, max_items) => {
             let authority_admission =
                 authority_admission.ok_or(MailboxClientError::InvalidResponse)?;
@@ -923,7 +752,6 @@ async fn read_fetch_response(
     authority_admission: &mut AuthorityTransferPermit,
 ) -> Result<PendingMailboxProtocolResponse, MailboxClientError> {
     let mut items = Vec::new();
-    let mut space_items = Vec::new();
     let mut frame_budget =
         AuthorityExchangeFrameBudget::for_mailbox_fetch_response(fetch_response_byte_limit);
     let mut phase_deadline =
@@ -943,7 +771,7 @@ async fn read_fetch_response(
             .map_err(|_| MailboxClientError::InvalidResponse)?
         {
             DecodedMailboxRecord::FetchItem(header) => {
-                let leased = items.len() + space_items.len();
+                let leased = items.len();
                 if leased >= usize::from(max_items) || leased >= MAX_MAILBOX_FETCH_ITEMS {
                     return Err(MailboxClientError::InvalidResponse);
                 }
@@ -1024,20 +852,10 @@ async fn read_fetch_response(
                 phase_deadline =
                     fetch_command_phase_deadline(deadline, request_wire_bytes, &frame_budget)?;
             }
-            DecodedMailboxRecord::SpaceFetchItem(item) => {
-                let leased = items.len() + space_items.len();
-                if leased >= usize::from(max_items) || leased >= MAX_MAILBOX_FETCH_ITEMS {
-                    return Err(MailboxClientError::InvalidResponse);
-                }
-                space_items.push(*item);
-                phase_deadline =
-                    fetch_command_phase_deadline(deadline, request_wire_bytes, &frame_budget)?;
-            }
             DecodedMailboxRecord::FetchComplete(complete) => {
                 phase_deadline = fetch_eof_deadline(deadline, request_wire_bytes, &frame_budget)?;
                 return Ok(PendingMailboxProtocolResponse::Fetch {
                     items,
-                    space_items,
                     complete,
                     max_items,
                     phase_deadline,
@@ -1399,22 +1217,6 @@ fn validate_client_request(request: &MailboxProtocolRequest) -> Result<(), Mailb
             super::validate_resolver_update_pages(request, card, pages)
                 .map_err(|_| MailboxClientError::InvalidRequest)?;
         }
-        MailboxProtocolRequest::SpaceSubmit {
-            request, object, ..
-        } => {
-            request
-                .validate_shape()
-                .map_err(|_| MailboxClientError::InvalidRequest)?;
-            request
-                .unsigned
-                .validate_object(object)
-                .map_err(|_| MailboxClientError::InvalidRequest)?;
-        }
-        MailboxProtocolRequest::SpaceCancel { request, .. } => {
-            request
-                .validate_shape()
-                .map_err(|_| MailboxClientError::InvalidRequest)?;
-        }
         MailboxProtocolRequest::Submit { .. } => return Err(MailboxClientError::InvalidRequest),
         _ => {}
     }
@@ -1508,18 +1310,6 @@ fn request_session_wire_bytes(request: &MailboxProtocolRequest) -> Result<u64, M
             request_id,
             request.as_ref(),
         )?,
-        MailboxProtocolRequest::SpaceSubmit { request, .. } => MailboxRecord::from_selected(
-            MailboxRecordRole::REQUEST,
-            operation,
-            request_id,
-            request.as_ref(),
-        )?,
-        MailboxProtocolRequest::SpaceCancel { request, .. } => MailboxRecord::from_selected(
-            MailboxRecordRole::REQUEST,
-            operation,
-            request_id,
-            request.as_ref(),
-        )?,
         MailboxProtocolRequest::Submit { .. } => return Err(MailboxClientError::InvalidRequest),
     };
     let command_bytes = framed_wire_bytes(&MailboxCommand::from_record(&record)?)?;
@@ -1532,18 +1322,6 @@ fn request_session_wire_bytes(request: &MailboxProtocolRequest) -> Result<u64, M
                 parts.push(framed_wire_bytes(page)?);
             }
             artifact_session_wire_bytes(&parts)
-        }
-        MailboxProtocolRequest::SpaceSubmit { object, .. } => {
-            let object_record = MailboxRecord::from_selected(
-                MailboxRecordRole::ITEM,
-                operation,
-                request_id,
-                object.as_ref(),
-            )?;
-            artifact_session_wire_bytes(&[
-                command_bytes,
-                framed_wire_bytes(&MailboxCommand::from_record(&object_record)?)?,
-            ])
         }
         MailboxProtocolRequest::Submit { .. } => Err(MailboxClientError::InvalidRequest),
         _ => artifact_session_wire_bytes(&[command_bytes]),

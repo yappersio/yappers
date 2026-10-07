@@ -110,6 +110,17 @@ impl PreparedTrustedManifestInsert {
     pub(crate) const fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
+
+    /// Whether applying this changes no row: the manifest is already trusted and no candidate
+    /// row moves.
+    pub(crate) fn changes_nothing(&self) -> bool {
+        self.outcome == ManifestPutOutcome::AlreadyPresent
+            && self.candidate.expected == self.candidate.proposed
+            && self
+                .candidate_global
+                .as_ref()
+                .is_none_or(|guard| guard.expected == guard.proposed)
+    }
 }
 
 pub struct ManifestRepository<'store> {
@@ -133,6 +144,11 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         let prepared = prepare_trusted_in_read(&read, validated)?;
         drop(read);
+        // A manifest already trusted needs no durable commit (A-16): session handshakes put the
+        // same manifests again and again.
+        if prepared.changes_nothing() {
+            return Ok(ManifestPutOutcome::AlreadyPresent);
+        }
         let mut write = self
             .store
             .database()
@@ -857,8 +873,12 @@ pub(crate) fn apply_checked_trusted_in_write(
         apply_raw_guard(write, schema::MANIFESTS, &prepared.target)?;
         apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.account)?;
         apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.global)?;
-        invalidate_account_view_checkpoint(write, prepared.account_id)?;
-        crate::activity_retention::dirty_in_write(write, prepared.account_id)?;
+        // An account's trusted manifests are its own view's evidence, and a relationship
+        // peer's are the evidence of every local account that reserves it.
+        if crate::account_evidence::is_local_account_in_write(write, prepared.account_id)? {
+            crate::account_evidence::touch_in_write(write, prepared.account_id)?;
+        }
+        crate::account_evidence::touch_for_peer_in_write(write, prepared.account_id)?;
     }
     if prepared.candidate.expected != prepared.candidate.proposed {
         apply_optional_raw_guard(write, schema::MANIFEST_CANDIDATES, &prepared.candidate)?;
@@ -982,13 +1002,6 @@ fn digest_manifest_part(
     );
     hasher.update(bytes);
     Ok(())
-}
-
-fn invalidate_account_view_checkpoint(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<(), ManifestStoreError> {
-    crate::account_view::invalidate_in_write(write, account_id).map_err(ManifestStoreError::Store)
 }
 
 pub(crate) fn trusted_snapshot_in_read(
@@ -1917,7 +1930,7 @@ mod tests {
     }
 
     #[test]
-    fn reopen_rejects_persisted_manifest_state_quota_overflow() {
+    fn persisted_manifest_state_quota_overflow_opens_degraded() {
         let temp = tempfile::tempdir().expect("tempdir");
         let store = Store::open(Some(temp.path())).expect("store");
         let path = store.database_path();
@@ -1941,12 +1954,13 @@ mod tests {
         write.commit().expect("commit");
         drop(database);
 
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "trusted manifest global state exceeds quota"
-            ))
-        ));
+        // A quota condition never fails the open; the pass after open reports it.
+        let reopened = Store::open(Some(temp.path())).expect("reopen");
+        reopened.run_deferred_audits();
+        assert_eq!(
+            reopened.table_state("trusted_manifests"),
+            Some(crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]

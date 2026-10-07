@@ -113,8 +113,14 @@
   font-weight: 600;
 }
 
-.hub-scope-messages-conversation.hub-part-notice-action:hover {
+.hub-scope-messages-conversation.hub-part-notice-action:hover:not(:disabled) {
   background: var(--hub-surface-hover);
+}
+
+/* A retry that is running: the action waits until the read answers. */
+.hub-scope-messages-conversation.hub-part-notice-action:disabled {
+  opacity: 0.55;
+  cursor: progress;
 }
 
 /* Loading: eight group skeletons in the final geometry, shown after the skeleton delay. */
@@ -199,6 +205,47 @@
 
 .hub-scope-messages-timeline.hub-part-group {
   display: contents;
+}
+
+/* An own DM edited in place: the field, then Cancel and Save at its end. */
+.hub-scope-messages-timeline.hub-part-editor {
+  display: grid;
+  gap: var(--hub-space-1);
+  inline-size: 100%;
+  min-width: 0;
+}
+
+.hub-scope-messages-timeline.hub-part-editor > .hub-scope-text-area.hub-part-control,
+.hub-scope-messages-timeline.hub-part-editor .hub-scope-text-area.hub-part-input {
+  inline-size: 100%;
+}
+
+.hub-scope-messages-timeline.hub-part-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--hub-space-3);
+}
+
+/* A DM a newer Yappers wrote: a system line, as a call's. */
+.hub-scope-messages-timeline.hub-part-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding: var(--hub-space-2) var(--hub-space-4);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-messages-timeline.hub-part-placeholder-text {
+  min-width: 0;
+  color: var(--hub-text-secondary);
+  font-style: italic;
+}
+
+.hub-scope-messages-timeline.hub-part-placeholder-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .hub-scope-message-row.hub-part-row[data-emoji-only] .hub-scope-message-row.hub-part-body {

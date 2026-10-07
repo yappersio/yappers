@@ -148,6 +148,8 @@ pub enum FrameError {
     InvalidMagic,
     #[error("wire version is unsupported: {0}")]
     UnsupportedVersion(u16),
+    /// A code this build does not know: the reader stops at it, and the codec reports the frame
+    /// as unknown (`CanonicalWireError::Unknown`), never as malformed.
     #[error("message type is unknown: {0}")]
     UnknownMessageType(u16),
     #[error("frame flags are unsupported: {0:#010x}")]

@@ -12,7 +12,7 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedCreateSpace: vi.fn(),
   scopedSpaceChannels: vi.fn(),
   scopedCreateChannel: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 
 vi.mock("../../bridge/scopedMessagesBridge", () => ({

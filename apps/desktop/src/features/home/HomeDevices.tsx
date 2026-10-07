@@ -1,3 +1,7 @@
+import { DeviceConnectionCue } from "../devices/DeviceConnectionCue";
+import { deviceConnectionView } from "../devices/deviceConnectionModel";
+import { useDeviceConnections } from "../devices/deviceConnectionStore";
+import { useCurrentSession } from "../../state/session/currentSession";
 import { Laptop, Link2, MonitorSmartphone } from "lucide-react";
 import { Link } from "react-router";
 
@@ -41,13 +45,21 @@ export function HomeDevices({
   const text = messages.home;
   const openInspector = useUtilityStore((state) => state.openInspector);
   const LinkMap = useDecor("LinkMap");
+  const session = useCurrentSession(), reading = useDeviceConnections(accountId);
   const nameOf = (device: DeviceSnapshot) => deviceDisplayName(device, messages.devices);
   const { orbitDevices, hiddenCount } = deviceOrbitProjection(devices.items, MAX_HOME_DEVICE_NODES);
   const local = devices.items.find((device) => device.isLocal);
   // This device first, then the others the map shows.
   const rows = local === undefined ? orbitDevices : [local, ...orbitDevices];
   const alone = devices.items.length <= 1;
-  const map = alone ? null : deviceLinkMap(orbitDevices, messages.dock.localDevice, nameOf);
+  const nowMs = Date.now();
+  const connections = new Map(rows.map((device) => [deviceTargetKey(device),
+    session !== null && session.accountId === accountId
+      ? deviceConnectionView(device, session, reading.status === "ready" ? reading.snapshot : null, nowMs)
+      : { state: "unknown" as const, lastSeenMs: null }]));
+  const online = new Set(orbitDevices.filter((device) => connections.get(deviceTargetKey(device))?.state === "online")
+    .map(deviceTargetKey));
+  const map = alone ? null : deviceLinkMap(orbitDevices, messages.dock.localDevice, nameOf, online);
 
   function selectDevice(device: DeviceSnapshot) {
     void openInspector({
@@ -102,7 +114,9 @@ export function HomeDevices({
                       {nameOf(device)}
                     </span>
                     <span data-scope="home-devices" data-part="device-meta" data-type="caption" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-meta">
-                      {messages.dock.deviceState(device.status)}
+                      {messages.devices.status(device.status)}
+                      <span aria-hidden="true">{" · "}</span>
+                      <DeviceConnectionCue accountId={accountId} device={device} />
                       <span aria-hidden="true">{" · "}</span>
                       <span data-scope="home-devices" data-part="device-id" data-numeric="" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-id">
                         {shortId(device.deviceId)}
@@ -112,7 +126,7 @@ export function HomeDevices({
                   <span
                     data-scope="home-devices"
                     data-part="state-dot"
-                    data-state={device.status}
+                    data-connection={connections.get(deviceTargetKey(device))?.state ?? "unknown"}
                     aria-hidden="true" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-state-dot"
                   />
                 </button>

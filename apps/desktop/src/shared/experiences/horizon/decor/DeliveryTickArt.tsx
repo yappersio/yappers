@@ -8,7 +8,8 @@
 // would repaint every frame, so the second stroke fades in instead).
 // HubDeliveryTick draws the queued and degraded dots itself.
 
-import { CircleAlert, Clock } from "lucide-react";
+import { Clock } from "lucide-react";
+import { AlertIcon } from "../../../ui/icons/HubIcons";
 import { useEffect, useRef } from "react";
 import { useStore } from "zustand";
 
@@ -63,7 +64,7 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
         "focusable": false,
       })} />;
   }
-  if (state === "failed") return <CircleAlert {...anatomyProps("svg", {
+  if (state === "failed") return <AlertIcon {...anatomyProps("svg", {
         "aria-hidden": "true",
         ...hooks,
         "focusable": false,

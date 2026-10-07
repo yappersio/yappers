@@ -148,16 +148,20 @@ pub(super) fn load_snapshot(
 
 /// The local account's current account view and the manifest it names,
 /// which must be the trusted manifest at the account's governance frontier.
+/// The view is read as every reader that presents the account reads it
+/// (`HubApp::current_account_view`): rebuilt when its evidence moved, as a
+/// contact's card import or a peer governance merge moves it.
 pub(super) fn current_local_authority(
     app: &HubApp,
     local_account_id: AccountId,
 ) -> Result<(AccountViewCheckpoint, DeviceManifest), AdmissionError> {
-    let local_checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account_id)
-        .map_err(|_| AdmissionError::Unavailable)?
-        .ok_or(AdmissionError::Changed)?;
+    let local_checkpoint =
+        app.current_account_view(local_account_id)
+            .map_err(|error| match error {
+                crate::RebuildAccountViewError::Store(_) => AdmissionError::Unavailable,
+                crate::RebuildAccountViewError::Prepare(_)
+                | crate::RebuildAccountViewError::Authority(_) => AdmissionError::Changed,
+            })?;
     let local_manifest = local_checkpoint.snapshot.id_body.manifest.clone();
     let trusted_local = app
         .store()

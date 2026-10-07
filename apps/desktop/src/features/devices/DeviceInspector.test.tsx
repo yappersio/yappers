@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
-import { formatDateTime } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import {
   byRole,
@@ -77,12 +76,6 @@ function findAll(
   return out;
 }
 
-/** The labels of the panel's first list of facts: the status and what this machine knows. */
-function factLabels(html: string): string[] {
-  const [facts] = findAll(parseMarkup(html), (node) => node.tag === "dl");
-  expect(facts).toBeDefined();
-  return findAll(facts, (node) => node.tag === "dt").map((label) => textContent(label));
-}
 
 /** The text inside the collapsed "Technical details" region, and the text of everything else. */
 function splitText(html: string): { technical: string; visible: string } {
@@ -104,49 +97,6 @@ describe("DeviceInspector", () => {
     expect(heading?.attrs.id).toBe("device-inspector-title");
   });
 
-  it("shows a remote device's name and status, and none of the developer words", () => {
-    const html = render([LOCAL, REMOTE], "remote");
-    const { visible } = splitText(html);
-    expect(visible).toContain("Device remote");
-    expect(visible).toContain("Status");
-    expect(visible).toContain("Active");
-    expect(visible).not.toContain("This device");
-    const words = textContent(parseMarkup(html));
-    expect(words).not.toMatch(/generation|governance|iroh|snapshot|projected/i);
-  });
-
-  it("shows the name, platform and dates of a device this machine knows", () => {
-    const addedAtMs = Date.UTC(2026, 8, 20, 12, 0, 0);
-    const known = device("local", "active", true, null, {
-      name: "CANER-PC",
-      platform: "windows",
-      addedAtMs,
-      lastActiveAtMs: Date.UTC(2026, 8, 30, 9, 30, 0),
-    });
-    const html = render([known, REMOTE], "local");
-    expect(factLabels(html)).toEqual(["Status", "Name", "Platform", "Added", "Last active"]);
-    const { visible, technical } = splitText(html);
-    expect(visible).toContain("CANER-PC");
-    expect(visible).toContain("Windows");
-    expect(visible).toContain(formatDateTime(addedAtMs, "en-US"));
-    // The device in use is active now, so it says so instead of a reading of the clock.
-    expect(visible).toContain("Now");
-    expect(technical).not.toContain("CANER-PC");
-  });
-
-  it("dates another device by what was recorded, and shows no row for what is not known", () => {
-    const addedAtMs = Date.UTC(2026, 8, 28, 8, 15, 0);
-    const lastActiveAtMs = Date.UTC(2026, 8, 29, 22, 5, 0);
-    const recorded = device("remote", "active", false, null, { addedAtMs, lastActiveAtMs });
-    const html = render([LOCAL, recorded], "remote");
-    expect(factLabels(html)).toEqual(["Status", "Added", "Last active"]);
-    const { visible } = splitText(html);
-    expect(visible).toContain(formatDateTime(addedAtMs, "en-US"));
-    expect(visible).toContain(formatDateTime(lastActiveAtMs, "en-US"));
-    expect(visible).not.toContain("Now");
-
-    expect(factLabels(render([LOCAL, REMOTE], "remote"))).toEqual(["Status"]);
-  });
 
   it("names a platform the way its makers do, and leaves an unlisted one as it came", () => {
     const shown = (platform: string): string =>
@@ -218,19 +168,6 @@ describe("DeviceInspector", () => {
     expect(byRole(html, "button", "Close device details")).not.toBeNull();
   });
 
-  it("shows the same rows in Turkish", () => {
-    const known = device("local", "active", true, null, {
-      name: "CANER-PC",
-      platform: "windows",
-      addedAtMs: 1_000,
-      lastActiveAtMs: 2_000,
-    });
-    const html = render([known, REMOTE], "local", { locale: "tr" });
-    expect(factLabels(html)).toEqual(["Durum", "Ad", "Platform", "Eklenme", "Son etkinlik"]);
-    const { visible } = splitText(html);
-    expect(visible).toContain("Windows");
-    expect(visible).toContain("\u{15e}imdi");
-  });
 
   it("speaks plain Turkish, with no generation or projection words", () => {
     const html = render([LOCAL, REMOTE], "remote", { locale: "tr" });

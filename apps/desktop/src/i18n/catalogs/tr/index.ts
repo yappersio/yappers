@@ -1,3 +1,4 @@
+import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
 import { appMessages } from "./app";
 import { appearanceMessages } from "./appearance";
@@ -49,6 +50,7 @@ import { wordFilterMessages } from "./wordFilter";
 import type { MessageCatalog } from "../../types";
 
 export const trCatalog: MessageCatalog = {
+  backdrops:backdropMessages,
   common: commonMessages,
   command: commandMessages,
   app: appMessages,

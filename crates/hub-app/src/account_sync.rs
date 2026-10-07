@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::{
@@ -14,12 +14,15 @@ use hub_net::{IrohEndpointAddr, endpoint_addr_from_device_route};
 use hub_store::{
     DeviceRouteSelector, DeviceRouteStoreError, PeerSyncKey, RelationshipDocumentDescriptor,
 };
+use tokio::time::Instant;
 
 use crate::{
-    DeviceCatalogError, HubAccountRebuildError, HubApp, LocalAccountActivationError,
-    LocalDeviceNode, ManifestRefreshNetworkError, PairingRootAuthorizationError,
-    PairingRuntimeError, PeerGovernanceError, RebuildAccountViewError,
-    device_catalog::FetchedDeviceCatalog,
+    AcceptedContactHubCardAdoptionError, DeviceCatalogError, HubAccountRebuildError, HubApp,
+    LocalAccountActivationError, LocalDeviceNode, ManifestRefreshNetworkError,
+    PairingRootAuthorizationError, PairingRuntimeError, PeerGovernanceError,
+    RebuildAccountViewError,
+    device_catalog::{FetchedDeviceCatalog, local_holds_peer_target},
+    hub_card_bootstrap_import::CatalogContactAdoption,
     pairing_authorization::load_current_governance,
     sync::{
         AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncReport,
@@ -62,6 +65,12 @@ pub struct AccountSyncReport {
     pub manifest_refreshed: bool,
     pub documents: Vec<AccountDocumentSyncReport>,
     pub disposition: AccountSyncDisposition,
+    /// Contacts whose sibling catalog artifacts were skipped with a warning this pass.
+    pub skipped_contacts: u32,
+    /// Contacts for which this device already held a newer artifact than the sibling's.
+    pub superseded_contacts: u32,
+    /// The last per-contact skip or supersession detail.
+    pub last_contact_skip: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,13 +335,13 @@ impl AccountSyncUseCases {
             BackgroundSyncPlan::Full
         };
         if background_plan == BackgroundSyncPlan::DeferToPeer {
-            let route_changed =
+            let adoption =
                 self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
-            if route_changed {
-                let _ = self.app.publish_state_invalidation(
-                    identity.account_id(),
-                    [crate::StateInvalidationScope::NetworkRoutes],
-                );
+            let scopes = adoption.invalidation_scopes();
+            if !scopes.is_empty() {
+                let _ = self
+                    .app
+                    .publish_state_invalidation(identity.account_id(), scopes);
                 self.app
                     .notify_legacy_account_state_changed(identity.account_id());
             }
@@ -346,9 +355,29 @@ impl AccountSyncUseCases {
                 refreshed_peer_governance: 0,
                 documents: Vec::new(),
                 disposition: AccountSyncDisposition::DeferredToPeer,
+                skipped_contacts: adoption.skipped_contacts,
+                superseded_contacts: adoption.superseded_contacts,
+                last_contact_skip: adoption.last_contact_skip,
             });
         }
-        let (refreshed_peer_governance, peer_refresh_failed) = self
+        // R-SYNC-6: the sibling's relationships are reserved here first, as at pairing, so
+        // refreshing those peers draws on the relationship budget, never the room one, and their
+        // documents commit into the reservation. A relationship past a local limit stays
+        // unreserved and is skipped like any other peer.
+        match self
+            .app
+            .store()
+            .relationships()
+            .reserve_sibling_catalog(identity.account_id(), fetched.entries())
+        {
+            Ok(()) => {}
+            Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
+            Err(error) => tracing::warn!(
+                ?error,
+                "account sync: a sibling's relationships could not all be reserved"
+            ),
+        }
+        let (refreshed_peer_governance, peer_refresh_failure) = self
             .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
             .await?;
         let mut entries = self.union_entries(identity.account_id(), &fetched)?;
@@ -356,30 +385,20 @@ impl AccountSyncUseCases {
         let mut reports = Vec::with_capacity(entries.len());
         let core = account_core_entry(entries.values())?.clone();
         let sync = self
-            .sync_entry(node, target.clone(), identity.account_id(), &core, None)
+            .sync_entry(node, target.clone(), identity.account_id(), &core)
             .await?;
         reports.push(AccountDocumentSyncReport {
             document_id: core.document_id,
             sync,
         });
-        let activity_admission = self
-            .app
-            .prepare_activity_retention_admission(identity.account_id())?;
         entries = self.union_entries(identity.account_id(), &fetched)?;
-        entries.retain(|_, entry| entry_is_retained_by_floor(entry, activity_admission.selected()));
 
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
         {
             let sync = self
-                .sync_entry(
-                    node,
-                    target.clone(),
-                    identity.account_id(),
-                    entry,
-                    Some(&activity_admission),
-                )
+                .sync_entry(node, target.clone(), identity.account_id(), entry)
                 .await?;
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
@@ -417,12 +436,7 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        let _ = self
-            .app
-            .rebuild_account_reduction_with_activity_admission(&activity_admission)?;
-        let final_checkpoint = self
-            .app
-            .rebuild_account_view_with_activity_admission(&activity_admission)?;
+        let final_checkpoint = self.app.rebuild_account_view(identity.account_id())?;
         if self
             .app
             .store()
@@ -430,35 +444,16 @@ impl AccountSyncUseCases {
             .load_current_checkpoint(identity.account_id())?
             != Some(final_checkpoint.clone())
         {
-            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "before_gc" });
+            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
         }
-        let final_ready = self
-            .app
-            .store()
-            .activity_retention()
-            .ready(identity.account_id())?
-            .ok_or(AccountSyncError::ActivityRetentionUnavailable)?;
-        self.app
-            .store()
-            .documents()
-            .gc_retired_activity(&final_ready)?;
-        if self
-            .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(identity.account_id())?
-            != Some(final_checkpoint.clone())
-        {
-            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "after_gc" });
-        }
-        let catalog_route_changed =
-            self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
+        let adoption = self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
         let scopes = aggregate_sync_invalidation_scopes(
             initial_checkpoint.as_ref(),
             &final_checkpoint,
             manifest_refreshed,
             refreshed_peer_governance,
-            catalog_route_changed,
+            adoption.governance_changed,
+            adoption.routes_changed(),
         );
         if !scopes.is_empty() {
             let _ = self
@@ -467,9 +462,21 @@ impl AccountSyncUseCases {
             self.app
                 .notify_legacy_account_state_changed(identity.account_id());
         }
+        // P-ACCOUNT-LOG AL5: a sibling may have brought activity to cover, or the checkpoint
+        // that lets this store prune its own; a failure leaves it for the next pass.
+        if let Err(error) = self
+            .app
+            .account_checkpoints()
+            .maintain(node.signing_device(), observed_now_ms()?)
+        {
+            tracing::warn!(
+                ?error,
+                "account sync: account checkpoint maintenance failed"
+            );
+        }
         let manifest_id = authority.manifest().manifest_id;
-        if peer_refresh_failed {
-            return Err(AccountSyncError::PeerGovernanceTargetUnavailable);
+        if let Some(detail) = peer_refresh_failure {
+            return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
         }
         Ok(AccountSyncReport {
             account_id: identity.account_id(),
@@ -481,6 +488,9 @@ impl AccountSyncUseCases {
             manifest_refreshed,
             documents: reports,
             disposition: AccountSyncDisposition::Converged,
+            skipped_contacts: adoption.skipped_contacts,
+            superseded_contacts: adoption.superseded_contacts,
+            last_contact_skip: adoption.last_contact_skip,
         })
     }
 
@@ -520,38 +530,22 @@ impl AccountSyncUseCases {
                 .store()
                 .account_views()
                 .load_current_checkpoint(fetched.account_id())?
-                != Some(checkpoint.clone())
+                != Some(checkpoint)
         {
             return Ok(BackgroundSyncPlan::Full);
-        }
-        if plan == BackgroundSyncPlan::DeferToPeer {
-            let Some(ready) = self
-                .app
-                .store()
-                .activity_retention()
-                .ready(fetched.account_id())?
-            else {
-                return Ok(BackgroundSyncPlan::Full);
-            };
-            self.app.store().documents().gc_retired_activity(&ready)?;
-            if self
-                .app
-                .store()
-                .account_views()
-                .load_current_checkpoint(fetched.account_id())?
-                != Some(checkpoint)
-            {
-                return Ok(BackgroundSyncPlan::Full);
-            }
         }
         Ok(plan)
     }
 
+    /// Adopts the sibling catalog's accepted-contact cards one contact at a time. A contact's
+    /// problem never aborts the pass: a newer local artifact is kept quietly, anything else
+    /// is skipped with one warning and its manifest refresh is re-armed through the route
+    /// invalidation. Only local store failures fail the pass.
     fn adopt_catalog_accepted_artifacts(
         &self,
         local_account: AccountId,
         fetched: &FetchedDeviceCatalog,
-    ) -> Result<bool, AccountSyncError> {
+    ) -> Result<CatalogAdoptionOutcome, AccountSyncError> {
         let checkpoint = self
             .app
             .store()
@@ -575,44 +569,117 @@ impl AccountSyncUseCases {
             .map(|summary| (summary.peer_account, summary))
             .collect::<BTreeMap<_, _>>();
         let observed_now_ms = observed_now_ms()?;
-        let mut route_changed = false;
+        let mut outcome = CatalogAdoptionOutcome::default();
         for card in fetched.hub_cards() {
             let peer_account = card.unsigned.account_id;
-            if !accepted.contains(&peer_account) {
-                return Err(AccountSyncError::AcceptedCatalogArtifactUnavailable);
-            }
-            let summary = summaries
-                .get(&peer_account)
-                .copied()
-                .ok_or(AccountSyncError::AcceptedCatalogArtifactUnavailable)?;
-            let outcome = self.app.adopt_catalog_accepted_contact_hub_card(
-                local_account,
-                card,
-                summary,
-                observed_now_ms,
-            )?;
-            if outcome.governance_changed {
-                return Err(AccountSyncError::FinalCheckpointNonCurrent {
-                    phase: "catalog_governance",
-                });
-            }
-            let _artifact_changed = outcome.hub_card_changed || outcome.route_changed;
-            let _route_disposition = outcome.route_disposition;
-            if card.unsigned.route.is_some()
-                && (outcome.embedded_selector.is_none() || !outcome.exact_selector_current)
-            {
-                if outcome.route_changed {
-                    let _ = self.app.publish_state_invalidation(
-                        local_account,
-                        [crate::StateInvalidationScope::NetworkRoutes],
-                    );
-                    self.app.notify_legacy_account_state_changed(local_account);
+            let adopted = if !accepted.contains(&peer_account) {
+                ContactAdoption::Skipped("catalog_adoption_contact_not_accepted")
+            } else if let Some(summary) = summaries.get(&peer_account).copied() {
+                self.adopt_catalog_contact(local_account, card, summary, observed_now_ms)?
+            } else {
+                ContactAdoption::Skipped("catalog_adoption_summary_missing")
+            };
+            match adopted {
+                ContactAdoption::Adopted { route_changed } => {
+                    outcome.route_changed |= route_changed;
                 }
-                return Err(AccountSyncError::AcceptedCatalogRouteUnavailable);
+                ContactAdoption::Superseded(detail) => {
+                    tracing::debug!(
+                        peer = ?peer_account,
+                        detail,
+                        "account sync: keeping this device's newer contact artifact"
+                    );
+                    outcome.superseded_contacts = outcome.superseded_contacts.saturating_add(1);
+                    outcome.last_contact_skip = Some(detail);
+                }
+                ContactAdoption::GovernanceChanged => {
+                    let detail = "catalog_adoption_governance_changed";
+                    if CONTACT_SKIP_WARNINGS.admit((peer_account, detail), Instant::now()) {
+                        tracing::warn!(
+                            peer = ?peer_account,
+                            detail,
+                            "account sync: contact adoption changed peer governance"
+                        );
+                    }
+                    outcome.governance_changed = true;
+                    outcome.skipped_contacts = outcome.skipped_contacts.saturating_add(1);
+                    outcome.last_contact_skip = Some(detail);
+                }
+                ContactAdoption::Skipped(detail) => {
+                    if CONTACT_SKIP_WARNINGS.admit((peer_account, detail), Instant::now()) {
+                        tracing::warn!(
+                            peer = ?peer_account,
+                            detail,
+                            "account sync: skipped a contact's sibling catalog artifact"
+                        );
+                    }
+                    outcome.skipped_contacts = outcome.skipped_contacts.saturating_add(1);
+                    outcome.last_contact_skip = Some(detail);
+                }
             }
-            route_changed |= outcome.route_changed && outcome.exact_selector_current;
         }
-        Ok(route_changed)
+        Ok(outcome)
+    }
+
+    fn adopt_catalog_contact(
+        &self,
+        local_account: AccountId,
+        card: &hub_core::hub_card::HubCard,
+        summary: &hub_core::device_catalog::PeerGovernanceSummary,
+        observed_now_ms: u64,
+    ) -> Result<ContactAdoption, AccountSyncError> {
+        let adopted = match self.app.adopt_catalog_accepted_contact_hub_card(
+            local_account,
+            card,
+            summary,
+            observed_now_ms,
+        ) {
+            Ok(CatalogContactAdoption::Adopted(adopted)) => adopted,
+            Ok(CatalogContactAdoption::LocalSupersedes(detail)) => {
+                return Ok(ContactAdoption::Superseded(detail));
+            }
+            Err(error) if is_local_adoption_failure(&error) => return Err(error.into()),
+            Err(error) if is_route_not_current(&error) => {
+                return Ok(ContactAdoption::Superseded(
+                    "catalog_adoption_route_expired",
+                ));
+            }
+            Err(error) => {
+                tracing::debug!(
+                    peer = ?card.unsigned.account_id,
+                    ?error,
+                    "account sync: contact catalog adoption failed"
+                );
+                return Ok(ContactAdoption::Skipped(catalog_adoption_detail(&error)));
+            }
+        };
+        if adopted.governance_changed {
+            // The checkpoint this pass published is now behind; the next pass rebuilds it.
+            return Ok(ContactAdoption::GovernanceChanged);
+        }
+        if card.unsigned.route.is_none() {
+            return Ok(ContactAdoption::Adopted {
+                route_changed: adopted.route_changed || adopted.hub_card_changed,
+            });
+        }
+        if adopted.embedded_selector.is_some() && adopted.exact_selector_current {
+            return Ok(ContactAdoption::Adopted {
+                route_changed: adopted.route_changed || adopted.hub_card_changed,
+            });
+        }
+        if matches!(
+            adopted.route_disposition,
+            crate::hub_card_bootstrap_import::CatalogExactRouteDisposition::RetainedHigher { .. }
+        ) {
+            return Ok(ContactAdoption::Superseded(
+                "catalog_adoption_route_generation_retained",
+            ));
+        }
+        // The card's embedded route is expired or conflicted: the contact is offline or moved,
+        // which is normal. The card and its authority were adopted; the route resolves later.
+        Ok(ContactAdoption::Superseded(
+            "catalog_adoption_route_unresolved",
+        ))
     }
 
     async fn fetch_catalog<E: EntropySource>(
@@ -677,9 +744,9 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
-    ) -> Result<(u32, bool), AccountSyncError> {
+    ) -> Result<(u32, Option<&'static str>), AccountSyncError> {
         let mut refreshed = 0_u32;
-        let mut failed = false;
+        let mut failure = None;
         for requirement in fetched.refresh_requirements() {
             let Some(remote) = requirement.remote.as_ref() else {
                 continue;
@@ -687,6 +754,18 @@ impl AccountSyncUseCases {
             let Some(target_manifest_id) = remote.target_manifest_id else {
                 continue;
             };
+            let targets = remote.target_governance_op_ids.as_slice();
+            // Another pass may have settled this peer since the catalog was planned.
+            if local_holds_peer_target(
+                &self.app,
+                fetched.account_id(),
+                requirement.peer_account,
+                targets,
+            )
+            .map_err(PeerGovernanceError::from)?
+            {
+                continue;
+            }
             let result = self
                 .app
                 .peer_governance()
@@ -699,39 +778,66 @@ impl AccountSyncUseCases {
                     fetched.responder_device_generation(),
                     requirement.peer_account,
                     target_manifest_id,
-                    remote.target_governance_op_ids.as_slice().to_vec(),
+                    targets.to_vec(),
                     entropy,
                 )
                 .await;
-            let result = match result {
-                Ok(result) => result,
+            let (detail, error) = match result {
+                Ok(result) => {
+                    // The completion installs the union with the stored closure, so the
+                    // result holds the target rather than equals it.
+                    if result.frontier.local_account == fetched.account_id()
+                        && result.frontier.peer_account == remote.peer_account
+                        && !result.frontier.refresh_required
+                        && local_holds_peer_target(
+                            &self.app,
+                            fetched.account_id(),
+                            requirement.peer_account,
+                            targets,
+                        )
+                        .map_err(PeerGovernanceError::from)?
+                    {
+                        refreshed = refreshed
+                            .checked_add(1)
+                            .ok_or(AccountSyncError::ReportOverflow)?;
+                        continue;
+                    }
+                    ("target_mismatch", None)
+                }
                 Err(error) if is_remote_peer_governance_failure(&error) => {
-                    failed = true;
-                    tracing::warn!(
-                        peer = ?requirement.peer_account,
-                        ?error,
-                        "account sync: peer authority refresh failed"
-                    );
-                    let _ = self.app.publish_state_invalidation(
-                        fetched.account_id(),
-                        [crate::StateInvalidationScope::NetworkRoutes],
-                    );
+                    (peer_governance_failure_detail(&error), Some(error))
+                }
+                // R-SYNC-6: a local quota skips this peer, retried on a later pass; the rest of
+                // the pass, the account core first, goes on and converges.
+                Err(error) if is_peer_governance_quota_failure(&error) => {
+                    if CONTACT_SKIP_WARNINGS
+                        .admit((requirement.peer_account, "local_quota"), Instant::now())
+                    {
+                        tracing::warn!(
+                            peer = ?requirement.peer_account,
+                            ?error,
+                            "account sync: peer authority exceeds a local quota, skipped"
+                        );
+                    }
                     continue;
                 }
                 Err(error) => return Err(error.into()),
             };
-            if result.manifest_id != target_manifest_id
-                || result.frontier.local_account != fetched.account_id()
-                || result.frontier.peer_account != remote.peer_account
-                || result.frontier.refresh_required
-            {
-                return Err(AccountSyncError::PeerGovernanceTargetMismatch);
+            if CONTACT_SKIP_WARNINGS.admit((requirement.peer_account, detail), Instant::now()) {
+                tracing::warn!(
+                    peer = ?requirement.peer_account,
+                    detail,
+                    ?error,
+                    "account sync: peer authority refresh failed"
+                );
             }
-            refreshed = refreshed
-                .checked_add(1)
-                .ok_or(AccountSyncError::ReportOverflow)?;
+            failure = Some(detail);
+            let _ = self.app.publish_state_invalidation(
+                fetched.account_id(),
+                [crate::StateInvalidationScope::NetworkRoutes],
+            );
         }
-        Ok((refreshed, failed))
+        Ok((refreshed, failure))
     }
 
     async fn sync_entry(
@@ -740,7 +846,6 @@ impl AccountSyncUseCases {
         target: DeviceSyncTarget,
         account_id: AccountId,
         entry: &CatalogEntry,
-        activity_admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
     ) -> Result<DeviceSyncReport, AccountSyncError> {
         if let Some(body) = entry.descriptor.account.clone() {
             let descriptor = AccountDocumentDescriptor::new(account_id, body)
@@ -756,7 +861,6 @@ impl AccountSyncUseCases {
                     target,
                     node.signing_device(),
                     descriptor,
-                    activity_admission.cloned(),
                 )
                 .await?);
         }
@@ -779,6 +883,315 @@ impl AccountSyncUseCases {
                 .await?);
         }
         Err(AccountSyncError::InvalidCatalogEntry)
+    }
+}
+
+/// Per-contact outcome of adopting one sibling catalog card.
+enum ContactAdoption {
+    Adopted {
+        route_changed: bool,
+    },
+    /// The adoption changed the contact's peer governance, so the current view is stale.
+    GovernanceChanged,
+    Superseded(&'static str),
+    Skipped(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CatalogAdoptionOutcome {
+    governance_changed: bool,
+    route_changed: bool,
+    skipped_contacts: u32,
+    superseded_contacts: u32,
+    last_contact_skip: Option<&'static str>,
+}
+
+impl CatalogAdoptionOutcome {
+    /// Only a stored change re-reads the routes. A skip repeats on every pass while its cause
+    /// lasts, and publishing routes for it would re-run the sibling sync in a loop: the
+    /// reconcile it triggers re-queues the pass. A skipped contact's refresh is the contact
+    /// refresh runtime's job.
+    const fn routes_changed(&self) -> bool {
+        self.route_changed || self.governance_changed
+    }
+
+    /// The scopes the adoption alone invalidates, for a pass that synced no documents.
+    fn invalidation_scopes(&self) -> Vec<crate::StateInvalidationScope> {
+        let mut scopes = Vec::with_capacity(2);
+        if self.governance_changed {
+            scopes.push(crate::StateInvalidationScope::AccountProjection);
+        }
+        if self.routes_changed() {
+            scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+        }
+        scopes
+    }
+}
+
+/// How long one repeated account-sync warning stays quiet once logged.
+const WARN_REPEAT_WINDOW: Duration = Duration::from_secs(10 * 60);
+const WARN_REPEAT_KEYS: usize = 1024;
+
+/// Admits one WARN per key per [`WARN_REPEAT_WINDOW`], so a problem that repeats on every
+/// pass cannot flood the bounded log file.
+pub(crate) struct WarnRateLimit<K> {
+    admitted: Mutex<BTreeMap<K, Instant>>,
+}
+
+impl<K: Ord> WarnRateLimit<K> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            admitted: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub(crate) fn admit(&self, key: K, now: Instant) -> bool {
+        let mut admitted = self.admitted.lock().unwrap_or_else(PoisonError::into_inner);
+        if admitted
+            .get(&key)
+            .is_some_and(|last| now.saturating_duration_since(*last) < WARN_REPEAT_WINDOW)
+        {
+            return false;
+        }
+        if admitted.len() >= WARN_REPEAT_KEYS {
+            admitted.retain(|_, last| now.saturating_duration_since(*last) < WARN_REPEAT_WINDOW);
+            if admitted.len() >= WARN_REPEAT_KEYS {
+                admitted.clear();
+            }
+        }
+        admitted.insert(key, now);
+        true
+    }
+}
+
+static CONTACT_SKIP_WARNINGS: WarnRateLimit<(AccountId, &'static str)> = WarnRateLimit::new();
+
+/// Local store failures (I/O, corruption, an unreadable local view) still fail the pass;
+/// every other adoption problem belongs to that one contact.
+fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> bool {
+    use AcceptedContactHubCardAdoptionError as Adoption;
+    use hub_store::AcceptedContactManifestAdoptionError as Store;
+
+    match error {
+        Adoption::Bootstrap(crate::HubCardBootstrapImportError::Store(_))
+        | Adoption::CompleteGovernance(_)
+        | Adoption::Manifest(_) => true,
+        Adoption::Adoption(error) => match error.as_ref() {
+            Store::Store(_)
+            | Store::AccountViewUnavailable
+            | Store::InvalidAccountView
+            | Store::InjectedWriteFault => true,
+            Store::Manifest(error) => is_local_manifest_failure(error),
+            Store::DeviceRoute(error) => is_local_route_failure(error),
+            Store::PeerGovernance(error) => is_local_peer_governance_failure(error),
+            Store::HubCard(error) => is_local_hub_card_failure(error),
+            _ => false,
+        },
+        Adoption::RouteAuthority(error) => match error.as_ref() {
+            hub_store::AcceptedContactRouteAuthorityError::Store(_) => true,
+            hub_store::AcceptedContactRouteAuthorityError::DeviceRoute(error) => {
+                is_local_route_failure(error)
+            }
+            hub_store::AcceptedContactRouteAuthorityError::HubCard(error) => {
+                is_local_hub_card_failure(error)
+            }
+            hub_store::AcceptedContactRouteAuthorityError::PeerGovernance(error) => {
+                is_local_peer_governance_failure(error)
+            }
+            _ => false,
+        },
+        Adoption::PeerGovernance(error) => is_local_peer_governance_failure(error),
+        Adoption::DeviceRoute(error) => is_local_route_failure(error),
+        Adoption::Bootstrap(_)
+        | Adoption::AuthorityMismatch
+        | Adoption::DurableAuthorityUnavailable => false,
+    }
+}
+
+fn is_local_manifest_failure(error: &hub_store::ManifestStoreError) -> bool {
+    matches!(
+        error,
+        hub_store::ManifestStoreError::Store(_) | hub_store::ManifestStoreError::Corrupt(_)
+    )
+}
+
+/// An offline or moved contact's card carries a route that is expired or superseded: normal,
+/// and no reason to warn or to re-read the routes.
+fn is_route_not_current(error: &AcceptedContactHubCardAdoptionError) -> bool {
+    let route_error = match error {
+        AcceptedContactHubCardAdoptionError::RouteAuthority(error) => match error.as_ref() {
+            hub_store::AcceptedContactRouteAuthorityError::DeviceRoute(error) => error,
+            _ => return false,
+        },
+        AcceptedContactHubCardAdoptionError::DeviceRoute(error) => error.as_ref(),
+        _ => return false,
+    };
+    matches!(
+        route_error,
+        DeviceRouteStoreError::RouteExpired { .. }
+            | DeviceRouteStoreError::RouteGenerationConflicted { .. }
+    )
+}
+
+fn is_local_route_failure(error: &DeviceRouteStoreError) -> bool {
+    matches!(
+        error,
+        DeviceRouteStoreError::Store(_) | DeviceRouteStoreError::Corrupt(_)
+    )
+}
+
+fn is_local_peer_governance_failure(error: &hub_store::PeerGovernanceStoreError) -> bool {
+    match error {
+        hub_store::PeerGovernanceStoreError::Store(_)
+        | hub_store::PeerGovernanceStoreError::Corrupt => true,
+        hub_store::PeerGovernanceStoreError::Manifest(error) => is_local_manifest_failure(error),
+        _ => false,
+    }
+}
+
+fn is_local_hub_card_failure(error: &hub_store::HubCardStoreError) -> bool {
+    use hub_store::HubCardStoreError as Card;
+
+    match error {
+        Card::Store(_) | Card::Corrupt(_) | Card::InjectedWriteFault => true,
+        Card::PeerGovernance(error) => is_local_peer_governance_failure(error),
+        Card::DeviceRoute(error) => is_local_route_failure(error),
+        Card::Manifest(error) => is_local_manifest_failure(error),
+        Card::Governance(error) => matches!(
+            error,
+            hub_store::GovernanceStoreError::Store(_) | hub_store::GovernanceStoreError::Corrupt(_)
+        ),
+        _ => false,
+    }
+}
+
+/// Names one catalog-adoption failure for diagnostics.
+pub(crate) fn catalog_adoption_detail(error: &AcceptedContactHubCardAdoptionError) -> &'static str {
+    use AcceptedContactHubCardAdoptionError as Adoption;
+
+    match error {
+        Adoption::Bootstrap(_) => "catalog_adoption_bootstrap",
+        Adoption::Adoption(error) => adoption_store_detail(error),
+        Adoption::RouteAuthority(_) => "catalog_adoption_route_authority",
+        Adoption::AuthorityMismatch => "catalog_adoption_authority_mismatch",
+        Adoption::DurableAuthorityUnavailable => "catalog_adoption_authority_unavailable",
+        Adoption::PeerGovernance(_) => "catalog_adoption_peer_governance_store",
+        Adoption::CompleteGovernance(_) => "catalog_adoption_local_governance_invalid",
+        Adoption::Manifest(_) => "catalog_adoption_local_manifest_invalid",
+        Adoption::DeviceRoute(_) => "catalog_adoption_device_route_store",
+    }
+}
+
+fn adoption_store_detail(error: &hub_store::AcceptedContactManifestAdoptionError) -> &'static str {
+    use hub_store::AcceptedContactManifestAdoptionError as Store;
+
+    match error {
+        Store::Store(_) => "catalog_adoption_store",
+        Store::DeviceRoute(_) => "catalog_adoption_device_route",
+        Store::PeerGovernance(_) => "catalog_adoption_peer_governance",
+        Store::HubCard(error) => hub_card_detail(error),
+        Store::Manifest(_) => "catalog_adoption_manifest_store",
+        Store::AccountViewUnavailable => "catalog_adoption_account_view_unavailable",
+        Store::InvalidAccountView => "catalog_adoption_account_view_invalid",
+        Store::ContactNotAccepted => "catalog_adoption_contact_not_accepted",
+        Store::InvalidGovernance => "catalog_adoption_invalid_governance",
+        Store::AuthorityMismatch => "catalog_adoption_authority_mismatch",
+        Store::PreparedStateChanged => "catalog_adoption_prepared_state_changed",
+        Store::InvalidPrepared => "catalog_adoption_invalid_prepared",
+        Store::InjectedWriteFault => "catalog_adoption_injected_write_fault",
+    }
+}
+
+fn hub_card_detail(error: &hub_store::HubCardStoreError) -> &'static str {
+    use hub_store::HubCardStoreError as Card;
+
+    match error {
+        Card::Store(_) => "catalog_adoption_hub_card_store",
+        Card::PeerGovernance(_) => "catalog_adoption_hub_card_peer_governance",
+        Card::Crypto(_) => "catalog_adoption_hub_card_crypto",
+        Card::Canonical(_) => "catalog_adoption_hub_card_canonical",
+        Card::AuthorityMismatch => "catalog_adoption_hub_card_authority_mismatch",
+        Card::DetachedAuthorityConflicted => "catalog_adoption_hub_card_detached_authority",
+        Card::PreparedStateChanged => "catalog_adoption_hub_card_prepared_state_changed",
+        Card::InvalidCard => "catalog_adoption_hub_card_invalid_card",
+        Card::ManifestLineageRollback => "catalog_adoption_hub_card_manifest_lineage_rollback",
+        Card::ManifestLineageConflicted => "catalog_adoption_hub_card_manifest_lineage_conflicted",
+        Card::RotationEpochRollback { .. } => "catalog_adoption_hub_card_rotation_epoch_rollback",
+        Card::RotationEpochConflicted { .. } => {
+            "catalog_adoption_hub_card_rotation_epoch_conflicted"
+        }
+        Card::RouteGenerationRollback { .. } => {
+            "catalog_adoption_hub_card_route_generation_rollback"
+        }
+        Card::RouteGenerationConflicted { .. } => {
+            "catalog_adoption_hub_card_route_generation_conflicted"
+        }
+        Card::EndpointIdConflicted => "catalog_adoption_hub_card_endpoint_id_conflicted",
+        Card::DivergentHighWater => "catalog_adoption_hub_card_divergent_high_water",
+        Card::AccountCardQuotaExceeded
+        | Card::GlobalCardQuotaExceeded
+        | Card::AccountByteQuotaExceeded
+        | Card::GlobalByteQuotaExceeded
+        | Card::CurrentDescriptorByteQuotaExceeded => "catalog_adoption_hub_card_quota",
+        Card::GraceRouteQuotaExceeded
+        | Card::GraceRouteByteQuotaExceeded
+        | Card::GraceRotationInProgress
+        | Card::GraceCapabilityMismatch
+        | Card::GraceExpiryOverflow
+        | Card::LocalRouteQuotaExceeded
+        | Card::LocalRouteByteQuotaExceeded => "catalog_adoption_hub_card_mailbox_route",
+        Card::Manifest(_) => "catalog_adoption_hub_card_manifest_store",
+        Card::Governance(_) => "catalog_adoption_hub_card_governance_store",
+        Card::DeviceRoute(_) => "catalog_adoption_hub_card_device_route",
+        Card::InjectedWriteFault => "catalog_adoption_hub_card_injected_write_fault",
+        Card::Corrupt(_) => "catalog_adoption_hub_card_corrupt",
+    }
+}
+
+/// Names one peer-governance refresh failure for diagnostics.
+pub(crate) fn peer_governance_failure_detail(error: &PeerGovernanceError) -> &'static str {
+    use hub_store::PeerGovernanceRefreshStoreError as Refresh;
+
+    match error {
+        PeerGovernanceError::ManifestAuthority(_) => "refresh_manifest_authority",
+        PeerGovernanceError::FriendIngress(_) => "refresh_friend_ingress",
+        PeerGovernanceError::Crypto(_) => "refresh_crypto",
+        PeerGovernanceError::Limit(_) => "refresh_limit",
+        PeerGovernanceError::Shape(_) => "refresh_shape",
+        PeerGovernanceError::PeerShape(_) => "refresh_peer_shape",
+        PeerGovernanceError::Canonical(_) => "refresh_canonical",
+        PeerGovernanceError::Store(_) => "refresh_peer_governance_store",
+        PeerGovernanceError::GovernanceStore(_) => "refresh_governance_store",
+        PeerGovernanceError::RefreshStore(error) => match error {
+            Refresh::InvalidPage => "refresh_invalid_page",
+            Refresh::PageContinuity => "refresh_page_continuity",
+            Refresh::InvalidClosure => "refresh_store_invalid_closure",
+            Refresh::MissingTarget => "refresh_missing_target",
+            Refresh::TargetManifestMismatch => "refresh_target_manifest_mismatch",
+            Refresh::InvalidEvidence => "refresh_invalid_evidence",
+            Refresh::ConflictingEvidence => "refresh_conflicting_evidence",
+            Refresh::PageIndexExhausted => "refresh_page_index_exhausted",
+            Refresh::ManifestCatalog(_) => "refresh_manifest_catalog",
+            Refresh::QuotaExceeded => "refresh_quota",
+            Refresh::RefreshNotFound => "refresh_not_found",
+            Refresh::LocalAuthorityChanged { .. } => "refresh_local_authority_changed",
+            Refresh::Store(_)
+            | Refresh::PeerGovernance(_)
+            | Refresh::ManifestStore(_)
+            | Refresh::Governance(_)
+            | Refresh::InvalidRequest
+            | Refresh::Canonical
+            | Refresh::Corrupt => "refresh_store",
+        },
+        PeerGovernanceError::Network(_) => "refresh_network",
+        PeerGovernanceError::Entropy(_) => "refresh_entropy",
+        PeerGovernanceError::CompleteGovernance(_) => "refresh_complete_governance",
+        PeerGovernanceError::Manifest(_) => "refresh_manifest",
+        PeerGovernanceError::Unauthorized => "refresh_unauthorized",
+        PeerGovernanceError::Unavailable => "refresh_unavailable",
+        PeerGovernanceError::InvalidClosure => "refresh_invalid_closure",
+        PeerGovernanceError::InvalidPagination => "refresh_invalid_pagination",
+        PeerGovernanceError::AuthorityChanged => "refresh_authority_changed",
     }
 }
 
@@ -812,8 +1225,16 @@ fn catalog_document_delta(
     local: &[hub_core::account_view::AccountDocumentFrontier],
     remote: &[CatalogEntry],
 ) -> Result<bool, AccountSyncError> {
+    // Activity documents are not synced (P-ACCOUNT-LOG AL5): a store compares the rest.
     let local = local
         .iter()
+        .filter(|entry| {
+            entry
+                .descriptor
+                .account
+                .as_ref()
+                .is_none_or(|body| body.document_kind != DocumentKind::ACTIVITY)
+        })
         .map(|entry| (entry.document_id, (&entry.descriptor, &entry.heads)))
         .collect::<BTreeMap<_, _>>();
     let remote = remote
@@ -836,14 +1257,17 @@ fn aggregate_sync_invalidation_scopes(
     final_checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     manifest_refreshed: bool,
     refreshed_peer_governance: u32,
+    catalog_governance_changed: bool,
     catalog_route_changed: bool,
 ) -> Vec<crate::StateInvalidationScope> {
-    let projection_changed =
-        initial != Some(final_checkpoint) || manifest_refreshed || refreshed_peer_governance != 0;
+    let projection_changed = initial != Some(final_checkpoint)
+        || manifest_refreshed
+        || refreshed_peer_governance != 0
+        || catalog_governance_changed;
     if !projection_changed && !catalog_route_changed {
         return Vec::new();
     }
-    let mut scopes = Vec::with_capacity(3);
+    let mut scopes = Vec::with_capacity(2);
     if projection_changed {
         scopes.push(crate::StateInvalidationScope::AccountProjection);
     }
@@ -858,14 +1282,6 @@ fn aggregate_sync_invalidation_scopes(
         )
     {
         scopes.push(crate::StateInvalidationScope::NetworkRoutes);
-    }
-    let activity_changed = initial.is_none_or(|initial| {
-        initial.snapshot.id_body.activity_retention
-            != final_checkpoint.snapshot.id_body.activity_retention
-            || initial.snapshot.id_body.activity != final_checkpoint.snapshot.id_body.activity
-    });
-    if activity_changed {
-        scopes.push(crate::StateInvalidationScope::Activity);
     }
     scopes
 }
@@ -990,6 +1406,144 @@ mod background_tests {
     }
 }
 
+#[cfg(test)]
+mod offline_sibling_tests {
+    use super::*;
+
+    fn store_adoption(
+        error: hub_store::AcceptedContactManifestAdoptionError,
+    ) -> AcceptedContactHubCardAdoptionError {
+        AcceptedContactHubCardAdoptionError::Adoption(Box::new(error))
+    }
+
+    #[test]
+    fn offline_sibling_contact_problems_skip_and_local_store_failures_fail_the_pass() {
+        let conflicted = store_adoption(hub_store::AcceptedContactManifestAdoptionError::HubCard(
+            hub_store::HubCardStoreError::ManifestLineageConflicted,
+        ));
+        let endpoint_reuse =
+            store_adoption(hub_store::AcceptedContactManifestAdoptionError::HubCard(
+                hub_store::HubCardStoreError::EndpointIdConflicted,
+            ));
+        let corrupt = store_adoption(hub_store::AcceptedContactManifestAdoptionError::Store(
+            hub_store::StoreError::Corrupt("fixture"),
+        ));
+        let corrupt_card =
+            store_adoption(hub_store::AcceptedContactManifestAdoptionError::HubCard(
+                hub_store::HubCardStoreError::Corrupt("fixture"),
+            ));
+
+        for skipped in [
+            &AcceptedContactHubCardAdoptionError::AuthorityMismatch,
+            &AcceptedContactHubCardAdoptionError::DurableAuthorityUnavailable,
+            &conflicted,
+            &endpoint_reuse,
+        ] {
+            assert!(!is_local_adoption_failure(skipped), "{skipped:?}");
+        }
+        assert!(is_local_adoption_failure(&corrupt));
+        assert!(is_local_adoption_failure(&corrupt_card));
+        assert_eq!(
+            catalog_adoption_detail(&AcceptedContactHubCardAdoptionError::AuthorityMismatch),
+            "catalog_adoption_authority_mismatch"
+        );
+        assert_eq!(
+            catalog_adoption_detail(&conflicted),
+            "catalog_adoption_hub_card_manifest_lineage_conflicted"
+        );
+        assert_eq!(
+            catalog_adoption_detail(&endpoint_reuse),
+            "catalog_adoption_hub_card_endpoint_id_conflicted"
+        );
+        assert_eq!(
+            peer_governance_failure_detail(&PeerGovernanceError::RefreshStore(
+                hub_store::PeerGovernanceRefreshStoreError::InvalidEvidence,
+            )),
+            "refresh_invalid_evidence"
+        );
+    }
+
+    #[test]
+    fn offline_sibling_only_a_stored_change_republishes_routes() {
+        assert!(!CatalogAdoptionOutcome::default().routes_changed());
+        assert!(
+            !CatalogAdoptionOutcome {
+                skipped_contacts: 1,
+                ..CatalogAdoptionOutcome::default()
+            }
+            .routes_changed(),
+            "a skip repeats every pass while its cause lasts; republishing it loops the sync"
+        );
+        assert!(
+            !CatalogAdoptionOutcome {
+                superseded_contacts: 1,
+                ..CatalogAdoptionOutcome::default()
+            }
+            .routes_changed(),
+            "a newer local artifact needs no refresh"
+        );
+        assert!(
+            CatalogAdoptionOutcome {
+                route_changed: true,
+                ..CatalogAdoptionOutcome::default()
+            }
+            .routes_changed()
+        );
+    }
+
+    #[test]
+    fn offline_sibling_an_expired_embedded_route_is_not_a_skip() {
+        let expired = AcceptedContactHubCardAdoptionError::DeviceRoute(Box::new(
+            DeviceRouteStoreError::RouteExpired { generation: 1 },
+        ));
+        assert!(is_route_not_current(&expired));
+        assert!(!is_route_not_current(
+            &AcceptedContactHubCardAdoptionError::AuthorityMismatch
+        ));
+    }
+
+    #[test]
+    fn offline_sibling_catalog_governance_change_republishes_projection_and_routes() {
+        let changed = CatalogAdoptionOutcome {
+            governance_changed: true,
+            skipped_contacts: 1,
+            last_contact_skip: Some("catalog_adoption_governance_changed"),
+            ..CatalogAdoptionOutcome::default()
+        };
+        assert_eq!(
+            changed.invalidation_scopes(),
+            vec![
+                crate::StateInvalidationScope::AccountProjection,
+                crate::StateInvalidationScope::NetworkRoutes,
+            ]
+        );
+        assert!(
+            CatalogAdoptionOutcome::default()
+                .invalidation_scopes()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn offline_sibling_repeated_warnings_are_rate_limited_per_key() {
+        let limit = WarnRateLimit::new();
+        let start = Instant::now();
+        assert!(limit.admit(("peer_governance", "refresh_network"), start));
+        assert!(!limit.admit(
+            ("peer_governance", "refresh_network"),
+            start + Duration::from_secs(1),
+        ));
+        assert!(limit.admit(
+            ("peer_governance", "target_mismatch"),
+            start + Duration::from_secs(1),
+        ));
+        assert!(limit.admit(
+            ("peer_governance", "refresh_network"),
+            start + WARN_REPEAT_WINDOW,
+        ));
+    }
+}
+
 fn is_account_core(entry: &CatalogEntry) -> bool {
     entry
         .descriptor
@@ -1009,21 +1563,6 @@ fn account_core_entry<'entry>(
     Ok(selected)
 }
 
-fn entry_is_retained_by_floor(
-    entry: &CatalogEntry,
-    floor: Option<&hub_core::view::ActivityRetentionView>,
-) -> bool {
-    let Some(body) = entry.descriptor.account.as_ref() else {
-        return true;
-    };
-    if body.document_kind != DocumentKind::ACTIVITY {
-        return true;
-    }
-    floor.is_none_or(|floor| {
-        (body.partition, body.generation) >= (floor.minimum_partition, floor.minimum_generation)
-    })
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AccountSyncError {
     #[error("local account is not initialized")]
@@ -1034,24 +1573,16 @@ pub enum AccountSyncError {
     CatalogDescriptorConflict,
     #[error("device catalog contains an invalid document entry")]
     InvalidCatalogEntry,
-    #[error("peer-governance refresh target is unavailable")]
-    PeerGovernanceTargetUnavailable,
-    #[error("peer-governance refresh did not reach the advertised target")]
-    PeerGovernanceTargetMismatch,
+    #[error("peer-governance refresh failed for a contact: {detail}")]
+    PeerGovernanceRefreshFailed { detail: &'static str },
     #[error("target device is not an active remote account device")]
     PeerNotActive,
     #[error("account sync report overflowed")]
     ReportOverflow,
     #[error("account sync catalog is missing the canonical account-core document")]
     AccountCoreMissing,
-    #[error("validated activity-retention state is unavailable")]
-    ActivityRetentionUnavailable,
     #[error("final account-view checkpoint is not current {phase}")]
     FinalCheckpointNonCurrent { phase: &'static str },
-    #[error("accepted catalog artifact is unavailable")]
-    AcceptedCatalogArtifactUnavailable,
-    #[error("accepted catalog embedded route is unavailable")]
-    AcceptedCatalogRouteUnavailable,
     #[error("system clock is unavailable")]
     ClockUnavailable,
     #[error(transparent)]
@@ -1091,8 +1622,6 @@ pub enum AccountSyncError {
     #[error(transparent)]
     RebuildView(#[from] RebuildAccountViewError),
     #[error(transparent)]
-    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
-    #[error(transparent)]
     ManifestRefresh(Box<ManifestRefreshNetworkError>),
 }
 
@@ -1118,6 +1647,16 @@ impl From<ManifestRefreshNetworkError> for AccountSyncError {
     fn from(error: ManifestRefreshNetworkError) -> Self {
         Self::ManifestRefresh(Box::new(error))
     }
+}
+
+fn is_peer_governance_quota_failure(error: &PeerGovernanceError) -> bool {
+    matches!(
+        error,
+        PeerGovernanceError::Store(hub_store::PeerGovernanceStoreError::QuotaExceeded)
+            | PeerGovernanceError::RefreshStore(
+                hub_store::PeerGovernanceRefreshStoreError::QuotaExceeded
+            )
+    )
 }
 
 fn is_remote_peer_governance_failure(error: &PeerGovernanceError) -> bool {

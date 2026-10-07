@@ -16,7 +16,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 
@@ -27,10 +27,7 @@ use hub_core::{
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{
-    EndpointMode, IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkError,
-    ScopedLinkFuture, ScopedListener,
-};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
@@ -88,46 +85,6 @@ impl TestAccount {
 
     fn endpoint_id(&self) -> IrohEndpointId {
         self.identity.iroh_endpoint_id()
-    }
-}
-
-/// Dials through `inner`, recording the endpoint of every dial.
-struct RecordingDialer {
-    inner: Arc<dyn ScopedDialer>,
-    dialed: Mutex<Vec<IrohEndpointId>>,
-}
-
-impl RecordingDialer {
-    fn new(inner: Arc<dyn ScopedDialer>) -> Self {
-        Self {
-            inner,
-            dialed: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// How many dials to `endpoint_id` this has seen.
-    fn dials_to(&self, endpoint_id: IrohEndpointId) -> usize {
-        self.dialed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|dialed| **dialed == endpoint_id)
-            .count()
-    }
-}
-
-impl ScopedDialer for RecordingDialer {
-    fn dial<'a>(
-        &'a self,
-        remote: IrohEndpointAddr,
-        alpn: &'a [u8],
-    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
-        let endpoint_id = IrohEndpointId::from_bytes(*remote.id.as_bytes());
-        self.dialed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(endpoint_id);
-        self.inner.dial(remote, alpn)
     }
 }
 
@@ -527,13 +484,13 @@ async fn assigned_member_without_a_reader_session_reads_the_private_channel() {
     outsider_reads_once_the_channel_opens("s34f-role", Opening::RoleAssignment).await;
 }
 
-/// ADR 0055 plan slice S34f: no introduction dial for a grant to everyone,
-/// which opens the channel, nor for a member the granting device already
-/// holds a session with. The owner dials nobody of its own accord here (an
-/// outbound target of zero, and every private channel's cover held by the
-/// two members that dial it), and a third member runs no runtime, so any
-/// dial to it is an introduction; a grant of a private channel to that
-/// member is one, which shows the dials would be seen.
+/// ADR 0055 plan slice S34f: no introduction for a grant to everyone, which
+/// opens the channel, nor for a member the granting device already holds a
+/// session with; a grant of a private channel to a member that runs no
+/// runtime is one, which shows they would be seen. The runtime's own record
+/// of its introductions is counted, never its dials: rotation, cover and
+/// retries dial too, and under load a paused clock jumps far enough ahead
+/// while the store works for them to run inside any window.
 #[tokio::test(start_paused = true)]
 async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
     let owner = TestAccount::create("s34f-quiet-owner").await;
@@ -562,16 +519,18 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
 
     let network = MemoryNetwork::new();
     let owner_dialer = network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>;
-    let recorder = Arc::new(RecordingDialer::new(owner_dialer));
+    // A private-channel cover or double-dial resolution can make the owner's side
+    // outbound. Keep room for both live members instead of pruning those sessions
+    // with a zero target; only introduction records, not natural dials, are asserted.
     let quiet = ScopedSessionFanout {
-        outbound_target_per_room: 0,
+        outbound_target_per_room: 2,
         inbound_limit_per_room: 15,
     };
     let owner_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
         Arc::clone(&owner.app),
         owner.identity,
         Arc::clone(&owner.device),
-        Arc::clone(&recorder) as Arc<dyn ScopedDialer>,
+        owner_dialer,
         network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
         quiet,
     );
@@ -584,8 +543,14 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
     // Whatever the owner dialed while its first sessions came up is done.
     tokio::time::sleep(Duration::from_secs(5)).await;
     wait_for_peers(&owner_runtime, room_id, &in_session).await;
-    let dials_to_offline = recorder.dials_to(offline.endpoint_id());
-    let dials_to_first = recorder.dials_to(first.endpoint_id());
+    // Only introductions count: under load a paused clock jumps ahead while
+    // the store works, and rotation, cover and retry dials then come and go
+    // whatever the grants do.
+    let introductions = owner.app.scoped_room_runtime.introductions();
+    let introduced =
+        |account: &TestAccount| introductions.introductions_to(room_id, account.account_id());
+    let introductions_to_offline = introduced(&offline);
+    let introductions_to_first = introduced(&first);
 
     let now_ms = after_history(&owner, room_id, Some(opened));
     rooms
@@ -600,8 +565,8 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
         .expect("the owner opens the channel to everyone");
     tokio::time::sleep(INTRODUCTION_BOUND).await;
     assert_eq!(
-        recorder.dials_to(offline.endpoint_id()),
-        dials_to_offline,
+        introduced(&offline),
+        introductions_to_offline,
         "a grant to everyone introduced the owner to a member"
     );
 
@@ -620,9 +585,9 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
         .expect("the owner grants the first member its channel");
     tokio::time::sleep(INTRODUCTION_BOUND).await;
     assert_eq!(
-        recorder.dials_to(first.endpoint_id()),
-        dials_to_first,
-        "the owner dialed a member it already held a session with"
+        introduced(&first),
+        introductions_to_first,
+        "the owner introduced itself to a member it already held a session with"
     );
 
     let grantee = member_grantee(&owner, room_id, offline.account_id());
@@ -638,7 +603,7 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
         )
         .expect("the owner grants the offline member its channel");
     let deadline = tokio::time::Instant::now() + INTRODUCTION_BOUND;
-    while recorder.dials_to(offline.endpoint_id()) == dials_to_offline {
+    while introduced(&offline) == introductions_to_offline {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the owner never introduced itself to the member it granted a private channel"

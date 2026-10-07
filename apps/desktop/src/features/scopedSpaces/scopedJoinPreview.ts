@@ -9,6 +9,13 @@ export interface JoinPreviewState {
   answer: ScopedJoinPreview | null;
 }
 
+/** Mirrors `hub_core::limits::MAX_SPACE_MEMBERS`; existing members can still open the Space. */
+export const MAX_SPACE_MEMBERS = 3_000;
+export function scopedJoinPreviewIsFull(preview: JoinPreviewState): boolean {
+  return preview.phase === "ready" && preview.answer?.status === "open" &&
+    (preview.answer.details?.memberCount ?? 0) >= MAX_SPACE_MEMBERS;
+}
+
 /** Avoid network work for incomplete codes; the native parser remains authoritative. */
 export function joinPreviewInput(value: string): string | null {
   const input = parseInviteInput(value);

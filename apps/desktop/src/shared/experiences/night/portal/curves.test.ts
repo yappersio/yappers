@@ -98,7 +98,7 @@ describe("the ring flight's phase windows (plan 7.8: A ends by revealAt, B ends 
 });
 
 describe("the ring flight's plan (plan 7.8: every layer's keyframes, bound at Prepare)", () => {
-  const tokyo = { kind: "artwork", id: "tokyo" } as const;
+  const tokyo = { kind: "catalog", id: "city-copenhagen" } as const;
   const g = geometryOf(1440, 900, { left: 400, top: 12, width: 120, height: 36 }, tokyo);
   const full = ringFlightTracks({ g, quick: false, spin: true, train: { from: 300, to: 418 } });
   const quick = ringFlightTracks({ g, quick: true, spin: true, train: null });

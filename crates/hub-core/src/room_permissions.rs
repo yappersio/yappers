@@ -1,16 +1,21 @@
-//! Closed permission and history registries for ADR 0055 scoped authority.
+//! Permission and history registries for ADR 0055 scoped authority.
 //!
 //! These scalars describe a grant; they do not authorize its issuer or recipient.
 //! Their enclosing signed carrier owns the wire version and authority scope.
+//!
+//! Both are open (P-FORWARD-COMPAT D3, D8): a permission bit this build does not know is kept
+//! and grants nothing, and a history entitlement it does not know makes its body unknown.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::codec::{CanonicalBody, private};
+use crate::codec::{CanonicalBody, CanonicalShapeError, private};
 
 /// Assignable permissions only. System admin appointment and ownership transfer
-/// are owner-only actions and cannot be represented in this mask.
+/// are owner-only actions and cannot be represented in this mask. A mask keeps the
+/// bits a newer build wrote, so a role edit copies them through, but only the bits
+/// this build knows ([`Self::ALL_ASSIGNABLE`]) ever grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomPermissions(u16);
+pub struct RoomPermissions(u64);
 
 impl RoomPermissions {
     pub const NONE: Self = Self(0);
@@ -33,24 +38,28 @@ impl RoomPermissions {
     /// message it holds for review. The owner and an Admin hold it, as they
     /// hold every bit, and a role can grant it.
     pub const MODERATE_MESSAGES: Self = Self(1 << 13);
+
+    /// Every permission this build knows.
     pub const ALL_ASSIGNABLE: Self = Self(0x3fff);
 
-    pub const fn from_bits(bits: u16) -> Result<Self, RoomPermissionShapeError> {
-        if bits & !Self::ALL_ASSIGNABLE.0 != 0 {
-            return Err(RoomPermissionShapeError::UnknownPermissionBits);
-        }
-        Ok(Self(bits))
+    /// Any mask, unknown bits included.
+    #[must_use]
+    pub const fn from_bits(bits: u64) -> Self {
+        Self(bits)
     }
 
     #[must_use]
-    pub const fn bits(self) -> u16 {
+    pub const fn bits(self) -> u64 {
         self.0
     }
 
+    /// Whether this mask grants every permission `other` names, on the bits this build knows
+    /// only: an unknown bit of this mask grants nothing, and one of `other` asks for nothing.
     /// Set containment alone is not an authority or delegation check.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+        let wanted = other.0 & Self::ALL_ASSIGNABLE.0;
+        self.0 & wanted == wanted
     }
 
     /// Every bit either mask holds.
@@ -74,15 +83,16 @@ impl RoomPermissions {
     }
 }
 
+// A Postcard varint, so a mask written as a `u16` reads unchanged.
 impl Serialize for RoomPermissions {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
+        serializer.serialize_u64(self.0)
     }
 }
 
 impl<'de> Deserialize<'de> for RoomPermissions {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_bits(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+        u64::deserialize(deserializer).map(Self)
     }
 }
 
@@ -90,7 +100,7 @@ impl private::Sealed for RoomPermissions {}
 
 impl CanonicalBody for RoomPermissions {
     const BODY_NAME: &'static str = "RoomPermissions";
-    const MAX_BODY_BYTES: usize = 3;
+    const MAX_BODY_BYTES: usize = 10;
 }
 
 /// Entitlement fixed by the exact access-grant incarnation, or for a join by
@@ -105,16 +115,15 @@ impl RoomHistoryEntitlement {
     pub const ALL_RETAINED: Self = Self(1);
     pub const FROM_GRANT: Self = Self(2);
 
-    pub const fn from_code(code: u16) -> Result<Self, RoomPermissionShapeError> {
-        match code {
-            1 | 2 => Ok(Self(code)),
-            _ => Err(RoomPermissionShapeError::UnknownHistoryEntitlement),
-        }
-    }
-
     #[must_use]
     pub const fn code(self) -> u16 {
         self.0
+    }
+
+    /// Whether this build knows the entitlement; a body naming one it does not is unknown.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        matches!(self.0, 1 | 2)
     }
 }
 
@@ -126,7 +135,7 @@ impl Serialize for RoomHistoryEntitlement {
 
 impl<'de> Deserialize<'de> for RoomHistoryEntitlement {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+        u16::deserialize(deserializer).map(Self)
     }
 }
 
@@ -135,12 +144,11 @@ impl private::Sealed for RoomHistoryEntitlement {}
 impl CanonicalBody for RoomHistoryEntitlement {
     const BODY_NAME: &'static str = "RoomHistoryEntitlement";
     const MAX_BODY_BYTES: usize = 3;
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum RoomPermissionShapeError {
-    #[error("unknown room permission bits")]
-    UnknownPermissionBits,
-    #[error("unknown room history entitlement")]
-    UnknownHistoryEntitlement,
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.is_known() {
+            return Err(CanonicalShapeError::unknown(self.0));
+        }
+        Ok(())
+    }
 }

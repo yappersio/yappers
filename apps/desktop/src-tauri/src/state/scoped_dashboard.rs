@@ -193,7 +193,7 @@ mod tests {
                 encode_id(identity.account_id().as_bytes())
             );
             assert_eq!(json["spaces"][0]["memberCount"], 1);
-            assert_eq!(json["spaces"][0]["unreadCount"], 1);
+            assert_eq!(json["spaces"][0]["unreadCount"], 0);
             assert_eq!(json["spaces"][0]["mentionCount"], 0);
             assert_eq!(json["spaces"][0]["mentionsPartial"], false);
             assert_eq!(json["spaces"][0]["channels"].as_array().unwrap().len(), 2);

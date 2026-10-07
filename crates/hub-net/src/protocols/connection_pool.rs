@@ -1,0 +1,198 @@
+//! Outbound connections a client keeps between requests (A-12): one per local
+//! endpoint and destination, reused while it idles less than the pool's quiet
+//! period and closed once it idled that long with no request on it. The
+//! handlers on the other side close a connection that carried no request for
+//! [`CONNECTION_IDLE_TIMEOUT`], so a reused connection never meets that close
+//! mid-request.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+
+use tokio::time::Instant;
+
+use crate::{HubConnection, IrohEndpointId};
+
+/// How long a pooled connection may sit unused and still carry the next
+/// request: well inside the handlers' idle close.
+const MAX_REUSE_IDLE: Duration = Duration::from_secs(15);
+/// How long a handler keeps a connection that carries no request before it
+/// closes it.
+pub(crate) const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pooled connections one pool keeps; each holds one of its dialer's
+/// connection permits, so the rest stay free for new destinations.
+const MAX_POOLED_CONNECTIONS: usize = 8;
+
+type PoolKey = (IrohEndpointId, IrohEndpointId);
+
+/// The connections a client, its clones and every client handed the same
+/// pool reuse. A connection leaves the pool once a request on it failed, once
+/// it closed, or once it idled [`MAX_REUSE_IDLE`] with no request in flight,
+/// when the pool closes it.
+#[derive(Clone, Debug)]
+pub struct ConnectionPool(Arc<PoolState>);
+
+#[derive(Debug)]
+struct PoolState {
+    max_idle: Duration,
+    connections: Mutex<HashMap<PoolKey, PooledConnection>>,
+}
+
+impl PoolState {
+    fn lock(&self) -> MutexGuard<'_, HashMap<PoolKey, PooledConnection>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+#[derive(Debug)]
+struct PooledConnection {
+    connection: Arc<HubConnection>,
+    last_used: Instant,
+    in_flight: usize,
+}
+
+impl Default for ConnectionPool {
+    fn default() -> Self {
+        Self::with_max_idle(MAX_REUSE_IDLE)
+    }
+}
+
+impl ConnectionPool {
+    /// A pool whose connections close after `max_idle` without a request.
+    /// Tests shorten it; every client uses [`MAX_REUSE_IDLE`].
+    #[must_use]
+    pub fn with_max_idle(max_idle: Duration) -> Self {
+        Self(Arc::new(PoolState {
+            max_idle,
+            connections: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// How many connections the pool holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether the pool holds no connection.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<PoolKey, PooledConnection>> {
+        self.0.lock()
+    }
+
+    /// The pooled connection to `destination` when it is open and idled less
+    /// than the quiet period, counted as carrying one more request until
+    /// [`Self::settle`]; drops every connection that is not.
+    pub(crate) fn checkout(
+        &self,
+        local: IrohEndpointId,
+        destination: IrohEndpointId,
+    ) -> Option<Arc<HubConnection>> {
+        let now = Instant::now();
+        let max_idle = self.0.max_idle;
+        let mut pooled = self.lock();
+        pooled.retain(|_, entry| {
+            !entry.connection.is_closed()
+                && (entry.in_flight > 0
+                    || now.saturating_duration_since(entry.last_used) < max_idle)
+        });
+        let entry = pooled.get_mut(&(local, destination))?;
+        entry.last_used = now;
+        entry.in_flight += 1;
+        Some(Arc::clone(&entry.connection))
+    }
+
+    /// Pools a new connection carrying one request, dropping the least
+    /// recently used one past [`MAX_POOLED_CONNECTIONS`], and closes it once
+    /// it idles.
+    pub(crate) fn insert(&self, local: IrohEndpointId, connection: Arc<HubConnection>) {
+        let key = (local, connection.remote_id());
+        let watched = Arc::downgrade(&connection);
+        {
+            let mut pooled = self.lock();
+            if !pooled.contains_key(&key) && pooled.len() >= MAX_POOLED_CONNECTIONS {
+                let oldest = pooled
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(key, _)| *key);
+                if let Some(oldest) = oldest {
+                    pooled.remove(&oldest);
+                }
+            }
+            pooled.insert(
+                key,
+                PooledConnection {
+                    connection,
+                    last_used: Instant::now(),
+                    in_flight: 1,
+                },
+            );
+        }
+        tokio::spawn(close_when_idle(Arc::downgrade(&self.0), key, watched));
+    }
+
+    /// Ends one request on `connection`: after a failure the connection leaves
+    /// the pool, and closes once its other requests end.
+    pub(crate) fn settle(
+        &self,
+        local: IrohEndpointId,
+        connection: &Arc<HubConnection>,
+        succeeded: bool,
+    ) {
+        let mut pooled = self.lock();
+        let key = (local, connection.remote_id());
+        let Some(entry) = pooled
+            .get_mut(&key)
+            .filter(|entry| Arc::ptr_eq(&entry.connection, connection))
+        else {
+            return;
+        };
+        entry.in_flight = entry.in_flight.saturating_sub(1);
+        entry.last_used = Instant::now();
+        if !succeeded {
+            pooled.remove(&key);
+        }
+    }
+}
+
+/// Closes the pooled connection `watched` once it carried no request for the
+/// pool's quiet period; ends as soon as it left the pool or the pool is gone.
+async fn close_when_idle(pool: Weak<PoolState>, key: PoolKey, watched: Weak<HubConnection>) {
+    loop {
+        let wake_at = {
+            let Some(pool) = pool.upgrade() else {
+                return;
+            };
+            let mut pooled = pool.lock();
+            let Some(entry) = pooled
+                .get(&key)
+                .filter(|entry| std::ptr::eq(Arc::as_ptr(&entry.connection), watched.as_ptr()))
+            else {
+                return;
+            };
+            let now = Instant::now();
+            let idle_until = entry.last_used + pool.max_idle;
+            if entry.in_flight > 0 {
+                // A request in flight keeps the connection; its settle restarts
+                // the quiet period.
+                now + pool.max_idle
+            } else if idle_until > now {
+                idle_until
+            } else {
+                if let Some(entry) = pooled.remove(&key) {
+                    entry.connection.close(0u8.into(), b"idle");
+                }
+                return;
+            }
+        };
+        tokio::time::sleep_until(wake_at).await;
+    }
+}

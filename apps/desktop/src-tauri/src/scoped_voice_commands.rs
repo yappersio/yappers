@@ -13,7 +13,8 @@
 //! - `scoped-voice-changed` invalidates: `{ "kind": "state" }` at every
 //!   change of the local voice state (joined, left, flags, push-to-talk,
 //!   devices, media attached, detached or failed, the AI switch and the
-//!   voice gate's sensitivity), `{ "kind": "links" }` when this device's
+//!   voice gate's sensitivity, and how a large call stands: on forwarders,
+//!   relaying, or a notice), `{ "kind": "links" }` when this device's
 //!   voice links change; the frontend asks `scoped_voice_state` or
 //!   `scoped_voice_participants` again.
 //! - `scoped-voice-speaking` carries the current speaking set
@@ -50,7 +51,7 @@ pub(crate) const VOICE_MIC_TEST_EVENT: &str = "scoped-voice-mic-test";
 
 /// The least time between two links events, and between two speaking
 /// events: ten a second at most.
-const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
 
 #[tauri::command]
 pub async fn scoped_voice_devices(
@@ -204,6 +205,13 @@ pub fn scoped_voice_speakers(state: State<'_, DesktopState>) -> ScopedVoiceSpeak
     state.scoped_voice_speakers()
 }
 
+/// "Try another route" in a call on forwarders; `false` without voice
+/// media.
+#[tauri::command]
+pub fn scoped_voice_try_another_route(state: State<'_, DesktopState>) -> bool {
+    state.scoped_voice_try_another_route()
+}
+
 /// The `scoped-voice-changed` event's payload: which query to ask again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -213,16 +221,16 @@ pub(crate) enum VoiceChangedEvent {
 }
 
 /// Holds one kind of event to at most one per interval (see the module
-/// doc's "Events").
+/// doc's "Events"); a DM call's speaking event is held the same way.
 #[derive(Debug)]
-struct EventThrottle {
+pub(crate) struct EventThrottle {
     interval: Duration,
     last: Option<Instant>,
     held: bool,
 }
 
 impl EventThrottle {
-    const fn new(interval: Duration) -> Self {
+    pub(crate) const fn new(interval: Duration) -> Self {
         Self {
             interval,
             last: None,
@@ -232,7 +240,7 @@ impl EventThrottle {
 
     /// Takes a change at `now`: `true` when its event goes out now, `false`
     /// when it waits for [`Self::due`].
-    fn change(&mut self, now: Instant) -> bool {
+    pub(crate) fn change(&mut self, now: Instant) -> bool {
         if self.last.is_some_and(|last| now < last + self.interval) {
             self.held = true;
             return false;
@@ -243,14 +251,14 @@ impl EventThrottle {
     }
 
     /// When a held change's event goes out, if one is held.
-    fn due(&self) -> Option<Instant> {
+    pub(crate) fn due(&self) -> Option<Instant> {
         self.last
             .filter(|_| self.held)
             .map(|last| last + self.interval)
     }
 
     /// Takes the time `now`: `true` when a held change's event goes out now.
-    fn fire(&mut self, now: Instant) -> bool {
+    pub(crate) fn fire(&mut self, now: Instant) -> bool {
         if self.due().is_some_and(|due| due <= now) {
             self.last = Some(now);
             self.held = false;
@@ -276,6 +284,7 @@ enum EventStep {
 #[derive(Clone, Copy)]
 enum Subscription {
     State,
+    Call,
     Links,
     Speakers,
     Level,
@@ -285,10 +294,11 @@ enum Subscription {
 /// Starts the task that turns voice changes into the desktop's voice events
 /// (see the module doc's "Events"); it ends once every subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut changes, mut links, mut speakers, mut level, mut mic_test) = {
+    let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = {
         let state = app.state::<DesktopState>();
         (
             Some(state.subscribe_voice_changes()),
+            Some(state.subscribe_voice_call()),
             Some(state.subscribe_voice_links()),
             Some(state.subscribe_voice_speakers()),
             Some(state.subscribe_voice_level()),
@@ -299,6 +309,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
         let mut links_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         while changes.is_some()
+            || call.is_some()
             || links.is_some()
             || speakers.is_some()
             || level.is_some()
@@ -311,6 +322,10 @@ pub(crate) fn spawn_events(app: AppHandle) {
             let step = tokio::select! {
                 changed = next_change(&mut changes) => {
                     if changed { EventStep::State } else { EventStep::Closed(Subscription::State) }
+                }
+                // How a large call stands is part of the voice state.
+                changed = next_change(&mut call) => {
+                    if changed { EventStep::State } else { EventStep::Closed(Subscription::Call) }
                 }
                 changed = next_change(&mut links) => {
                     if changed { EventStep::Links } else { EventStep::Closed(Subscription::Links) }
@@ -370,6 +385,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 // A closed subscription resolves at once on every poll: it
                 // is followed no more.
                 EventStep::Closed(Subscription::State) => changes = None,
+                EventStep::Closed(Subscription::Call) => call = None,
                 EventStep::Closed(Subscription::Links) => links = None,
                 EventStep::Closed(Subscription::Speakers) => speakers = None,
                 EventStep::Closed(Subscription::Level) => level = None,
@@ -399,7 +415,7 @@ async fn next_change<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
 }
 
 /// Resolves at `deadline`, or never without one.
-async fn until(deadline: Option<Instant>) {
+pub(crate) async fn until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,

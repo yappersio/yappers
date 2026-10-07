@@ -29,7 +29,7 @@ fn peer() -> StreamPeerDto {
         .unwrap()
 }
 
-/// The "Help relay streams" choice the settings answer holds.
+/// The "Help relay calls and streams" choice the settings answer holds.
 fn help_relay_of(settings: &ScreenShareSettingsResponse) -> bool {
     serde_json::to_value(settings).unwrap()["helpRelay"]
         .as_bool()
@@ -65,6 +65,8 @@ fn hold_share(state: &DesktopState, generation: u64) {
     *lock(&state.screen_share.share) = Some(ShareSlot {
         gate: PushGate::new(generation),
         sound: None,
+        #[cfg(target_os = "macos")]
+        native: None,
     });
 }
 
@@ -248,11 +250,11 @@ fn the_settings_answer_lists_the_presets_and_no_capture_without_a_guard() {
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(value["helpRelay"], json!(true));
     assert_eq!(value["privacyMode"], json!(false));
-    assert_eq!(value["uploadEstimateBps"], json!(10_000_000));
+    assert_eq!(value["uploadEstimateBps"], json!(4_000_000));
     assert_eq!(
-        value["webviewCapture"],
-        json!(false),
-        "no platform hook is installed in a test"
+        value["capture"],
+        json!("none"),
+        "no platform hook is installed, and no native capture, in a test"
     );
     assert_eq!(value["presets"].as_array().unwrap().len(), 12);
     assert_eq!(
@@ -346,7 +348,7 @@ async fn saving_help_relay_answers_with_it_and_reaches_hub_app() {
     let relay = state.app.screen_share().relay_settings();
     assert!(!relay.help_relay);
     assert!(!relay.privacy_mode);
-    assert_eq!(relay.upload_estimate_bps, 10_000_000);
+    assert_eq!(relay.upload_estimate_bps, 4_000_000);
     assert!(!DesktopScreenShare::open(directory.path()).help_relay());
 
     state.screen_share_set_help_relay(true).await.unwrap();

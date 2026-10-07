@@ -1,24 +1,19 @@
 //! Canonical deterministic account-view checkpoint bodies.
 
-use std::cmp::Ordering;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
-    domain::{
-        PacketActivity, SpaceDirectoryBootstrap, activity_retention_coordinates_are_valid,
-        validate_space_directory_bootstrap,
-    },
+    domain::{SpaceDirectoryBootstrap, validate_space_directory_bootstrap},
     domains::IdentifierDomain,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
         OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     limits::{
-        ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, ACTIVITY_VIEWS, CONTACT_VIEW_BYTES,
-        CONTACT_VIEWS, DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
+        ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, CONTACT_VIEW_BYTES, CONTACT_VIEWS,
+        DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
         RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS, SPACE_DIRECTORY_ROOMS,
         SPACE_DIRECTORY_VIEW_BYTES, TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
@@ -28,7 +23,6 @@ use crate::{
 
 pub type TrustedSourceHeads = BoundedVec<TrustedSourceHead, TRUSTED_SOURCE_HEADS>;
 pub type ReducedContactViews = BoundedVec<ReducedContactView, CONTACT_VIEWS>;
-pub type ActivityViews = BoundedVec<ActivityView, ACTIVITY_VIEWS>;
 pub type SpaceDirectoryViews = BoundedVec<SpaceDirectoryView, SPACE_DIRECTORY_ROOMS>;
 pub type RelationshipGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type RelationshipFreezeGovernanceIds = BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
@@ -59,23 +53,6 @@ pub struct ReducedContactView {
     pub requested_operation_id: Option<OperationId>,
     pub accepted_operation_id: Option<OperationId>,
     pub decision_operation_id: Option<OperationId>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityView {
-    pub operation_id: OperationId,
-    pub author_device_id: DeviceId,
-    pub author_device_generation: u32,
-    pub source_seq: u64,
-    pub created_at_ms: u64,
-    pub activity: PacketActivity,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityRetentionView {
-    pub checkpoint_operation_id: OperationId,
-    pub minimum_partition: u32,
-    pub minimum_generation: u32,
 }
 
 /// One live incarnation of the account's Space directory (ADR 0055 plan
@@ -132,8 +109,6 @@ pub struct AccountReductionIdBody {
     pub profile: Option<ProfileView>,
     pub contacts: ReducedContactViews,
     pub space_directory: SpaceDirectoryViews,
-    pub activity_retention: Option<ActivityRetentionView>,
-    pub activity: ActivityViews,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,25 +159,6 @@ impl ReducedContactView {
                 && self.decision_operation_id.is_some()
         };
         valid.then_some(()).ok_or(ViewShapeError::InvalidContact)
-    }
-}
-
-impl ActivityView {
-    pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
-        if self.author_device_generation == 0 || self.source_seq == 0 {
-            return Err(ViewShapeError::InvalidActivitySelector);
-        }
-        self.activity
-            .validate_shape()
-            .map_err(|_| ViewShapeError::InvalidActivity)
-    }
-}
-
-impl ActivityRetentionView {
-    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
-        activity_retention_coordinates_are_valid(self.minimum_partition, self.minimum_generation)
-            .then_some(())
-            .ok_or(ViewShapeError::InvalidActivityRetention)
     }
 }
 
@@ -311,22 +267,7 @@ impl AccountReductionIdBody {
             }
             contact.validate_shape()?;
         }
-        validate_space_directory_views(&self.space_directory)?;
-        if let Some(retention) = &self.activity_retention {
-            retention.validate_shape()?;
-        }
-        if !self
-            .activity
-            .as_slice()
-            .windows(2)
-            .all(|pair| compare_activity(&pair[0], &pair[1]) == Ordering::Less)
-        {
-            return Err(ViewShapeError::ActivityNotSortedUnique);
-        }
-        for activity in self.activity.as_slice() {
-            activity.validate_shape()?;
-        }
-        Ok(())
+        validate_space_directory_views(&self.space_directory)
     }
 }
 
@@ -340,17 +281,6 @@ impl AccountReductionSnapshot {
         }
         Ok(())
     }
-}
-
-fn compare_activity(left: &ActivityView, right: &ActivityView) -> Ordering {
-    left.author_device_id
-        .cmp(&right.author_device_id)
-        .then_with(|| {
-            left.author_device_generation
-                .cmp(&right.author_device_generation)
-        })
-        .then_with(|| right.source_seq.cmp(&left.source_seq))
-        .then_with(|| left.operation_id.cmp(&right.operation_id))
 }
 
 /// A Space directory is sorted and unique by `(room_id,
@@ -378,12 +308,6 @@ pub enum ViewShapeError {
     InvalidProfileRevision,
     #[error("contact evidence does not match its state")]
     InvalidContact,
-    #[error("activity author selector and sequence must be nonzero")]
-    InvalidActivitySelector,
-    #[error("activity body is invalid")]
-    InvalidActivity,
-    #[error("activity retention floor is invalid")]
-    InvalidActivityRetention,
     #[error("device manifest is invalid")]
     InvalidManifest,
     #[error("device manifest belongs to another account")]
@@ -398,8 +322,6 @@ pub enum ViewShapeError {
     InvalidSpaceDirectory,
     #[error("space directory is not sorted and unique by room and incarnation")]
     SpaceDirectoryNotSortedUnique,
-    #[error("activity is not in canonical selector and descending-sequence order")]
-    ActivityNotSortedUnique,
     #[error("derived account view id does not match its canonical body")]
     IdentifierMismatch,
     #[error("canonical account view id body could not be encoded")]

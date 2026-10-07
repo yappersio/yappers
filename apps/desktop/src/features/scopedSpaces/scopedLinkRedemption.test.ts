@@ -37,19 +37,19 @@ describe("redeemScopedLinkText", () => {
   it("routes an invite-link prefix to scopedRedeemInviteLink and always reports joined", async () => {
     vi.mocked(scopedRedeemInviteLink).mockResolvedValue({ spaceId: SPACE_ID });
 
-    const result = await redeemScopedLinkText("hubinvite1:Abc_123", "Display Name");
+    const result = await redeemScopedLinkText("hubinvite1:Abc_123", "Display Name", null);
 
     expect(scopedRedeemInviteLink).toHaveBeenCalledWith("hubinvite1:Abc_123");
     expect(scopedRedeemJoinLink).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
   });
 
-  it("routes a join-link prefix to scopedRedeemJoinLink, passing the display name through", async () => {
+  it("routes a join-link prefix to scopedRedeemJoinLink, passing the display name and note through", async () => {
     vi.mocked(scopedRedeemJoinLink).mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
 
-    const result = await redeemScopedLinkText("hubjoin1:Xyz_789", "My Name");
+    const result = await redeemScopedLinkText("hubjoin1:Xyz_789", "My Name", "My note");
 
-    expect(scopedRedeemJoinLink).toHaveBeenCalledWith("hubjoin1:Xyz_789", "My Name");
+    expect(scopedRedeemJoinLink).toHaveBeenCalledWith("hubjoin1:Xyz_789", "My Name", "My note");
     expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
   });
@@ -60,7 +60,7 @@ describe("redeemScopedLinkText", () => {
       spaceId: SPACE_ID,
     });
 
-    const result = await redeemScopedLinkText("hubjoin1:Xyz_789", null);
+    const result = await redeemScopedLinkText("hubjoin1:Xyz_789", null, null);
 
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
   });
@@ -68,13 +68,13 @@ describe("redeemScopedLinkText", () => {
   it("trims surrounding whitespace before classifying the prefix", async () => {
     vi.mocked(scopedRedeemInviteLink).mockResolvedValue({ spaceId: SPACE_ID });
 
-    await redeemScopedLinkText("  hubinvite1:Abc  ", null);
+    await redeemScopedLinkText("  hubinvite1:Abc  ", null, null);
 
     expect(scopedRedeemInviteLink).toHaveBeenCalledWith("hubinvite1:Abc");
   });
 
   it("rejects unrecognized link text locally without calling either bridge function", async () => {
-    const result = await redeemScopedLinkText("hubunknown:abc", null);
+    const result = await redeemScopedLinkText("hubunknown:abc", null, null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "scoped_invalid_input" });
     expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
@@ -84,24 +84,24 @@ describe("redeemScopedLinkText", () => {
   it("surfaces the bridge's own error code when redemption fails", async () => {
     vi.mocked(scopedRedeemInviteLink).mockRejectedValue({ code: "scoped_not_found" });
 
-    const result = await redeemScopedLinkText("hubinvite1:Abc", null);
+    const result = await redeemScopedLinkText("hubinvite1:Abc", null, null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "scoped_not_found" });
   });
 
-  it("joins by a Space code in its displayed form, with either outcome and the display name", async () => {
+  it("joins by a Space code in its displayed form, with either outcome, the display name and note", async () => {
     vi.mocked(joinSpaceByCode).mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
 
-    const result = await redeemScopedLinkText(" 7k2p 9qxm ", "My Name");
+    const result = await redeemScopedLinkText(" 7k2p 9qxm ", "My Name", null);
 
-    expect(joinSpaceByCode).toHaveBeenCalledWith("7K2P-9QXM", "My Name");
+    expect(joinSpaceByCode).toHaveBeenCalledWith("7K2P-9QXM", "My Name", null);
     expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
     expect(scopedRedeemJoinLink).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
   });
 
   it("refuses code-like text of the wrong length as malformed without a call", async () => {
-    const result = await redeemScopedLinkText("7K2P-9Q", null);
+    const result = await redeemScopedLinkText("7K2P-9Q", null, null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "code_malformed" });
     expect(joinSpaceByCode).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ describe("redeemScopedLinkText", () => {
   it("surfaces a code's own failure, such as an expired code", async () => {
     vi.mocked(joinSpaceByCode).mockRejectedValue({ code: "code_expired" });
 
-    const result = await redeemScopedLinkText("7K2P-9QXM", null);
+    const result = await redeemScopedLinkText("7K2P-9QXM", null, null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "code_expired" });
   });

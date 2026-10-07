@@ -209,7 +209,9 @@ fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
 }
 
 /// `account`'s Space mailbox route number `index`: a record of the
-/// account's own `ROUTE` subject, which any member may write.
+/// account's own `ROUTE` subject, which any member may write. Nothing
+/// authors one since Space traffic left the hosted mailbox (P2.3), but the
+/// stored kind still folds, so it stays the record of a plain member here.
 fn route(account: &TestAccount, index: usize) -> RoomScopedControlAction {
     let mut secret = [0x5c; 32];
     secret[..8].copy_from_slice(&u64::try_from(index).expect("an index").to_be_bytes());
@@ -218,6 +220,7 @@ fn route(account: &TestAccount, index: usize) -> RoomScopedControlAction {
         mailbox_endpoint_id: IrohEndpointId::from_bytes([0x61; 32]),
         inbox_id: MailboxInboxId::from_bytes(*account.account_id().as_bytes()),
         intake_secret: SpaceMailboxIntakeSecret::from_bytes(secret),
+        ext: Default::default(),
     };
     RoomScopedControlAction::space_mailbox_route(&action).expect("encode the route")
 }
@@ -231,6 +234,7 @@ fn role(index: usize) -> RoomScopedControlAction {
         color: None,
         badge: None,
         hoist: false,
+        ext: Default::default(),
     };
     RoomScopedControlAction::role_defined(&action).expect("encode the role")
 }
@@ -637,6 +641,7 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
             version: WireVersion::new(),
             new_owner_account_id: target.account_id(),
             new_owner_membership_operation_id: membership,
+            ext: Default::default(),
         })
         .expect("encode the transfer");
     let honest = sign_space(&owner, room_id, &[transfer], 1_100)
@@ -938,6 +943,7 @@ fn a_record_omitting_a_seen_head_is_only_concurrent_with_it() {
         name: None,
         topic: Some(RoomChannelTopic::new("the Admin's topic".to_owned()).expect("a topic")),
         icon: None,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_updated(&action).expect("encode the update");
     let author = member
@@ -1377,4 +1383,196 @@ fn future_dated_governance_waits_for_the_clock() {
     assert!(report.admitted.contains(&dated_id), "{report:?}");
     assert!(holds(&member, space, dated_id));
     assert!(space_state(&member, room_id).is_effective(dated_id));
+}
+
+/// P-SPACE-CHECKPOINTS SC4: no checkpoint is due before 256 records; once
+/// they are, the owner writes one with effect on its own device and on a
+/// member's, which attests it once; the owner keeps that attestation, sends
+/// it as the newest checkpoint's, and refuses a forged one.
+#[test]
+fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
+    let owner = TestAccount::create("sc4-checkpoint-owner");
+    let member = TestAccount::create("sc4-checkpoint-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    assert_eq!(
+        owner_rooms
+            .author_checkpoints(owner.device(), room_id, 1_050)
+            .expect("check whether one is due"),
+        Vec::new()
+    );
+    let controls: Vec<RoomScopedControlAction> = (0..256).map(role).collect();
+    author(&owner, room_id, &controls, 1_100);
+    assert!(
+        owner_rooms
+            .checkpoint_wait(room_id)
+            .expect("check whether one is due")
+            .is_some()
+    );
+    let written = owner_rooms
+        .author_checkpoints(owner.device(), room_id, 2_000)
+        .expect("write the checkpoint");
+    let [checkpoint] = written.as_slice() else {
+        panic!("one checkpoint is due: {written:?}");
+    };
+    let checkpoint = *checkpoint;
+    assert!(space_state(&owner, room_id).is_effective(checkpoint));
+    assert_eq!(
+        owner_rooms
+            .author_checkpoints(owner.device(), room_id, 2_010)
+            .expect("check whether one is due"),
+        Vec::new(),
+        "the checkpoint just written covers everything"
+    );
+
+    import_space(&owner, &member, room_id);
+    assert!(space_state(&member, room_id).is_effective(checkpoint));
+    let member_rooms = member.app.scoped_rooms();
+    let attestation = member_rooms
+        .attest_checkpoint(member.device(), room_id, checkpoint)
+        .expect("attest the checkpoint")
+        .expect("it has effect here");
+    assert_eq!(
+        member_rooms
+            .attest_checkpoint(member.device(), room_id, checkpoint)
+            .expect("attest it again"),
+        None
+    );
+    assert_eq!(
+        member_rooms
+            .newest_attestations(room_id)
+            .expect("read the attestations"),
+        vec![attestation]
+    );
+
+    let mut forged = attestation;
+    forged.unsigned.state_root = [0x5a; 32];
+    assert!(
+        !owner_rooms
+            .keep_attestation(room_id, &forged)
+            .expect("judge a forged attestation")
+    );
+    assert!(
+        owner_rooms
+            .keep_attestation(room_id, &attestation)
+            .expect("keep the attestation")
+    );
+    assert!(
+        !owner_rooms
+            .keep_attestation(room_id, &attestation)
+            .expect("keep it again")
+    );
+    assert_eq!(
+        owner_rooms
+            .newest_attestations(room_id)
+            .expect("read the attestations"),
+        vec![attestation]
+    );
+}
+
+#[test]
+fn legacy_checkpoint_member_metadata_loads_after_restart() {
+    let owner = TestAccount::create("mc1-legacy-checkpoint");
+    let room_id = new_space(&owner, &[], 1_000);
+    let controls: Vec<RoomScopedControlAction> = (0..256).map(role).collect();
+    author(&owner, room_id, &controls, 1_100);
+    let checkpoints = owner
+        .app
+        .scoped_rooms()
+        .author_checkpoints(owner.device(), room_id, 2_000)
+        .unwrap();
+    let [checkpoint] = checkpoints.as_slice() else {
+        panic!("one due checkpoint");
+    };
+    let checkpoint = *checkpoint;
+    let key = hub_store::gov_checkpoints_key(room_id, checkpoint);
+    let rows = owner
+        .app
+        .store()
+        .room_scoped_index_range(RoomScopedIndexTable::GovCheckpoints, &key, &key, 1)
+        .unwrap();
+    let [(_, bytes)] = rows.as_slice() else {
+        panic!("stored digest row");
+    };
+    assert_eq!(bytes.len(), 128);
+    assert_eq!(
+        hub_room::CheckpointDigest::from_bytes(bytes)
+            .unwrap()
+            .members,
+        Some(1)
+    );
+    let mut delta = hub_store::RoomScopedIndexDelta::default();
+    delta.put(RoomScopedIndexTable::GovCheckpoints, &key, &bytes[..124]);
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    let TestAccount { _dir, app, .. } = owner;
+    drop(app);
+    let reopened = HubApp::open(Some(_dir.path())).unwrap();
+    let state = governance::state(&reopened, room_id).unwrap();
+    assert!(state.is_effective(checkpoint));
+    assert_eq!(state.members().count(), 1);
+    let rows = reopened
+        .store()
+        .room_scoped_index_range(RoomScopedIndexTable::GovCheckpoints, &key, &key, 1)
+        .unwrap();
+    let [(_, bytes)] = rows.as_slice() else {
+        panic!("legacy digest survives restart");
+    };
+    assert_eq!(bytes.len(), 124, "load leaves legacy metadata unenriched");
+    assert_eq!(
+        hub_room::CheckpointDigest::from_bytes(bytes)
+            .unwrap()
+            .members,
+        None
+    );
+}
+
+/// P-SPACE-CHECKPOINTS SC5: a channel's authority scope is checkpointed on
+/// its own once 256 of its records lie above its last one, the first
+/// following the channel's creation; the record has effect on its author's
+/// device and on a reader's that imports the Space and the channel.
+#[test]
+fn a_channel_checkpoint_covers_its_own_scope() {
+    let owner = TestAccount::create("sc5-checkpoint-owner");
+    let member = TestAccount::create("sc5-checkpoint-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a channel");
+    for index in 0..256_u64 {
+        owner_rooms
+            .update_channel(
+                owner.device(),
+                room_id,
+                channel_id,
+                Some(&format!("general {index}")),
+                None,
+                None,
+                1_200 + index,
+            )
+            .expect("rename the channel");
+    }
+    let written = owner_rooms
+        .author_checkpoints(owner.device(), room_id, 2_000)
+        .expect("write the checkpoints");
+    let [checkpoint] = written.as_slice() else {
+        panic!("only the channel's checkpoint is due: {written:?}");
+    };
+    let checkpoint = *checkpoint;
+    assert!(space_state(&owner, room_id).is_effective(checkpoint));
+    assert_eq!(
+        owner_rooms
+            .author_checkpoints(owner.device(), room_id, 2_010)
+            .expect("check whether one is due"),
+        Vec::new()
+    );
+
+    import_space(&owner, &member, room_id);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    assert!(space_state(&member, room_id).is_effective(checkpoint));
 }

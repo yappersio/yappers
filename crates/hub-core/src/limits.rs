@@ -4,8 +4,30 @@ use crate::message::MessageType;
 
 pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
+/// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
+/// field an older one parked as unknown, so the parked rows run again once at startup.
+pub const FORMAT_LEVEL: u32 = 1;
+/// The most fields one extension region holds, known and unknown together.
+pub const MAX_EXTENSION_ENTRIES: usize = 32;
+/// The extension region cap of a governance action, an account operation, a writer action and a
+/// DM history entry payload, its length prefix included. Like every body bound it may be
+/// lowered but never raised after v1; a field that does not fit needs a new kind.
+pub const SMALL_EXTENSION_BYTES: usize = 256;
+/// The extension region cap of a profile body.
+pub const PROFILE_EXTENSION_BYTES: usize = 512;
+/// The extension region cap of a session frame and a DM content body.
+pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+/// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
+pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
+/// One DM history page's encoded bound: a whole frame body.
+pub const DM_HISTORY_PAGE_BODY_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
+/// V1 byte + 16-byte log id + maximum u64 varint + the extension region.
+pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27 + FRAME_EXTENSION_BYTES;
+/// V1 byte + 16-byte log id + maximum u64 varint + one-byte entry count (at most 64) + the
+/// extension region.
+pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28 + FRAME_EXTENSION_BYTES;
 /// V1 byte + four fixed 32-byte selectors + maximum u64 varint.
 pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139;
 pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293;
@@ -77,13 +99,24 @@ pub const QR_HUB_CARD_PAYLOAD_BYTES: usize = 2_048;
 pub const INLINE_PLAINTEXT_PAYLOAD_BYTES: usize = 262_144;
 pub const PAYLOAD_CIPHERTEXT_BYTES: usize = 262_160;
 pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
-pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
-pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_506;
+/// A maximal account operation payload: version (1), kind (a `u16` varint, 3: the registry is
+/// open), 32 causal parents (1 + 32 * 32) and the body (a three-byte length and
+/// `ACCOUNT_OPERATION_BODY_BYTES`) = 66,092.
+pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize =
+    1 + 3 + 1 + ACCOUNT_OPERATION_CAUSAL_REFS * 32 + 3 + ACCOUNT_OPERATION_BODY_BYTES;
+/// The largest account operation body, a maximal `ProfileSet`: version (1), revision (10), 32
+/// profile parents (1 + 32 * 32), display name (2 + 128), about and status (1 + 2 + 4,096 each),
+/// small avatar (1 + 3 + `PROFILE_SMALL_AVATAR_BYTES`) and banner (1 + 1 + 40), 64,548 bytes,
+/// then its extension region (`PROFILE_EXTENSION_BYTES`) = 65,060.
+pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_548 + PROFILE_EXTENSION_BYTES;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 /// Test round 1, T9: the most pixels a small profile photo may have a side
 /// (`crate::profile_avatar`).
 pub const PROFILE_SMALL_AVATAR_MAX_DIMENSION: u32 = 512;
 pub const PROFILE_CARD_BYTES: usize = 64 * 1024;
+/// C25: the longest built-in backdrop key a profile's banner may name
+/// (`crate::domain::ProfileBannerKey`).
+pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
@@ -135,6 +168,22 @@ pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
 /// incarnation id + 32-byte device id + maximum u32 varint (5) + maximum u64
 /// varint (10) + 32-byte tip operation id = 112.
 pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10 + 32;
+/// P-SPACE-AUTHZ: the most heads each part of an operation's anchor names,
+/// the newest when its author holds more.
+pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
+/// Exact maximum canonical `RoomScopedAnchor`: for each of its two parts a
+/// one-byte Postcard varint length prefix and up to
+/// `ROOM_SCOPED_ANCHOR_HEADS` 32-byte operation ids = 2 * (1 + 4 * 32) = 258.
+pub const ROOM_SCOPED_ANCHOR_BYTES: usize = 2 * (1 + ROOM_SCOPED_ANCHOR_HEADS * 32);
+/// The extension region of a governance action's wrapper (P-SPACE-AUTHZ):
+/// its anchor and its `statement_free` flag, each in its entry's framing,
+/// with room for the small fields a later build adds.
+pub const ROOM_SCOPED_CONTROL_EXTENSION_BYTES: usize =
+    ROOM_SCOPED_ANCHOR_BYTES + SMALL_EXTENSION_BYTES;
+/// Exact maximum canonical `ANCHORED` writer-lane action (P-SPACE-AUTHZ): V1
+/// byte + one-byte Postcard varint action kind + a maximal anchor = 1 + 1 +
+/// 258 = 260.
+pub const ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES: usize = 1 + 1 + ROOM_SCOPED_ANCHOR_BYTES;
 /// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and
 /// 32-byte membership incarnation + one-byte Postcard varint length prefix
@@ -164,25 +213,28 @@ const _: () = assert!(
     "a chain cutoff list's length prefix must stay one Postcard varint byte"
 );
 const _: () = assert!(
-    ROOM_DEVICE_REVOKED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_DEVICE_REVOKED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a device loss must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_SCOPED_DENIAL_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_SCOPED_DENIAL_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "denial action must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_REVOCATION_CUTOFF_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_REVOCATION_CUTOFF_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "revocation cutoff record must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_OBSERVED_UNBAN_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_OBSERVED_UNBAN_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "observed unban action must fit the scoped control body budget"
 );
 /// V1 byte + two fixed 32-byte selectors + maximum u32 varint + 32-byte nonce.
 pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
-/// V1 byte + kind byte + genesis id body + bounded Space name + permission mask.
-pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize = 237;
+/// V1 byte + kind byte + genesis id body + bounded Space name (two-byte
+/// length prefix and `ROOM_NAME_BYTES`) + permission mask = 1 + 1 + 102 +
+/// 130 + 10 = 244.
+pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize =
+    1 + 1 + ROOM_SCOPED_GENESIS_ID_BODY_BYTES + 2 + ROOM_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
 /// V1 byte + kind byte + channel type byte + fixed channel id body (V1 byte,
 /// 32-byte room, 32-byte nonce) + bounded channel name (one-byte length
 /// prefix and `ROOM_CHANNEL_NAME_BYTES`) + the optional icon (Option tag,
@@ -249,18 +301,66 @@ pub const ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES: usize = 1
     + ROOM_SCOPED_KEYS_SEALED_GRANTS
         * crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_BYTES;
 const _: () = assert!(
-    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES <= ROOM_OPERATION_BODY_BYTES,
+    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_OPERATION_BODY_BYTES,
     "a KEYS_SEALED action must fit one scoped operation's body"
 );
-/// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
-/// plan slice S33a): `ALL_ASSIGNABLE` (0x3fff) is a two-byte Postcard varint,
-/// and a mask with any other bit fails to decode.
-pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 2;
+/// P-KEY-BUNDLE (P-DEVICE-CAP's peer rule): the most devices of one account a compact sealed
+/// key group holds, inline or in a key bundle: the account's most recently authorized ones.
+pub const KEY_GRANT_DEVICES_PER_ACCOUNT: usize = 5;
+/// Exact maximum canonical compact key-grant AAD (P-KEY-BUNDLE): V1 byte + nine 32-byte ids
+/// (epoch, grantor account, device and manifest, target account, device, manifest and
+/// encryption key, recipient membership) + two u32 generations as at most five-byte varints =
+/// 1 + 9 * 32 + 2 * 5 = 299.
+pub const COMPACT_KEY_GRANT_AAD_BYTES: usize = 1 + 9 * 32 + 2 * 5;
+/// Exact maximum canonical compact key grant for one device: its 32-byte id, a u32 generation
+/// as an at most five-byte varint, the 32-byte HPKE encapsulation, the 48-byte wrapped key and
+/// an optional 48-byte wrapped history key = 32 + 5 + 32 + 48 + 1 + 48 = 166.
+pub const COMPACT_KEY_GRANT_DEVICE_BYTES: usize = 32 + 5 + 32 + 48 + 1 + 48;
+/// Exact maximum canonical compact key-grant group: the target account, its membership
+/// incarnation and its manifest (32 bytes each), a one-byte device count and
+/// [`KEY_GRANT_DEVICES_PER_ACCOUNT`] maximal devices = 96 + 1 + 5 * 166 = 927.
+pub const COMPACT_KEY_GRANT_GROUP_BYTES: usize =
+    3 * 32 + 1 + KEY_GRANT_DEVICES_PER_ACCOUNT * COMPACT_KEY_GRANT_DEVICE_BYTES;
+/// The most account groups one `KEYS_SEALED_V2` carries (P-KEY-BUNDLE): a join or a reseal
+/// seals one, an inline rotation up to this many per operation.
+pub const ROOM_SCOPED_KEYS_SEALED_V2_GROUPS: usize = 64;
+/// Exact maximum canonical `KEYS_SEALED_V2` writer-lane action (P-KEY-BUNDLE D4): V1 byte +
+/// one-byte Postcard varint action kind (6) + 32-byte epoch id + a one-byte group count and
+/// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] maximal groups = 1 + 1 + 32 + 1 + 64 * 927 = 59,363.
+pub const ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_KEYS_SEALED_V2_GROUPS * COMPACT_KEY_GRANT_GROUP_BYTES;
 const _: () = assert!(
-    crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() >= 1 << 7
-        && crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() < 1 << 14,
-    "a full permission mask must be exactly a two-byte Postcard varint"
+    ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_OPERATION_BODY_BYTES,
+    "a KEYS_SEALED_V2 action must fit one scoped operation's body"
 );
+/// P-KEY-BUNDLE: the most devices one key bundle chunk seals to.
+pub const KEY_BUNDLE_CHUNK_DEVICES: usize = 128;
+/// P-KEY-BUNDLE: the most chunks one key bundle holds, so 131,072 devices: 26,214 accounts at
+/// five devices each, more at fewer.
+pub const MAX_KEY_BUNDLE_CHUNKS: usize = 1_024;
+/// Exact maximum canonical key bundle chunk reference: its first and last device ids, its
+/// device count (at most [`KEY_BUNDLE_CHUNK_DEVICES`], a two-byte varint), a u32 byte length as
+/// an at most five-byte varint, and its 32-byte hash = 32 + 32 + 2 + 5 + 32 = 103.
+pub const KEY_BUNDLE_CHUNK_REF_BYTES: usize = 32 + 32 + 2 + 5 + 32;
+/// Exact maximum canonical key bundle header without its extension region: V1 byte + six
+/// 32-byte ids (room, line, epoch, sealer account, device and manifest) + the sealer's u32
+/// generation as an at most five-byte varint + the entry count (at most 1,024 * 128 = 131,072,
+/// a three-byte varint) + a two-byte chunk count and [`MAX_KEY_BUNDLE_CHUNKS`] maximal
+/// references = 1 + 192 + 5 + 3 + 2 + 1,024 * 103 = 105,675.
+pub const KEY_BUNDLE_HEADER_BYTES: usize =
+    1 + 6 * 32 + 5 + 3 + 2 + MAX_KEY_BUNDLE_CHUNKS * KEY_BUNDLE_CHUNK_REF_BYTES;
+/// Exact maximum canonical key bundle chunk without its extension region: V1 byte + 32-byte
+/// epoch id + a two-byte group count and [`KEY_BUNDLE_CHUNK_DEVICES`] groups of one maximal
+/// device each = 1 + 32 + 2 + 128 * (96 + 1 + 166) = 33,699: what a device fetches beside the
+/// header to read its own key.
+pub const KEY_BUNDLE_CHUNK_BYTES: usize =
+    1 + 32 + 2 + KEY_BUNDLE_CHUNK_DEVICES * (3 * 32 + 1 + COMPACT_KEY_GRANT_DEVICE_BYTES);
+/// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
+/// plan slice S33a): a maximum u64 Postcard varint. A mask keeps the bits a
+/// newer build sets (P-FORWARD-COMPAT D8), so they count in full.
+pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 10;
 /// Bound on the id of an icon of the app's built-in set, kebab-case ASCII:
 /// a role's badge or a channel's icon (test round 1, T10).
 pub const ROOM_ICON_ID_BYTES: usize = 48;
@@ -280,11 +380,11 @@ const _: () = assert!(
 /// owner decision 30): V1 byte + a role name bounded like a channel's (a
 /// one-byte Postcard varint length prefix, `ROOM_CHANNEL_NAME_BYTES` being
 /// under 128, then at most that many bytes) + the permission mask + the
-/// role's look (`ROOM_ROLE_LOOK_BYTES`) = 1 + 1 + 100 + 2 + 56 = 160.
+/// role's look (`ROOM_ROLE_LOOK_BYTES`) = 1 + 1 + 100 + 10 + 56 = 168.
 pub const ROOM_ROLE_DEFINED_ACTION_BYTES: usize =
     1 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES + ROOM_ROLE_LOOK_BYTES;
 /// Exact maximum canonical `ROLE_UPDATED` body: V1 byte + 32-byte role id +
-/// the same bounded name, mask and look = 1 + 32 + 1 + 100 + 2 + 56 = 192.
+/// the same bounded name, mask and look = 1 + 32 + 1 + 100 + 10 + 56 = 200.
 pub const ROOM_ROLE_UPDATED_ACTION_BYTES: usize =
     1 + 32 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES + ROOM_ROLE_LOOK_BYTES;
 /// Exact canonical `ROLE_DELETED` body: V1 byte + 32-byte role id = 33.
@@ -380,7 +480,7 @@ const _: () = assert!(
     "a full topic's and Space name's length prefix must be exactly two Postcard varint bytes"
 );
 const _: () = assert!(
-    ROOM_CHANNEL_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_CHANNEL_UPDATED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the largest channel metadata action must fit the scoped control body budget"
 );
 // --- Test round 1, T34: the Space's word filter and its review queue. ---
@@ -411,6 +511,27 @@ pub const ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES: usize =
 /// Exact canonical `MESSAGE_APPROVED` body: V1 byte + the approved
 /// revision's 32-byte operation = 33.
 pub const ROOM_MESSAGE_APPROVED_ACTION_BYTES: usize = 1 + 32;
+/// Maximum canonical `GOVERNANCE_CHECKPOINT` body (P-SPACE-CHECKPOINTS
+/// section 2): V1 byte + an optional previous checkpoint (1 + 32) + three
+/// commitments, each a count (a varint of at most 5 bytes) and a 32-byte
+/// root = 1 + 33 + 3 * 37 = 145, whatever the Space's size.
+pub const ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES: usize = 1 + 1 + 32 + 3 * (5 + 32);
+/// A governance checkpoint is due once this many records of its scope lie
+/// above the previous one (P-SPACE-CHECKPOINTS D6), counted from the
+/// covered frontiers, never a clock.
+pub const GOVERNANCE_CHECKPOINT_DUE_RECORDS: u64 = 256;
+/// Or once this many bytes of their bodies do: 1 MiB.
+pub const GOVERNANCE_CHECKPOINT_DUE_BYTES: u64 = 1 << 20;
+/// Exact maximum canonical `CheckpointAttestationUnsigned`: V1 byte + 32-byte
+/// room, checkpoint, state root, account and device + a five-byte device
+/// generation = 166.
+pub const CHECKPOINT_ATTESTATION_UNSIGNED_BYTES: usize = 1 + 5 * 32 + 5;
+/// Exact maximum canonical `SignedCheckpointAttestation`: V1 byte + unsigned +
+/// 64-byte device signature = 231.
+pub const SIGNED_CHECKPOINT_ATTESTATION_BYTES: usize =
+    1 + CHECKPOINT_ATTESTATION_UNSIGNED_BYTES + 64;
+/// The most attestations a device keeps of one checkpoint, and sends at once.
+pub const CHECKPOINT_ATTESTATIONS_KEPT: usize = 8;
 const _: () = assert!(
     ROOM_WORD_FILTER_ENTRY_BYTES < 1 << 7
         && ROOM_WORD_FILTER_PAGE_ENTRIES < 1 << 7
@@ -418,7 +539,8 @@ const _: () = assert!(
     "an entry's and a page's length prefixes must be one Postcard varint byte, a page a u8"
 );
 const _: () = assert!(
-    ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a full word-filter page must fit the scoped control body budget"
 );
 // --- ADR 0055 plan slice S46j: the governance record header (wire only), ---
@@ -448,6 +570,10 @@ pub const SUBJECT_CLOCK_ENTRIES: usize = 1_024;
 /// payload, a member's 32-byte account and 32-byte membership incarnation =
 /// 1 + 32 + 1 + 32 + 32 = 98.
 pub const SUBJECT_KEY_BYTES: usize = 1 + 32 + 1 + 32 + 32;
+/// Bound on an unknown subject's body (P-FORWARD-COMPAT slice 4): a subject
+/// added later stays within `SUBJECT_KEY_BYTES` with its tag of up to three
+/// varint bytes and a one-byte length prefix = 98 - 3 - 1 = 94.
+pub const UNKNOWN_SUBJECT_BODY_BYTES: usize = SUBJECT_KEY_BYTES - 4;
 /// Exact maximum canonical `SubjectClock`: a two-byte Postcard varint length
 /// prefix (`SUBJECT_CLOCK_ENTRIES`, 1,024, needs a second varint byte) plus
 /// that many entries, each a 32-byte `ChainRef` and a maximum u64 varint
@@ -528,6 +654,17 @@ pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 /// member deciding whether to approve the request. Never authenticated --
 /// this only bounds and shapes it.
 pub const ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES: usize = 64;
+/// A join-link requester's optional, self-asserted note to whoever decides the request
+/// (`JoinLinkRequest`, field 2 of its extension region): its UTF-8 byte bound.
+pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
+/// The extension region cap of a session frame: [`FRAME_EXTENSION_BYTES`] beside its largest
+/// known field, a join-link note's whole entry -- field (1), value length (2), the note's own
+/// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- so a full note still leaves a
+/// newer build the frame cap = 1,024 + 1,029 = 2,053.
+pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize =
+    FRAME_EXTENSION_BYTES + 1 + 2 + 2 + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
+/// The same note's character bound, checked with its shape.
+pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 
 /// `AuthorityPage` bounds one page of the S11a peer account-authority
 /// exchange (owner decision/gap G11): root-governance envelopes for one
@@ -621,8 +758,23 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     .checked_add(ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES)
     .expect("room scoped ops-push byte budget overflowed")
+    .checked_add(ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES)
+    .expect("room scoped ops-push byte budget overflowed")
     .checked_add(128)
     .expect("room scoped ops-push byte budget overflowed");
+/// P-RANGED-HISTORY D3: an `OpsPush` names at most this many writer-lane chains its responder
+/// holds only from a floor above what was asked.
+pub const ROOM_SCOPED_SESSION_NOT_HELD_CHAINS: usize = 8;
+/// One such chain: lane scope (32), device (32), five-byte generation and ten-byte position.
+pub const ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES: usize = 32 + 32 + 5 + 10;
+/// An `OpsPush`'s whole extension region with every chain named: its length prefix (2), the
+/// field's number (1) and value length (2), the list's length (1) and its entries = 638.
+pub const ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES: usize =
+    2 + 1 + 2 + 1 + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES <= ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
+    "an OpsPush's region must fit a frame's region cap"
+);
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
 /// (`Heads`, `WantOps`, `ObjectFetch`, `Objects`, `JoinRequest`,
 /// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,
@@ -631,6 +783,17 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PU
 pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
     .checked_add(256)
     .expect("room scoped frame-kind byte budget overflowed");
+/// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
+/// chunk, and room for a later build's wider ask.
+pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
+/// P-KEY-BUNDLE: the most bytes one `KeyBundlePart` carries: a whole header, the largest part,
+/// with its extension region.
+pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES: usize =
+    KEY_BUNDLE_HEADER_BYTES + SMALL_EXTENSION_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES + 64 <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
+    "a key bundle part must fit one scoped frame"
+);
 pub const ROOM_SCOPED_SESSION_FRAME_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_KIND_BYTES
     .checked_add(64)
     .expect("room scoped frame byte budget overflowed");
@@ -736,12 +899,17 @@ const _: () = assert!(
 /// every 30 seconds and a receiver expires it after 75 without one, so a
 /// state older than this is a replay or a stale copy.
 pub const VOICE_STATE_MAX_AGE_MS: u64 = 90_000;
+/// P-VOICE-FORWARDERS: the extension region cap of a voice state.
+pub const VOICE_STATE_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceStateUnsigned`: V1 byte + 32-byte room,
 /// channel, account and device ids + five-byte device generation + 16-byte
-/// join id + ten-byte sequence + flags byte + ten-byte creation time = 171.
-pub const VOICE_STATE_UNSIGNED_BYTES: usize = 1 + 4 * 32 + 5 + 16 + 10 + 1 + 10;
+/// join id + ten-byte sequence + flags byte + ten-byte creation time = 171,
+/// then its extension region = 171 + 256 = 427.
+pub const VOICE_STATE_UNSIGNED_BYTES: usize =
+    1 + 4 * 32 + 5 + 16 + 10 + 1 + 10 + VOICE_STATE_EXTENSION_BYTES;
 /// Exact maximum canonical `SignedVoiceState`: V1 byte + unsigned + 64-byte
-/// device signature = 236.
+/// device signature = 492. Inside it an empty region takes its one zero
+/// length byte, which a full region's bound already covers.
 pub const SIGNED_VOICE_STATE_BYTES: usize = 1 + VOICE_STATE_UNSIGNED_BYTES + 64;
 /// `VoiceState` carries at most this many signed states per frame (plan
 /// milestone M12).
@@ -752,7 +920,7 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `VoiceState` frame: V1 byte + tag byte + 32-byte
 /// topic + one-byte length prefix + 16 maximal signed states =
-/// 1 + 1 + 32 + 1 + 16 * 236 = 3,811.
+/// 1 + 1 + 32 + 1 + 16 * 492 = 7,907.
 pub const ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VOICE_STATES * SIGNED_VOICE_STATE_BYTES;
 /// Exact canonical `VoiceStateRequest` frame: V1 byte + tag byte + 32-byte
@@ -764,40 +932,41 @@ const _: () = assert!(
     "every voice presence frame must fit the scoped session frame budget"
 );
 
-/// Plan slice S44a (ADR 0055 owner decision 77): how often a device whose
-/// status sharing is on repeats its presence state in each of its Spaces.
-pub const PRESENCE_HEARTBEAT_INTERVAL_MS: u64 = 60_000;
-/// A receiver expires a device's presence this long after the state's
-/// creation time, clamped to its receipt time: two and a half heartbeats.
-pub const PRESENCE_EXPIRY_MS: u64 = 150_000;
-/// The oldest a signed presence state may be and still count as fresh. An
-/// older state is a replay or a stale copy; it is accepted only as last-seen
-/// evidence in a `PresenceRequest` answer and never forwarded.
-pub const PRESENCE_MAX_AGE_MS: u64 = 180_000;
-/// A device batches the presence states it forwards to one session for this
-/// long (owner decision 78).
-pub const PRESENCE_FORWARD_BATCH_MS: u64 = 1_000;
-/// A device answers one `PresenceRequest` with at most this many states.
-pub const PRESENCE_SNAPSHOT_MAX_STATES: usize = 1_024;
-/// A device answers one peer's `PresenceRequest` at most once per this
-/// interval.
+/// Plan slice S44a (ADR 0055 owner decision 77) and P-PRESENCE-SCALE D1: the
+/// shortest interval at which a device whose status sharing is on renews its
+/// presence state in a Space, the interval up to
+/// [`PRESENCE_RENEWAL_MEMBERS`] members.
+pub const PRESENCE_RENEWAL_MIN_MS: u64 = 60_000;
+/// P-PRESENCE-SCALE D1: the longest renewal interval, whatever the Space's
+/// size (10 minutes; the scale lab may tune it).
+pub const PRESENCE_RENEWAL_MAX_MS: u64 = 600_000;
+/// P-PRESENCE-SCALE D1: above this many members a Space's renewal interval
+/// grows in proportion, [`PRESENCE_RENEWAL_MIN_MS`] per this many members.
+pub const PRESENCE_RENEWAL_MEMBERS: u64 = 100;
+/// A device answers one `PresenceRequest` with at most this many states, a
+/// page; a `PresenceRequestEnd` names where the next one starts.
+pub const PRESENCE_SNAPSHOT_PAGE_STATES: usize = 1_024;
+/// A device answers one peer's first `PresenceRequest` page at most once per
+/// this interval; the pages after it follow on.
 pub const PRESENCE_REQUEST_MIN_INTERVAL_MS: u64 = 60_000;
 /// A device keeps an account's last-seen evidence at most 30 days (owner
 /// decision 79).
 pub const LAST_SEEN_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 const _: () = assert!(
-    PRESENCE_FORWARD_BATCH_MS < PRESENCE_HEARTBEAT_INTERVAL_MS
-        && PRESENCE_HEARTBEAT_INTERVAL_MS < PRESENCE_EXPIRY_MS
-        && PRESENCE_EXPIRY_MS < PRESENCE_MAX_AGE_MS,
-    "a presence state must outlive its heartbeat and expire before it goes stale"
+    PRESENCE_RENEWAL_MIN_MS < PRESENCE_RENEWAL_MAX_MS,
+    "the renewal interval must be able to grow with a Space"
 );
+/// P-PRESENCE-SCALE D1: the extension region cap of a presence state.
+pub const PRESENCE_STATE_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 /// Exact maximum canonical `PresenceStateUnsigned`: V1 byte + 32-byte room,
 /// account and device ids + five-byte device generation + 16-byte
 /// incarnation + ten-byte sequence + flags byte + ten-byte creation time =
-/// 139.
-pub const PRESENCE_STATE_UNSIGNED_BYTES: usize = 1 + 3 * 32 + 5 + 16 + 10 + 1 + 10;
+/// 139, then its extension region = 139 + 256 = 395.
+pub const PRESENCE_STATE_UNSIGNED_BYTES: usize =
+    1 + 3 * 32 + 5 + 16 + 10 + 1 + 10 + PRESENCE_STATE_EXTENSION_BYTES;
 /// Exact maximum canonical `SignedPresenceState`: V1 byte + unsigned +
-/// 64-byte device signature = 204.
+/// 64-byte device signature = 460. Inside it an empty region takes its one
+/// zero length byte, which a full region's bound already covers.
 pub const SIGNED_PRESENCE_STATE_BYTES: usize = 1 + PRESENCE_STATE_UNSIGNED_BYTES + 64;
 /// `PresenceState` carries at most this many signed states per frame (plan
 /// slice S44a).
@@ -808,12 +977,42 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `PresenceState` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + 32 maximal signed states =
-/// 1 + 1 + 32 + 1 + 32 * 204 = 6,563.
+/// 1 + 1 + 32 + 1 + 32 * 460 = 14,755.
 pub const ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_PRESENCE_STATES * SIGNED_PRESENCE_STATE_BYTES;
-/// Exact canonical `PresenceRequest` frame: V1 byte + tag byte + 32-byte
-/// topic + `with_last_seen` byte = 35.
-pub const ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES: usize = 1 + 1 + 32 + 1;
+/// Exact maximum canonical `PresenceRequest` frame: V1 byte + tag byte +
+/// 32-byte topic + `with_last_seen` byte + an optional 32-byte account
+/// cursor (tag byte and id) = 68.
+pub const ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES: usize = 1 + 1 + 32 + 1 + 1 + 32;
+/// P-PRESENCE-SCALE: exact maximum canonical `PresenceRequestEnd` frame: V1
+/// byte + tag byte + 32-byte topic + an optional 32-byte account cursor = 67.
+pub const ROOM_SCOPED_SESSION_PRESENCE_REQUEST_END_FRAME_BYTES: usize = 1 + 1 + 32 + 1 + 32;
+/// P-PRESENCE-SCALE D1: exact maximum canonical `PresencePush` frame: V1
+/// byte + tag byte + 32-byte topic + one-byte length prefix + 32 entries of a
+/// maximal signed state and a two-byte round = 1 + 1 + 32 + 1 + 32 * 462 =
+/// 14,819.
+pub const ROOM_SCOPED_SESSION_PRESENCE_PUSH_FRAME_BYTES: usize = 1
+    + 1
+    + 32
+    + 1
+    + ROOM_SCOPED_SESSION_PRESENCE_STATES
+        * (SIGNED_PRESENCE_STATE_BYTES + ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES);
+/// P-PRESENCE-SCALE D1: a `PresenceQuery` names at most this many accounts,
+/// the member-list rows a screen shows.
+pub const ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS: usize = 64;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS < 1 << 7,
+    "a full presence query's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `PresenceQuery` frame: V1 byte + tag byte +
+/// 32-byte topic + one-byte length prefix + 64 account ids = 2,083.
+pub const ROOM_SCOPED_SESSION_PRESENCE_QUERY_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS * 32;
+/// Exact maximum canonical `PresenceQueryAnswer` frame: V1 byte + tag byte +
+/// 32-byte topic + five-byte online count + one-byte length prefix + 64
+/// account ids = 2,088.
+pub const ROOM_SCOPED_SESSION_PRESENCE_QUERY_ANSWER_FRAME_BYTES: usize =
+    1 + 1 + 32 + 5 + 1 + ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS * 32;
 
 /// Plan slice S44a (ADR 0055 owner decision 82): a device repeats its typing
 /// signal at most this often while its user types.
@@ -844,34 +1043,92 @@ pub const SIGNED_TYPING_SIGNAL_BYTES: usize = 1 + TYPING_SIGNAL_UNSIGNED_BYTES +
 /// Exact maximum canonical `Typing` frame: V1 byte + tag byte + 32-byte
 /// topic + one maximal signed signal = 244.
 pub const ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES: usize = 1 + 1 + 32 + SIGNED_TYPING_SIGNAL_BYTES;
+/// P-PRESENCE-SCALE D2: a device tells its session peers the channel it
+/// views again this often while it stays open.
+pub const VIEWING_RENEWAL_MS: u64 = 60_000;
+/// A receiver forgets a peer's viewing notice this long after it came, two
+/// and a half renewals, unless a newer one replaced it first.
+pub const VIEWING_EXPIRY_MS: u64 = 150_000;
+const _: () = assert!(
+    VIEWING_RENEWAL_MS < VIEWING_EXPIRY_MS,
+    "a viewing notice must outlive its renewal"
+);
+/// Exact maximum canonical `Viewing` frame: V1 byte + tag byte + 32-byte
+/// topic + an optional 32-byte channel id = 67.
+pub const ROOM_SCOPED_SESSION_VIEWING_FRAME_BYTES: usize = 1 + 1 + 32 + 1 + 32;
+/// Exact canonical `ViewersQuery` frame: V1 byte + tag byte + 32-byte topic
+/// = 34.
+pub const ROOM_SCOPED_SESSION_VIEWERS_QUERY_FRAME_BYTES: usize = 1 + 1 + 32;
+/// P-PRESENCE-SCALE D2: a `Viewers` answer names at most this many accounts.
+pub const ROOM_SCOPED_SESSION_VIEWERS: usize = 16;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_VIEWERS < 1 << 7,
+    "a full viewer list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `Viewers` frame: V1 byte + tag byte + 32-byte
+/// topic + one-byte length prefix + 16 account ids = 547.
+pub const ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VIEWERS * 32;
+/// P-PRESENCE-SCALE D4: exact canonical `MentionNotice` frame: V1 byte + tag
+/// byte + 32-byte channel topic + 32-byte operation id = 66.
+pub const ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES: usize = 1 + 1 + 32 + 32;
+/// P-PRESENCE-SCALE D4: a message's author notifies at most this many
+/// mentioned accounts.
+pub const MENTION_NOTICE_ACCOUNTS: usize = 8;
+/// P-PRESENCE-SCALE D4: and at most this many devices of each.
+pub const MENTION_NOTICE_DEVICES_PER_ACCOUNT: usize = 5;
+/// P-ATTACHMENT-SWARM: an `ObjectHave` notice names at most this many
+/// attachment content ids.
+pub const ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS: usize = 16;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS < 1 << 7,
+    "a full object list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `ObjectHave` frame: V1 byte + tag byte + 32-byte
+/// channel topic + one-byte length prefix + 16 content ids = 547.
+pub const ROOM_SCOPED_SESSION_OBJECT_HAVE_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS * 32;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
-        && ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
-    "every presence and typing frame must fit the scoped session frame budget"
+        && ROOM_SCOPED_SESSION_PRESENCE_REQUEST_END_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_PRESENCE_PUSH_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_PRESENCE_QUERY_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_PRESENCE_QUERY_ANSWER_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_OBJECT_HAVE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_VIEWING_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_VIEWERS_QUERY_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every presence, typing, viewing and mention frame must fit the scoped session frame budget"
 );
 
-/// Plan slice S47b (ADR 0039): the most canonical bytes of a
-/// `RoomMemberProfileCardUnsigned` before its small avatar: V1 byte + 32-byte
+/// P-PRESENCE-SCALE section 3: the extension region cap of a member profile
+/// card, which carries its photo's hash.
+pub const ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+/// Exact maximum canonical `RoomMemberProfileCardUnsigned`: V1 byte + 32-byte
 /// room, account and manifest ids + five-byte manifest generation + 32-byte
 /// signer device id + five-byte signer generation + 32-byte signer key +
 /// ten-byte profile revision + display name (two-byte length prefix and 128
 /// bytes) + ten-byte issue time + (plan slice FF1) an optional ten-character
-/// friend code (one tag byte and ten bytes) = 332.
-const ROOM_MEMBER_PROFILE_CARD_TEXT_BYTES: usize =
-    1 + 3 * 32 + 5 + 32 + 5 + 32 + 10 + 2 + DISPLAY_NAME_BYTES + 10 + 1 + 10;
-/// Exact maximum canonical `RoomMemberProfileCardUnsigned`: the fields above,
-/// then (test round 1, T9) an optional small avatar (one tag byte, a
-/// three-byte Postcard varint length prefix and `PROFILE_SMALL_AVATAR_BYTES`):
-/// 332 + 1 + 3 + 55,138 = 55,474.
-pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize =
-    ROOM_MEMBER_PROFILE_CARD_TEXT_BYTES + 1 + 3 + PROFILE_SMALL_AVATAR_BYTES;
-const _: () = assert!(
-    PROFILE_SMALL_AVATAR_BYTES >= 1 << 14 && PROFILE_SMALL_AVATAR_BYTES < 1 << 21,
-    "a maximal small avatar's length prefix must be exactly a three-byte Postcard varint"
-);
+/// friend code (one tag byte and ten bytes) = 332, then its extension region
+/// = 332 + 256 = 588.
+pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize = 1
+    + 3 * 32
+    + 5
+    + 32
+    + 5
+    + 32
+    + 10
+    + 2
+    + DISPLAY_NAME_BYTES
+    + 10
+    + 1
+    + 10
+    + ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES;
 /// Exact maximum canonical `RoomMemberProfileCard`: V1 byte + unsigned +
-/// 64-byte device signature = 55,539.
+/// 64-byte device signature = 653.
 pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
 /// `MemberProfiles` carries at most this many cards per frame.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
@@ -879,21 +1136,26 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS < 1 << 7,
     "a full member profile card list's length prefix must be exactly one Postcard varint byte"
 );
-/// A device answers one `MemberProfilesRequest` with at most this many cards,
-/// the member count ADR 0039 bounds one exchange by.
-pub const MEMBER_PROFILES_SNAPSHOT_MAX_CARDS: usize = 1_024;
 /// Exact maximum canonical `MemberProfiles` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + eight maximal cards =
-/// 1 + 1 + 32 + 1 + 8 * 55,539 = 444,347.
+/// 1 + 1 + 32 + 1 + 8 * 653 = 5,259.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
-/// Exact canonical `MemberProfilesRequest` frame: V1 byte + tag byte +
-/// 32-byte topic = 34.
-pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES: usize = 1 + 1 + 32;
+/// P-PRESENCE-SCALE section 3: a `MemberCardsRequest` names at most this
+/// many accounts, the rows a screen shows.
+pub const ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED: usize = 64;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED < 1 << 7,
+    "a full wanted-card list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `MemberCardsRequest` frame: V1 byte + tag byte +
+/// 32-byte topic + one-byte length prefix + 64 entries of a 32-byte account
+/// id and a ten-byte held revision = 1 + 1 + 32 + 1 + 64 * 42 = 2,723.
+pub const ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED * (32 + 10);
 const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
-        && ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES
-            <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+        && ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
     "every member profile frame must fit the scoped session frame budget"
 );
 
@@ -960,6 +1222,14 @@ pub const VOICE_LINK_READY_BYTES: usize = 1 + 32;
 /// ([`STREAM_CONTROL_BYTES`]) = 435. A bare media key grant takes 432 bytes, a
 /// receiver report at most 45, a heartbeat 10 and a close 9.
 pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
+/// P-VOICE-FORWARDERS: the extension region cap of a voice link frame. A
+/// forward attachment's core (tag byte and ten-byte generation) beside it
+/// stays inside [`VOICE_LINK_FRAME_BYTES`].
+pub const VOICE_LINK_FRAME_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+const _: () = assert!(
+    1 + 1 + 10 + VOICE_LINK_FRAME_EXTENSION_BYTES <= VOICE_LINK_FRAME_BYTES,
+    "a forward attachment with a full region must fit the voice link frame budget"
+);
 const _: () = assert!(
     VOICE_LINK_HELLO_BYTES <= AUDIO_SESSION_BODY_BYTES
         && VOICE_LINK_PROOF_BYTES <= AUDIO_SESSION_BODY_BYTES
@@ -1001,9 +1271,19 @@ pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
 /// T13: the most bytes of one encoded video frame's payload.
 pub const VIDEO_FRAME_PAYLOAD_MAX_BYTES: usize = VIDEO_FRAME_MAX_BYTES - VIDEO_FRAME_ENVELOPE_BYTES;
 /// T13: the most unidirectional streams one voice link or live-audio
-/// connection lets its peer hold open at once, one per video frame in flight.
-/// Every other protocol allows none.
-pub const STREAM_MAX_UNI_STREAMS: u32 = 32;
+/// connection lets its peer hold open at once, one per frame of a share's
+/// video or sound in flight. A stream's place comes back about a round trip
+/// after it opens, so a 600 ms round trip at 50 sound and 60 video frames a
+/// second holds about 66 at once; twice that leaves room for keyframes,
+/// which hold theirs for several round trips. Every other protocol allows
+/// none.
+pub const STREAM_MAX_UNI_STREAMS: u32 = 128;
+/// T13: the most stream data one voice link or live-audio connection
+/// buffers unread, all its streams together, 48 MiB: sixteen 2 MiB keyframes
+/// plus headroom, far above the bandwidth-delay product of a 6 Mbit/s share
+/// at a 600 ms round trip (450 KB). Without it every one of
+/// [`STREAM_MAX_UNI_STREAMS`] streams could fill its own window.
+pub const STREAM_CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 48 * 1024 * 1024;
 /// T13: the most children one node of a screen share's relay tree feeds.
 pub const STREAM_MAX_CHILDREN: u8 = 8;
 /// T13: the most hops from a sharer to a viewer of its relay tree.
@@ -1061,6 +1341,11 @@ pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 8;
 pub const AUDIO_RECEIVER_REPORT_JITTER_US: u32 = 1_000_000;
 
 pub const ACTIVE_DEVICES: usize = 32;
+/// P-DEVICE-CAP: the product cap on an account's devices, below the wire bound
+/// [`ACTIVE_DEVICES`]. An approving device refuses to pair past it, and peers serve at most
+/// this many devices of one account: its most recently authorized current ones.
+pub const MAX_ACCOUNT_DEVICES: usize = 5;
+const _: () = assert!(MAX_ACCOUNT_DEVICES < ACTIVE_DEVICES);
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const CONTENT_KEY_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
@@ -1069,6 +1354,9 @@ pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 /// incarnations one account's Space directory lists; its reduction refuses
 /// more rather than truncating.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
+/// Product cap on live Space members. Its governance verdict is enforced separately from
+/// wire bounds; checkpoint metadata may record counts above it for concurrent joins.
+pub const MAX_SPACE_MEMBERS: usize = 3_000;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
 pub const SPACE_DIRECTORY_BOOTSTRAP_HINTS: usize = 4;
@@ -1092,9 +1380,21 @@ const _: () = assert!(
         && SPACE_DIRECTORY_ROOMS * SPACE_DIRECTORY_VIEW_BYTES <= ACCOUNT_VIEW_SNAPSHOT_BYTES,
     "the Space directory must fit an account operation body and the account view"
 );
+/// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
+/// the active devices of an account plus their recent generations.
+pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 256;
+/// Exact maximum canonical `ACCOUNT_CHECKPOINT` core: V1 byte + optional previous checkpoint
+/// (1 + 32) + two-byte length prefix + 256 covered heads of (32-byte device + u32 varint +
+/// u64 varint + 32-byte operation = 79) + u64 varint count + 32-byte digest = 20,302.
+pub const ACCOUNT_CHECKPOINT_BYTES: usize =
+    1 + 33 + 2 + ACCOUNT_CHECKPOINT_COVERED_HEADS * (32 + 5 + 10 + 32) + 10 + 32;
+const _: () = assert!(
+    ACCOUNT_CHECKPOINT_COVERED_HEADS < 16_384
+        && ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES <= ACCOUNT_OPERATION_BODY_BYTES,
+    "an account checkpoint must fit an account operation body"
+);
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
 pub const CONTACT_VIEWS: usize = 10_000;
-pub const ACTIVITY_VIEWS: usize = 1_000;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;
@@ -1111,9 +1411,16 @@ pub const RELATIONSHIP_STAGING_GOVERNANCE: usize = 512;
 pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
 pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = 32_768;
-pub const RELATIONSHIP_CONTACT_VIEWS: usize = 512;
-pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize = 1_024;
-pub const ACCOUNT_PEER_GOVERNANCE_FRONTIERS_: usize = 512;
+/// The most relationship peers -- friends and pending or ignored requests -- one account holds
+/// at once. The store enforces it when it writes a relationship reservation, and it bounds every
+/// reader of them: the account view's contacts and peer-governance frontiers and the device
+/// catalog's peer summaries. Space members and other peers met without a relationship never count.
+pub const MAX_RELATIONSHIP_PEERS: usize = 1_024;
+/// The most account documents (account core, notes, activity) one account holds beside its
+/// relationship documents; a relationship reservation is refused once they exceed it.
+pub const ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS: usize = 512;
+pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize =
+    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_PEERS;
 pub const DISPLAY_NAME_BYTES: usize = 128;
 pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const SMALL_AVATAR_BYTES: usize = 65_536;
@@ -1225,6 +1532,13 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
         MessageType::RoomJoin => ROOM_JOIN_CONTROL_BYTES,
         MessageType::RoomScoped => ROOM_SCOPED_SESSION_FRAME_BYTES,
+        MessageType::DmHistoryHello => DM_HISTORY_HELLO_BODY_BYTES,
+        MessageType::DmHistoryWant => DM_HISTORY_WANT_BODY_BYTES,
+        MessageType::DmHistoryPage => DM_HISTORY_PAGE_BODY_BYTES,
+        MessageType::ProfilePhotoRequest => crate::profile_photo::PROFILE_PHOTO_REQUEST_BODY_BYTES,
+        MessageType::ProfilePhotoResponse => {
+            crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
+        }
         MessageType::RoomSession
         | MessageType::RoomLive
         | MessageType::RoomBootstrap

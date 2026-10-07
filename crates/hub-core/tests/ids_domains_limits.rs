@@ -85,6 +85,12 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::SpaceBlobPreflight, 0x001e),
         (MessageType::RoomJoin, 0x001f),
         (MessageType::ArtifactAuthority, 0x0020),
+        (MessageType::RoomScoped, 0x0021),
+        (MessageType::DmHistoryHello, 0x0022),
+        (MessageType::DmHistoryWant, 0x0023),
+        (MessageType::DmHistoryPage, 0x0024),
+        (MessageType::ProfilePhotoRequest, 0x0025),
+        (MessageType::ProfilePhotoResponse, 0x0026),
     ];
 
     for (message_type, code) in registered {
@@ -92,10 +98,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0022), None);
+    assert_eq!(MessageType::from_code(0x0027), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x22];
+    let invalid_postcard_code = [0x27];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -424,8 +430,18 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
         (
+            SignatureDomain::CheckpointAttestation,
+            b"hub.checkpoint-attestation-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
             SignatureDomain::VideoFrame,
             b"hub.video-frame-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            SignatureDomain::VoiceFrame,
+            b"hub.voice-frame-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
     ];
@@ -530,6 +546,14 @@ fn aad_domains_are_closed_transcripts() {
     assert_ne!(
         aad_transcript(AadDomain::ChannelEpochKeyGrant, b"same-body").unwrap(),
         aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap()
+    );
+    assert_eq!(
+        AadDomain::ChannelKeyGrantV2.message_type(),
+        MessageType::RoomSync
+    );
+    assert_eq!(
+        AadDomain::ChannelKeyGrantV2.as_bytes(),
+        b"hub.channel-key-grant-v2-aad.v1"
     );
     assert_eq!(
         AadDomain::MediaKeyGrant.message_type(),
@@ -699,6 +723,9 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomGenesisMapValue,
             "hub.room-genesis-map-value.v1",
         ),
+        (IdentifierDomain::SpaceKeyLine, "hub.space-key-line.v1"),
+        (IdentifierDomain::KeyBundle, "hub.key-bundle.v1"),
+        (IdentifierDomain::KeyBundleChunk, "hub.key-bundle-chunk.v1"),
     ];
 
     for (domain, expected) in registry {

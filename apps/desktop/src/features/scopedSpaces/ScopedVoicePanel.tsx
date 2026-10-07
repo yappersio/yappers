@@ -9,14 +9,16 @@ import {
   TriangleAlert,
   Waypoints,
 } from "lucide-react";
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
-import type {
-  ScopedVoiceChannel,
-  ScopedVoiceParticipant,
-  ScopedVoiceState,
+import {
+  scopedVoiceTryAnotherRoute,
+  type ScopedVoiceCallNotice,
+  type ScopedVoiceChannel,
+  type ScopedVoiceParticipant,
+  type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -55,6 +57,22 @@ import {
 import { useScopedNaming } from "./useScopedNaming";
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
+/** A large call's "Reconnecting audio..." shows only once the gap outlasts this. */
+const RECONNECTING_SHOWN_AFTER_MS = 1_000;
+
+/** `notice` as the panel shows it: a reconnect only after [`RECONNECTING_SHOWN_AFTER_MS`]. */
+function useShownCallNotice(notice: ScopedVoiceCallNotice | null): ScopedVoiceCallNotice | null {
+  const reconnecting = notice === "reconnecting";
+  // One token per reconnect, so a later one waits its own second again.
+  const reconnect = useMemo(() => (reconnecting ? {} : null), [reconnecting]);
+  const [shown, setShown] = useState<object | null>(null);
+  useEffect(() => {
+    if (reconnect === null) return;
+    const timer = setTimeout(() => setShown(reconnect), RECONNECTING_SHOWN_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [reconnect]);
+  return reconnect !== null && shown !== reconnect ? null : notice;
+}
 
 /** How this device's voice links in its channel stand, as the panel shows them. */
 export interface VoicePanelLinks {
@@ -200,6 +218,7 @@ function ConnectedVoicePanel({
       }
       onLeave={(fromFocus) => void leaveFromPanel(fromFocus)}
       onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)}
+      onTryAnotherRoute={() => void scopedVoiceTryAnotherRoute().catch(() => false)}
     />
   );
 }
@@ -227,11 +246,13 @@ async function leaveFromPanel(fromFocus: boolean): Promise<void> {
  * stage) with push to talk's key at its end, the relay chip while any link
  * is relayed, the link counts, and the controls Mute, Deafen
  * (`aria-pressed`), Voice settings and Leave. The channel line is the
- * reserved line: a notice (a media error with Try again, the global
- * shortcut's failure, a refused command) takes its place, in the panel's
- * one alert region, and the panel never grows. Under the link line sits the
- * screen sharing (`screenShare`, T13): Share screen, the live section, or the
- * stream being watched.
+ * reserved line: a notice (a media error with Try again, a large call's
+ * notice, the global shortcut's failure, a refused command) takes its place,
+ * in the panel's one alert region, and the panel never grows. In a call on
+ * forwarders a line of its own says how many people this device relays it
+ * to, or offers Try another route. Under it sits the screen sharing
+ * (`screenShare`, T13): Share screen, the live section, or the stream being
+ * watched.
  */
 export function ScopedVoicePanel({
   voice,
@@ -251,6 +272,7 @@ export function ScopedVoicePanel({
   onToggleDeafen,
   onLeave,
   onRetryMedia,
+  onTryAnotherRoute,
 }: {
   voice: ScopedVoiceState;
   channel: ScopedVoiceChannel;
@@ -274,6 +296,8 @@ export function ScopedVoicePanel({
   /** Leaves the channel; `fromFocus` when Leave had keyboard focus. */
   onLeave(fromFocus: boolean): void;
   onRetryMedia(): void;
+  /** Takes this device's audio from another forwarder of a large call. */
+  onTryAnotherRoute(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -284,14 +308,17 @@ export function ScopedVoicePanel({
     channelName !== null && spaceName !== null
       ? text.channelInSpace(channelName, spaceName)
       : (channelName ?? spaceName ?? text.panelLabel);
+  const callNotice = useShownCallNotice(voice.call.notice);
   const notice =
     errorCode !== null
       ? messages.scopedSpaces.errorMessage(errorCode)
       : voice.mediaError !== null
         ? text.mediaError(voice.mediaError)
-        : voice.pushToTalk && globalShortcutStatus === "failed"
-          ? text.globalShortcutFailed(pushToTalkKey)
-          : null;
+        : callNotice !== null
+          ? text.callNotice(callNotice)
+          : voice.pushToTalk && globalShortcutStatus === "failed"
+            ? text.globalShortcutFailed(pushToTalkKey)
+            : null;
   const relayed = links.relayedPeer;
   // Night Transit's concept names the relayed peer and says the audio stays encrypted.
   const experience = useVoiceExperience();
@@ -522,6 +549,24 @@ export function ScopedVoicePanel({
           </span>
         )}
       </p>
+      {voice.call.forwarded && (
+        <p data-scope="voice-panel" data-part="call-line"
+          className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-call-line"
+        >
+          {voice.call.relayingFor > 0 ? (
+            <span data-truncate="">{text.relayingFor(voice.call.relayingFor)}</span>
+          ) : (
+            <HubButton
+              variant="link"
+              size="xs"
+              data-voice-part="another-route"
+              onClick={onTryAnotherRoute}
+            >
+              {text.tryAnotherRoute}
+            </HubButton>
+          )}
+        </p>
+      )}
       {screenShare}
       <div data-scope="voice-panel" data-part="controls"
         className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-controls"

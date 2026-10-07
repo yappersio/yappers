@@ -6,7 +6,11 @@
 //     answers `busy` to a second one while the first runs, and that is no news.
 //   - A picker that is cancelled is nothing to tell.
 
-import type { ShareQuality, StreamPeer } from "../../bridge/screenShareBridge";
+import {
+  openScreenRecordingSettings,
+  type ShareQuality,
+  type StreamPeer,
+} from "../../bridge/screenShareBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import { callMessages } from "../calls/callMessages";
@@ -22,7 +26,13 @@ export interface ShareActionDependencies {
   share: ShareController;
   watch: WatchController;
   text(): Text;
-  notify(notice: { tone: "info" | "warning"; title: string }): void;
+  notify(notice: {
+    tone: "info" | "warning";
+    title: string;
+    action?: { label: string; onAction(): void };
+  }): void;
+  /** Opens where macOS allows Hub to record the screen. */
+  openCaptureSettings(): void;
 }
 
 const productionDependencies: ShareActionDependencies = {
@@ -30,6 +40,7 @@ const productionDependencies: ShareActionDependencies = {
   watch: watchController,
   text: () => callMessages().screenShare,
   notify: (notice) => void toast.show(notice),
+  openCaptureSettings: () => void openScreenRecordingSettings().catch(() => undefined),
 };
 
 /** Opens the picker again; the stream goes on with the new source. */
@@ -49,6 +60,13 @@ export async function changeShareSource(
     case "capture_failed":
     case "unsupported":
       dependencies.notify({ tone: "warning", title: text.changeSourceFailed });
+      break;
+    case "capture_denied":
+      dependencies.notify({
+        tone: "warning",
+        title: text.captureDenied,
+        action: { label: text.openSettings, onAction: dependencies.openCaptureSettings },
+      });
       break;
   }
   return result;

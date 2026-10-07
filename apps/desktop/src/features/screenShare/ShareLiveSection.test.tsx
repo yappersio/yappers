@@ -36,13 +36,18 @@ const NAMES: Record<string, string> = {
   [KENJI.accountId]: "Kenji Sato",
 };
 
-function render(share: Partial<LiveShare> = {}, locale: "en" | "tr" = "en"): string {
+function render(
+  share: Partial<LiveShare> = {},
+  locale: "en" | "tr" = "en",
+  showPreview = true,
+): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <ShareLiveView
         share={{ ...LIVE, ...share }}
         nameOf={(accountId) => NAMES[accountId] ?? accountId}
         previewLabel="Preview of what you share"
+        showPreview={showPreview}
         onStop={() => {}}
         onChangeSource={() => {}}
         onQuality={() => {}}
@@ -82,6 +87,13 @@ describe("ShareLiveView", () => {
     expect(html).toContain('data-scope="share-preview"');
     expect(html).toMatch(/<video[^>]*\bmuted\b/u);
     expect(html).toContain("data-empty");
+  });
+
+  it("shows no preview where Rust captures natively, and the facts take the room", () => {
+    const html = render({}, "en", false);
+    expect(html).not.toContain('data-scope="share-preview"');
+    expect(html).toContain('data-preview="none"');
+    expect(words(html)).toContain("1080p \u00b7 30 fps");
   });
 
   it("counts who watches, on the button that opens them", () => {

@@ -58,7 +58,7 @@ export function DevicesRoute({
             </h1>
           </div>
         </StageHeaderSlot>
-        <main className="devices-route" aria-labelledby="devices-heading">
+        <main className="devices-route hub-empty-body" aria-labelledby="devices-heading">
           <HubEmptyState
             kind="error"
             size="page"
@@ -128,7 +128,7 @@ export function DevicesRoute({
 
   return (
     <>
-      <DevicesNav devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
+      <DevicesNav accountId={projection.accountId} devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
       <StageHeaderSlot>
         <div data-scope="devices-header" data-part="root"
           className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"
@@ -155,7 +155,7 @@ export function DevicesRoute({
         </div>
       </StageHeaderSlot>
 
-      <main className="devices-route" aria-labelledby="devices-heading">
+      <main className="devices-route hub-empty-body" aria-labelledby="devices-heading">
         <div className="hub-visually-hidden" role="status">
           <span>{messages.devices.activeCount(counts.active)}</span>
           <span>{messages.devices.inactiveCount(counts.inactive)}</span>
@@ -182,6 +182,7 @@ export function DevicesRoute({
           />
         ) : (
           <DeviceMap
+            accountId={projection.accountId}
             devices={projection.devices}
             localDeviceId={projection.localDeviceId}
             localDeviceGeneration={projection.localDeviceGeneration}

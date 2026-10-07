@@ -514,6 +514,8 @@ fn profile_operation(
         about: None,
         status: None,
         small_avatar: None,
+        banner: None,
+        ext: Default::default(),
     };
     account_operation(
         device,
@@ -537,6 +539,7 @@ fn contact_blocked_operation(
         version: WireVersion::new(),
         peer_account,
         request_id: None,
+        ext: Default::default(),
     };
     account_operation(
         device,

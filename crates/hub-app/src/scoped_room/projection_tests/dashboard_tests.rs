@@ -13,6 +13,7 @@ fn name(account: &TestAccount, value: &str) {
                 about: None,
                 status: None,
                 avatar: ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
             },
             500,
         )
@@ -22,6 +23,23 @@ fn name(account: &TestAccount, value: &str) {
         .rebuild_account_view(account.account_id())
         .unwrap();
 }
+/// Runs `reader`'s decrypt worker over `room` until nothing is left to
+/// derive: unread mentions count the rows it files (P2.1), and no background
+/// worker runs here.
+fn derive_all(reader: &TestAccount, room: RoomId) {
+    let rooms = reader.app.scoped_rooms();
+    for _ in 0..10 {
+        if rooms
+            .run_decrypt_chunk(reader.device(), room)
+            .unwrap()
+            .emptied
+        {
+            return;
+        }
+    }
+    panic!("the decrypt worker never emptied its queue");
+}
+
 fn transfer(from: &TestAccount, to: &TestAccount, room: RoomId, channel: RoomChannelId) {
     move_writer_lane(
         &from.app,
@@ -148,6 +166,7 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
         )
         .unwrap();
     import_foreign_unread_fixture(&member, &owner, room, channel);
+    derive_all(&member, room);
     let rooms = member.app.scoped_rooms();
     let first = rooms.spaces_dashboard(member.device()).unwrap().remove(0);
     assert_eq!(first.member_count, 2);
@@ -168,6 +187,7 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
         .send_text(owner.device(), room, channel, "late @cagri", 3500)
         .unwrap();
     import_foreign_unread_fixture(&member, &owner, room, channel);
+    derive_all(&member, room);
     let late = rooms.spaces_dashboard(member.device()).unwrap().remove(0);
     assert_eq!(late.unread_count, 1);
     assert_eq!(late.mention_count, 1);
@@ -193,6 +213,7 @@ fn dashboard_rechecks_edited_deleted_mentions_and_latest_visible_activity() {
         .send_text(owner.device(), room, channel, "@Deniz", 3000)
         .unwrap();
     transfer(&owner, &member, room, channel);
+    derive_all(&member, room);
     assert_eq!(
         member
             .app
@@ -215,6 +236,7 @@ fn dashboard_rechecks_edited_deleted_mentions_and_latest_visible_activity() {
         )
         .unwrap();
     transfer(&owner, &member, room, channel);
+    derive_all(&member, room);
     let edited = member
         .app
         .scoped_rooms()
@@ -233,6 +255,7 @@ fn dashboard_rechecks_edited_deleted_mentions_and_latest_visible_activity() {
         .delete_message(owner.device(), room, channel, sent.operation_id, 5000)
         .unwrap();
     transfer(&owner, &member, room, channel);
+    derive_all(&member, room);
     let deleted = member
         .app
         .scoped_rooms()
@@ -276,6 +299,7 @@ fn dashboard_keeps_missing_unread_bodies_explicitly_partial_then_recovers_locall
     assert!(pending.mentions_partial);
     assert!(pending.channels[0].mentions_partial);
     transfer(&owner, &member, room, channel);
+    derive_all(&member, room);
     let ready = member
         .app
         .scoped_rooms()
@@ -425,6 +449,7 @@ fn dashboard_respects_from_grant_history_for_unread_mentions_and_recent_activity
             .unwrap();
     }
     transfer(&owner, &member, room, channel);
+    derive_all(&member, room);
     let before = member
         .app
         .scoped_rooms()
@@ -438,6 +463,7 @@ fn dashboard_respects_from_grant_history_for_unread_mentions_and_recent_activity
         .send_text(owner.device(), room, channel, "@Deniz after grant", 2100)
         .unwrap();
     transfer(&owner, &member, room, channel);
+    derive_all(&member, room);
     let after = member
         .app
         .scoped_rooms()

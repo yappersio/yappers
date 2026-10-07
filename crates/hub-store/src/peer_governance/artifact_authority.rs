@@ -190,7 +190,10 @@ impl PeerGovernanceRepository<'_> {
         let current = artifact_governance
             .current()
             .ok_or(ArtifactAuthorityEvaluationError::MissingCurrentCarriage)?;
-        let delta = self.prepare_merge_validated(local_account, peer_account, current)?;
+        // A packet sender's governance is kept only beside a relationship reservation: a friend
+        // request's in the write that stages it, any other packet's from an accepted contact.
+        let delta =
+            self.prepare_relationship_merge_validated(local_account, peer_account, current)?;
         let evaluation = evaluate(delta.expected_governance())?;
         if delta.proposed_governance().operations() != current.operations() {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());

@@ -127,16 +127,12 @@ export const messagesMessages: MessageCatalog["messages"] = {
   appearanceGroupSurface: "Yüzey",
   appearanceGroupMessages: "Mesajlar",
   appearanceGroupBackground: "Arka plan",
-  appearanceMaterial: "Malzeme",
-  appearanceSolid: "Opak",
-  appearanceSoftGlass: "Yumuşak cam",
   appearanceBackground: "Arka plan",
   appearanceBackgroundNone: "Yok",
   appearanceBackgroundCanvas: "Pencere",
   appearanceBackgroundMuted: "Sade",
   appearanceBackgroundAccent: "Vurgu",
   appearanceManagedImage: "Senin görselin",
-  appearanceSurfaceOpacity: "Yüzey opaklığı",
   appearanceFrameStrength: "Çerçeve belirginliği",
   appearanceFrameTint: "Çerçeve tonu",
   appearanceFrameNeutral: "Nötr",
@@ -244,6 +240,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   today: "Bugün",
   yesterday: "Dün",
   newMessagesDivider: "Yeni mesajlar",
+  needsNewerVersion: "Bu mesaj için Yappers'ın daha yeni bir sürümü gerekiyor",
   jumpToNew: (count: number) =>
     count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
   newMessagesFrom: (name: string, count: number) => `${name} kişisinden ${count} yeni mesaj`,
@@ -252,6 +249,30 @@ export const messagesMessages: MessageCatalog["messages"] = {
   copyText: "Metni kopyala",
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
+  // Edit and delete of the reader's own DMs (P-MULTI-DEVICE-DM, D4).
+  editMessage: "Mesajı düzenle",
+  deleteMessage: "Mesajı sil",
+  editedMarker: "(düzenlendi)",
+  saveEdit: "Kaydet",
+  cancelEdit: "Vazgeç",
+  editFailed: "Düzenleme kaydedilemedi",
+  deleteMessageTitle: "Bu mesaj silinsin mi?",
+  deleteMessageDetail:
+    "Herkesin cihazına silme ulaştıkça kaldırılır. Değiştirilmiş bir uygulama kopyasını saklayabilir.",
+  changeError: (code: string) => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
+    switch (code) {
+      case "direct_message_change_unavailable":
+        return "Yalnızca kendi mesajlarını değiştirebilirsin.";
+      case "direct_message_edit_empty":
+        return "Mesaj boş olamaz.";
+      case "packet_payload_too_large":
+        return "Mesaj çok uzun.";
+      default:
+        return "Birazdan yeniden dene.";
+    }
+  },
 
   // Composer.
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
@@ -261,7 +282,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   e2eeAbbreviation: "E2EE",
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "önce senin cihazlarında saklanır",
-  composerE2eeFooterDetail: "Cihazlarında saklanır",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
   draftTooLarge: "Bu mesaj 16.384 baytı aşıyor. Göndermek için kısalt.",
   send: "Gönder",
@@ -321,8 +341,8 @@ export const messagesMessages: MessageCatalog["messages"] = {
         return "İletim durumu tam yenilenemedi.";
     }
   },
-  deliveryRefreshFailed:
-    "Onaylı alındı bilgisi olmayan mesajlar, bu düzelene kadar işaretsiz görünür.",
+  deliveryRefreshFailed: (time: string) => `Teslim işaretleri yenilenemedi · ${time} denendi`,
+  deliveryRefreshRetrying: "Teslim işaretleri yenileniyor…",
   retryDeliveryFacts: "Yeniden dene",
   retryDelivery: "Tekrar dene",
   retryRequested: "Yeniden deneme istendi.",
@@ -350,7 +370,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileAbout: "Hakkında",
   profileAccountId: "Hesap kimliği",
   profileRelationship: "İlişki",
-  profileNotProvided: "Belirtilmemiş",
   localControls: "Bu cihazda",
   localControlsDetail:
     "Geçmiş ve okundu durumu her cihazında ayrı tutulur.",

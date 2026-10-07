@@ -11,9 +11,9 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     document::RelationshipDocumentIdBody,
+    domain::ProfileBannerKey,
     governance::SignedOp,
-    ids::{AccountId, PacketId},
-    limits::{ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, RELATIONSHIP_CONTACT_VIEWS},
+    ids::{AccountId, OperationId, PacketId},
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
@@ -25,23 +25,24 @@ use hub_core::{
         RelationshipPeerSafetyGate, RelationshipQuarantineEntry, RelationshipQuarantineFrontier,
         RelationshipQuarantineSetHashBody, derive_relationship_quarantine_set_hash,
     },
-    wire::{SyncDocumentDescriptorKind, WireVersion},
+    wire::{ContactState, SyncDocumentDescriptorKind, WireVersion},
 };
 use hub_store::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, Store, UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
-    AccountReducerInput, AccountRelationshipView, AccountViewBuildError, CompleteGovernance,
-    CompleteGovernanceError, DocumentCatalog, DocumentCatalogError, ExternalContactEvidenceCatalog,
-    ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
-    RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
-    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
-    SourceReduction, ValidatedAccountViewCheckpoint, blocked_policy_peers, build_account_view,
-    prepare_account_view_checkpoint, project_account_relationship, reduce_account,
-    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, reduce_source_generation, validate_complete_governance,
+    AccountReducerInput, AccountRelationshipView, AccountViewBuildError, AppliedAccountCheckpoint,
+    CompleteGovernance, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
+    ExternalContactEvidenceCatalog, ManifestCatalog, ManifestCatalogError,
+    PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipDirectionQuarantine,
+    RelationshipDocument, RelationshipDocumentError, RelationshipLaneInput,
+    RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
+    RelationshipPairInput, SourceReduceError, SourceReduction, ValidatedAccountViewCheckpoint,
+    blocked_policy_peers, build_account_view, prepare_account_view_checkpoint,
+    project_account_relationship, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    validate_complete_governance,
 };
 
 use crate::HubApp;
@@ -51,6 +52,10 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: ValidatedAccountViewCheckpoint,
     pub(crate) base: hub_viewbase::AccountReduction,
+    /// The account's source chains as the view reduced them, and the account checkpoint they
+    /// reduced under (P-ACCOUNT-LOG AL5).
+    pub(crate) sources: Vec<SourceReduction>,
+    pub(crate) applied_checkpoint: Option<AppliedAccountCheckpoint>,
     #[cfg(test)]
     pub(crate) used_cached_authority: bool,
 }
@@ -77,6 +82,9 @@ impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
     }
 }
 
+/// C25: per account, its last published view's profile operation and that profile's banner.
+pub(crate) type ProfileBanners = BTreeMap<AccountId, (OperationId, Option<ProfileBannerKey>)>;
+
 impl HubApp {
     pub(crate) fn prepare_accepted_artifact_ingress(
         &self,
@@ -96,26 +104,12 @@ impl HubApp {
                 )?);
         }
         let projected_peer = authority.projected_peer_governance_evidence();
-        let mut evidence = self
+        let evidence = self
             .store()
             .account_views()
-            .load_checkpoint_candidate(local_account)?;
-        if evidence.activity_withheld() {
-            // Installing the projected contact writes activity-retention Ready,
-            // which admits the activity documents this evidence withheld:
-            // establish Ready with a rebuilt publication and read them first.
-            let rebuilt = prepare_account_view_from_evidence(evidence, false, None)?;
-            self.store()
-                .account_views()
-                .publish_rebuilt_checkpoint(&rebuilt.evidence, &rebuilt.checkpoint)
-                .map_err(hub_store::PreparedAcceptedArtifactIngressError::from)?;
-            evidence = self
-                .store()
-                .account_views()
-                .load_checkpoint_candidate(local_account)?;
-        }
-        let evidence = evidence.with_projected_peer_governance(projected_peer)?;
-        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
+            .load_checkpoint_candidate(local_account)?
+            .with_projected_peer_governance(projected_peer)?;
+        let prepared = prepare_account_view_from_evidence(self.store(), evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
             checkpoint,
@@ -162,25 +156,42 @@ impl HubApp {
         {
             return Ok(checkpoint);
         }
-        let gate = Arc::clone(
-            self.account_view_refreshes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(account_id)
-                .or_default(),
-        );
-        let _refreshing = gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(checkpoint) = self
-            .store()
-            .account_views()
-            .load_current_checkpoint(account_id)?
-        {
-            return Ok(checkpoint);
-        }
-        #[cfg(test)]
-        self.account_view_refresh_count
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.rebuild_account_view(account_id)
+        // R-DESK-1: waiting for another reader's rebuild, and rebuilding, block
+        // on the store; from async code they run without holding a worker.
+        crate::run_store_work(|| -> Result<_, RebuildAccountViewError> {
+            let gate = Arc::clone(
+                self.account_view_refreshes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(account_id)
+                    .or_default(),
+            );
+            let _refreshing = gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(checkpoint) = self
+                .store()
+                .account_views()
+                .load_current_checkpoint(account_id)?
+            {
+                return Ok(checkpoint);
+            }
+            #[cfg(test)]
+            self.account_view_refresh_count
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.rebuild_account_view(account_id)
+        })
+    }
+
+    /// P-NO-CAPS D2: the block of `peer_account` standing for `account_id`, from the block
+    /// index its last published view wrote. A reader that must see the current blocks reads
+    /// [`Self::current_account_view`] first.
+    pub(crate) fn account_block(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<OperationId>, RebuildAccountViewError> {
+        self.store()
+            .account_block(account_id, peer_account)
+            .map_err(|error| AccountViewCheckpointStoreError::from(error).into())
     }
 
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
@@ -198,11 +209,7 @@ impl HubApp {
         Ok(self.publish_rebuilt_account_view(prepared)?.base)
     }
 
-    /// Publishes a rebuilt checkpoint and returns the preparation that is
-    /// current afterwards. Evidence read while activity-retention Ready was
-    /// missing withholds the activity documents, and the publication writes
-    /// Ready, so that checkpoint is stale once committed: the view is then
-    /// prepared and published once more over the documents Ready admits.
+    /// Publishes a rebuilt checkpoint and returns its preparation.
     fn publish_rebuilt_account_view(
         &self,
         prepared: PreparedAccountViewPublication,
@@ -210,54 +217,60 @@ impl HubApp {
         self.store()
             .account_views()
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-        if !prepared.evidence.activity_withheld() {
-            return Ok(prepared);
-        }
-        let current = self.prepare_rebuilt_account_view(prepared.evidence.account_id())?;
-        self.store()
-            .account_views()
-            .publish_rebuilt_checkpoint(&current.evidence, &current.checkpoint)?;
-        Ok(current)
+        self.remember_profile_banner(&prepared.base);
+        Ok(prepared)
     }
 
-    pub(crate) fn prepare_activity_retention_admission(
+    fn remember_profile_banner(&self, reduction: &hub_viewbase::AccountReduction) {
+        let account_id = reduction.snapshot().id_body.account_id;
+        let profile = reduction.profile();
+        let mut banners = self
+            .profile_banners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &profile.profile {
+            Some(selected) => {
+                banners.insert(account_id, (selected.operation_id, profile.banner.clone()));
+            }
+            None => {
+                banners.remove(&account_id);
+            }
+        }
+    }
+
+    /// C25: the banner of `account_id`'s profile operation `operation_id`, which a view the
+    /// caller read selected. The stored view keeps its shape without the banner, so the banner of
+    /// each published view's profile is kept in memory, and read here; a cold app rebuilds the
+    /// view once. `None` when a newer profile replaced that operation: the caller reads the view
+    /// again.
+    pub(crate) fn profile_banner(
         &self,
         account_id: AccountId,
-    ) -> Result<hub_store::PreparedActivityRetentionAdmission, RebuildAccountViewError> {
-        let prepared = self.prepare_rebuilt_account_view(account_id)?;
-        Ok(self
-            .store()
-            .account_views()
-            .prepare_activity_retention_admission(&prepared.evidence, &prepared.checkpoint)?)
+        operation_id: OperationId,
+    ) -> Result<Option<Option<ProfileBannerKey>>, RebuildAccountViewError> {
+        if let Some(banner) = self.remembered_profile_banner(account_id, operation_id) {
+            return Ok(Some(banner));
+        }
+        let reduction = self.rebuild_account_reduction(account_id)?;
+        let profile = reduction.profile();
+        Ok(profile
+            .profile
+            .as_ref()
+            .filter(|selected| selected.operation_id == operation_id)
+            .map(|_| profile.banner.clone()))
     }
 
-    pub(crate) fn rebuild_account_view_with_activity_admission(
+    fn remembered_profile_banner(
         &self,
-        admission: &hub_store::PreparedActivityRetentionAdmission,
-    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        let evidence = self
-            .store()
-            .account_views()
-            .load_checkpoint_candidate_with_activity_admission(admission)
-            .map_err(AccountViewPublicationError::from)?;
-        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
-        let checkpoint = prepared.checkpoint.checkpoint().clone();
-        self.store()
-            .account_views()
-            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-        Ok(checkpoint)
-    }
-
-    pub(crate) fn rebuild_account_reduction_with_activity_admission(
-        &self,
-        admission: &hub_store::PreparedActivityRetentionAdmission,
-    ) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
-        let evidence = self
-            .store()
-            .account_views()
-            .load_checkpoint_candidate_with_activity_admission(admission)
-            .map_err(AccountViewPublicationError::from)?;
-        Ok(prepare_account_view_from_evidence(evidence, false, None)?.base)
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Option<Option<ProfileBannerKey>> {
+        self.profile_banners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account_id)
+            .filter(|(selected, _)| *selected == operation_id)
+            .map(|(_, banner)| banner.clone())
     }
 
     pub fn complete_pairing_catch_up(
@@ -269,7 +282,7 @@ impl HubApp {
         self.complete_prepared_pairing_catch_up(session_id, prepared)
     }
 
-    fn prepare_rebuilt_account_view(
+    pub(crate) fn prepare_rebuilt_account_view(
         &self,
         account_id: AccountId,
     ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
@@ -286,17 +299,6 @@ impl HubApp {
         session_id: hub_core::ids::PairingSessionId,
         prepared: PreparedAccountViewPublication,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        // The ready transition writes activity-retention Ready, which admits
-        // the activity documents this evidence withheld: establish Ready with
-        // a rebuilt publication first so the ready checkpoint covers them.
-        let prepared = if prepared.evidence.activity_withheld() {
-            self.store()
-                .account_views()
-                .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-            self.prepare_rebuilt_account_view(prepared.evidence.account_id())?
-        } else {
-            prepared
-        };
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
             .account_views()
@@ -352,7 +354,7 @@ pub(crate) fn prepare_account_view_publication(
     let evidence = store
         .account_views()
         .load_publication_candidate(account_id, packet_id)?;
-    prepare_account_view_from_evidence(evidence, true, None)
+    prepare_account_view_from_evidence(store, evidence, true, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view(
@@ -378,7 +380,7 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(evidence, false, authority)
+    prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -391,10 +393,11 @@ pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
     if evidence.peer_governance().is_empty() {
         return Ok(None);
     }
-    prepare_account_view_from_evidence(evidence, false, None).map(Some)
+    prepare_account_view_from_evidence(store, evidence, false, None).map(Some)
 }
 
 fn prepare_account_view_from_evidence(
+    store: &Store,
     evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
@@ -466,8 +469,13 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let (source_reductions, account_documents) =
-        reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
+    let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
+        store,
+        account_id,
+        local_governance,
+        local_manifests,
+        &evidence,
+    )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let external = ExternalContactEvidenceCatalog::empty();
     let base = reduce_account(AccountReducerInput {
@@ -482,7 +490,7 @@ fn prepare_account_view_from_evidence(
         .flat_map(SourceReduction::accepted)
         .collect::<Vec<_>>();
     let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
-    let relationships = reduce_relationships(
+    let (relationships, unrelated_blocks) = reduce_relationships(
         account_id,
         &evidence,
         local_governance,
@@ -496,23 +504,27 @@ fn prepare_account_view_from_evidence(
         built.snapshot().id_body.source_heads.clone(),
         finalize_publication,
     )?;
-    let checkpoint = prepare_account_view_checkpoint(&built, frontier)?;
+    let checkpoint = prepare_account_view_checkpoint(&built, frontier, unrelated_blocks)?;
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint,
         base,
+        sources: source_reductions,
+        applied_checkpoint,
         #[cfg(test)]
         used_cached_authority,
     })
 }
 
 fn reduce_local_account_evidence(
+    store: &Store,
     account_id: AccountId,
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
     evidence: &UntrustedAccountViewEvidence,
 ) -> Result<
     (
+        Option<AppliedAccountCheckpoint>,
         Vec<SourceReduction>,
         Vec<hub_core::governance::DocumentIdBody>,
     ),
@@ -565,19 +577,21 @@ fn reduce_local_account_evidence(
         hub_core::governance::derive_document_id(body)
             .expect("validated account document descriptor derives")
     });
-    let mut reductions = Vec::new();
-    for ((device_id, device_generation), operations) in operations_by_selector {
-        reductions.push(reduce_source_generation(
-            account_id,
-            device_id,
-            device_generation,
-            governance,
-            &operations,
-            manifests,
-        )?);
+    // Every chain reduces under the account's winning checkpoint, which links a covered
+    // selector over its pruned activity operations (P-ACCOUNT-LOG AL5).
+    let (applied, by_selector) = crate::rebuild::reduce_account_sources_once_verified(
+        store,
+        account_id,
+        governance,
+        &operations_by_selector,
+        manifests,
+    )
+    .into_parts();
+    let mut reductions = Vec::with_capacity(by_selector.len());
+    for reduction in by_selector.into_values() {
+        reductions.push(reduction?);
     }
-    reductions.sort_by_key(|reduction| (reduction.device_id(), reduction.device_generation()));
-    Ok((reductions, descriptors))
+    Ok((applied, reductions, descriptors))
 }
 
 struct PeerContext {
@@ -824,7 +838,13 @@ fn reduce_relationships(
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, PeerContext>,
     source_operations: &[&hub_viewbase::AcceptedSourceOperation],
-) -> Result<Vec<AccountRelationshipView>, AccountViewPublicationError> {
+) -> Result<
+    (
+        Vec<AccountRelationshipView>,
+        BTreeMap<AccountId, OperationId>,
+    ),
+    AccountViewPublicationError,
+> {
     let documents = evidence
         .documents()
         .iter()
@@ -890,25 +910,19 @@ fn reduce_relationships(
         })?;
         views.push(project_account_relationship(&pair, &policies)?);
     }
-    // Plan slice S40c: an account blocked with nothing else between the two
-    // -- no request, so no relationship document reserved -- has its pair
-    // reduced over no public event, so the block shows as a contact and
-    // every surface reading the blocks refuses it. Only a standing block adds
-    // a view, in account order, while the view's bounds leave room.
+    // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
+    // no relationship document reserved -- has its pair reduced over no public event. A block
+    // that stands goes to the block index, never to the contacts, so no count refuses it and
+    // it takes no relationship slot.
     let reserved: BTreeSet<AccountId> = evidence
         .reservations()
         .iter()
         .map(|reservation| reservation.descriptor.peer_account)
         .collect();
-    let mut contacts = views.iter().filter(|view| view.contact().is_some()).count();
+    let mut unrelated_blocks = BTreeMap::new();
     for peer_account in blocked_policy_peers(local_account, source_operations) {
         if reserved.contains(&peer_account) {
             continue;
-        }
-        if views.len() >= ACCOUNT_PEER_GOVERNANCE_FRONTIERS_
-            || contacts >= RELATIONSHIP_CONTACT_VIEWS
-        {
-            break;
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
             event_account: local_account,
@@ -935,12 +949,15 @@ fn reduce_relationships(
             public_pair: &pair,
         })?;
         let view = project_account_relationship(&pair, &policies)?;
-        if view.contact().is_some() {
-            contacts += 1;
-            views.push(view);
+        if let Some(contact) = view.contact() {
+            let block = contact
+                .private_policy_operation_id
+                .filter(|_| contact.state == ContactState::BLOCKED)
+                .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+            unrelated_blocks.insert(peer_account, block);
         }
     }
-    Ok(views)
+    Ok((views, unrelated_blocks))
 }
 
 fn relationship_records(
@@ -1171,94 +1188,81 @@ impl From<AccountViewPublicationError> for RebuildAccountViewError {
     }
 }
 
+/// R-SYNC-4: peer governance persisted for a peer without a relationship -- a Space member, a
+/// stranger -- never reaches the account view, so no number of them can make it unreadable.
 #[cfg(test)]
-mod activity_admission_tests {
+mod relationship_peer_scope_tests {
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, MailboxInboxId},
+    };
+    use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+
     use super::*;
-    use crate::{InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate};
-    use hub_core::domain::ProfileDisplayName;
-    use hub_core::wire::DocumentKind;
+    use crate::{AccountInitializationOutcome, InitialVaultProtector};
+
+    /// One past the 512 peers the account view used to read every closure of.
+    const NON_RELATIONSHIP_PEERS: usize = 513;
+
+    struct CountingEntropy(u64);
+
+    impl EntropySource for CountingEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 = self.0.wrapping_add(1);
+            let counter = self.0.to_le_bytes();
+            for (index, byte) in destination.iter_mut().enumerate() {
+                *byte = counter[index % counter.len()] ^ index.to_le_bytes()[0];
+            }
+            Ok(())
+        }
+    }
 
     #[test]
-    fn activity_admission_preparation_has_no_durable_effect() {
+    fn account_view_rebuild_survives_513_non_relationship_peer_closures() {
         let directory = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(directory.path())).unwrap();
-        app.create_account(InitialVaultProtector::WindowsUser)
-            .unwrap();
-        let account = app.store().local_identity().unwrap().unwrap().account_id();
-        let device = app.unlock_local_device_windows().unwrap();
-        app.profile_authoring()
-            .set(
-                device.signing_device(),
-                ProfileUpdate {
-                    display_name: ProfileDisplayName::new("activity admission".to_owned()).unwrap(),
-                    about: None,
-                    status: None,
-                    avatar: ProfileAvatarUpdate::Keep,
-                },
-                1,
+        let password = hub_crypto::VaultPassword::new("relationship-peer-scope-test");
+        let AccountInitializationOutcome::Ready(initialized) = app
+            .import_account(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                InitialVaultProtector::Password(&password),
             )
-            .unwrap();
-        device.lock();
-        let entry = app
-            .store()
-            .documents()
-            .catalog_entries(account)
             .unwrap()
-            .into_iter()
-            .find(|entry| {
-                entry
-                    .descriptor
-                    .account
-                    .as_ref()
-                    .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
-            })
-            .unwrap();
-        let descriptor =
-            hub_store::DocumentDescriptor::new(account, entry.descriptor.account.unwrap()).unwrap();
-        let snapshot = app
-            .store()
-            .documents()
-            .get(account, descriptor.document_id)
-            .unwrap()
-            .unwrap();
-        app.store()
-            .documents()
-            .compare_and_replace(
-                &descriptor,
-                Some(snapshot.revision),
-                &snapshot.heads,
-                &snapshot.bytes,
-            )
-            .unwrap();
-        assert!(
+        else {
+            panic!("fresh store must create account");
+        };
+        let account_id = initialized.identity().account_id();
+        let mut entropy = CountingEntropy(0);
+        for _ in 0..NON_RELATIONSHIP_PEERS {
+            let root = AccountMnemonic::generate(&mut entropy)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+            let authorization = root
+                .authorize_device(
+                    &device,
+                    IrohEndpointId::from_bytes([7; 32]),
+                    MailboxInboxId::from_bytes([8; 32]),
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap();
+            app.store()
+                .peer_governance()
+                .merge_verified_closure(account_id, root.account_id(), &[authorization])
+                .unwrap();
+        }
+
+        let rebuilt = app.rebuild_account_view(account_id).unwrap();
+        assert!(rebuilt.frontier.peer_governance.as_slice().is_empty());
+        assert!(rebuilt.snapshot.id_body.contacts.as_slice().is_empty());
+        assert_eq!(
             app.store()
                 .account_views()
-                .load_current_checkpoint(account)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            app.store()
-                .activity_retention()
-                .ready(account)
-                .unwrap()
-                .is_none()
-        );
-        let admission = app.prepare_activity_retention_admission(account).unwrap();
-        assert_eq!(admission.account_id(), account);
-        assert!(
-            app.store()
-                .account_views()
-                .load_current_checkpoint(account)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            app.store()
-                .activity_retention()
-                .ready(account)
-                .unwrap()
-                .is_none()
+                .load_current_checkpoint(account_id)
+                .unwrap(),
+            Some(rebuilt)
         );
     }
 }

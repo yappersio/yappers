@@ -212,6 +212,12 @@ fixed_wire_bytes!(
     ContentKeyCiphertext,
     48
 );
+fixed_wire_bytes!(
+    /// P-SPACE-SCALE R-SPACE-1 C: one channel epoch's history link, the previous epoch's key and
+    /// history key sealed under this epoch's history key, with its tag.
+    ChannelKeyHistoryLink,
+    80
+);
 secret_wire_bytes!(
     /// Write-only friend-request submission capability secret.
     FriendSubmissionSecret,
@@ -379,6 +385,12 @@ fixed_wire_bytes!(
     /// T13: the BLAKE3 digest of one encoded video frame's payload, which the
     /// sharer's per-frame signature covers.
     VideoPayloadDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// P-VOICE-FORWARDERS: the BLAKE3 digest of one voice frame's Opus
+    /// payload, which the speaker's per-frame signature covers.
+    VoicePayloadDigest,
     32
 );
 
@@ -701,10 +713,63 @@ closed_u16_registry!(
         ROOM_GENESIS = 2,
     }
 );
-closed_u16_registry!(
-    /// Account-domain operation registry. Codes 12-14, the retired legacy
-    /// room-membership navigation records, are reserved and never reused
-    /// (ADR 0055 plan slice S37a, owner decision 61).
+/// An open registry (P-FORWARD-COMPAT D3): any code decodes, and the body that names one this
+/// build does not know is unknown, never malformed.
+macro_rules! open_u16_registry {
+    (
+        $(#[$meta:meta])*
+        $name:ident {
+            $($constant:ident = $code:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u16);
+
+        impl $name {
+            $(pub const $constant: Self = Self($code);)+
+
+            #[must_use]
+            pub const fn code(self) -> u16 {
+                self.0
+            }
+
+            /// Whether this build knows the code.
+            #[must_use]
+            pub const fn is_known(self) -> bool {
+                matches!(self.0, $($code)|+)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                serializer.serialize_u16(self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                u16::deserialize(deserializer).map(Self)
+            }
+        }
+    };
+}
+
+open_u16_registry!(
+    /// Account-domain operation registry. Codes 10-11, the retired signed
+    /// packet activity and its retention checkpoint (P-ACCOUNT-LOG AL2), and
+    /// codes 12-14, the retired legacy room-membership navigation records
+    /// (ADR 0055 plan slice S37a, owner decision 61), are reserved and never
+    /// reused. Stored operations of a retired kind decode as unknown and the
+    /// fold ignores them. `ACCOUNT_CHECKPOINT` (P-ACCOUNT-LOG AL4) folds the
+    /// account's operations through its covered heads. An operation from a
+    /// newer device of the account may name a kind this build does not know.
     AccountOperationKind {
         PROFILE_SET = 1,
         CONTACT_REQUESTED = 2,
@@ -715,10 +780,9 @@ closed_u16_registry!(
         REQUEST_WITHDRAWN = 7,
         REQUEST_EXPIRED = 8,
         CONTACT_REMOVED = 9,
-        ACTIVITY_PACKET = 10,
-        ACTIVITY_RETENTION_CHECKPOINT = 11,
         SPACE_DIRECTORY_JOINED = 15,
         SPACE_DIRECTORY_LEFT = 16,
+        ACCOUNT_CHECKPOINT = 17,
     }
 );
 closed_u16_registry!(
@@ -834,12 +898,15 @@ closed_u16_registry!(
     /// The codec of one media frame: a live-audio session's negotiated
     /// profile, and (T13, `docs/design/screen-share.md`) the video codecs and
     /// the sound a screen share carries -- Opus, stereo, 48 kHz, 20 ms frames
-    /// -- which the same media frame AAD names.
+    /// -- which the same media frame AAD names. P-VOICE-FORWARDERS adds a
+    /// bundle of speakers' signed voice frames, each Opus mono 48 kHz 20 ms
+    /// (`crate::voice_bundle`).
     AudioCodecProfile {
         OPUS_VOIP_MONO_48K_20MS = 1,
         H264_ANNEXB = 2,
         VP8 = 3,
         OPUS_STEREO_48K_20MS = 4,
+        VOICE_BUNDLE_OPUS_20MS = 5,
     }
 );
 
@@ -1019,10 +1086,8 @@ closed_u16_registry!(
         REFRESH = 7,
         DELETE = 8,
         REQUEST_POLICY_UPDATE = 9,
-        SPACE_SUBMIT = 10,
-        SPACE_BODY = 11,
-        SPACE_CANCEL = 12,
-        SPACE_INTAKE_REGISTRATION = 13,
+        // 10 to 14 named the Space mailbox operations, gone with P2.3 (ADR 0057 D1); never reuse
+        // them.
     }
 );
 closed_u16_registry!(
@@ -1030,7 +1095,7 @@ closed_u16_registry!(
     MailboxItemKind {
         PACKET = 1,
         RECEIPT = 2,
-        SPACE_ENTRY = 3,
+        // 3 named the Space mailbox entry, gone with P2.3 (ADR 0057 D1); never reuse it.
     }
 );
 closed_u16_registry!(

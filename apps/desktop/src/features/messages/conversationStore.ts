@@ -25,6 +25,7 @@ export interface ConversationEntry {
   messages: readonly ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
+  readThroughCreatedAtMs: number | null;
   newestGeneration: number;
   newestStrategy: "refresh" | "replace" | "around" | null;
   newestInvalidationRevision: number;
@@ -107,6 +108,7 @@ const emptyEntry = (): ConversationEntry => {
     messages: window.messages,
     nextBeforeSeq: window.nextBeforeSeq,
     readThroughSeq: null,
+    readThroughCreatedAtMs: null,
     newestGeneration: 0,
     newestStrategy: null,
     newestInvalidationRevision: -1,
@@ -214,6 +216,7 @@ export function createConversationStore(): ConversationStore {
               current.readThroughSeq,
               page.readThroughSeq,
             ),
+            readThroughCreatedAtMs: furthestReadTime(current.readThroughCreatedAtMs, page.readThroughCreatedAtMs),
           },
         },
       }));
@@ -248,6 +251,7 @@ export function createConversationStore(): ConversationStore {
               current.readThroughSeq,
               page.readThroughSeq,
             ),
+            readThroughCreatedAtMs: furthestReadTime(current.readThroughCreatedAtMs, page.readThroughCreatedAtMs),
           },
         },
       }));
@@ -350,6 +354,7 @@ export function createConversationStore(): ConversationStore {
               current.readThroughSeq,
               page.readThroughSeq,
             ),
+            readThroughCreatedAtMs: furthestReadTime(current.readThroughCreatedAtMs, page.readThroughCreatedAtMs),
             older: { status: "idle" },
           },
         },
@@ -550,4 +555,9 @@ function furthestSequence(
   if (current === null) return incoming;
   if (incoming === null) return current;
   return compareDecimalStrings(current, incoming) >= 0 ? current : incoming;
+}
+
+function furthestReadTime(current: number | null, incoming: number | null | undefined): number | null {
+  if (incoming == null || !Number.isSafeInteger(incoming) || incoming < 0) return current;
+  return current === null ? incoming : Math.max(current, incoming);
 }

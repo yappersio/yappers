@@ -93,7 +93,7 @@ describe("scopedVoiceBindingLabel", () => {
     expect(scopedVoiceBindingLabel(space, trCatalog.voice)).toBe("Shift + Boşluk");
     expect(
       scopedVoiceBindingLabel(DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE.binding, enCatalog.voice),
-    ).toBe("`");
+    ).toBe("Key below Esc");
   });
 });
 

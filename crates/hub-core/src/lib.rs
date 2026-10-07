@@ -25,6 +25,7 @@ pub mod device_catalog;
 pub mod device_route_state;
 pub mod device_sync;
 pub mod direct_message;
+pub mod dm_history;
 pub mod document;
 pub mod domain;
 pub mod domains;
@@ -36,9 +37,11 @@ pub mod friend_invite;
 pub mod friend_request_attempt;
 pub mod friend_request_control;
 pub mod governance;
+pub mod governance_checkpoint;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod ids;
+pub mod key_bundle;
 pub mod limits;
 pub mod mailbox;
 mod mailbox_resolver_governance;
@@ -58,6 +61,7 @@ pub mod peer_governance_exchange;
 pub mod presence_state;
 pub mod profile_avatar;
 pub mod profile_card;
+pub mod profile_photo;
 pub mod receipt;
 pub mod recovery;
 pub mod relationship;
@@ -94,8 +98,6 @@ pub mod room_target_join;
 pub mod sender_authority;
 pub mod space_attachment_grant;
 pub mod space_blob_get;
-pub mod space_mailbox;
-pub mod space_mailbox_wire;
 pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;
@@ -104,9 +106,12 @@ pub mod typing_signal;
 mod validation;
 pub mod video_media;
 pub mod view;
+pub mod voice_bundle;
 pub mod voice_link;
 pub mod voice_state;
 pub mod wire;
+
+pub use limits::FORMAT_LEVEL;
 
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
 
@@ -131,6 +136,9 @@ pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
 /// Test round 1, T8: a link holder's Space join preview (`room_join_preview`).
 pub const ALPN_ROOM_SCOPED_PREVIEW: &[u8] = b"/hub/room-scoped-preview/1";
 pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
+/// P-MULTI-DEVICE-DM, D2: the DM history log session between current siblings (`dm_history`).
+pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
+pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,

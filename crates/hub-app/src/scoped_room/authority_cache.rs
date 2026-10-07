@@ -7,7 +7,7 @@
 //! `hub_viewbase::validate_complete_governance` over every signature, rebuilt
 //! the manifest commitment and, for a peer, paged through every trusted
 //! manifest -- to build the same authority as the time before. This cache
-//! keeps, per (room, account), the last authority built together with the
+//! keeps, per account and room, the last authority built together with the
 //! [`RoomAccountAuthorityStamp`] read right before building it: the rows its
 //! inputs live under, which every write of a governance operation or a
 //! trusted manifest rewrites and which never return to an earlier value (see
@@ -23,9 +23,15 @@
 //! `super::ScopedRoomUseCases::persist_peer_account_authority`, the path that
 //! writes a peer's authority rows, still drops the peer's entries.
 //!
-//! Bounded by [`MAX_CACHED_AUTHORITIES`] entries, evicting the least recently
-//! used first. Its `Mutex` is held for one lookup, insert or invalidation,
-//! never across a store read or a build.
+//! P2.1 (ADR 0057 D10, A-3): entries are keyed by account -- the stamp is
+//! the account's, whatever the room -- each holding the authority built for
+//! every room it was asked for, and the cache holds at least
+//! [`MIN_CACHED_ACCOUNTS`] accounts and as many as the members of the
+//! Spaces this device runs ([`AuthorityCache::note_members`]), so a pass
+//! over a 5,000-member Space never evicts what the pass itself needs. Past
+//! that it evicts the least recently used account first. Its `Mutex` is held
+//! for one lookup, insert or invalidation, never across a store read or a
+//! build.
 
 use std::{
     collections::BTreeMap,
@@ -38,22 +44,25 @@ use hub_store::RoomAccountAuthorityStamp;
 
 use super::ScopedRoomError;
 
-/// Upper bound on cached authorities, one per (room, account): every member
-/// of two 500-member Spaces, with room to spare. An authority holds its
-/// account's governance closure and manifests, a few kilobytes for an
-/// ordinary account.
-const MAX_CACHED_AUTHORITIES: usize = 1_024;
+/// The fewest accounts the cache holds, whatever the Spaces' sizes. An
+/// authority holds its account's governance closure and manifests, a few
+/// kilobytes for an ordinary account.
+const MIN_CACHED_ACCOUNTS: usize = 1_024;
 
-struct CachedAuthority {
+/// One account's cached authorities: the stamp they were built under, and
+/// the authority of each room it was resolved for.
+struct CachedAccount {
     stamp: RoomAccountAuthorityStamp,
-    authority: Arc<AcceptedRoomAccountAuthority>,
+    rooms: BTreeMap<RoomId, Arc<AcceptedRoomAccountAuthority>>,
     /// Monotonic "last used" tick for least-recently-used eviction.
     touched_at: u64,
 }
 
 #[derive(Default)]
 struct CachedAuthorities {
-    entries: BTreeMap<(RoomId, AccountId), CachedAuthority>,
+    entries: BTreeMap<AccountId, CachedAccount>,
+    /// Each Space's member count, as last noted: what sizes the cache.
+    members: BTreeMap<RoomId, usize>,
     /// The most recently assigned `touched_at`. Wraps rather than panics; a
     /// `u64` tick never wraps within one process's lifetime in practice.
     next_tick: u64,
@@ -70,8 +79,9 @@ impl CachedAuthorities {
 /// `registry::ScopedRoomRuntime` and served through [`Self::resolve`].
 pub(super) struct AuthorityCache {
     authorities: Mutex<CachedAuthorities>,
-    /// [`MAX_CACHED_AUTHORITIES`] in production (see `Default`); a smaller
-    /// value only ever comes from a test exercising eviction.
+    /// The fewest accounts held: [`MIN_CACHED_ACCOUNTS`] in production (see
+    /// `Default`); a smaller value only ever comes from a test exercising
+    /// eviction, and 0 caches nothing.
     capacity: usize,
     /// Test-only: how many resolves built an authority rather than finding
     /// it cached.
@@ -81,7 +91,7 @@ pub(super) struct AuthorityCache {
 
 impl Default for AuthorityCache {
     fn default() -> Self {
-        Self::with_capacity(MAX_CACHED_AUTHORITIES)
+        Self::with_capacity(MIN_CACHED_ACCOUNTS)
     }
 }
 
@@ -104,6 +114,12 @@ impl AuthorityCache {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// `room_id` has `members` members now: the cache holds at least as many
+    /// accounts as every noted Space has members.
+    pub(super) fn note_members(&self, room_id: RoomId, members: usize) {
+        self.lock().members.insert(room_id, members);
+    }
+
     /// `account_id`'s authority for `room_id`: the cached one when it was
     /// built under `stamp`, read by the caller right before this call, else
     /// whatever `build` builds from the store, cached under `stamp`. `build`
@@ -115,8 +131,7 @@ impl AuthorityCache {
         stamp: RoomAccountAuthorityStamp,
         build: impl FnOnce() -> Result<Option<AcceptedRoomAccountAuthority>, ScopedRoomError>,
     ) -> Result<Option<Arc<AcceptedRoomAccountAuthority>>, ScopedRoomError> {
-        let key = (room_id, account_id);
-        if let Some(authority) = self.lookup(key, &stamp) {
+        if let Some(authority) = self.lookup(room_id, account_id, &stamp) {
             return Ok(Some(authority));
         }
         #[cfg(test)]
@@ -126,34 +141,38 @@ impl AuthorityCache {
             return Ok(None);
         };
         let authority = Arc::new(authority);
-        self.insert(key, stamp, Arc::clone(&authority));
+        self.insert(room_id, account_id, stamp, Arc::clone(&authority));
         Ok(Some(authority))
     }
 
-    /// `key`'s cached authority if it was built under `stamp`. Counts as a
-    /// use for eviction.
+    /// `account_id`'s cached authority for `room_id` if it was built under
+    /// `stamp`. Counts as a use for eviction.
     fn lookup(
         &self,
-        key: (RoomId, AccountId),
+        room_id: RoomId,
+        account_id: AccountId,
         stamp: &RoomAccountAuthorityStamp,
     ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
         let mut authorities = self.lock();
         let tick = authorities.bump_tick();
-        let entry = authorities.entries.get_mut(&key)?;
+        let entry = authorities.entries.get_mut(&account_id)?;
         if entry.stamp != *stamp {
             return None;
         }
+        let authority = Arc::clone(entry.rooms.get(&room_id)?);
         entry.touched_at = tick;
-        Some(Arc::clone(&entry.authority))
+        Some(authority)
     }
 
-    /// Stores `authority` as `key`'s, built under `stamp`, evicting the
-    /// least recently used entries first while the cache is full. A scan
-    /// for the oldest tick rather than an O(1) LRU list, like the reduced
-    /// state cache: it runs only on a build.
+    /// Stores `authority` as `account_id`'s for `room_id`, built under
+    /// `stamp` -- an entry under another stamp starts afresh -- evicting the
+    /// least recently used accounts first while the cache is full. A scan
+    /// for the oldest tick rather than an O(1) LRU list: it runs only on a
+    /// build into a full cache.
     fn insert(
         &self,
-        key: (RoomId, AccountId),
+        room_id: RoomId,
+        account_id: AccountId,
         stamp: RoomAccountAuthorityStamp,
         authority: Arc<AcceptedRoomAccountAuthority>,
     ) {
@@ -161,8 +180,19 @@ impl AuthorityCache {
             return;
         }
         let mut authorities = self.lock();
-        authorities.entries.remove(&key);
-        while authorities.entries.len() >= self.capacity {
+        let touched_at = authorities.bump_tick();
+        if let Some(entry) = authorities
+            .entries
+            .get_mut(&account_id)
+            .filter(|entry| entry.stamp == stamp)
+        {
+            entry.rooms.insert(room_id, authority);
+            entry.touched_at = touched_at;
+            return;
+        }
+        authorities.entries.remove(&account_id);
+        let capacity = self.capacity.max(authorities.members.values().sum());
+        while authorities.entries.len() >= capacity {
             let Some(oldest) = authorities
                 .entries
                 .iter()
@@ -173,12 +203,11 @@ impl AuthorityCache {
             };
             authorities.entries.remove(&oldest);
         }
-        let touched_at = authorities.bump_tick();
         authorities.entries.insert(
-            key,
-            CachedAuthority {
+            account_id,
+            CachedAccount {
                 stamp,
-                authority,
+                rooms: BTreeMap::from([(room_id, authority)]),
                 touched_at,
             },
         );
@@ -186,9 +215,7 @@ impl AuthorityCache {
 
     /// Drops every room's entry for `account_id`.
     pub(super) fn invalidate_account(&self, account_id: AccountId) {
-        self.lock()
-            .entries
-            .retain(|(_, cached_account_id), _| *cached_account_id != account_id);
+        self.lock().entries.remove(&account_id);
     }
 
     /// Test-only: how many resolves have built an authority so far.
@@ -201,6 +228,9 @@ impl AuthorityCache {
     /// `account_id`, under any stamp.
     #[cfg(test)]
     pub(super) fn holds(&self, room_id: RoomId, account_id: AccountId) -> bool {
-        self.lock().entries.contains_key(&(room_id, account_id))
+        self.lock()
+            .entries
+            .get(&account_id)
+            .is_some_and(|entry| entry.rooms.contains_key(&room_id))
     }
 }

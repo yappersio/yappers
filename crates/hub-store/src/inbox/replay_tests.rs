@@ -35,7 +35,6 @@ use hub_core::{
         derive_account_view_id,
     },
     bounded::BoundedVec,
-    codec::encode_canonical_body,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
@@ -307,6 +306,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap()
     }
@@ -365,8 +365,6 @@ fn install_accepted_contact(store: &Store, fixture: &Fixture) {
         }])
         .unwrap(),
         space_directory: BoundedVec::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),
@@ -393,39 +391,7 @@ fn install_accepted_contact(store: &Store, fixture: &Fixture) {
         },
     };
     checkpoint.validate_integrity().unwrap();
-    let checkpoint_bytes = encode_canonical_body(&checkpoint).unwrap();
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .unwrap()
-        .insert(
-            receiver_account.as_bytes().as_slice(),
-            checkpoint_bytes.as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
-
-    let candidate = store
-        .account_views()
-        .load_checkpoint_candidate(receiver_account)
-        .unwrap();
-    let checkpoint_hash = blake3::derive_key(
-        "hub.account-view-validated-checkpoint.v1",
-        &checkpoint_bytes,
-    );
-    let mut validated_evidence = [0_u8; 64];
-    validated_evidence[..32].copy_from_slice(&candidate.evidence_token());
-    validated_evidence[32..].copy_from_slice(&checkpoint_hash);
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
-        .unwrap()
-        .insert(
-            receiver_account.as_bytes().as_slice(),
-            validated_evidence.as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
+    crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
     crate::account_view::audit(store.database()).unwrap();
 }
 
@@ -778,6 +744,7 @@ fn verified_packet_receiver_selector_cannot_be_reassigned() {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000,
+                ext: Default::default(),
             })?;
             verify_receipt_for_manifest(&receipt, &fixture.receiver_manifest)
                 .map_err(InboxStoreError::from)
@@ -1262,7 +1229,9 @@ fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
     write.commit().unwrap();
     drop(database);
 
+    // R-STORE-3 phase 2: the deferred audit after the open rebuilds the derived rows.
     let store = Store::open(Some(temp.path())).unwrap();
+    store.run_deferred_audits();
     let read = store.database().begin_read().unwrap();
     let usage = read.open_table(schema::INBOX_USAGE).unwrap();
     assert_eq!(usage.len().unwrap(), 1);
@@ -1370,7 +1339,9 @@ fn startup_repairs_processing_index_and_preserves_claim_order() {
     write.commit().unwrap();
     drop(database);
 
+    // R-STORE-3 phase 2: the deferred audit after the open rebuilds the derived rows.
     let store = Store::open(Some(temp.path())).unwrap();
+    store.run_deferred_audits();
     let read = store.database().begin_read().unwrap();
     let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
     assert_eq!(index.len().unwrap(), 3);
@@ -1817,7 +1788,11 @@ fn startup_rejects_missing_or_orphaned_compacted_delivery_evidence() {
         drop(database);
 
         assert!(
-            matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(_))),
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded),
             "damage case {damage} unexpectedly opened"
         );
     }
@@ -1896,12 +1871,22 @@ fn startup_audits_receipt_allocators_after_compaction() {
         write.commit().unwrap();
         drop(database);
 
-        if damage < 4 {
-            assert!(
-                matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(_))),
-                "allocator damage case {damage} unexpectedly opened"
-            );
-        } else {
+        // An allocator may run ahead of the receipt evidence, and a receiver may keep one with
+        // no binding left (R-FRIEND-5 prunes bindings and forgets refused deliveries); one that
+        // falls behind, is exhausted or is missing is still reported.
+        let degraded = Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| {
+                finding.table == "inbox" && finding.state == crate::StoreTableState::Degraded
+            });
+        assert_eq!(
+            degraded,
+            matches!(damage, 1 | 3),
+            "allocator damage case {damage}"
+        );
+        if damage == 4 {
             let reopened = Store::open(Some(temp.path())).unwrap();
             let read = reopened.database().begin_read().unwrap();
             let allocators = read.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
@@ -1921,9 +1906,10 @@ fn startup_audits_receipt_allocators_after_compaction() {
 fn replay_compaction_restart() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
+    // All within the sender's replay window, so their bindings outlive compaction.
     let third = fixture.packet(10_000, 33, 0);
-    let first = fixture.packet(1, 31, 0);
-    let second = fixture.packet(100, 32, 0);
+    let first = fixture.packet(9_000, 31, 0);
+    let second = fixture.packet(9_100, 32, 0);
     let second_receipt;
     {
         let store = Store::open(Some(temp.path())).unwrap();
@@ -1978,7 +1964,7 @@ fn replay_compaction_restart() {
     assert_eq!(duplicate.receipt, second_receipt);
     assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
 
-    let conflict = fixture.packet(100, 99, 0);
+    let conflict = fixture.packet(9_100, 99, 0);
     let error = store
         .inbox()
         .receive(&conflict, |context| Ok(fixture.verified_receipt(context)))
@@ -2136,29 +2122,6 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
                 BATCH_SIZE
             );
         }
-        // Activity insertion is exercised per packet. Retained-history scaling belongs to P9 and
-        // is excluded from this P2 lifecycle gate.
-        {
-            let mut selector_prefix = Vec::with_capacity(68);
-            selector_prefix
-                .extend_from_slice(fixture.receiver_manifest.id_body.account_id.as_bytes());
-            selector_prefix.extend_from_slice(fixture.receiver.device_id().as_bytes());
-            selector_prefix.extend_from_slice(&fixture.receiver.generation().to_be_bytes());
-            let write = store.database().begin_write().unwrap();
-            let mut publications = write.open_table(schema::ACTIVITY_PUBLICATIONS).unwrap();
-            let keys = publications
-                .iter()
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|(key, _)| key.value().starts_with(&selector_prefix))
-                .map(|(key, _)| key.value().to_vec())
-                .collect::<Vec<_>>();
-            for key in keys {
-                assert!(publications.remove(key.as_slice()).unwrap().is_some());
-            }
-            drop(publications);
-            write.commit().unwrap();
-        }
         if batch_end == 3_000 {
             super::audit_inbox(store.database()).unwrap();
             drop(store);
@@ -2251,7 +2214,9 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.highest_seen, TOTAL_PACKETS);
-    assert_eq!(snapshot.binding_count, TOTAL_PACKETS);
+    // R-FRIEND-5: only the sender's window keeps its bindings once their packets are compacted;
+    // the older packets still answer from their receipts below.
+    assert_eq!(snapshot.binding_count, super::repository::REPLAY_WINDOW);
     for (packet, expected_receipt) in &samples {
         let duplicate = store
             .inbox()
@@ -2276,7 +2241,7 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
     let receipts = read.open_table(INBOX_RECEIPTS).unwrap();
     assert_eq!(receipts.len().unwrap(), TOTAL_PACKETS);
     let bindings = read.open_table(REPLAY_BINDINGS).unwrap();
-    assert_eq!(bindings.len().unwrap(), TOTAL_PACKETS);
+    assert_eq!(bindings.len().unwrap(), super::repository::REPLAY_WINDOW);
     let allocators = read.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
     assert_eq!(allocators.len().unwrap(), 1);
     let (_, allocator) = allocators.iter().unwrap().next().unwrap().unwrap();
@@ -2375,6 +2340,7 @@ fn replay_usage_restart_repairs_stray_and_corrupt_singleton_rows() {
         drop(database);
 
         let reopened = Store::open(Some(temp.path())).unwrap();
+        reopened.run_deferred_audits();
         let read = reopened.database().begin_read().unwrap();
         let usage = load_replay_usage_in_read(&read).unwrap();
         assert_eq!(usage.sender_rows, 1);
@@ -2408,122 +2374,173 @@ fn replay_usage_audit_rejects_validly_encoded_counter_mismatch() {
     ));
 }
 
-fn encode_replay_usage(sender_rows: u64, binding_rows: u64, total_bytes: u64) -> [u8; 26] {
-    let mut encoded = [0_u8; 26];
-    encoded[..2].copy_from_slice(&1_u16.to_be_bytes());
-    encoded[2..10].copy_from_slice(&sender_rows.to_be_bytes());
-    encoded[10..18].copy_from_slice(&binding_rows.to_be_bytes());
-    encoded[18..].copy_from_slice(&total_bytes.to_be_bytes());
-    encoded
-}
-
-fn store_replay_usage(store: &Store, encoded: &[u8]) {
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(REPLAY_USAGE)
-        .unwrap()
-        .insert(b"global".as_slice(), encoded)
-        .unwrap();
-    write.commit().unwrap();
-}
-
-fn replay_table_rows(
-    read: &redb::ReadTransaction,
-    table: TableDefinition<&[u8], &[u8]>,
-) -> Vec<(Vec<u8>, Vec<u8>)> {
-    read.open_table(table)
-        .unwrap()
-        .iter()
-        .unwrap()
-        .map(|entry| {
-            let (key, value) = entry.unwrap();
-            (key.value().to_vec(), value.value().to_vec())
-        })
-        .collect()
-}
-
-type ReplayRows = Vec<(Vec<u8>, Vec<u8>)>;
-
-fn replay_quota_snapshot(store: &Store) -> (ReplayRows, ReplayRows, ReplayRows) {
-    let read = store.database().begin_read().unwrap();
-    (
-        replay_table_rows(&read, schema::REPLAY),
-        replay_table_rows(&read, REPLAY_BINDINGS),
-        replay_table_rows(&read, REPLAY_USAGE),
-    )
-}
-
+/// R-FRIEND-5: replay state has no global count. More senders than the removed cap of 10,000,
+/// seeded directly, leave a new sender admitted.
 #[test]
-fn replay_usage_sender_count_overflow_rejects_new_binding_without_mutation() {
+fn a_flood_of_distinct_senders_leaves_a_new_sender_admitted() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(temp.path())).unwrap();
-    store_replay_usage(&store, &encode_replay_usage(u64::MAX, 0, 0));
-    let before = replay_quota_snapshot(&store);
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut states = write.open_table(schema::REPLAY).unwrap();
+        let state = super::codec::encode_replay(&super::repository::ReplayState {
+            highest_seen: 1,
+            binding_count: 1,
+        })
+        .unwrap();
+        for index in 0..10_001_u32 {
+            let mut key = [7_u8; 68];
+            key[..4].copy_from_slice(&index.to_be_bytes());
+            states.insert(key.as_slice(), state.as_slice()).unwrap();
+        }
+    }
+    write.commit().unwrap();
 
-    let error = store
+    let outcome = store
         .inbox()
         .receive(&fixture.packet(1, 116, 0), |context| {
             Ok(fixture.verified_receipt(context))
         })
-        .unwrap_err();
-    assert!(matches!(error, InboxStoreError::ReplayCountQuotaExceeded));
-    assert_eq!(replay_quota_snapshot(&store), before);
+        .unwrap();
+    assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
 }
 
+/// R-FRIEND-5, R-STORE-5: a delivery refused in its own transaction leaves no replay row and no
+/// activity record, and a repeat of it is answered from the receipt index.
 #[test]
-fn replay_usage_binding_count_overflow_rejects_new_binding_without_mutation() {
+fn a_refused_delivery_keeps_only_its_receipt() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(temp.path())).unwrap();
-    store_replay_usage(&store, &encode_replay_usage(0, u64::MAX, 0));
-    let before = replay_quota_snapshot(&store);
+    let packet = fixture.packet(1, 117, 0);
+    let receipt = fixture.receive(&store, &packet);
+    let write = store.database().begin_write().unwrap();
+    super::forget_refused_delivery_in_write(&write, packet.envelope()).unwrap();
+    write.commit().unwrap();
 
-    let error = store
+    {
+        let read = store.database().begin_read().unwrap();
+        assert_eq!(read.open_table(schema::REPLAY).unwrap().len().unwrap(), 0);
+        assert_eq!(read.open_table(REPLAY_BINDINGS).unwrap().len().unwrap(), 0);
+    }
+    assert_eq!(
+        store
+            .packet_activity()
+            .count(receipt.unsigned.receiver_account)
+            .unwrap(),
+        0
+    );
+    let repeat = store
         .inbox()
-        .receive(&fixture.packet(1, 117, 0), |context| {
-            Ok(fixture.verified_receipt(context))
-        })
-        .unwrap_err();
-    assert!(matches!(error, InboxStoreError::ReplayBindingQuotaExceeded));
-    assert_eq!(replay_quota_snapshot(&store), before);
+        .receive(&packet, |context| Ok(fixture.verified_receipt(context)))
+        .unwrap();
+    assert_eq!(repeat.kind, InboxReceiveKind::DuplicateDelivery);
+    assert_eq!(repeat.receipt, receipt);
+    super::audit_inbox(store.database()).unwrap();
 }
 
+/// P-ACCOUNT-LOG AL2: a new delivery writes its activity row in the receipt's transaction, at
+/// the receipt's time and with this device as its author; a duplicate writes none.
 #[test]
-fn replay_usage_byte_count_overflow_rejects_new_binding_without_mutation() {
+fn inbox_receipt_writes_one_activity_row() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(temp.path())).unwrap();
-    store_replay_usage(&store, &encode_replay_usage(0, 0, u64::MAX));
-    let before = replay_quota_snapshot(&store);
-
-    let error = store
+    let packet = fixture.packet(1, 118, 0);
+    let receipt = fixture.receive(&store, &packet);
+    let repeat = store
         .inbox()
-        .receive(&fixture.packet(1, 118, 0), |context| {
-            Ok(fixture.verified_receipt(context))
-        })
-        .unwrap_err();
-    assert!(matches!(error, InboxStoreError::ReplayByteQuotaExceeded));
-    assert_eq!(replay_quota_snapshot(&store), before);
+        .receive(&packet, |context| Ok(fixture.verified_receipt(context)))
+        .unwrap();
+    assert_eq!(repeat.kind, InboxReceiveKind::DuplicateDelivery);
+
+    let account = receipt.unsigned.receiver_account;
+    let page = store.packet_activity().page(account, None, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert!(!page.has_more);
+    let row = &page.records[0];
+    let envelope = packet.envelope();
+    assert_eq!(row.direction, hub_core::wire::ActivityDirection::RECEIVED);
+    assert_eq!(row.author_device_id, receipt.unsigned.receiving_device);
+    assert_eq!(
+        row.author_device_generation,
+        receipt.unsigned.receiving_device_generation
+    );
+    assert_eq!(row.peer_account, envelope.from_account);
+    assert_eq!(row.delivery_id, envelope.delivery_id);
+    assert_eq!(row.packet_id, envelope.packet_id);
+    assert_eq!(row.created_at_ms, receipt.unsigned.received_at_ms);
+    assert_eq!(row.packet_kind, envelope.kind);
+    assert_eq!(store.packet_activity().count(account).unwrap(), 1);
 }
 
+/// P-ACCOUNT-LOG AL2: schema 81 fills the activity index of a schema-80 store from its outbox
+/// deliveries and inbox receipts, newest first, exactly as the writers would have.
 #[test]
-fn replay_usage_underflow_against_existing_state_rejects_without_mutation() {
+fn migration_backfills_activity_from_outbox_and_inbox() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
+    let account = fixture.receiver_manifest.id_body.account_id;
     let store = Store::open(Some(temp.path())).unwrap();
+    install_accepted_contact(&store, &fixture);
     fixture.receive(&store, &fixture.packet(1, 119, 0));
-    store_replay_usage(&store, &encode_replay_usage(1, 1, 0));
-    let before = replay_quota_snapshot(&store);
+    fixture.receive(&store, &fixture.packet(2, 120, 0));
+    store
+        .outbox()
+        .enqueue_new(
+            crate::SenderSelector {
+                account_id: account,
+                device_id: fixture.receiver.device_id(),
+                device_generation: fixture.receiver.generation(),
+            },
+            fixture.sender_account,
+            &mut PatternEntropy(121),
+            |allocation, entropy| {
+                hub_crypto::encrypt_packet_with_nonce(
+                    &fixture.receiver,
+                    &fixture.receiver_manifest,
+                    &fixture.sender_manifest,
+                    PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: 5_000,
+                        expires_at_ms: None,
+                        kind: PacketKind::GENERIC,
+                        content_type: ContentType::new("text/plain".to_owned()).unwrap(),
+                        schema_version: 1,
+                        payload_class: PayloadClass::INLINE,
+                    },
+                    allocation.nonce,
+                    b"sent before the upgrade",
+                    entropy,
+                )
+            },
+        )
+        .unwrap();
+    let written = store.packet_activity().page(account, None, 10).unwrap();
+    assert_eq!(written.records.len(), 3);
+    let path = store.database_path();
+    drop(store);
 
-    let error = store
-        .inbox()
-        .receive(&fixture.packet(2, 120, 0), |context| {
-            Ok(fixture.verified_receipt(context))
-        })
-        .unwrap_err();
-    assert!(matches!(error, InboxStoreError::Corrupt(_)));
-    assert_eq!(replay_quota_snapshot(&store), before);
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 80);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.packet_activity().page(account, None, 10).unwrap(),
+        written
+    );
+    assert_eq!(store.packet_activity().count(account).unwrap(), 3);
+    crate::local_packet_activity::audit(store.database()).unwrap();
 }
 
 #[test]
@@ -2621,10 +2638,13 @@ fn startup_audit_rejects_missing_replay_binding() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("replay sender state has no bindings"))
-    ));
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == crate::StoreTableState::Degraded)
+    );
 }
 
 fn manifest(

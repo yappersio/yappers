@@ -359,7 +359,7 @@ async fn redeem(
         let attempt = tokio::time::timeout(
             REDEEM_ATTEMPT_TIMEOUT,
             node.supervisor
-                .redeem_scoped_join_link(link.clone(), Some(label.to_owned())),
+                .redeem_scoped_join_link(link.clone(), Some(label.to_owned()), None),
         );
         let outcome = tokio::select! {
             () = stopped(stop) => return Err("interrupted before joining".into()),

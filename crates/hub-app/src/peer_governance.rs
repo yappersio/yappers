@@ -6,7 +6,9 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     governance::RootGovernanceEnvelope,
-    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
+    ids::{
+        AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceRequestId,
+    },
     manifest::{DeviceManifest, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
@@ -298,6 +300,13 @@ impl<'app> PeerGovernanceUseCases<'app> {
             .store()
             .peer_governance_refresh()
             .begin(request.clone())?;
+        let mut begun = BegunRefresh {
+            store: self.app.shared_store(),
+            local_account: request.unsigned.local_account,
+            peer_account,
+            request_id: request.request_id,
+            completed: false,
+        };
         let authority =
             local_authority.for_peer_governance_request(local_device, request.request_id)?;
         let pages = self
@@ -349,6 +358,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
                 &before,
             )
             .map_err(map_refresh_completion_error)?;
+        begun.completed = true;
         let frontier = self
             .app
             .store()
@@ -360,6 +370,35 @@ impl<'app> PeerGovernanceUseCases<'app> {
             manifest_id,
             frontier,
         })
+    }
+}
+
+/// Aborts the marker `begin` created unless the refresh completed, so a failed or dropped
+/// refresh (an attempt timeout drops the future) never leaves the peer fail-closed.
+struct BegunRefresh {
+    store: Arc<hub_store::Store>,
+    local_account: AccountId,
+    peer_account: AccountId,
+    request_id: PeerGovernanceRequestId,
+    completed: bool,
+}
+
+impl Drop for BegunRefresh {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let Err(error) = self.store.peer_governance_refresh().abort(
+            self.local_account,
+            self.peer_account,
+            self.request_id,
+        ) {
+            tracing::warn!(
+                peer = ?self.peer_account,
+                ?error,
+                "peer authority refresh: abandoned refresh cleanup failed"
+            );
+        }
     }
 }
 
@@ -690,6 +729,154 @@ mod tests {
         }
     }
 
+    /// A store holding one valid peer closure with a refresh begun over it.
+    fn begun_refresh(
+        directory: &std::path::Path,
+    ) -> (
+        hub_store::Store,
+        AccountId,
+        AccountId,
+        PeerGovernanceRequest,
+    ) {
+        let peer_root = AccountMnemonic::import(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(41)).unwrap();
+        let authorization = peer_root
+            .authorize_device(
+                &peer_device,
+                IrohEndpointId::from_bytes([42; 32]),
+                MailboxInboxId::from_bytes([43; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let local_account = AccountId::from_bytes([44; 32]);
+        let peer_account = peer_root.account_id();
+        let store = hub_store::Store::open(Some(directory)).unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(
+                local_account,
+                peer_account,
+                std::slice::from_ref(&authorization),
+            )
+            .unwrap();
+        let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(51)).unwrap();
+        let request = requester
+            .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+                version: WireVersion::new(),
+                local_account,
+                peer_account,
+                target_manifest_id: ManifestId::from_bytes([52; 32]),
+                target_governance_op_ids: BoundedVec::new(vec![
+                    authorization.unsigned.governance_op_id,
+                ])
+                .unwrap(),
+                requester_device_id: requester.device_id(),
+                requester_device_generation: requester.generation(),
+                requester_manifest_id: ManifestId::from_bytes([53; 32]),
+                initiator_endpoint_id: IrohEndpointId::from_bytes([54; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([55; 32]),
+                request_nonce: PeerGovernanceRequestNonce::from_bytes([56; 32]),
+                limit: 16,
+            })
+            .unwrap();
+        store
+            .peer_governance_refresh()
+            .begin(request.clone())
+            .unwrap();
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local_account, peer_account)
+                .unwrap()
+                .unwrap()
+                .frontier
+                .refresh_required
+        );
+        (store, local_account, peer_account, request)
+    }
+
+    #[test]
+    fn offline_sibling_failed_refresh_aborts_its_marker_and_keeps_delivery_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let (store, local_account, peer_account, request) = begun_refresh(directory.path());
+        let store = Arc::new(store);
+        drop(BegunRefresh {
+            store: Arc::clone(&store),
+            local_account,
+            peer_account,
+            request_id: request.request_id,
+            completed: true,
+        });
+        assert!(
+            store
+                .peer_governance_refresh()
+                .marker(local_account, peer_account)
+                .unwrap()
+                .is_some(),
+            "a completed refresh leaves its marker to the completion"
+        );
+
+        drop(BegunRefresh {
+            store: Arc::clone(&store),
+            local_account,
+            peer_account,
+            request_id: request.request_id,
+            completed: false,
+        });
+
+        assert!(
+            store
+                .peer_governance_refresh()
+                .marker(local_account, peer_account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !store
+                .peer_governance()
+                .snapshot(local_account, peer_account)
+                .unwrap()
+                .unwrap()
+                .frontier
+                .refresh_required,
+            "the contact's delivery is not blocked by an abandoned refresh"
+        );
+    }
+
+    #[test]
+    fn offline_sibling_reopened_app_aborts_a_leftover_refresh_marker() {
+        let directory = tempfile::tempdir().unwrap();
+        let (store, local_account, peer_account, _) = begun_refresh(directory.path());
+        drop(store);
+
+        let app = HubApp::open(Some(directory.path())).unwrap();
+
+        assert!(
+            app.store()
+                .peer_governance_refresh()
+                .marker(local_account, peer_account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !app.store()
+                .peer_governance()
+                .snapshot(local_account, peer_account)
+                .unwrap()
+                .unwrap()
+                .frontier
+                .refresh_required
+        );
+        drop(app);
+        HubApp::open(Some(directory.path())).expect("the store audit holds after cleanup");
+    }
+
     #[test]
     fn refresh_completion_authority_change_maps_to_app_error() {
         assert!(matches!(
@@ -706,6 +893,7 @@ mod tests {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerGovernanceRefreshResult {
+    /// The installed peer manifest: that of the union of the stored and the fetched closure.
     pub manifest_id: ManifestId,
     pub frontier: hub_core::peer_governance::PeerGovernanceFrontier,
 }

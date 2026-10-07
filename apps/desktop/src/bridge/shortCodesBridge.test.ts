@@ -140,12 +140,16 @@ describe("requests and joins by code", () => {
 
   it("joins by code with either outcome", async () => {
     vi.mocked(invoke).mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
-    await expect(joinSpaceByCode("7K2P-9QXM", "Ayla")).resolves.toEqual({
+    await expect(joinSpaceByCode("7K2P-9QXM", "Ayla", "Hi")).resolves.toEqual({
       outcome: "requestPending",
       spaceId: SPACE_ID,
     });
-    expect(invoke).toHaveBeenCalledWith("join_space_by_code", { code: "7K2P-9QXM", displayName: "Ayla" });
+    expect(invoke).toHaveBeenCalledWith("join_space_by_code", {
+      code: "7K2P-9QXM",
+      displayName: "Ayla",
+      note: "Hi",
+    });
     vi.mocked(invoke).mockResolvedValue({ outcome: "waiting", spaceId: SPACE_ID });
-    await expect(joinSpaceByCode("7K2P-9QXM", null)).rejects.toThrow("outcome is invalid");
+    await expect(joinSpaceByCode("7K2P-9QXM", null, null)).rejects.toThrow("outcome is invalid");
   });
 });

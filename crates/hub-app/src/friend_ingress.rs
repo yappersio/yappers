@@ -1,5 +1,9 @@
 use std::{
-    sync::Arc,
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -11,7 +15,7 @@ use hub_core::{
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, assemble_manifest_authority_pages,
     },
-    receipt::ReceiptUnsigned,
+    receipt::{ReceiptUnsigned, ReceiptUnsignedExt},
     relationship::SignedRelationshipEvent,
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
@@ -20,7 +24,7 @@ use hub_core::{
     },
     relationship_smt::RelationshipLaneFreezeOpening,
     sender_authority::FinalizedArtifactAuthorityEvidence,
-    wire::{ReceiptStatus, WireVersion},
+    wire::{ContactState, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, decrypt_verified_packet, verify_governance_operation_crypto,
@@ -33,7 +37,7 @@ use hub_net::{
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol,
+    LocalDiagnosticProtocol, RelationshipStagingDisposition,
 };
 use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine,
@@ -47,11 +51,76 @@ use crate::{
 
 type Clock = fn() -> u64;
 
+/// The most inbound friend requests that may wait for a decision at once. A new request
+/// beyond this window is refused until retirement can reclaim relationship reservations.
+pub const MAX_PENDING_INBOUND_REQUESTS: usize = 128;
+
+/// The least time between two warnings that a friend request was refused at a limit.
+const LIMIT_WARNING_INTERVAL_MS: u64 = 60_000;
+
+/// Short-lived account gates shared by every ingress instance of one app. Only lookup and
+/// last-holder removal touch the directory; admission never scans other accounts or history.
+#[derive(Default)]
+pub(crate) struct FriendRequestAdmissionLocks {
+    locks: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, Weak<Mutex<()>>>>>,
+}
+
+pub(crate) struct FriendRequestAdmissionLease {
+    locks: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, Weak<Mutex<()>>>>>,
+    account: hub_core::ids::AccountId,
+    gate: Arc<Mutex<()>>,
+}
+
+impl FriendRequestAdmissionLocks {
+    fn acquire(&self, account: hub_core::ids::AccountId) -> FriendRequestAdmissionLease {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        let gate = locks
+            .get(&account)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let gate = Arc::new(Mutex::new(()));
+                locks.insert(account, Arc::downgrade(&gate));
+                gate
+            });
+        FriendRequestAdmissionLease {
+            locks: Arc::clone(&self.locks),
+            account,
+            gate,
+        }
+    }
+}
+
+impl FriendRequestAdmissionLease {
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        // The unit gate owns no data invariants; durable publication recovery owns them.
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for FriendRequestAdmissionLease {
+    fn drop(&mut self) {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(&self.gate) == 1 {
+            locks.remove(&self.account);
+        }
+    }
+}
+
 pub struct FriendRequestIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
     recipient_manifest: DeviceManifest,
     clock: Clock,
+    /// When the last refused-at-a-limit warning was logged, in clock milliseconds.
+    last_limit_warning_ms: AtomicU64,
+}
+
+/// Whether a received request was let in, for its diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IngressAdmission {
+    Admitted,
+    /// Acknowledged but refused by block or store relationship admission (R-SYNC-2).
+    RefusedAtLimit,
 }
 
 impl std::fmt::Debug for FriendRequestIngress {
@@ -127,6 +196,7 @@ impl FriendRequestIngress {
             recipient,
             recipient_manifest,
             clock,
+            last_limit_warning_ms: AtomicU64::new(0),
         })
     }
 
@@ -136,11 +206,7 @@ impl FriendRequestIngress {
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        let now_ms = (self.clock)();
-        let byte_count = control_ciphertext_bytes(&body);
-        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
-        self.record_diagnostic(now_ms, byte_count, result.is_ok());
-        result
+        self.receive_recorded(Some(peer.endpoint_id()), body, authority, (self.clock)())
     }
 
     pub fn receive_from_mailbox_with_finalized_authority(
@@ -148,11 +214,7 @@ impl FriendRequestIngress {
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        let now_ms = (self.clock)();
-        let byte_count = control_ciphertext_bytes(&body);
-        let result = self.receive_inner(None, body, authority, now_ms);
-        self.record_diagnostic(now_ms, byte_count, result.is_ok());
-        result
+        self.receive_recorded(None, body, authority, (self.clock)())
     }
 
     /// Independent relationship fixture clocks use the identical production validation/diagnostic path.
@@ -164,10 +226,88 @@ impl FriendRequestIngress {
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
+        self.receive_recorded(Some(peer.endpoint_id()), body, authority, now_ms)
+    }
+
+    /// [`Self::receive_inner`] with its local diagnostic: a request refused at a limit is
+    /// recorded as rate-limited and warned of at most once a minute (R-SYNC-2).
+    fn receive_recorded(
+        &self,
+        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
+        body: FriendControlBody,
+        authority: &FinalizedArtifactAuthorityEvidence,
+        now_ms: u64,
+    ) -> Result<PreparedFriendReceipt, FriendIngressError> {
         let byte_count = control_ciphertext_bytes(&body);
-        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
-        self.record_diagnostic(now_ms, byte_count, result.is_ok());
-        result
+        let result = self.receive_inner(authenticated_sender, body, authority, now_ms);
+        let outcome = match &result {
+            Ok((_, IngressAdmission::Admitted)) => LocalDiagnosticOutcome::Accepted,
+            Ok((_, IngressAdmission::RefusedAtLimit)) => {
+                self.warn_refused_at_limit(now_ms);
+                LocalDiagnosticOutcome::RateLimited
+            }
+            Err(_) => LocalDiagnosticOutcome::Rejected,
+        };
+        self.record_diagnostic(now_ms, byte_count, outcome);
+        result.map(|(receipt, _)| receipt)
+    }
+
+    fn warn_refused_at_limit(&self, now_ms: u64) {
+        let last = self.last_limit_warning_ms.load(Ordering::Relaxed);
+        if last != 0 && now_ms.saturating_sub(last) < LIMIT_WARNING_INTERVAL_MS {
+            return;
+        }
+        if self
+            .last_limit_warning_ms
+            .compare_exchange(last, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            tracing::warn!("friend request refused by block or relationship admission limits");
+        }
+    }
+
+    /// A blocked account cannot open a new relationship. Existing reservations retain
+    /// their store admission rules. Until CF2 retirement reclaims reservations, a full pending
+    /// window refuses new reservations instead of burning the lifetime peer budget.
+    fn admits_new_relationship(
+        &self,
+        local_account: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+    ) -> Result<bool, FriendIngressError> {
+        if self
+            .app
+            .account_block(local_account, peer_account)
+            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        Ok(!self.pending_inbound_window_full(local_account)?)
+    }
+
+    fn pending_inbound_window_full(
+        &self,
+        local_account: hub_core::ids::AccountId,
+    ) -> Result<bool, FriendIngressError> {
+        let view = self
+            .app
+            .current_account_view(local_account)
+            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
+        Ok(view
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| {
+                contact.state == ContactState::PENDING
+                    && contact
+                        .requested
+                        .as_ref()
+                        .is_some_and(|requested| requested.event_account != local_account)
+            })
+            .count()
+            >= MAX_PENDING_INBOUND_REQUESTS)
     }
 
     fn receive_inner(
@@ -176,7 +316,7 @@ impl FriendRequestIngress {
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
-    ) -> Result<PreparedFriendReceipt, FriendIngressError> {
+    ) -> Result<(PreparedFriendReceipt, IngressAdmission), FriendIngressError> {
         match (&body, authenticated_sender) {
             (FriendControlBody::Request(body), Some(_)) => body.validate_shape()?,
             (FriendControlBody::Decision(body), Some(_)) => body.validate_shape()?,
@@ -187,6 +327,13 @@ impl FriendRequestIngress {
             FriendControlBody::Request(body) => (&body.packet, PayloadKind::Request),
             FriendControlBody::Decision(body) => (&body.packet, PayloadKind::Decision),
         };
+        // This synchronous path holds no lock across await. Include recovery/publication so
+        // a second instance observes the first admission before deciding whether to reserve.
+        let admission = self
+            .app
+            .friend_request_admission_locks
+            .acquire(envelope.to_account);
+        let _admission = admission.lock();
         if authenticated_sender.is_none() {
             let historical = hub_viewbase::ValidatedHistoricalArtifactGovernance::validate(
                 body.authority(),
@@ -216,7 +363,18 @@ impl FriendRequestIngress {
             if let Some(receipt) = persisted {
                 hub_crypto::verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                     .map_err(FriendIngressError::PersistedReceiptCrypto)?;
-                return self.prepare_durable_receipt(receipt);
+                if payload_kind == PayloadKind::Request {
+                    // A pending publication may prevent rebuilding the view. Recover the exact
+                    // durable packet before inspecting its resulting inbound window.
+                    crate::relationship_publication::RelationshipPublicationRecovery::new(
+                        &self.app,
+                    )
+                    .reconcile_one(envelope.to_account, envelope.packet_id)
+                    .map_err(|error| FriendIngressError::Publication(Box::new(error)))?;
+                }
+                return self
+                    .prepare_durable_receipt(receipt)
+                    .map(|receipt| (receipt, IngressAdmission::Admitted));
             }
             match &body {
                 FriendControlBody::Request(body) => body.validate_shape()?,
@@ -291,7 +449,9 @@ impl FriendRequestIngress {
             historical_governance,
         )?;
 
-        let (outcome, hub_card_outcome) = self
+        let admit_new_relationship =
+            self.admits_new_relationship(envelope.to_account, envelope.from_account)?;
+        let received = self
             .app
             .store()
             .relationships()
@@ -302,6 +462,7 @@ impl FriendRequestIngress {
                 &plaintext,
                 &staging,
                 &lane,
+                admit_new_relationship,
                 |context| {
                     let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                         version: WireVersion::new(),
@@ -316,29 +477,39 @@ impl FriendRequestIngress {
                         receipt_seq: context.receipt_seq,
                         status: ReceiptStatus::RECEIVED,
                         received_at_ms: now_ms,
+                        ext: ReceiptUnsignedExt::owed_to(
+                            context.envelope.from_device,
+                            context.envelope.from_device_generation,
+                        ),
                     })?;
                     verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                         .map_err(Into::into)
                 },
             )?;
+        if received.staging == Some(RelationshipStagingDisposition::Muted) {
+            // R-SYNC-2: acknowledged so the sender stops, and nothing of it kept.
+            return self
+                .prepare_durable_receipt(received.inbox.receipt)
+                .map(|receipt| (receipt, IngressAdmission::RefusedAtLimit));
+        }
         let _imported_return_hub_card =
-            crate::ImportedHubCard::new(verified_return_hub_card, hub_card_outcome);
+            crate::ImportedHubCard::new(verified_return_hub_card, received.hub_card);
 
         // Receipt is durable now. Publication failure leaves its recovery marker intact.
-        if let Err(error) = publish_staged_relationship_live(
+        let publication = publish_staged_relationship_live(
             &self.app,
             envelope.to_account,
             envelope.packet_id,
             &lane,
-        ) {
+        );
+        if let Err(error) = publication {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
         }
-        let _ = self.app.activity().publish_received(
-            &self.recipient,
-            &self.recipient_manifest,
-            envelope,
-            &outcome.receipt,
+        // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
+        let _ = self.app.publish_state_invalidation(
+            envelope.to_account,
+            [crate::StateInvalidationScope::Activity],
         );
         if authenticated_sender.is_some() {
             // Test round 1, T33: the peer's device just reached this one, so
@@ -347,7 +518,8 @@ impl FriendRequestIngress {
             self.app
                 .signal_delivery_retry(envelope.to_account, envelope.from_account);
         }
-        self.prepare_durable_receipt(outcome.receipt)
+        self.prepare_durable_receipt(received.inbox.receipt)
+            .map(|receipt| (receipt, IngressAdmission::Admitted))
     }
 
     fn prepare_durable_receipt(
@@ -371,18 +543,19 @@ impl FriendRequestIngress {
         })
     }
 
-    fn record_diagnostic(&self, occurred_at_ms: u64, byte_count: u64, accepted: bool) {
+    fn record_diagnostic(
+        &self,
+        occurred_at_ms: u64,
+        byte_count: u64,
+        outcome: LocalDiagnosticOutcome,
+    ) {
         let _ = self.app.activity().record_local_diagnostic(
             self.recipient_manifest.id_body.account_id,
             occurred_at_ms,
             LocalDiagnosticObservation {
                 direction: LocalDiagnosticDirection::Inbound,
                 protocol: LocalDiagnosticProtocol::FriendRequest,
-                outcome: if accepted {
-                    LocalDiagnosticOutcome::Accepted
-                } else {
-                    LocalDiagnosticOutcome::Rejected
-                },
+                outcome,
                 room_sync_failure: None,
                 byte_count,
                 provider_detail: None,
@@ -549,7 +722,7 @@ pub(crate) fn validate_local_manifest_authority(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PayloadKind {
     Request,
     Decision,
@@ -780,6 +953,12 @@ pub enum FriendIngressError {
     RelationshipTargetRejected,
     #[error("generated receipt carrier is invalid")]
     InvalidReceiptCarrier,
+    #[error("account view is unavailable: {0}")]
+    AccountView(Box<crate::RebuildAccountViewError>),
+    #[error(transparent)]
+    Relationship(#[from] hub_store::RelationshipStoreError),
+    #[error("friend request publication failed: {0}")]
+    Publication(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl FriendIngressError {

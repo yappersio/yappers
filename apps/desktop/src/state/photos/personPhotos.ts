@@ -5,8 +5,9 @@
 //     account snapshot (the local account and its contacts) and the Space member lists
 //     (`ScopedSpaceMember.hasAvatar`/`profileRevision`), so a list of hundreds of members costs no
 //     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source.
-//   - the loader: one shared, cached read of `profile_avatar` per account, keyed by the mark's
-//     revision (`shared/ui/photo/imageLoader.ts`).
+//   - the loader: one shared, cached read per account, keyed by the mark's revision
+//     (`shared/ui/photo/imageLoader.ts`): `profile_avatar` for the local account and its friends,
+//     `scoped_member_photo` in the mark's Space for a member (P-PRESENCE-SCALE section 3).
 //
 // `HubAvatar` asks `usePersonPhoto` with its seed (the account id), so every avatar of a person --
 // message rows, member lists, voice tiles, People, the identity strip -- shows the same photo
@@ -16,15 +17,17 @@ import { useSyncExternalStore } from "react";
 import { createStore } from "zustand/vanilla";
 
 import { readProfileAvatar, type AppSnapshot } from "../../bridge/backend";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { scopedMemberPhoto, type ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { createImageLoader, type ImageLoader } from "../../shared/ui/photo/imageLoader";
 import { useImageUrl } from "../../shared/ui/photo/useImage";
 import { canonicalStore, type LoadState } from "../canonical/canonicalStore";
 
-/** What is known of one account's photo: whether it has one at `revision`. */
+/** What is known of one account's photo: whether it has one at `revision`, and where to read it. */
 export interface PhotoMark {
   hasAvatar: boolean;
   revision: number;
+  /** The Space whose member card named it; `null` for the local account and its friends. */
+  spaceId: string | null;
 }
 
 interface PhotoMarksState {
@@ -57,29 +60,39 @@ export function marksOfSnapshot(snapshot: AppSnapshot): [string, PhotoMark][] {
   // Read defensively: this runs on every snapshot the store accepts, and a photo mark must never be
   // what breaks a snapshot (a test's partial one, say).
   const own = account.profile;
-  if (own != null) marks.push([account.accountId, { hasAvatar: own.hasAvatar, revision: own.revision }]);
+  if (own != null) {
+    marks.push([account.accountId, { hasAvatar: own.hasAvatar, revision: own.revision, spaceId: null }]);
+  }
   for (const contact of account.contacts ?? []) {
     const peer = contact.profile;
     // A pending request states presence only, with no revision: its photo is not held.
     if (peer == null || peer.revision == null) continue;
-    marks.push([contact.accountId, { hasAvatar: peer.hasAvatar, revision: peer.revision }]);
+    marks.push([contact.accountId, { hasAvatar: peer.hasAvatar, revision: peer.revision, spaceId: null }]);
   }
   return marks;
 }
 
 /** The marks a Space's member list holds: a member whose card this device holds. */
-export function marksOfMembers(members: readonly ScopedSpaceMember[]): [string, PhotoMark][] {
+export function marksOfMembers(
+  spaceId: string,
+  members: readonly ScopedSpaceMember[],
+): [string, PhotoMark][] {
   const marks: [string, PhotoMark][] = [];
   for (const member of members) {
     if (member.profileRevision === null) continue;
-    marks.push([member.accountId, { hasAvatar: member.hasAvatar, revision: member.profileRevision }]);
+    marks.push([
+      member.accountId,
+      { hasAvatar: member.hasAvatar, revision: member.profileRevision, spaceId },
+    ]);
   }
   return marks;
 }
 
 export const personPhotoLoader: ImageLoader<string> = createImageLoader<string>({
   async load(accountId) {
-    const photo = await readProfileAvatar(accountId);
+    const spaceId = photoMarks.getState().marks[accountId]?.spaceId ?? null;
+    const photo =
+      spaceId === null ? await readProfileAvatar(accountId) : await scopedMemberPhoto(spaceId, accountId);
     return photo === null ? null : { bytes: photo.bytes, mediaType: photo.mediaType };
   },
   createObjectUrl: (blob) => URL.createObjectURL(blob),

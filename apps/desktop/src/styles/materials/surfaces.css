@@ -1,51 +1,3 @@
-.hub-solid-surface {
-  color: var(--hub-text-primary);
-  background: var(--hub-material-solid-fill);
-  border: 1px solid var(--hub-border-quiet);
-  border-radius: var(--hub-radius-panel);
-}
-
-.hub-glass-surface {
-  position: relative;
-  isolation: isolate;
-  color: var(--hub-text-primary);
-  border: 1px solid var(--hub-material-border);
-  border-radius: var(--hub-radius-floating);
-  background-clip: padding-box;
-}
-
-.hub-glass-surface::before {
-  position: absolute;
-  inset: 0;
-  z-index: var(--hub-layer-local-behind);
-  border-radius: inherit;
-  background: var(--hub-material-sheen);
-  content: "";
-  pointer-events: none;
-}
-
-.hub-glass-soft {
-  background: var(--hub-material-soft-fill);
-  box-shadow: var(--hub-depth-raised);
-  backdrop-filter: var(--hub-material-filter-soft);
-  -webkit-backdrop-filter: var(--hub-material-filter-soft);
-}
-
-.hub-glass-floating {
-  background: var(--hub-material-floating-fill);
-  box-shadow: var(--hub-depth-floating);
-  backdrop-filter: var(--hub-material-filter-floating);
-  -webkit-backdrop-filter: var(--hub-material-filter-floating);
-}
-
-.hub-glass-interactive {
-  border-color: var(--hub-material-interactive-border);
-  background: var(--hub-material-interactive-fill);
-  box-shadow: var(--hub-depth-floating);
-  backdrop-filter: var(--hub-material-filter-floating);
-  -webkit-backdrop-filter: var(--hub-material-filter-floating);
-}
-
 /* Android WebView 113 shows transient edge seams when filtered glass moves over canvas worlds.
    MB0 keeps the surfaces opaque enough to read and leaves the richer mobile material for MB1. */
 :root[data-mobile-runtime] {
@@ -63,17 +15,6 @@
   content: none;
 }
 
-:root[data-hub-material="solid"] .hub-glass-surface {
-  background: var(--hub-material-reduced-fill);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-:root[data-hub-material="solid"] .hub-glass-surface::before,
-:root[data-hub-material="clear"] .hub-glass-surface::before {
-  content: none;
-}
-
 :root[data-hub-material="solid"] {
   --hub-material-filter-soft: none;
   --hub-material-filter-floating: none;
@@ -81,12 +22,6 @@
   --hub-material-soft-fill: var(--hub-material-reduced-fill);
   --hub-material-floating-fill: var(--hub-material-reduced-fill);
   --hub-material-interactive-fill: var(--hub-surface-interactive);
-}
-
-:root[data-hub-material="clear"] .hub-glass-surface {
-  background: var(--hub-surface-content-muted);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 :root[data-hub-material="clear"] {
@@ -106,32 +41,5 @@
     --hub-material-soft-fill: var(--hub-material-reduced-fill);
     --hub-material-floating-fill: var(--hub-material-reduced-fill);
     --hub-material-interactive-fill: var(--hub-surface-interactive);
-  }
-
-  .hub-glass-surface {
-    background: var(--hub-material-reduced-fill);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .hub-glass-surface::before {
-    content: none;
-  }
-}
-
-@media (forced-colors: active) {
-  .hub-solid-surface,
-  .hub-glass-surface {
-    color: CanvasText;
-    background: Canvas;
-    border-color: CanvasText;
-    box-shadow: none;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    forced-color-adjust: auto;
-  }
-
-  .hub-glass-surface::before {
-    content: none;
   }
 }

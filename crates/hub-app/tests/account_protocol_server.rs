@@ -10,9 +10,8 @@ use std::{
 
 use hub_app::{
     AccountContentRuntimeConfig, AccountNetworkRefresh, AccountNetworkRouteReport,
-    AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    ContentResourceSignals, DefaultMailboxRoute, FriendRequestIngress, HubApp,
-    InitialVaultProtector,
+    AccountNetworkRuntimeConfig, AccountNetworkSupervisor, ContentResourceSignals,
+    DefaultMailboxRoute, FriendRequestIngress, HubApp, InitialVaultProtector,
 };
 use hub_core::{
     codec::decode_canonical_body,
@@ -65,8 +64,11 @@ impl FriendRequestService for DropFirstFriendRequestReceipt {
     }
 }
 
+/// R-PAIR-4: pairing a sibling changes the account's manifest; the running
+/// network carries it in place -- same endpoint, same runtime, no restart --
+/// and every protocol answers with the new authority.
 #[tokio::test]
-async fn account_network_supervisor_restarts_all_alpns_after_authority_change() {
+async fn account_network_supervisor_applies_a_sibling_authority_change_in_place() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     app.create_account(InitialVaultProtector::WindowsUser)
@@ -141,8 +143,8 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
             1,
         )
         .unwrap();
-    // The restarted runtime reinstalls the local HubCard, which needs the advanced manifest to
-    // be trusted, so the authorization commits together with it as the approver path does.
+    // Route publication re-prepares the local HubCard, which needs the advanced manifest to be
+    // trusted, so the authorization commits together with it as the approver path does.
     let mut operations = proof.governance_operations.as_slice().to_vec();
     operations.push(authorization.clone());
     let advanced = validate_complete_governance(proof.manifest.id_body.account_id, &operations)
@@ -160,25 +162,31 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
             &catalog.validated_manifest(advanced.manifest_id).unwrap(),
         )
         .unwrap();
+    let endpoint_before = supervisor.endpoint_addr().unwrap().id;
     let refresh = supervisor.refresh_after_mutation().await.unwrap();
-    let AccountNetworkRefresh::Restarted {
+    let AccountNetworkRefresh::AuthorityApplied {
         previous_manifest_id,
         current_manifest_id,
-        restart_count,
-        routes,
+        report,
     } = refresh
     else {
-        panic!("authority mutation must restart the account network runtime");
+        panic!("a sibling's authority change is carried in place: {refresh:?}");
     };
     assert_eq!(previous_manifest_id, proof.manifest.manifest_id);
     assert_ne!(current_manifest_id, previous_manifest_id);
-    assert_eq!(restart_count, 1);
     assert_eq!(
-        routes.manifest_refresh_routes + routes.unresolved_manifest_devices,
+        report.routes.manifest_refresh_routes + report.routes.unresolved_manifest_devices,
         1
     );
-    assert_eq!(supervisor.restart_count(), 1);
-    assert!(supervisor.take_incoming_audio_sessions().unwrap().is_some());
+    assert_eq!(
+        supervisor.authority_manifest_id(),
+        Some(current_manifest_id)
+    );
+    assert_eq!(supervisor.restart_count(), 0);
+    // The same runtime runs on: its endpoint, and the audio receiver taken
+    // above, which a restarted runtime would offer again.
+    assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint_before);
+    assert!(supervisor.take_incoming_audio_sessions().unwrap().is_none());
     for protocol in [
         HubProtocol::Pairing,
         HubProtocol::FriendRequest,
@@ -196,7 +204,7 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
         .await
         .unwrap()
         .unwrap();
-        connection.close(0u8.into(), b"restarted protocol registered");
+        connection.close(0u8.into(), b"protocol still registered");
     }
     let added_client =
         EndpointConfig::new(SecretKey::from_bytes(&[74; 32]), EndpointMode::LocalOnly)
@@ -405,8 +413,11 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
     mailbox.close().await;
 }
 
+/// R-NET-4: the account's mailbox route going unreadable stops nothing: the
+/// refresh reconciles, the running network runs on and `recover` finds it
+/// running.
 #[tokio::test]
-async fn reconciliation_failure_stops_network_and_recover_restarts_it() {
+async fn an_unreadable_mailbox_route_keeps_the_network_running() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     app.create_account(InitialVaultProtector::WindowsUser)
@@ -426,18 +437,21 @@ async fn reconciliation_failure_stops_network_and_recover_restarts_it() {
         .remove_account(identity.account_id())
         .unwrap();
 
-    assert!(matches!(
-        supervisor.refresh_after_mutation().await,
-        Err(AccountNetworkSupervisorError::RefreshStopped(_))
-    ));
-    assert_eq!(supervisor.identity(), None);
-    assert_eq!(supervisor.endpoint_addr(), None);
-    assert_eq!(supervisor.route_report(), None);
+    let endpoint = supervisor.endpoint_addr().unwrap().id;
+
+    let AccountNetworkRefresh::Reconciled(report) =
+        supervisor.refresh_after_mutation().await.unwrap()
+    else {
+        panic!("an unreadable mailbox route is no reason to stop or restart");
+    };
+    assert!(!report.mailbox_destinations_changed);
+    assert_eq!(supervisor.identity(), Some(identity));
+    assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint);
+    assert_eq!(supervisor.restart_count(), 0);
 
     let recovered = supervisor.recover().await.unwrap();
     assert_eq!(recovered, AccountNetworkRouteReport::default());
-    assert_eq!(supervisor.identity(), Some(identity));
-    assert!(supervisor.endpoint_addr().is_some());
+    assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint);
     supervisor.shutdown().await.unwrap();
     mailbox.close().await;
 }

@@ -15,10 +15,20 @@
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomOperationId},
+    room_permissions::RoomPermissions,
     room_scoped_operation::derive_room_scoped_content_fingerprint,
 };
 
 use super::{ScopedChainCutoffs, judge::GovernanceView};
+
+const _: () = assert!(RoomPermissions::ALL_ASSIGNABLE.bits() <= u16::MAX as u64);
+
+/// A mask as content judging reads it: only the bits this build knows grant
+/// (P-FORWARD-COMPAT D8), and they fit two bytes, so a fingerprint stored
+/// before masks widened to `u64` stays equal.
+fn mask_bytes(mask: RoomPermissions) -> [u8; 2] {
+    ((mask.bits() & RoomPermissions::ALL_ASSIGNABLE.bits()) as u16).to_be_bytes()
+}
 
 /// The fingerprint of `account_id`'s lanes in `channel_id` against `view`
 /// (see the module documentation).
@@ -38,7 +48,7 @@ pub fn content_fingerprint<G: GovernanceView>(
     if let Some((_, membership)) = owned {
         inputs.extend(membership.as_bytes());
     }
-    inputs.extend(view.default_mask().bits().to_be_bytes());
+    inputs.extend(mask_bytes(view.default_mask()));
     let channel_kind = view.channel_kind(channel_id).map_or(0, |kind| kind.code());
     inputs.extend(channel_kind.to_be_bytes());
     let incarnations = view.account_incarnations(account_id).map(|membership| {
@@ -52,11 +62,11 @@ pub fn content_fingerprint<G: GovernanceView>(
             .map(|grant| {
                 let mut entry = Vec::new();
                 push_id(&mut entry, grant.role_id);
-                entry.extend(grant.standing.bits().to_be_bytes());
-                entry.extend(grant.had.bits().to_be_bytes());
+                entry.extend(mask_bytes(grant.standing));
+                entry.extend(mask_bytes(grant.had));
                 let losses = grant.losses.iter().map(|grant_loss| {
                     let mut entry = loss(grant_loss.revocation_id);
-                    entry.extend(grant_loss.bits.bits().to_be_bytes());
+                    entry.extend(mask_bytes(grant_loss.bits));
                     entry.push(u8::from(grant_loss.reduction));
                     entry
                 });

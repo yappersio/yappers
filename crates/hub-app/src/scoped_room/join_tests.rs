@@ -869,3 +869,56 @@ async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
     let _ = joiner_handle.stop().await;
     let _ = greeter_handle.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_ticket_issued_before_full_is_refused_before_acceptance_import() {
+    let owner = TestAccount::create("mc3-ticket-full-owner").await;
+    let member = TestAccount::create("mc3-ticket-full-member").await;
+    let (room_id, _, ticket) =
+        owner_creates_space_with_history_and_invites(&owner, member.account_id(), 1_000);
+    owner.app.scoped_rooms().set_member_cap_for_test(1);
+    let network = MemoryNetwork::new();
+    let (dialer, acceptor) = dial_pair(&network, 201, 202).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(&member.app, dialer.clone(), room_id, member.device(), 2_000),
+        scoped_session_accept(&owner.app, acceptor.clone(), owner.device(), 2_000)
+    );
+    let init = init.unwrap();
+    let acc = acc.unwrap();
+    let result = tokio::time::timeout(TEST_TIMEOUT, async {
+        tokio::join!(
+            join::establish_and_join_scoped_session(
+                Arc::clone(&member.app),
+                dialer,
+                init,
+                Arc::clone(&member.device),
+                Some(&ticket),
+                2_100
+            ),
+            join::establish_and_join_scoped_session(
+                Arc::clone(&owner.app),
+                acceptor,
+                acc,
+                Arc::clone(&owner.device),
+                None,
+                2_100
+            )
+        )
+    })
+    .await
+    .expect("full ticket refusal must not wait for establishment timeout");
+    assert!(
+        matches!(
+            result.1,
+            Err(join::ScopedJoinError::App(
+                super::ScopedRoomError::Rejected(hub_room::ScopedRejectReason::SpaceFull)
+            ))
+        ),
+        "issuer refusal: {:?}",
+        result.1
+    );
+    assert!(result.0.is_err());
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(state.member_count(), 1);
+    assert!(!state.is_member(member.account_id()));
+}

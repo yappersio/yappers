@@ -795,15 +795,16 @@ async fn peer_governance_frontier_change_before_persistence_fails_closed() {
         error,
         hub_app::PeerGovernanceError::AuthorityChanged
     ));
-    let marker = fixture
-        .app_a
-        .store()
-        .peer_governance_refresh()
-        .marker(local_account, peer_root.account_id())
-        .expect("read refresh marker")
-        .expect("refresh remains pending");
-    assert_eq!(marker.staged_record_count, 0);
-    assert_eq!(marker.staged_bytes, 0);
+    assert!(
+        fixture
+            .app_a
+            .store()
+            .peer_governance_refresh()
+            .marker(local_account, peer_root.account_id())
+            .expect("read refresh marker")
+            .is_none(),
+        "a failed refresh aborts the marker it created"
+    );
     assert!(
         fixture
             .app_a
@@ -1222,16 +1223,6 @@ async fn local_iroh_device_sync_converges_two_sided_history() {
     let snapshot_a = document_snapshot(&fixture.app_a, &fixture.descriptor).unwrap();
     let snapshot_b = document_snapshot(&fixture.app_b, &fixture.descriptor).unwrap();
     assert_eq!(snapshot_a.heads, snapshot_b.heads);
-    assert!(
-        fixture
-            .app_b
-            .store()
-            .activity_retention()
-            .ready(fixture.descriptor.account_id)
-            .unwrap()
-            .is_some(),
-        "responder retention must be Ready before account-core sync returns"
-    );
     let mut expected = vec![
         operation_a.unsigned.operation_id,
         operation_b.unsigned.operation_id,
@@ -1350,6 +1341,7 @@ async fn concurrent_signed_space_directory_converges_across_account_devices() {
         room_id: RoomId::from_bytes([201; 32]),
         membership_operation_id: RoomOperationId::from_bytes([202; 32]),
         bootstrap: BoundedVec::new(vec![hint]).unwrap(),
+        ext: Default::default(),
     };
     let operation_a = signed_space_directory_joined(
         &fixture.device_a,

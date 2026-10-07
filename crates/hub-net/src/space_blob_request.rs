@@ -68,6 +68,51 @@ pub fn prepare_space_blob_get(
     Ok(PreparedSpaceBlobGet { request, intent })
 }
 
+/// Splits one raw-root missing-data request into GETs of one window each
+/// (P-ATTACHMENT-SWARM): window `k` asks for the missing data among chunks
+/// `k * window_chunks .. (k + 1) * window_chunks` of a blob of `size_chunks`
+/// BLAKE3 chunks, the last window for everything from its start on. Windows
+/// with nothing missing are left out. Each part is its own GET under its own
+/// preflight intent, so several holders can serve one blob at once.
+pub fn split_space_blob_get(
+    request: GetRequest,
+    size_chunks: u64,
+    window_chunks: u64,
+) -> Result<Vec<PreparedSpaceBlobGet>, SpaceBlobRequestTranslationError> {
+    if request.ranges.is_empty() {
+        return Err(SpaceBlobRequestTranslationError::EmptyRanges);
+    }
+    let Some((sequence_offset, missing)) = request.ranges.as_single() else {
+        return Err(SpaceBlobRequestTranslationError::HashSequence);
+    };
+    if sequence_offset != 0 {
+        return Err(SpaceBlobRequestTranslationError::NonRootSequenceItem);
+    }
+    let window_chunks = window_chunks.max(1);
+    let windows = size_chunks.div_ceil(window_chunks).max(1);
+    let mut parts = Vec::new();
+    for window in 0..windows {
+        let start = window * window_chunks;
+        let bounds = if window + 1 == windows {
+            ChunkRanges::chunks(start..)
+        } else {
+            ChunkRanges::chunks(start..start + window_chunks)
+        };
+        let part = missing & &bounds;
+        if part.is_empty() {
+            continue;
+        }
+        parts.push(prepare_space_blob_get(GetRequest::blob_ranges(
+            request.hash,
+            part,
+        ))?);
+    }
+    if parts.is_empty() {
+        return Err(SpaceBlobRequestTranslationError::EmptyRanges);
+    }
+    Ok(parts)
+}
+
 /// Converts one decoded Iroh Blobs request into Hub's canonical raw-blob intent.
 pub fn translate_space_blob_get_request(
     request: &Request,
@@ -213,6 +258,47 @@ mod tests {
             translate_space_blob_get_request(&empty_sequence),
             Err(SpaceBlobRequestTranslationError::EmptyRanges)
         );
+    }
+
+    /// P-ATTACHMENT-SWARM: a missing blob splits into one GET per window,
+    /// the last one open-ended; a partly held blob asks only for what is
+    /// missing in each window, and a window it holds whole is left out.
+    #[test]
+    fn splitting_asks_each_window_for_its_missing_chunks() {
+        let whole = split_space_blob_get(GetRequest::blob(hash()), 600, 256).unwrap();
+        let intents: Vec<_> = whole
+            .iter()
+            .map(|part| part.intent().chunk_ranges.as_slice().to_vec())
+            .collect();
+        assert_eq!(
+            intents,
+            [
+                vec![range(0, Some(256))],
+                vec![range(256, Some(512))],
+                vec![range(512, None)],
+            ]
+        );
+
+        let missing = ChunkRanges::chunks(100..300) | ChunkRanges::chunks(520..);
+        let partial =
+            split_space_blob_get(GetRequest::blob_ranges(hash(), missing), 600, 256).unwrap();
+        let intents: Vec<_> = partial
+            .iter()
+            .map(|part| part.intent().chunk_ranges.as_slice().to_vec())
+            .collect();
+        assert_eq!(
+            intents,
+            [
+                vec![range(100, Some(256))],
+                vec![range(256, Some(300))],
+                vec![range(520, None)],
+            ]
+        );
+
+        // One window: a small blob is one GET.
+        let small = split_space_blob_get(GetRequest::blob(hash()), 3, 256).unwrap();
+        assert_eq!(small.len(), 1);
+        assert_eq!(small[0].intent().chunk_ranges.as_slice(), &[range(0, None)]);
     }
 
     #[test]

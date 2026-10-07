@@ -332,6 +332,33 @@ export async function scopedAppointAdmin(
 }
 
 /** Owner-only. */
+/**
+ * P-SPACE-AUTHZ section 4: cuts `accountId`'s use of the latest role or permission change that took
+ * something of it, one record in every channel where it writes. `operationIds` is empty when there is
+ * nothing to cut. Shown to `manage_roles` holders.
+ */
+export async function scopedCutMemberUse(
+  spaceId: string,
+  accountId: string,
+): Promise<ScopedOperationsResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(accountId, "accountId");
+  return invoke<unknown>("scoped_cut_member_use", { spaceId, accountId }).then(parseCutUseResponse);
+}
+
+/** `scopedCutMemberUse`'s answer: its records, none when there was nothing to cut. */
+function parseCutUseResponse(value: unknown): ScopedOperationsResponse {
+  const response = record(value, "Scoped cut use response");
+  exactKeys(response, ["operationIds"], "Scoped cut use response");
+  const operationIds = array(response.operationIds, "Scoped cut use response operationIds").map(
+    (operationId) => {
+      assertScopedId(operationId, "operationId");
+      return operationId;
+    },
+  );
+  return { operationIds };
+}
+
 export async function scopedRemoveAdmin(
   spaceId: string,
   accountId: string,

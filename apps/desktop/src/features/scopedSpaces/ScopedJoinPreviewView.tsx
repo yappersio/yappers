@@ -5,16 +5,18 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { inviteCardFacts } from "../messageBody/inviteCardModel";
 import { inviteCardLines } from "../messageBody/SpaceInviteCard";
-import type { JoinPreviewState } from "./scopedJoinPreview";
+import { scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
 
-export function ScopedJoinPreviewView({ preview, onRetry }: { preview: JoinPreviewState; onRetry(): void }) {
+export function ScopedJoinPreviewView({ preview, onRetry, full = scopedJoinPreviewIsFull(preview), showFullNotice = true }: {
+  preview: JoinPreviewState; onRetry(): void; full?: boolean; showFullNotice?: boolean;
+}) {
   const { messages, localeTag } = useI18n();
   const text = messages.messageBody.invite;
   const facts = inviteCardFacts(preview.phase === "ready" && preview.answer !== null
     ? { kind: "answer", preview: preview.answer } : preview.phase === "failed"
       ? { kind: "failed" } : { kind: "waiting" });
   const lines = inviteCardLines(facts, preview.answer?.linkKind ?? "join", text, Date.now(), localeTag);
-  const retry = facts.tone === "unreachable";
+  const retry = !full && facts.tone === "unreachable";
   return <div data-scope="space-join" data-part="preview" aria-live="polite" aria-atomic="true"
     aria-busy={preview.phase === "loading"}
     className="hub-has-scope hub-scope-space-join hub-has-part hub-part-preview"
@@ -31,7 +33,9 @@ export function ScopedJoinPreviewView({ preview, onRetry }: { preview: JoinPrevi
       >
         <strong dir="auto" lang={facts.name === null ? undefined : userTextLang(facts.name)}>{lines.title}</strong>
         {lines.lines.map((line, index) => <p key={index} data-type="caption">{line}</p>)}
-        {lines.status !== null && <p data-type="caption">{lines.status}</p>}
+        {full
+          ? showFullNotice && <p data-type="caption" role="status">{messages.scopedSpaces.spaceFull}</p>
+          : lines.status !== null && <p data-type="caption">{lines.status}</p>}
         {preview.answer?.details?.admission === "invite_only" &&
           <p data-type="caption">{messages.scopedSpaces.joinPreviewInviteOnly}</p>}
       </div>

@@ -11,18 +11,17 @@ import type {
 } from "../../../features/settings/relaySettingsModel";
 
 export const networkMessages = {
-  title: "Network",
+  title: "Relays",
   description:
     "Relays carry your connections when your devices can't reach others directly.",
   explanation:
     "Others still reach you whichever relays they use. If your relay stops answering, Hub switches to the default relays and back by itself.",
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
-  defaultRelaysHint:
-    "Hub's own relay first, then the ones run by the makers of iroh, the networking library Hub is built on. Nothing to set up.",
+  defaultRelaysHint: (host: string) =>
+    `Hub's relay (${host}) first, then n0's public relays as a fallback. Nothing to set up.`,
   ownRelays: "Your own relays",
   ownRelaysHint: "Up to three relays you run yourself.",
-  statusLabel: "Now",
   statusOff: "Relays are off while the network isn't running.",
   statusLocalOnly: "Relays are off on the local network.",
   statusDefault: "Using the default relays.",
@@ -30,6 +29,7 @@ export const networkMessages = {
   statusFallbackConnecting: "Connecting to the default relays...",
   statusCustom: (host: string) => `Using your relay (${host}).`,
   statusFallenBack: "Your relay isn't answering, so Hub is using the default relays.",
+  statusApplying: "Applying...",
   urlLabel: (position: number) => `Relay ${position}`,
   urlPlaceholder: "https://relay.example.org",
   addRelay: "Add a relay",
@@ -77,6 +77,9 @@ export const networkMessages = {
   },
   save: "Save",
   saved: "Network settings saved.",
+  dropCustomTitle: "Use the default relays?",
+  dropCustomDescription: "Your own relays are removed from this device.",
+  dropCustomConfirm: "Use default relays",
   loadError: "Network settings couldn't be loaded.",
   restartTitle: "Restart the network connection?",
   restartDescription:

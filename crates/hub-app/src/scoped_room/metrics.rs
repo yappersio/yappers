@@ -1,3 +1,7 @@
+// Outside tests only the scale lab builds this module, for its session event
+// counters; the phase timers stay the tests' own.
+#![cfg_attr(not(test), allow(dead_code))]
+
 //! Test-only phase timers for ADR 0055 plan slice B1a (baseline measurement
 //! and profile): a process-wide registry of per-phase call counts, total
 //! elapsed nanoseconds and the slowest single call's elapsed nanoseconds,
@@ -5,8 +9,9 @@
 //! (`super::admission`) and the reads (`super::authoring`) actually spend
 //! their time, ahead of S28's "stop refolding" redesign.
 //!
-//! This whole module is compiled only under `#[cfg(test)]` (see
-//! `scoped_room/mod.rs`'s own `#[cfg(test)] mod metrics;`), and every call
+//! This whole module is compiled only under `#[cfg(test)]` -- and for the
+//! scale lab's build, whose runs read its session event counters (see
+//! `scoped_room/mod.rs`'s own `mod metrics;`) -- and every call
 //! site in `admission.rs`/`authoring.rs`, and since PERF1
 //! `index.rs`/`gossip.rs`/`derived.rs`, that records into it is itself
 //! wrapped in `#[cfg(test)]` (two lines: a
@@ -90,8 +95,8 @@ pub(super) enum Phase {
     /// relayed flusher, a pulled or pushed batch's
     /// (`hub_store::Store::commit_room_scoped_relayed_admission`).
     AdmissionCommitDeferred,
-    /// `admit_batch` pooling its candidates: the pending buffer and the
-    /// room's staged mailbox intake.
+    /// `admit_batch` pooling its candidates: the pending buffer and what it
+    /// was handed.
     GatherCandidates,
     /// `admit_batch`'s per-candidate room and integrity checks and its
     /// durable duplicate read.
@@ -105,8 +110,7 @@ pub(super) enum Phase {
     /// `admit_batch` publishing what it admitted: the live admission and the
     /// state invalidations.
     PublishAdmission,
-    /// `admit_batch` removing settled mailbox intake and buffering what is
-    /// still pending.
+    /// `admit_batch` buffering what is still pending.
     SettlePending,
     /// The whole `admit_batch` call, start to finish -- the umbrella every
     /// `admit_batch` phase is a sub-interval of.

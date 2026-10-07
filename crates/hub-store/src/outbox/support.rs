@@ -41,11 +41,6 @@ where
         }
         return Ok(());
     };
-    if last_seq == 0 || last_seq > MAX_PACKET_SEQUENCES {
-        return Err(OutboxStoreError::Corrupt(
-            "packet allocator is outside quota",
-        ));
-    }
     let sequence_key = sequence_key(sender, last_seq);
     let sequence = sequences
         .get(sequence_key.as_slice())
@@ -181,18 +176,11 @@ where
     let mut nonce_range_end = sender_key(sender);
     nonce_range_end.extend_from_slice(&[0xff; 24]);
     let mut evidence_max_seq = None::<u64>;
-    let mut evidence_count = 0_u64;
     for entry in nonces
         .range(nonce_range_start.as_slice()..=nonce_range_end.as_slice())
         .map_err(StoreError::from)?
     {
         let (_, value) = entry.map_err(StoreError::from)?;
-        evidence_count += 1;
-        if evidence_count > MAX_PACKET_SEQUENCES {
-            return Err(OutboxStoreError::Corrupt(
-                "packet nonce evidence exceeds quota",
-            ));
-        }
         let (packet_seq, _) = decode_nonce_evidence(value.value())?;
         evidence_max_seq =
             Some(evidence_max_seq.map_or(packet_seq, |current| current.max(packet_seq)));
@@ -233,11 +221,19 @@ pub(super) fn allocate_delivery_id(
     Err(OutboxStoreError::DeliveryIdCollision)
 }
 
+/// The next packet sequence of a sender generation. The 64-bit space has no lifetime cap in
+/// practice: at one packet a microsecond it lasts over 500,000 years.
 pub(super) fn next_packet_seq(last_seq: u64) -> Result<u64, OutboxStoreError> {
-    if last_seq >= MAX_PACKET_SEQUENCES {
-        return Err(OutboxStoreError::SequenceQuotaExceeded);
-    }
-    Ok(last_seq + 1)
+    last_seq
+        .checked_add(1)
+        .ok_or(OutboxStoreError::SequenceQuotaExceeded)
+}
+
+/// The packet evidence count after one more allocation.
+pub(super) fn next_evidence_count(count: u64) -> Result<u64, OutboxStoreError> {
+    count
+        .checked_add(1)
+        .ok_or(OutboxStoreError::SequenceQuotaExceeded)
 }
 
 pub(super) fn validate_envelope(
@@ -275,51 +271,45 @@ pub(super) fn durable_write(
     Ok(write)
 }
 
+/// Makes room for one more terminal delivery: at the bound, removes the oldest terminal delivery
+/// by (terminal time, delivery id) with its receipt and attempt history. The terminal index gives
+/// the count (its length) and the oldest row (its first), so this reads O(1) rows whatever the
+/// history holds.
 pub(super) fn prune_terminal_history(
     outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    terminal_index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
-    // Total rows upper-bound terminal rows; below the limit there is no history
-    // to prune.
-    if outbox.len().map_err(StoreError::from)? < MAX_TERMINAL_DELIVERIES as u64 {
+    let terminal_count = terminal_index.len().map_err(StoreError::from)?;
+    if terminal_count < MAX_TERMINAL_DELIVERIES as u64 {
         return Ok(());
     }
-    let mut terminal_count = 0_usize;
-    let mut oldest = None::<(u64, DeliveryId, DeliveryMeta)>;
-    for entry in outbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
-        let meta = decode_meta(value.value())?;
-        let Some(terminal_at_ms) = meta.terminal_at_ms else {
-            continue;
-        };
-        terminal_count = terminal_count
-            .checked_add(1)
-            .ok_or(OutboxStoreError::Corrupt("terminal history count overflow"))?;
-        if terminal_count > MAX_TERMINAL_DELIVERIES {
-            return Err(OutboxStoreError::Corrupt(
-                "terminal delivery history exceeds quota",
-            ));
-        }
-        let delivery_id = DeliveryId::from_bytes(
-            key.value()
-                .try_into()
-                .map_err(|_| OutboxStoreError::Corrupt("outbox key length is invalid"))?,
-        );
-        if oldest
-            .as_ref()
-            .is_none_or(|(time, id, _)| (terminal_at_ms, delivery_id) < (*time, *id))
+    if terminal_count > MAX_TERMINAL_DELIVERIES as u64 {
+        return Err(OutboxStoreError::Corrupt(
+            "terminal delivery history exceeds quota",
+        ));
+    }
+    let (terminal_at_ms, delivery_id) =
         {
-            oldest = Some((terminal_at_ms, delivery_id, meta));
-        }
+            let (key, value) = terminal_index.first().map_err(StoreError::from)?.ok_or(
+                OutboxStoreError::Corrupt("terminal history count has no oldest row"),
+            )?;
+            decode_terminal_index_row(key.value(), value.value())?
+        };
+    let meta = outbox
+        .get(delivery_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(OutboxStoreError::Corrupt(
+            "terminal index row has no delivery",
+        ))
+        .and_then(|value| decode_meta(value.value()))?;
+    if meta.terminal_at_ms != Some(terminal_at_ms) {
+        return Err(OutboxStoreError::Corrupt(
+            "terminal index row disagrees with its delivery",
+        ));
     }
-    if terminal_count < MAX_TERMINAL_DELIVERIES {
-        return Ok(());
-    }
-    let (_, delivery_id, meta) = oldest.ok_or(OutboxStoreError::Corrupt(
-        "terminal history count has no oldest row",
-    ))?;
     for revision in 0..=meta.active_revision {
         let key = revision_key(delivery_id, revision);
         if revisions
@@ -343,6 +333,7 @@ pub(super) fn prune_terminal_history(
         .map_err(StoreError::from)?
     {
         let (key, value) = entry.map_err(StoreError::from)?;
+        note_history_row_read();
         let key_bytes: [u8; 52] = key
             .value()
             .try_into()
@@ -381,6 +372,12 @@ pub(super) fn prune_terminal_history(
                 "terminal attempt history has a gap",
             ))?;
     }
+    terminal_index
+        .remove(terminal_index_key(terminal_at_ms, delivery_id).as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(OutboxStoreError::Corrupt(
+            "terminal index row disappeared during pruning",
+        ))?;
     outbox
         .remove(delivery_id.as_bytes().as_slice())
         .map_err(StoreError::from)?

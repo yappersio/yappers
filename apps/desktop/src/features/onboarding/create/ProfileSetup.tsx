@@ -24,11 +24,12 @@ import { canonicalStore } from "../../../state/canonical/canonicalStore";
 import { ProfilePhotoEditor } from "../../profile/ProfilePhotoEditor";
 import type { ProfilePhotoChange } from "../../profile/profilePhoto";
 import { OnboardingCard } from "../OnboardingCard";
-import { analyzeProfileDraft, MAX_PROFILE_STATUS_GRAPHEMES } from "./profileDraft";
-
-/** The display name field's own limit (the input's `maxLength`). */
-const DISPLAY_NAME_MAX = 128;
-const ABOUT_MAX = 2048;
+import {
+  analyzeProfileDraft,
+  MAX_DISPLAY_NAME_BYTES,
+  MAX_PROFILE_STATUS_GRAPHEMES,
+  MAX_PROFILE_TEXT_BYTES,
+} from "./profileDraft";
 
 type ProfileField = "name" | "about" | "status";
 
@@ -86,8 +87,13 @@ export function ProfileSetup({
   const statusError =
     draftAnalysis.errorCode === "invalid_profile_status" ||
     draftAnalysis.errorCode === "profile_status_too_long";
+  // A name or About past its limit says so as it is typed, as an overlong status does.
+  const tooLong =
+    draftAnalysis.errorCode === "display_name_too_long" ||
+    draftAnalysis.errorCode === "profile_text_too_long";
   const visibleErrorCode =
-    errorCode ?? (statusDraft.length > 0 && statusError ? draftAnalysis.errorCode : null);
+    errorCode ??
+    (tooLong || (statusDraft.length > 0 && statusError) ? draftAnalysis.errorCode : null);
   const errorField =
     visibleErrorCode === null ? null : (FIELD_OF_ERROR[visibleErrorCode] ?? null);
   const fieldError = (field: ProfileField) =>
@@ -290,7 +296,7 @@ export function ProfileSetup({
           description={copy.displayNameHelp}
           error={fieldError("name")}
           required
-          counter={copy.displayNameCount(displayName.length, DISPLAY_NAME_MAX)}
+          counter={copy.displayNameCount(draftAnalysis.displayNameBytes, MAX_DISPLAY_NAME_BYTES)}
         >
           <HubTextField
             ref={nameField}
@@ -302,7 +308,7 @@ export function ProfileSetup({
               setErrorCode(null);
             }}
             disabled={pending}
-            maxLength={DISPLAY_NAME_MAX}
+            maxLength={MAX_DISPLAY_NAME_BYTES}
             autoComplete="name"
             autoFocus
           />
@@ -318,7 +324,7 @@ export function ProfileSetup({
               setErrorCode(null);
             }}
             disabled={pending}
-            maxLength={ABOUT_MAX}
+            maxLength={MAX_PROFILE_TEXT_BYTES}
           />
         </HubField>
         <HubField

@@ -53,6 +53,18 @@ export function toInput(
   };
 }
 
+/** Whether `draft` would save anything other than `settings` hold, compared as they would save. */
+export function contentDraftDirty(
+  settings: ContentResourceSettings,
+  draft: ContentSettingsDraft,
+): boolean {
+  const saved = toInput(settings.policyRevision, toDraft(settings), settings.binding);
+  const next = toInput(settings.policyRevision, draft, settings.binding);
+  return (Object.keys(saved) as (keyof ContentResourcePolicyInput)[]).some(
+    (key) => saved[key] !== next[key],
+  );
+}
+
 export function numberValue(raw: string, min: number, max: number): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return min;

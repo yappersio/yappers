@@ -21,18 +21,22 @@ const PEOPLE = {
     about: "Tokyo native, ramen critic, trip organizer",
     status: "Online",
     friend: "accepted",
+    // C25: a banner every look draws; Kenji's is a Horizon region, the default elsewhere.
+    banner: "city-istanbul",
   },
   kenji: {
     displayName: "Kenji Sato",
     about: "Photographer. Mostly film.",
     status: "Out shooting",
     friend: "accepted",
+    banner: "region-anatolia",
   },
   elif: {
     displayName: "Elif Y\u0131ld\u0131z",
     about: "Istanbul to Tokyo, one noodle at a time",
     status: "Online",
     friend: "accepted",
+    banner: "abstract-03",
   },
   mert: {
     displayName: "Mert Kaya",
@@ -105,6 +109,7 @@ function contactFor(key) {
           about: person.about,
           status: person.status,
           hasAvatar: Object.hasOwn(PHOTO_SPECS, key),
+          banner: person.banner ?? null,
           revision: 2,
         };
   const pending = person.friend === "pending";
@@ -177,6 +182,7 @@ export function previewProfile() {
     about: local.about,
     status: local.status,
     hasAvatar: false,
+    banner: "generative-05",
     revision: 3,
   };
 }

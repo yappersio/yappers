@@ -3951,12 +3951,13 @@ mod tests {
         write.commit().expect("commit");
         drop(database);
 
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "current HubCard descriptor is dangling"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]
@@ -3981,12 +3982,13 @@ mod tests {
         write.commit().expect("commit");
         drop(database);
 
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "current HubCard descriptor exceeds byte quota"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]

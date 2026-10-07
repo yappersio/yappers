@@ -364,7 +364,7 @@ pub struct ScreenShareState {
 /// How this device takes part in relay trees, and what its upload carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelaySettings {
-    /// Settings > Voice > "Help relay streams", on by default.
+    /// Settings > Voice > "Help relay calls and streams", on by default.
     pub help_relay: bool,
     /// Privacy mode sends everything through relays: this device feeds no
     /// children.
@@ -502,6 +502,12 @@ pub(crate) struct ScreenShareRuntime {
     current: Mutex<Option<HubHandle>>,
     relay: Arc<Mutex<upload_estimate::RelayMemory>>,
     state: watch::Sender<ScreenShareState>,
+    /// The peers the served call's hub needs a link to for the stream it
+    /// watches: in a large voice call, its relay parent and children
+    /// (P-VOICE-FORWARDERS section 3.12).
+    link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+    /// What voice forwarding takes of the upload, ahead of any share.
+    voice: Arc<upload_estimate::VoiceReserve>,
     /// The number of the hub that publishes `state`, 0 for none.
     publishing: Arc<AtomicU64>,
     next_link: Mutex<u64>,
@@ -516,6 +522,8 @@ impl Default for ScreenShareRuntime {
             current: Mutex::new(None),
             relay: Arc::new(Mutex::new(upload_estimate::RelayMemory::default())),
             state: watch::Sender::new(ScreenShareState::default()),
+            link_wants: watch::Sender::new(BTreeSet::new()),
+            voice: Arc::new(upload_estimate::VoiceReserve::default()),
             publishing: Arc::new(AtomicU64::new(0)),
             next_link: Mutex::new(0),
             stream_audio: Arc::new(StreamAudioOutput::default()),
@@ -542,6 +550,8 @@ impl ScreenShareRuntime {
             scope,
             Arc::clone(&self.relay),
             self.state.clone(),
+            self.link_wants.clone(),
+            Arc::clone(&self.voice),
             Arc::clone(&self.publishing),
             Arc::clone(&self.stream_audio),
         ));
@@ -566,7 +576,26 @@ impl ScreenShareRuntime {
                 self.publishing.store(0, Ordering::Release);
             }
             self.state.send_replace(ScreenShareState::default());
+            self.link_wants.send_replace(BTreeSet::new());
         }
+    }
+
+    /// The peers the served call's hub needs a link to now (see
+    /// `link_wants`).
+    pub(crate) fn link_wants(&self) -> BTreeSet<StreamPeer> {
+        self.link_wants.borrow().clone()
+    }
+
+    /// Follows [`Self::link_wants`].
+    pub(crate) fn subscribe_link_wants(&self) -> watch::Receiver<BTreeSet<StreamPeer>> {
+        self.link_wants.subscribe()
+    }
+
+    /// What forwarding a large voice call takes now of this device's upload
+    /// and of its relay budget, in bits a second; a share's children get
+    /// what is left.
+    pub(crate) fn set_voice_reserve(&self, upload_bps: u64, relay_bps: u64) {
+        self.voice.set(upload_bps, relay_bps);
     }
 
     /// Hands `carrier`, a link of `key`'s call to a peer this device's

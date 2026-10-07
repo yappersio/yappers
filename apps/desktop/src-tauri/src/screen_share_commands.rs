@@ -237,19 +237,19 @@ pub(crate) fn spawn_events(app: AppHandle) {
 
 /// Hooks the webview's screen capture into the capture gate (see the module
 /// doc), on the platforms whose webview captures.
-pub(crate) fn install_capture_guard(app: &tauri::App) {
+pub(crate) fn install_capture_guard(app: &AppHandle) {
     let gate = app.state::<DesktopState>().screen_share_capture_gate();
     install_platform_guard(app, gate);
 }
 
 /// The webviews that capture natively, or not at all, have no hook.
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn install_platform_guard(_app: &tauri::App, _gate: Arc<CaptureGate>) {}
+fn install_platform_guard(_app: &AppHandle, _gate: Arc<CaptureGate>) {}
 
 /// WebView2 raises `ScreenCaptureStarting` before its picker: a capture the
 /// gate does not allow is cancelled there.
 #[cfg(target_os = "windows")]
-fn install_platform_guard(app: &tauri::App, gate: Arc<CaptureGate>) {
+fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
     use std::time::Instant;
 
     use webview2_com::{
@@ -295,7 +295,7 @@ fn install_platform_guard(app: &tauri::App, gate: Arc<CaptureGate>) {
 /// page may, and only for a capture the gate allows. The `enable-media-stream`
 /// setting, off in wry, turns capture on at all.
 #[cfg(target_os = "linux")]
-fn install_platform_guard(app: &tauri::App, gate: Arc<CaptureGate>) {
+fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
     use std::time::Instant;
 
     use webkit2gtk::{

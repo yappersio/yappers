@@ -50,7 +50,7 @@ function capabilities(
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture: true, presets, decoders: ["h264_annexb", "vp8"] };
+  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"] };
 }
 
 const CHOICE: GoLiveChoiceState = {
@@ -66,6 +66,7 @@ function render({
   soundAvailable = false,
   loading = false,
   working = false,
+  denied = false,
   open = true,
   locale = "en",
 }: {
@@ -75,6 +76,7 @@ function render({
   soundAvailable?: boolean;
   loading?: boolean;
   working?: boolean;
+  denied?: boolean;
   open?: boolean;
   locale?: "en" | "tr";
 } = {}): string {
@@ -90,6 +92,8 @@ function render({
       soundAvailable={soundAvailable}
       loading={loading}
       working={working}
+      denied={denied}
+      onOpenSettings={() => {}}
       onChange={() => {}}
       onSubmit={() => ({ ok: true })}
       onClose={() => {}}
@@ -110,6 +114,18 @@ function words(html: string): string {
 }
 
 describe("GoLiveDialogView", () => {
+  it("says where macOS allows the capture it refused, with a button there", () => {
+    const html = render({ denied: true });
+    const alert = byRole(html, "alert");
+    expect(alert?.attrs["data-part"]).toBe("denied");
+    expect(words(html)).toContain("Allow Hub in System Settings > Privacy > Screen Recording.");
+    expect(byRole(html, "button", "Open Settings")).not.toBeNull();
+    const tr = render({ denied: true, locale: "tr" });
+    expect(words(tr)).toContain("Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Hub'a izin ver.");
+    expect(byRole(tr, "button", "Ayarları aç")).not.toBeNull();
+    expect(byRole(render(), "button", "Open Settings")).toBeNull();
+  });
+
   it("is a Hub dialog named Go live that renders nothing while closed", () => {
     expect(byRole(render(), "dialog", "Go live")).not.toBeNull();
     expect(byRole(render({ open: false }), "dialog")).toBeNull();

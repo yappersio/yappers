@@ -1,6 +1,6 @@
 //! Immutable object publications in scoped operations, before authority admission.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     channel_object::{ChannelObjectCommitment, ChannelObjectKind},
@@ -43,10 +43,14 @@ impl ChannelPublicationKind {
     pub const fn code(self) -> u16 {
         self.0
     }
+    pub const fn is_known(self) -> bool {
+        matches!(self.0, 1..=5)
+    }
     pub const fn from_code(code: u16) -> Result<Self, ChannelPublicationError> {
-        match code {
-            1..=5 => Ok(Self(code)),
-            _ => Err(ChannelPublicationError::InvalidShape),
+        if Self(code).is_known() {
+            Ok(Self(code))
+        } else {
+            Err(ChannelPublicationError::InvalidShape)
         }
     }
 }
@@ -55,9 +59,12 @@ impl Serialize for ChannelPublicationKind {
         serializer.serialize_u16(self.0)
     }
 }
+/// The kind is open (P-FORWARD-COMPAT D3): any code decodes, and a
+/// publication of one this build does not know is unknown, never malformed
+/// (see its `CanonicalBody`).
 impl<'de> Deserialize<'de> for ChannelPublicationKind {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+        u16::deserialize(deserializer).map(Self)
     }
 }
 
@@ -113,6 +120,9 @@ impl CanonicalBody for ChannelObjectPublication {
     const BODY_NAME: &'static str = "channel-object-publication-v1";
     const MAX_BODY_BYTES: usize = CHANNEL_OBJECT_PUBLICATION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !self.kind.is_known() {
+            return Err(CanonicalShapeError::unknown(self.kind.code()));
+        }
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid channel object publication"))
     }

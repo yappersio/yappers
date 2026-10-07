@@ -1,0 +1,345 @@
+/*
+ * The network loader (batch 3, C27; NetworkLoader.tsx): connecting to the P2P network, one
+ * 160 x 40 motif per experience (`data-look`). Colours come from the token contract
+ * (design-system section 3): the structure in the tertiary text colour, the moving parts in the
+ * accent. Every animation moves only transform and opacity (design-system 5.4), pauses while the
+ * window is hidden (`data-motion-paused`) and rests at a named frame under
+ * :root[data-hub-motion="reduced"].
+ */
+
+.hub-scope-network-loader.hub-part-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+  padding-block: var(--hub-space-1);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-network-loader.hub-part-art {
+  display: block;
+  inline-size: 160px;
+  max-inline-size: 100%;
+  block-size: 40px;
+  overflow: visible;
+}
+
+.hub-scope-network-loader.hub-part-caption {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+.hub-scope-network-loader[data-motion-paused="hidden"] .hub-part-art .hub-has-part {
+  animation-play-state: paused;
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Pixel City: a pixel link forming cell by cell between two blocks, stepped on the grid. */
+
+.hub-scope-network-loader[data-look="pixel"] .hub-part-block {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.hub-scope-network-loader[data-look="pixel"] .hub-part-cell {
+  fill: var(--hub-accent);
+  opacity: 0.2;
+  animation: hub-network-pixel-cell 2s step-end infinite;
+  animation-delay: calc(var(--i, 0) * 125ms);
+}
+
+.hub-scope-network-loader[data-look="pixel"] .hub-part-block-lit {
+  fill: var(--hub-accent);
+  opacity: 0;
+  animation: hub-network-pixel-lit 2s step-end infinite;
+}
+
+@keyframes hub-network-pixel-cell {
+  0% { opacity: 0.2; }
+  6% { opacity: 1; }
+  72% { opacity: 0.2; }
+}
+
+@keyframes hub-network-pixel-lit {
+  0%, 50% { opacity: 0; }
+  56% { opacity: 1; }
+  80% { opacity: 0; }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Horizon: light particles drifting along a path down to the rim, which glows as they land. */
+
+.hub-scope-network-loader[data-look="horizon"] .hub-part-guide {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+  opacity: 0.45;
+}
+
+.hub-scope-network-loader[data-look="horizon"] .hub-part-rim {
+  fill: none;
+  stroke: var(--hub-line-accent);
+  stroke-width: 1.5;
+}
+
+.hub-scope-network-loader[data-look="horizon"] .hub-part-rim-glow {
+  fill: none;
+  stroke: var(--hub-accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  opacity: 0.35;
+  animation: hub-network-glow 0.8s ease-in-out infinite alternate;
+}
+
+.hub-scope-network-loader[data-look="horizon"] .hub-part-drift {
+  animation: hub-network-horizon-x 2.4s linear infinite;
+  animation-delay: calc(var(--i, 0) * -0.8s);
+}
+
+.hub-scope-network-loader[data-look="horizon"] .hub-part-particle {
+  fill: var(--hub-accent);
+  animation: hub-network-horizon-y 2.4s cubic-bezier(0.333, 0, 0.667, 0.333) infinite;
+  animation-delay: calc(var(--i, 0) * -0.8s);
+}
+
+@keyframes hub-network-horizon-x {
+  0% { transform: translateX(0); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateX(116px); opacity: 0; }
+}
+
+@keyframes hub-network-horizon-y {
+  from { transform: translateY(0); }
+  to { transform: translateY(20px); }
+}
+
+@keyframes hub-network-glow {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Relay: data packets running between three nodes. */
+
+.hub-scope-network-loader[data-look="relay"] .hub-part-link {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  opacity: 0.6;
+}
+
+.hub-scope-network-loader[data-look="relay"] .hub-part-node {
+  fill: var(--hub-surface-sunken);
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.hub-scope-network-loader[data-look="relay"] .hub-part-packet {
+  fill: var(--hub-accent);
+  animation: hub-network-relay-packet 1.8s linear infinite;
+  animation-delay: calc(var(--i, 0) * -0.6s);
+}
+
+@keyframes hub-network-relay-packet {
+  0% { transform: translateX(0); opacity: 0; }
+  8% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { transform: translateX(120px); opacity: 0; }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Night Transit: a train running the line, each station lighting as it passes. */
+
+.hub-scope-network-loader[data-look="night"] .hub-part-rail {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  opacity: 0.6;
+}
+
+.hub-scope-network-loader[data-look="night"] .hub-part-station {
+  fill: var(--hub-accent);
+  opacity: 0.35;
+  animation: hub-network-night-station 3s ease-out infinite;
+  animation-delay: var(--pass, 0s);
+}
+
+.hub-scope-network-loader[data-look="night"] .hub-part-train {
+  animation: hub-network-night-train 3s linear infinite;
+}
+
+.hub-scope-network-loader[data-look="night"] .hub-part-car {
+  fill: var(--hub-accent);
+}
+
+.hub-scope-network-loader[data-look="night"] .hub-part-lamp {
+  fill: var(--hub-text-on-accent);
+}
+
+@keyframes hub-network-night-train {
+  0% { transform: translateX(-24px); opacity: 0; }
+  6% { opacity: 1; }
+  94% { opacity: 1; }
+  100% { transform: translateX(160px); opacity: 0; }
+}
+
+@keyframes hub-network-night-station {
+  0% { opacity: 1; }
+  40%, 100% { opacity: 0.35; }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Open Sky: a dot flying the dotted flight arc under a drifting cloud. */
+
+.hub-scope-network-loader[data-look="sky"] .hub-part-flight {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
+}
+
+.hub-scope-network-loader[data-look="sky"] .hub-part-cloud {
+  fill: var(--hub-surface-raised);
+  stroke: currentColor;
+  stroke-width: 1;
+  opacity: 0.8;
+  animation: hub-network-sky-cloud 6s ease-in-out infinite alternate;
+}
+
+.hub-scope-network-loader[data-look="sky"] .hub-part-fly {
+  animation: hub-network-sky-x 3s linear infinite;
+}
+
+.hub-scope-network-loader[data-look="sky"] .hub-part-plane {
+  fill: var(--hub-accent);
+  animation: hub-network-sky-y 1.5s cubic-bezier(0.333, 0.667, 0.667, 1) infinite alternate;
+}
+
+@keyframes hub-network-sky-x {
+  0% { transform: translateX(0); opacity: 0; }
+  8% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { transform: translateX(144px); opacity: 0; }
+}
+
+@keyframes hub-network-sky-y {
+  from { transform: translateY(0); }
+  to { transform: translateY(-19px); }
+}
+
+@keyframes hub-network-sky-cloud {
+  from { transform: translateX(-10px); }
+  to { transform: translateX(10px); }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Aperture: six blades turning around an iris that opens and closes. */
+
+.hub-scope-network-loader[data-look="lens"] .hub-part-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.hub-scope-network-loader[data-look="lens"] .hub-part-focus {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  animation: hub-network-glow 1.2s ease-in-out infinite alternate;
+}
+
+.hub-scope-network-loader[data-look="lens"] .hub-part-blades {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-network-lens-turn 4s linear infinite;
+}
+
+.hub-scope-network-loader[data-look="lens"] .hub-part-blade {
+  fill: var(--hub-accent-soft);
+  stroke: var(--hub-accent);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.hub-scope-network-loader[data-look="lens"] .hub-part-iris {
+  fill: var(--hub-accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-network-lens-iris 2s ease-in-out infinite alternate;
+}
+
+@keyframes hub-network-lens-turn {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes hub-network-lens-iris {
+  from { transform: scale(0.5); opacity: 0.6; }
+  to { transform: scale(1.4); opacity: 1; }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Reduced motion: every look rests at one still frame, never mid-step. */
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader .hub-part-art * {
+  animation: none;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="pixel"] :is(.hub-part-cell, .hub-part-block-lit) {
+  opacity: 1;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-rim-glow {
+  opacity: 1;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-drift:nth-of-type(1) {
+  transform: translateX(24px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-drift:nth-of-type(1) .hub-part-particle {
+  transform: translateY(0.9px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-drift:nth-of-type(2) {
+  transform: translateX(60px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-drift:nth-of-type(2) .hub-part-particle {
+  transform: translateY(5.4px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-drift:nth-of-type(3) {
+  transform: translateX(96px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="horizon"] .hub-part-drift:nth-of-type(3) .hub-part-particle {
+  transform: translateY(13.7px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="relay"] .hub-part-packet {
+  transform: translateX(calc(var(--i, 0) * 40px + 20px));
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="night"] .hub-part-train {
+  transform: translateX(48px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="night"] .hub-part-station {
+  opacity: 0.8;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="sky"] .hub-part-fly {
+  transform: translateX(72px);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-network-loader[data-look="sky"] .hub-part-plane {
+  transform: translateY(-19px);
+}

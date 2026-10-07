@@ -4,7 +4,7 @@
 // it. When nobody is left to tick, one line says why and, where the Space takes codes, points to
 // the Link or code tab.
 
-import { X } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { forwardRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -171,7 +171,7 @@ export const InviteFriends = forwardRef<HTMLDivElement, InviteFriendsProps>(func
               onClick={onDismissNote}
               className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-note-dismiss"
             >
-              <X aria-hidden="true" size={12} />
+              <CloseIcon aria-hidden="true" size={12} />
             </button>
           )}
         </div>

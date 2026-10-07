@@ -135,6 +135,7 @@ describe("utility slot ownership", () => {
       "friend-code-qr",
       "friend-request",
       "pair-device",
+      "person-profile",
       "profile-edit",
     ]);
   });

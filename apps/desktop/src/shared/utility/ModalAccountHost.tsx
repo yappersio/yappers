@@ -12,6 +12,15 @@ import {
 } from "../../features/people/PeopleDialogs";
 import { BlockContactModal } from "../../features/people/BlockContactModal";
 import { ProfileDialog } from "../../features/profile/ProfileDialog";
+import { PersonProfileModal } from "../../features/profile/PersonProfileModal";
+import { profileBannerChange } from "../../features/profile/profileBanner";
+import {
+  avatarChangeOf,
+  planProfilePhotoSave,
+  type ProfilePhotoChange,
+} from "../../features/profile/profilePhoto";
+import type { ProfilePhotoOutcome } from "../../features/profile/ProfilePhotoEditor";
+import { analyzeProfileDraft } from "../../features/onboarding/create/profileDraft";
 import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
 import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
@@ -167,6 +176,25 @@ export function ModalAccountHost({
     );
   }
 
+  if (modal.descriptor.kind === "person-profile") {
+    const target = modal.descriptor.target;
+    if (account.accountId !== target.accountId) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <PersonProfileModal
+        key={modal.sessionId}
+        accountId={target.accountId}
+        peerAccountId={target.peerAccountId}
+        contact={
+          account.contacts.find((candidate) => candidate.accountId === target.peerAccountId) ??
+          null
+        }
+        onClose={() => void closeModal(modal.sessionId, "user")}
+      />
+    );
+  }
+
   if (modal.descriptor.kind === "delete-canvas") {
     const target = modal.descriptor.target;
     if (account.accountId !== target.accountId) {
@@ -286,6 +314,7 @@ function ProfileModal({
     displayName: string,
     about: string,
     status: string,
+    banner: string,
   ) {
     if (busy) return;
     const operation = beginModalAsyncOperation(sessionId);
@@ -293,7 +322,15 @@ function ProfileModal({
     setBusy(true);
     setError(null);
     try {
-      onSnapshot(await updateProfile(displayName, about, status));
+      onSnapshot(
+        await updateProfile(
+          displayName,
+          about,
+          status,
+          { kind: "keep" },
+          profileBannerChange(currentAccount.profile?.banner, banner),
+        ),
+      );
       operation.complete();
     } catch (cause) {
       const code = commandErrorCode(cause);
@@ -341,8 +378,36 @@ function ProfileModal({
     }
   }
 
+  /**
+   * Saves the photo at once, with the saved profile's text, as Settings does
+   * (`SettingsProfileSection`): a half-typed draft is never published by a photo change.
+   */
+  async function changePhoto(change: ProfilePhotoChange): Promise<ProfilePhotoOutcome> {
+    if (busy) return { ok: false, message: messages.photos.profileBusy };
+    const saved = currentAccount.profile;
+    const plan = planProfilePhotoSave(
+      saved,
+      analyzeProfileDraft(saved?.displayName ?? "", saved?.about ?? "", saved?.status ?? ""),
+    );
+    if (plan.kind === "refuse") return { ok: false, message: messages.onboarding.error(plan.code) };
+    setBusy(true);
+    try {
+      const { displayName, about, status } = plan.text;
+      onSnapshot(await updateProfile(displayName, about, status, avatarChangeOf(change)));
+      return { ok: true };
+    } catch (cause) {
+      const code = commandErrorCode(cause);
+      return code === "profile_refresh_pending"
+        ? { ok: true }
+        : { ok: false, message: messages.photos.saveError(code) };
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <ProfileDialog
+      accountId={currentAccount.accountId}
       profile={currentAccount.profile}
       busy={busy}
       error={error?.message ?? null}
@@ -351,6 +416,7 @@ function ProfileModal({
         if (!busy) onClose();
       }}
       onSubmit={saveProfile}
+      onChangePhoto={changePhoto}
     />
   );
 }

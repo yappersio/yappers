@@ -50,12 +50,24 @@ export const PREVIEW_SCENARIOS = {
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
+  "space-update-required":
+    "Like default, but Tokyo Crew holds governance this build cannot apply: no management, a banner",
+  "space-several-typing":
+    "Like default, with four members typing in Tokyo Crew's #general: the typing line names none",
+  "dm-edited":
+    "Like default, with two of Aiko's conversation's DMs edited (one each way): the (edited) marker",
+  "dm-update-required":
+    "Like default, with two of Aiko's DMs written by a newer Yappers: placeholder lines in her conversation",
+  "voice-forwarded":
+    "Like voice-storm, the call on forwarders (P-VOICE-FORWARDERS) and this device's connection struggling",
   empty: "A new account: no Spaces, no friends, no messages",
   "new-space": "One freshly created Space with no messages yet",
   loading: "Like default, but every read answers after a long delay",
   error: "Like default, but scoped reads fail with typed error codes",
   onboarding: "No account yet: the onboarding flow",
   offline: "Like default, with the network down and the mailbox degraded",
+  "network-starting": "Like default, with the network still starting: short codes wait for it",
+  "network-cold-start": "Like default, from a cold start: the first snapshot says stopped, the network runs after 5 s",
   startup: "The app snapshot never answers: the startup screen",
   "syncing-space": "Like default, with two placeholder Spaces still syncing from another device",
   "link-map-mixed": "Like default, with Tokyo Crew's presence scripted: three direct sessions, one relayed, one member online without one",
@@ -71,6 +83,8 @@ export const PREVIEW_SCENARIOS = {
   "screen-share-voice": "Like voice-connected, with Aiko sharing her screen in the Lounge: Watch, and this device's own share to try",
   "screen-share-privacy": "Like voice-connected, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most",
   "screen-share-unsupported": "Like voice-connected, on a device that cannot capture the screen: no Share screen anywhere",
+  "screen-share-native": "Like screen-share-voice, on a Mac: Rust captures, the system's picker chooses, no local preview",
+  "screen-share-native-denied": "Like screen-share-native, with Screen Recording not allowed: Go live says where to allow it",
   "screen-share-dm": "Like dm-call-in-call, with Aiko sharing her screen in the call",
   "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
 };
@@ -85,11 +99,14 @@ export function resolvePreviewScenario(name) {
 /** How long every read waits in the `loading` scenario unless `?delay=` says otherwise. */
 const LOADING_DELAY_MS = 30_000;
 
+/** When the `network-cold-start` scenario's network runs (C27). */
+const NETWORK_COLD_START_MS = 5_000;
+
 /** The typed code each scoped read fails with in the `error` scenario; the Space list itself answers so a Space can be opened. */
 const SCOPED_READ_FAILURES = {
   scoped_space_channels: "scoped_storage_unavailable",
   scoped_channel_messages: "scoped_internal",
-  scoped_space_members: "scoped_not_member",
+  scoped_space_members_page: "scoped_not_member",
   scoped_space_roles: "scoped_rejected",
   scoped_space_moderation: "scoped_rejected",
   scoped_pending_join_requests: "scoped_rejected",
@@ -121,6 +138,8 @@ const SYNCING_PLACEHOLDERS = [
 function readySnapshot({
   empty,
   offline,
+  networkStarting = false,
+  networkColdStart = false,
   contactsOverride = null,
   devicesOverride = null,
   displayNameOverride = null,
@@ -134,7 +153,9 @@ function readySnapshot({
       schemaVersion: 20,
       supportedSchemaVersion: 20,
       contentStorageDegraded: false,
-      network: { state: offline ? "error" : "ready" },
+      network: {
+        state: offline ? "error" : networkColdStart ? "stopped" : networkStarting ? "starting" : "ready",
+      },
       mailbox: { state: offline ? "degraded" : "ready" },
     },
     account: {
@@ -249,6 +270,8 @@ function directMessagesFor(empty, scenario) {
 export function buildPreviewWorld(scenario, options = {}) {
   const empty = scenario === "empty" || scenario === "onboarding";
   const offline = scenario === "offline";
+  const networkColdStart = scenario === "network-cold-start";
+  const networkStarting = scenario === "network-starting" || networkColdStart;
   const onboarding = scenario === "onboarding";
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
@@ -269,16 +292,19 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "voice-reconnecting" ||
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||
+    scenario === "voice-forwarded" ||
     scenario === "link-map-voice" ||
     scenario === "dm-call-incoming-in-voice" ||
     scenario === "screen-share-voice" ||
     scenario === "screen-share-privacy" ||
-    scenario === "screen-share-unsupported"
+    scenario === "screen-share-unsupported" ||
+    scenario === "screen-share-native" ||
+    scenario === "screen-share-native-denied"
   ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
     const lounge = tokyo.channels.find((channel) => channel.channelId === loungeId);
-    if (scenario === "voice-storm") {
+    if (scenario === "voice-storm" || scenario === "voice-forwarded") {
       // 24 of crowd.mjs's 40 international names, joined at staggered times
       // (oldest first, like TOKYO_LOUNGE's own hand-written entries) with a
       // realistic mix of muted, deafened and relayed links, so `tick()`'s
@@ -316,6 +342,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     } else if (scenario === "voice-ptt-transmitting") {
       voice.pushToTalk = true;
       voice.transmitHeld = true;
+    } else if (scenario === "voice-forwarded") {
+      voice.call = { forwarded: true, relayingFor: 0, notice: "struggling" };
     }
   } else if (mockup !== null) {
     // Every mockup-<exp>-chat catalogue entry sets `options.voiceIdle`
@@ -372,15 +400,24 @@ export function buildPreviewWorld(scenario, options = {}) {
     const chatChannel = activeSpace?.channels.find((channel) => channel.channelId === chatChannelId);
     if (chatChannel !== undefined) chatChannel.olderUnloaded = true;
   }
+  if (scenario === "space-update-required") {
+    const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
+    if (tokyo !== undefined) tokyo.updateRequired = true;
+  }
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
     "voice-reconnecting": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
+    "voice-forwarded": spacesRoute("tokyo", "general"),
+    "space-update-required": spacesRoute("tokyo", "general"),
+    "space-several-typing": spacesRoute("tokyo", "general"),
     "screen-share-away": spacesRoute("tokyo", "general"),
     "screen-share-voice": spacesRoute("tokyo", "lounge"),
     "screen-share-privacy": spacesRoute("tokyo", "lounge"),
     "screen-share-unsupported": spacesRoute("tokyo", "lounge"),
+    "screen-share-native": spacesRoute("tokyo", "lounge"),
+    "screen-share-native-denied": spacesRoute("tokyo", "lounge"),
     "link-map-mixed": spacesRoute("tokyo", "general"),
     "link-map-alone": spacesRoute("tokyo", "general"),
     "link-map-voice": spacesRoute("tokyo", "general"),
@@ -391,6 +428,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     error: spacesRoute("tokyo", "general"),
     empty: "/spaces",
     "syncing-space": "/spaces",
+    "network-starting": "/home",
+    "network-cold-start": "/home",
   };
   return {
     scenario,
@@ -399,6 +438,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     holdSnapshot: scenario === "startup",
     handoffMode: onboarding ? "play" : "skip",
     offline,
+    networkStarting,
+    networkReadyAfterMs: networkColdStart ? NETWORK_COLD_START_MS : null,
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
     snapshot: onboarding
@@ -406,6 +447,8 @@ export function buildPreviewWorld(scenario, options = {}) {
       : readySnapshot({
           empty,
           offline,
+          networkStarting,
+          networkColdStart,
           contactsOverride:
             mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
@@ -418,6 +461,18 @@ export function buildPreviewWorld(scenario, options = {}) {
     // people have none.
     photos: mockup === null && !empty && !onboarding ? previewPhotos() : {},
     directMessages: directMessagesFor(empty, scenario),
+    // The DMs their authors edited (P-MULTI-DEVICE-DM, D4), by their index in the fixture.
+    dmEdited: scenario === "dm-edited" ? { [accountId("aiko")]: [10, 11] } : {},
+    // The DMs a newer Yappers wrote, parked by this build (P-FORWARD-COMPAT): minutes ago and type.
+    dmPlaceholders:
+      scenario === "dm-update-required"
+        ? {
+            [accountId("aiko")]: [
+              [299, "application/vnd.hub.direct-message.poll.v1"],
+              [18, "application/vnd.hub.direct-message.sticker.v1"],
+            ],
+          }
+        : {},
     spaces,
     joinableSpace: BOOK_CLUB,
     dmCall: dmCallWorldFor(scenario),

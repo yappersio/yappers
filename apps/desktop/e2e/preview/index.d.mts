@@ -22,6 +22,8 @@ export type PreviewScenarioName =
   | "error"
   | "onboarding"
   | "offline"
+  | "network-starting"
+  | "network-cold-start"
   | "startup"
   | "syncing-space"
   | "link-map-mixed"
@@ -32,8 +34,13 @@ export type PreviewScenarioName =
   | "screen-share-voice"
   | "screen-share-privacy"
   | "screen-share-unsupported"
+  | "screen-share-native"
+  | "screen-share-native-denied"
   | "screen-share-dm"
   | "message-body"
+  | "dm-update-required"
+  | "dm-edited"
+  | "space-several-typing"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.
@@ -64,6 +71,10 @@ export interface PreviewWorld {
   /** Whether the app snapshot is held back for good (the `startup` scenario). */
   readonly holdSnapshot: boolean;
   readonly offline: boolean;
+  /** The network is not running yet (C27): short codes are refused while this holds. */
+  networkStarting: boolean;
+  /** `network-cold-start`: when the stopped first snapshot's network runs, else `null`. */
+  readonly networkReadyAfterMs: number | null;
   readonly snapshot: AppSnapshot;
   /** The profile photos the world holds (test round 1, T9): PNG bytes as base64 and the profile revision they came with, by account id. */
   readonly photos: Readonly<Record<string, { revision: number; base64: string }>>;

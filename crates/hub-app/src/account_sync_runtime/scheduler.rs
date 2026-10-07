@@ -24,6 +24,11 @@ use super::{
 
 const MAX_ROUTES_PER_BATCH: usize = 4;
 
+static PASS_FAILURE_WARNINGS: crate::account_sync::WarnRateLimit<(
+    AccountSyncFailureClass,
+    &'static str,
+)> = crate::account_sync::WarnRateLimit::new();
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
     app: Arc<HubApp>,
@@ -35,6 +40,7 @@ pub(super) fn spawn_runtime(
     state_rx: broadcast::Receiver<StateInvalidation>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
+    observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 ) -> Result<JoinHandle<()>, AccountSyncRuntimeError> {
     let routes = initial_route_map(initial_routes)?;
     Ok(tokio::spawn(run_runtime(
@@ -48,6 +54,7 @@ pub(super) fn spawn_runtime(
             state_rx,
             command_rx,
             snapshots,
+            observation_actor,
         },
     )))
 }
@@ -157,6 +164,7 @@ struct RuntimeInputs {
     state_rx: broadcast::Receiver<StateInvalidation>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
+    observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 }
 
 async fn run_runtime(
@@ -172,6 +180,7 @@ async fn run_runtime(
         mut state_rx,
         mut command_rx,
         snapshots,
+        observation_actor,
     } = inputs;
     let mut syncs = JoinSet::<SyncCompletion>::new();
     let mut task_owners = BTreeMap::new();
@@ -356,6 +365,29 @@ async fn run_runtime(
                         active_routes.remove(&completion.key);
                         let cancelled = cancelled_routes.remove(&completion.key);
                         if !cancelled {
+                            // DM-only offline changes do not alter account_core. A successful
+                            // sibling exchange still wakes its separate durable history cursor.
+                            if completion.report.succeeded > 0 && completion.report.failed == 0 {
+                                if let Some(app) = app.upgrade() {
+                                    app.notify_dm_history_peer_ready(
+                                        identity.account_id(), completion.key.1, completion.key.2,
+                                    );
+                                }
+                            }
+                            if completion.report.succeeded > 0
+                                && completion.report.failed == 0
+                                && completion.report.deferred == 0
+                                && let Ok(elapsed) = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                && let Ok(observed_at_ms) = u64::try_from(elapsed.as_millis())
+                            {
+                                observation_actor.sync_succeeded(
+                                    completion.key.0,
+                                    completion.key.1,
+                                    completion.key.2,
+                                    observed_at_ms,
+                                );
+                            }
                             if completion.report.failed != 0 {
                                 pending.failed(completion.key, config.interval);
                             } else {
@@ -574,11 +606,32 @@ async fn sync_routes(
                 } else {
                     report.deferred = report.deferred.saturating_add(1);
                 }
+                report.skipped_contacts = report
+                    .skipped_contacts
+                    .saturating_add(sync.skipped_contacts);
+                if sync.last_contact_skip.is_some() {
+                    report.last_peer_governance_failure = sync.last_contact_skip;
+                }
             }
             Some(Err(error)) => {
                 let class = classify_sync_failure(&error);
-                if class == AccountSyncFailureClass::LocalState {
-                    report.last_local_state_failure = Some(classify_local_state_failure(&error));
+                let detail = failure_detail(class, &error);
+                if PASS_FAILURE_WARNINGS.admit((class, detail), Instant::now()) {
+                    tracing::warn!(
+                        class = class.name(),
+                        detail,
+                        ?error,
+                        "account sync: pass failed"
+                    );
+                }
+                match class {
+                    AccountSyncFailureClass::LocalState => {
+                        report.last_local_state_failure = Some(detail);
+                    }
+                    AccountSyncFailureClass::PeerGovernance => {
+                        report.last_peer_governance_failure = Some(detail);
+                    }
+                    _ => {}
                 }
                 if let crate::AccountSyncError::Catalog(catalog) = &error {
                     report.last_catalog_failure = Some(classify_catalog_failure(catalog));
@@ -589,10 +642,41 @@ async fn sync_routes(
                 }
                 report.record_failure(class);
             }
-            None => report.record_failure(AccountSyncFailureClass::AttemptTimeout),
+            None => {
+                let class = AccountSyncFailureClass::AttemptTimeout;
+                if PASS_FAILURE_WARNINGS.admit((class, class.name()), Instant::now()) {
+                    tracing::warn!(class = class.name(), "account sync: pass timed out");
+                }
+                report.record_failure(class);
+            }
         }
     }
     report
+}
+
+/// The rate-limit and diagnostics detail of one failed pass within its class.
+fn failure_detail(class: AccountSyncFailureClass, error: &crate::AccountSyncError) -> &'static str {
+    use crate::AccountSyncError;
+
+    match (class, error) {
+        (AccountSyncFailureClass::LocalState, error) => classify_local_state_failure(error),
+        (AccountSyncFailureClass::PeerGovernance, error) => classify_peer_governance_failure(error),
+        (_, AccountSyncError::Catalog(catalog)) => classify_catalog_failure(catalog),
+        (_, AccountSyncError::CatalogDescriptorConflict) => "catalog_descriptor_conflict",
+        (_, AccountSyncError::InvalidCatalogEntry) => "invalid_catalog_entry",
+        (_, AccountSyncError::AccountCoreMissing) => "account_core_missing",
+        (class, _) => class.name(),
+    }
+}
+
+fn classify_peer_governance_failure(error: &crate::AccountSyncError) -> &'static str {
+    match error {
+        crate::AccountSyncError::PeerGovernanceRefreshFailed { detail } => *detail,
+        crate::AccountSyncError::PeerGovernance(error) => {
+            crate::account_sync::peer_governance_failure_detail(error)
+        }
+        _ => "misclassified",
+    }
 }
 
 fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str {
@@ -602,7 +686,6 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         AccountSyncError::AccountNotInitialized => "account_not_initialized",
         AccountSyncError::LocalIdentityMismatch => "local_identity_mismatch",
         AccountSyncError::ReportOverflow => "report_overflow",
-        AccountSyncError::ActivityRetentionUnavailable => "activity_retention_unavailable",
         AccountSyncError::ClockUnavailable => "clock_unavailable",
         AccountSyncError::FinalCheckpointNonCurrent { phase } => phase,
         AccountSyncError::Activation(_) => "activation",
@@ -617,15 +700,13 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         AccountSyncError::ManifestAuthority(_) => "manifest_authority",
         AccountSyncError::Rebuild(_) => "account_rebuild",
         AccountSyncError::RebuildView(_) => "account_view_rebuild",
-        AccountSyncError::ActivityRetention(_) => "activity_retention",
+        AccountSyncError::AcceptedCatalogAdoption(error) => {
+            crate::account_sync::catalog_adoption_detail(error)
+        }
         AccountSyncError::CatalogDescriptorConflict
         | AccountSyncError::InvalidCatalogEntry
-        | AccountSyncError::PeerGovernanceTargetUnavailable
-        | AccountSyncError::PeerGovernanceTargetMismatch
+        | AccountSyncError::PeerGovernanceRefreshFailed { .. }
         | AccountSyncError::AccountCoreMissing
-        | AccountSyncError::AcceptedCatalogArtifactUnavailable
-        | AccountSyncError::AcceptedCatalogRouteUnavailable
-        | AccountSyncError::AcceptedCatalogAdoption(_)
         | AccountSyncError::PeerNotActive
         | AccountSyncError::EndpointHint(_)
         | AccountSyncError::DeviceRoute(_)
@@ -678,8 +759,6 @@ fn classify_catalog_failure(error: &crate::DeviceCatalogError) -> &'static str {
         | DeviceCatalogError::RebuildAccountView(_)
         | DeviceCatalogError::CompleteGovernance(_)
         | DeviceCatalogError::GovernanceManifest(_)
-        | DeviceCatalogError::ManifestEvidenceLimit
-        | DeviceCatalogError::HubCardEvidenceLimit
         | DeviceCatalogError::HubCardStore(_) => "local_validation",
     }
 }
@@ -777,7 +856,6 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         AccountSyncError::AccountNotInitialized
         | AccountSyncError::LocalIdentityMismatch
         | AccountSyncError::ReportOverflow
-        | AccountSyncError::ActivityRetentionUnavailable
         | AccountSyncError::ClockUnavailable
         | AccountSyncError::FinalCheckpointNonCurrent { .. }
         | AccountSyncError::Activation(_)
@@ -792,22 +870,18 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::ManifestAuthority(_)
         | AccountSyncError::Rebuild(_)
         | AccountSyncError::RebuildView(_)
-        | AccountSyncError::ActivityRetention(_) => AccountSyncFailureClass::LocalState,
-        AccountSyncError::EndpointHint(_)
-        | AccountSyncError::DeviceRoute(_)
-        | AccountSyncError::AcceptedCatalogRouteUnavailable => {
+        // Only local store failures leave the per-contact catalog adoption.
+        | AccountSyncError::AcceptedCatalogAdoption(_) => AccountSyncFailureClass::LocalState,
+        AccountSyncError::EndpointHint(_) | AccountSyncError::DeviceRoute(_) => {
             AccountSyncFailureClass::RouteUnavailable
         }
         AccountSyncError::PeerNotActive => AccountSyncFailureClass::PeerAuthority,
         AccountSyncError::CatalogDescriptorConflict
         | AccountSyncError::InvalidCatalogEntry
         | AccountSyncError::AccountCoreMissing
-        | AccountSyncError::AcceptedCatalogArtifactUnavailable
         | AccountSyncError::Catalog(_) => AccountSyncFailureClass::Catalog,
-        AccountSyncError::PeerGovernanceTargetUnavailable
-        | AccountSyncError::PeerGovernanceTargetMismatch
-        | AccountSyncError::PeerGovernance(_)
-        | AccountSyncError::AcceptedCatalogAdoption(_) => AccountSyncFailureClass::PeerGovernance,
+        AccountSyncError::PeerGovernanceRefreshFailed { .. }
+        | AccountSyncError::PeerGovernance(_) => AccountSyncFailureClass::PeerGovernance,
         AccountSyncError::DeviceSync(_) => AccountSyncFailureClass::DeviceSync,
         AccountSyncError::ManifestRefresh(_) => AccountSyncFailureClass::ManifestRefresh,
     }

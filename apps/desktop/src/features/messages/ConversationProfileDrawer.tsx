@@ -1,5 +1,6 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Ban, Eraser, X } from "lucide-react";
+import { Ban, Eraser, UserMinus } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useNavigate } from "react-router";
 
 import { blockContact, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
@@ -9,13 +10,13 @@ import {
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
 import { shortId } from "../../shared/format/shortId";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { ProfileSummary } from "../profile/ProfileSummary";
+import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
@@ -31,7 +32,8 @@ import {
  * (never presence), their account id to copy, the relationship, and this
  * device's local controls: clear this device's copy (type-to-confirm) and
  * block (confirmation, D8). A contact that is no longer accepted shows the
- * unavailable state.
+ * unavailable state. Remove friend asks first (`removeFriend.ts`) and, like block, leaves for
+ * People once confirmed.
  */
 export function ConversationProfileDrawer({
   accountId,
@@ -66,7 +68,7 @@ export function ConversationProfileDrawer({
       <HubIconButton
         label={messages.common.close}
         size="sm"
-        icon={<X aria-hidden="true" />}
+        icon={<CloseIcon aria-hidden="true" />}
         onClick={onClose}
       />
     );
@@ -131,6 +133,26 @@ export function ConversationProfileDrawer({
     });
   }
 
+  async function removeFriend() {
+    const people = messages.people;
+    const answer = await confirm(
+      removeFriendRequest(
+        current.accountId,
+        name,
+        people,
+        () => runRemoveFriend(current.accountId, onSnapshot, people),
+        () => isContactFriend(current.accountId),
+        personCallLinesNow(messages.calls, name, current.accountId, false),
+      ),
+    );
+    if (answer.status !== "confirmed") return;
+    onClose?.();
+    void navigate(productRoutePaths.people, {
+      replace: true,
+      state: productLocationState(accountId),
+    });
+  }
+
   return (
     <section
       data-scope="messages-profile"
@@ -150,63 +172,42 @@ export function ConversationProfileDrawer({
         </span>
         {close}
       </header>
-      <div data-scope="messages-profile" data-part="identity"
-        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-identity"
-      >
-        <HubAvatar seed={profile.accountId} name={name} presence={shown.dot} size="2xl" standalone={false} />
-        <h3
-          id="conversation-profile-title"
-          data-scope="messages-profile"
-          data-part="name"
-          data-type="space-title"
-          lang={userTextLang(name)}
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-name"
-        >
-          {name}
-        </h3>
-        {shown.label.length > 0 && (
-          <p data-scope="messages-profile" data-part="status" data-type="caption" dir="auto"
-            className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-status"
-          >
-            {shown.label}
-          </p>
-        )}
-      </div>
-      <dl data-scope="messages-profile" data-part="fields"
-        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-fields"
-      >
-        <div data-scope="messages-profile" data-part="field"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.profileAbout}</dt>
-          <dd data-type="body" dir="auto" data-empty={profile.about === null || profile.about.length === 0 ? "" : undefined}>
-            {profile.about === null || profile.about.length === 0
-              ? text.profileNotProvided
-              : profile.about}
-          </dd>
-        </div>
-        <div data-scope="messages-profile" data-part="field"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.profileRelationship}</dt>
-          <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
-        </div>
-        <div data-scope="messages-profile" data-part="field" data-field="account"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.profileAccountId}</dt>
-          <dd>
-            <HubCopyField
-              value={profile.accountId}
-              label={text.profileAccountId}
-              copyLabel={messages.ui.copyField.copy}
-              copiedLabel={messages.ui.copyField.copied}
-              failedLabel={messages.ui.copyField.failed}
-              format="middle"
-            />
-          </dd>
-        </div>
-      </dl>
+      <ProfileSummary
+        scope="messages-profile"
+        titleId="conversation-profile-title"
+        accountId={profile.accountId}
+        name={name}
+        presence={shown.dot}
+        status={shown.label}
+        about={profile.about}
+        aboutLabel={text.profileAbout}
+        banner={current.profile?.banner}
+        fields={
+          <>
+            <div data-scope="messages-profile" data-part="field"
+              className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+            >
+              <dt data-type="section-label">{text.profileRelationship}</dt>
+              <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
+            </div>
+            <div data-scope="messages-profile" data-part="field" data-field="account"
+              className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+            >
+              <dt data-type="section-label">{text.profileAccountId}</dt>
+              <dd>
+                <HubCopyField
+                  value={profile.accountId}
+                  label={text.profileAccountId}
+                  copyLabel={messages.ui.copyField.copy}
+                  copiedLabel={messages.ui.copyField.copied}
+                  failedLabel={messages.ui.copyField.failed}
+                  format="middle"
+                />
+              </dd>
+            </div>
+          </>
+        }
+      />
       <section
         data-scope="messages-profile"
         data-part="local"
@@ -243,6 +244,16 @@ export function ConversationProfileDrawer({
           }}
         >
           {text.clearThisDeviceEllipsis}
+        </HubButton>
+        <HubButton
+          type="button"
+          variant="quiet"
+          size="sm"
+          icon={<UserMinus aria-hidden="true" />}
+          data-tone="danger"
+          onClick={() => void removeFriend()}
+        >
+          {messages.people.removeFriend}
         </HubButton>
         {current.canBlock && (
           <HubButton

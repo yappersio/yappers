@@ -13,6 +13,7 @@
 // report.
 
 import { BUILD_VERSION } from "../../app/shell/buildInfo";
+import { getAppHealth, type AppHealth } from "../../bridge/appHealthBridge";
 import { commandErrorCode } from "../../bridge/backend";
 import {
   getAccountSyncDiagnostic,
@@ -73,6 +74,8 @@ export interface DiagnosticsSnapshot {
   network: DiagnosticsPart<NetworkDiagnostic>;
   sync: DiagnosticsPart<AccountSyncDiagnostic | null>;
   paths: PathFacts;
+  /** R-STORE-8: the store's checks, the storage budget and the stopped network subsystems. */
+  health: DiagnosticsPart<AppHealth>;
 }
 
 // -- Facts --
@@ -194,6 +197,7 @@ export interface DiagnosticsReaders {
   network(): Promise<NetworkDiagnostic>;
   sync(): Promise<AccountSyncDiagnostic | null>;
   presence(spaceId: string): Promise<ScopedSpacePresence>;
+  health(): Promise<AppHealth>;
 }
 
 export const DIAGNOSTICS_READERS: DiagnosticsReaders = {
@@ -202,6 +206,7 @@ export const DIAGNOSTICS_READERS: DiagnosticsReaders = {
   network: getNetworkDiagnostic,
   sync: getAccountSyncDiagnostic,
   presence: scopedSpacePresence,
+  health: getAppHealth,
 };
 
 /**
@@ -265,14 +270,15 @@ export async function readDiagnostics(
   now: () => number = Date.now,
   timeoutMs: number = READ_TIMEOUT_MS,
 ): Promise<DiagnosticsSnapshot> {
-  const [build, relay, network, sync, paths] = await Promise.all([
+  const [build, relay, network, sync, paths, health] = await Promise.all([
     readPart(readers.provenance, timeoutMs),
     readPart(readers.relay, timeoutMs),
     readPart(readers.network, timeoutMs),
     readPart(readers.sync, timeoutMs),
     readPaths(spaceIds, readers, timeoutMs),
+    readPart(readers.health, timeoutMs),
   ]);
-  return { readAtMs: now(), appVersion: BUILD_VERSION, build, relay, network, sync, paths };
+  return { readAtMs: now(), appVersion: BUILD_VERSION, build, relay, network, sync, paths, health };
 }
 
 // -- The report --
@@ -470,7 +476,9 @@ function syncLines(snapshot: DiagnosticsSnapshot): string[] {
       ` ${report.accountCoreSentBytes} bytes sent,` +
       ` ${report.accountCoreReceivedBytes} bytes received`,
     `  failures: ${failureBreakdown(report)}`,
+    ...(report.skippedContacts > 0 ? [`  contacts skipped: ${report.skippedContacts}`] : []),
     `  last catalog failure: ${orNone(report.lastCatalogFailure)}`,
+    `  last peer governance failure: ${orNone(report.lastPeerGovernanceFailure)}`,
     `  last device sync failure: ${orNone(report.lastDeviceSyncFailure)}`,
     `  device sync records: ${sync.deviceSync.length}, newest first`,
   );
@@ -485,8 +493,43 @@ function syncLines(snapshot: DiagnosticsSnapshot): string[] {
 }
 
 /**
+ * The app's health (R-STORE-8): each table a check found wrong, by name and
+ * state, the storage budget, and each network subsystem the network runs
+ * without, by code. The checks' own reasons and the subsystems' errors are
+ * text, so they stay in the log, never in this report.
+ */
+function healthLines(snapshot: DiagnosticsSnapshot): string[] {
+  const lines = ["Health"];
+  if (snapshot.health.kind === "unavailable") {
+    lines.push(`  health: ${unavailable(snapshot.health.errorCode)}`);
+    return lines;
+  }
+  const { store, subsystems, attention } = snapshot.health.value;
+  lines.push(`  attention: ${attention.length === 0 ? "none" : attention.join(", ")}`);
+  if (store === null) {
+    lines.push("  store: unreadable");
+  } else {
+    const { storage } = store;
+    lines.push(
+      `  store checks: ${store.deferredAuditsDone ? "finished" : "running"},` +
+        ` ${store.tables.length} tables found wrong`,
+      ...store.tables.map((table) => `    ${word(table.table)}: ${table.state}`),
+      `  storage: ${storage.ownBytes} own, ${storage.cacheBytes} cache,` +
+        ` ${storage.pendingBytes} pending of ${storage.budgetBytes} bytes` +
+        (storage.full ? ", FULL" : ""),
+    );
+  }
+  lines.push(`  subsystems down: ${subsystems.length === 0 ? "none" : subsystems.length}`);
+  for (const subsystem of subsystems) {
+    lines.push(`    ${word(subsystem.subsystem)}: ${subsystem.retrying ? "retrying" : "stopped"}`);
+  }
+  return lines;
+}
+
+/**
  * The plain-text report "Copy diagnostics" copies (pure): the build, the
- * network, and the sync state, redacted as described at the top of this file.
+ * network, the sync state and the app's health, redacted as described at the
+ * top of this file.
  */
 export function diagnosticsReport(snapshot: DiagnosticsSnapshot): string {
   return [
@@ -498,6 +541,8 @@ export function diagnosticsReport(snapshot: DiagnosticsSnapshot): string {
     ...networkLines(snapshot),
     "",
     ...syncLines(snapshot),
+    "",
+    ...healthLines(snapshot),
     "",
   ].join("\n");
 }

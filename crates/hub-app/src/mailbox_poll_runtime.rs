@@ -1,17 +1,22 @@
 use std::{
+    pin::Pin,
     sync::Arc,
+    task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::{ids::MailboxRequestId, mailbox::MAX_MAILBOX_FETCH_ITEMS};
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, IrohEndpointAddr, wait_for_endpoint_addr_change};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId, wait_for_endpoint_addr_change};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
-use crate::{MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds};
+use crate::{
+    MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
+    mailbox_inbox::MailboxPollAttempt,
+};
 
 const COMMAND_CAPACITY: usize = 32;
 const COMPLETION_EVENT_CAPACITY: usize = 32;
@@ -58,6 +63,15 @@ pub struct MailboxPollRuntimeConfig {
     /// Maximum fetched items per destination; one round is capped at 32 and
     /// one ten-round trigger quantum at 320 total.
     pub max_items: u16,
+    /// The mailbox this process serves itself (the desktop's embedded one).
+    /// A grace route that names it is never polled: the account endpoint
+    /// would dial its own process through the network, and a hung handshake
+    /// there cost a poll every interval. What friends still submit there
+    /// during the grace waits in that store until it expires; their direct
+    /// delivery and the account's sibling history sync cover it. The current
+    /// route is always polled, since an account whose card names the
+    /// embedded mailbox has no other.
+    pub local_mailbox: Option<IrohEndpointId>,
 }
 
 impl MailboxPollRuntimeConfig {
@@ -69,7 +83,14 @@ impl MailboxPollRuntimeConfig {
         Ok(Self {
             interval,
             max_items,
+            local_mailbox: None,
         })
+    }
+
+    #[must_use]
+    pub const fn with_local_mailbox(mut self, local_mailbox: IrohEndpointId) -> Self {
+        self.local_mailbox = Some(local_mailbox);
+        self
     }
 }
 
@@ -81,6 +102,7 @@ impl Default for MailboxPollRuntimeConfig {
         Self {
             interval: Duration::from_secs(10),
             max_items: MAX_MAILBOX_FETCH_ITEMS as u16,
+            local_mailbox: None,
         }
     }
 }
@@ -102,6 +124,10 @@ pub enum MailboxPollRuntimeOutcome {
     Failed(MailboxPollReport),
 }
 
+/// One poll's outcome. A startup or manual poll reports every destination it
+/// polled together; any other poll reports its one destination, with the
+/// `destinations_*` counts summarizing each polled destination's latest
+/// attempt, so one unreachable destination never reads as all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxPollRuntimeSnapshot {
     pub trigger: MailboxPollTrigger,
@@ -137,20 +163,39 @@ impl MailboxPollRuntime {
         destinations: MailboxPollDestinations,
         config: MailboxPollRuntimeConfig,
     ) -> Result<Self, MailboxPollRuntimeError> {
+        let poller = Arc::new(InboxPoller {
+            inbox,
+            endpoint: endpoint.clone(),
+        });
+        Self::spawn_with(poller, endpoint, destinations, config)
+    }
+
+    fn spawn_with<P: MailboxPoller>(
+        poller: Arc<P>,
+        endpoint: IrohEndpoint,
+        destinations: MailboxPollDestinations,
+        config: MailboxPollRuntimeConfig,
+    ) -> Result<Self, MailboxPollRuntimeError> {
         MailboxPollRuntimeConfig::new(config.interval, config.max_items)?;
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (completions, _) = broadcast::channel(COMPLETION_EVENT_CAPACITY);
         let (startup_reply, startup) = oneshot::channel();
+        let scheduler = PollScheduler {
+            poller,
+            config,
+            destinations: Vec::new(),
+            waiters: Vec::new(),
+            next_waiter: 0,
+            summary_snapshots: snapshot_tx,
+            completions: completions.clone(),
+        };
         let join = tokio::spawn(run_runtime(
-            inbox,
+            scheduler,
             endpoint,
             destinations,
-            config,
             startup_reply,
             command_rx,
-            snapshot_tx,
-            completions.clone(),
         ));
         Ok(Self {
             commands,
@@ -232,6 +277,48 @@ impl Drop for MailboxPollRuntime {
     }
 }
 
+/// Polls one destination and retries receipt returns; the production poller
+/// is the account's mailbox inbox on its endpoint.
+trait MailboxPoller: Send + Sync + 'static {
+    fn poll(
+        &self,
+        destination: IrohEndpointAddr,
+        request_ids: MailboxPollRequestIds,
+        now_ms: u64,
+        max_items: u16,
+    ) -> impl Future<Output = MailboxPollAttempt> + Send;
+
+    fn retry_receipts(&self) -> impl Future<Output = ()> + Send;
+}
+
+struct InboxPoller {
+    inbox: Arc<MailboxInbox>,
+    endpoint: IrohEndpoint,
+}
+
+impl MailboxPoller for InboxPoller {
+    fn poll(
+        &self,
+        destination: IrohEndpointAddr,
+        request_ids: MailboxPollRequestIds,
+        now_ms: u64,
+        max_items: u16,
+    ) -> impl Future<Output = MailboxPollAttempt> + Send {
+        self.inbox
+            .poll_attempt(&self.endpoint, destination, request_ids, now_ms, max_items)
+    }
+
+    fn retry_receipts(&self) -> impl Future<Output = ()> + Send {
+        let inbox = Arc::clone(&self.inbox);
+        let endpoint = self.endpoint.clone();
+        async move {
+            inbox
+                .retry_receipt_obligations(&endpoint, unix_time_ms())
+                .await;
+        }
+    }
+}
+
 enum RuntimeCommand {
     PollNow {
         reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
@@ -245,70 +332,427 @@ enum RuntimeCommand {
     },
 }
 
-struct ActivePoll {
+type PollReply = oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>;
+
+/// One polled destination. Each runs its own attempts, so a hung destination
+/// never holds another's rounds.
+struct DestinationState {
+    addr: IrohEndpointAddr,
+    /// Dropped from the destination set while an attempt still ran; removed
+    /// once that attempt ends.
+    retired: bool,
+    active: Option<ActiveAttempt>,
+    pending: Option<PendingAttempt>,
+    /// Whether the latest attempt succeeded; `None` before the first.
+    last_succeeded: Option<bool>,
+}
+
+struct ActiveAttempt {
     trigger: MailboxPollTrigger,
     round: u8,
-    reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
-    join: JoinHandle<Result<MailboxPollReport, MailboxPollBatchError>>,
+    waiter: Option<u64>,
+    join: JoinHandle<DestinationOutcome>,
 }
 
-struct PendingPoll {
+struct PendingAttempt {
     trigger: MailboxPollTrigger,
-    reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
+    waiter: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_runtime(
-    inbox: Arc<MailboxInbox>,
+/// A startup or manual poll waiting on one attempt at each destination.
+struct PollWaiter {
+    id: u64,
+    trigger: MailboxPollTrigger,
+    remaining: usize,
+    report: MailboxPollReport,
+    failure: Option<AttemptFailure>,
+    reply: PollReply,
+}
+
+struct DestinationOutcome {
+    report: MailboxPollReport,
+    failure: Option<AttemptFailure>,
+}
+
+enum AttemptFailure {
+    Inbox(MailboxInboxError),
+    RequestIds(MailboxPollRuntimeError),
+    Task,
+}
+
+struct PollScheduler<P> {
+    poller: Arc<P>,
+    config: MailboxPollRuntimeConfig,
+    destinations: Vec<DestinationState>,
+    waiters: Vec<PollWaiter>,
+    next_waiter: u64,
+    summary_snapshots: watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
+    completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
+}
+
+impl<P: MailboxPoller> PollScheduler<P> {
+    fn live(&self) -> Vec<usize> {
+        self.destinations
+            .iter()
+            .enumerate()
+            .filter(|(_, destination)| !destination.retired)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn has_active(&self) -> bool {
+        self.destinations
+            .iter()
+            .any(|destination| destination.active.is_some())
+    }
+
+    /// Adopts `targets`: a destination left out retires (its running attempt
+    /// still ends normally) and a new one starts idle.
+    fn set_destinations(&mut self, targets: Vec<IrohEndpointAddr>) {
+        let mut abandoned = Vec::new();
+        for destination in &mut self.destinations {
+            if destination.retired
+                || targets
+                    .iter()
+                    .any(|target| target.id == destination.addr.id)
+            {
+                continue;
+            }
+            destination.retired = true;
+            destination.last_succeeded = None;
+            if let Some(waiter) = destination
+                .pending
+                .take()
+                .and_then(|pending| pending.waiter)
+            {
+                abandoned.push(waiter);
+            }
+        }
+        self.destinations
+            .retain(|destination| !destination.retired || destination.active.is_some());
+        for target in targets {
+            match self
+                .destinations
+                .iter_mut()
+                .find(|destination| destination.addr.id == target.id)
+            {
+                Some(destination) => {
+                    destination.addr = target;
+                    destination.retired = false;
+                }
+                None => self.destinations.push(DestinationState {
+                    addr: target,
+                    retired: false,
+                    active: None,
+                    pending: None,
+                    last_succeeded: None,
+                }),
+            }
+        }
+        for waiter in abandoned {
+            self.settle_waiter(waiter, None);
+        }
+    }
+
+    /// Starts a startup or manual poll of every destination, answered once
+    /// each has finished it; `Err` when one is already queued.
+    fn request_poll(
+        &mut self,
+        trigger: MailboxPollTrigger,
+        reply: PollReply,
+    ) -> Result<(), PollReply> {
+        let live = self.live();
+        if live.iter().any(|index| {
+            self.destinations[*index]
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.waiter.is_some())
+        }) {
+            return Err(reply);
+        }
+        let id = self.next_waiter;
+        self.next_waiter = self.next_waiter.wrapping_add(1);
+        self.waiters.push(PollWaiter {
+            id,
+            trigger,
+            remaining: live.len(),
+            report: MailboxPollReport::default(),
+            failure: None,
+            reply,
+        });
+        for index in live {
+            if self.destinations[index].active.is_none() {
+                self.start_attempt(index, trigger, 1, Some(id));
+            } else {
+                self.destinations[index].pending = Some(PendingAttempt {
+                    trigger,
+                    waiter: Some(id),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn trigger_automatic(&mut self, trigger: MailboxPollTrigger) {
+        for index in self.live() {
+            let destination = &mut self.destinations[index];
+            if destination.active.is_none() {
+                self.start_attempt(index, trigger, 1, None);
+                continue;
+            }
+            if destination.pending.is_none() {
+                destination.pending = Some(PendingAttempt {
+                    trigger,
+                    waiter: None,
+                });
+            } else if let Some(queued) = destination.pending.as_mut()
+                && queued.waiter.is_none()
+                && automatic_trigger_priority(trigger) > automatic_trigger_priority(queued.trigger)
+            {
+                queued.trigger = trigger;
+            }
+        }
+    }
+
+    fn start_attempt(
+        &mut self,
+        index: usize,
+        trigger: MailboxPollTrigger,
+        round: u8,
+        waiter: Option<u64>,
+    ) {
+        let destination = &mut self.destinations[index];
+        let join = tokio::spawn(poll_destination(
+            Arc::clone(&self.poller),
+            destination.addr.clone(),
+            self.config.max_items,
+        ));
+        destination.active = Some(ActiveAttempt {
+            trigger,
+            round,
+            waiter,
+            join,
+        });
+        self.summary_snapshots
+            .send_replace(Some(MailboxPollRuntimeSnapshot {
+                trigger,
+                outcome: MailboxPollRuntimeOutcome::Running,
+            }));
+    }
+
+    /// Resolves to the first destination whose running attempt ended.
+    fn next_completion(
+        &mut self,
+    ) -> impl Future<Output = (usize, Result<DestinationOutcome, tokio::task::JoinError>)> + '_
+    {
+        std::future::poll_fn(move |context| {
+            for (index, destination) in self.destinations.iter_mut().enumerate() {
+                if let Some(active) = destination.active.as_mut()
+                    && let Poll::Ready(result) = Pin::new(&mut active.join).poll(context)
+                {
+                    return Poll::Ready((index, result));
+                }
+            }
+            Poll::Pending
+        })
+    }
+
+    fn complete(
+        &mut self,
+        index: usize,
+        result: Result<DestinationOutcome, tokio::task::JoinError>,
+    ) {
+        let destination = &mut self.destinations[index];
+        let active = destination
+            .active
+            .take()
+            .expect("a completed attempt was running");
+        let outcome = result.unwrap_or(DestinationOutcome {
+            report: MailboxPollReport::default(),
+            failure: Some(AttemptFailure::Task),
+        });
+        if destination.retired {
+            self.destinations.remove(index);
+            if let Some(waiter) = active.waiter {
+                self.settle_waiter(waiter, Some(outcome));
+            }
+            return;
+        }
+        destination.last_succeeded = Some(outcome.failure.is_none());
+        let continues = should_continue_quantum(&outcome, self.config.max_items, active.round);
+        match active.waiter {
+            Some(waiter) => self.settle_waiter(waiter, Some(outcome)),
+            None => self.publish_destination(active.trigger, &outcome),
+        }
+        if let Some(pending) = self.destinations[index].pending.take() {
+            self.start_attempt(index, pending.trigger, 1, pending.waiter);
+        } else if continues {
+            self.start_attempt(
+                index,
+                MailboxPollTrigger::Continuation,
+                active.round + 1,
+                None,
+            );
+        }
+    }
+
+    /// Counts one destination's attempt toward `waiter`, or `None` for a
+    /// destination that retired before it ran, and answers it after the last.
+    fn settle_waiter(&mut self, waiter: u64, outcome: Option<DestinationOutcome>) {
+        let Some(position) = self.waiters.iter().position(|entry| entry.id == waiter) else {
+            return;
+        };
+        let entry = &mut self.waiters[position];
+        if let Some(outcome) = outcome {
+            merge_report(&mut entry.report, outcome.report);
+            entry.report.destinations_attempted =
+                entry.report.destinations_attempted.saturating_add(1);
+            match outcome.failure {
+                None => {
+                    entry.report.destinations_succeeded =
+                        entry.report.destinations_succeeded.saturating_add(1);
+                }
+                Some(failure) => {
+                    entry.report.destinations_failed =
+                        entry.report.destinations_failed.saturating_add(1);
+                    entry.failure.get_or_insert(failure);
+                }
+            }
+        }
+        entry.remaining = entry.remaining.saturating_sub(1);
+        if entry.remaining > 0 {
+            return;
+        }
+        let entry = self.waiters.remove(position);
+        let report = entry.report;
+        let (outcome, result) = if report.destinations_succeeded > 0 {
+            (MailboxPollRuntimeOutcome::Completed(report), Ok(report))
+        } else {
+            let error = match entry.failure {
+                Some(AttemptFailure::Inbox(source)) => {
+                    MailboxPollRuntimeError::Poll(Box::new(MailboxPollBatchError {
+                        report,
+                        source: Box::new(source),
+                    }))
+                }
+                Some(AttemptFailure::RequestIds(error)) => error,
+                Some(AttemptFailure::Task) => MailboxPollRuntimeError::PollTask,
+                None => MailboxPollRuntimeError::DestinationsReplaced,
+            };
+            (MailboxPollRuntimeOutcome::Failed(report), Err(error))
+        };
+        self.publish(MailboxPollRuntimeSnapshot {
+            trigger: entry.trigger,
+            outcome,
+        });
+        let _ = entry.reply.send(result);
+    }
+
+    fn publish_destination(&self, trigger: MailboxPollTrigger, outcome: &DestinationOutcome) {
+        let mut report = outcome.report;
+        let latest = self
+            .destinations
+            .iter()
+            .filter(|destination| !destination.retired)
+            .filter_map(|destination| destination.last_succeeded);
+        let (attempted, succeeded) = latest.fold((0_u8, 0_u8), |(attempted, succeeded), ok| {
+            (
+                attempted.saturating_add(1),
+                succeeded.saturating_add(u8::from(ok)),
+            )
+        });
+        report.destinations_attempted = attempted;
+        report.destinations_succeeded = succeeded;
+        report.destinations_failed = attempted - succeeded;
+        let outcome = if succeeded > 0 {
+            MailboxPollRuntimeOutcome::Completed(report)
+        } else {
+            MailboxPollRuntimeOutcome::Failed(report)
+        };
+        self.publish(MailboxPollRuntimeSnapshot { trigger, outcome });
+    }
+
+    fn publish(&self, snapshot: MailboxPollRuntimeSnapshot) {
+        self.summary_snapshots.send_replace(Some(snapshot));
+        let _ = self.completions.send(snapshot);
+    }
+
+    fn abort_all(&mut self) {
+        for destination in &mut self.destinations {
+            if let Some(active) = destination.active.take() {
+                active.join.abort();
+            }
+        }
+    }
+}
+
+/// The destinations actually polled: every one but a grace route naming the
+/// process's own mailbox (see [`MailboxPollRuntimeConfig::local_mailbox`]).
+fn poll_targets(
+    destinations: &MailboxPollDestinations,
+    local_mailbox: Option<IrohEndpointId>,
+) -> Vec<IrohEndpointAddr> {
+    destinations
+        .as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(index, destination)| *index == 0 || Some(destination.id) != local_mailbox)
+        .map(|(_, destination)| destination.clone())
+        .collect()
+}
+
+async fn poll_destination<P: MailboxPoller>(
+    poller: Arc<P>,
+    destination: IrohEndpointAddr,
+    max_items: u16,
+) -> DestinationOutcome {
+    let request_ids = match next_request_ids(&mut OsEntropy) {
+        Ok(request_ids) => request_ids,
+        Err(error) => {
+            return DestinationOutcome {
+                report: MailboxPollReport::default(),
+                failure: Some(AttemptFailure::RequestIds(error)),
+            };
+        }
+    };
+    match tokio::time::timeout(
+        POLL_ROUND_TIMEOUT,
+        poller.poll(destination, request_ids, unix_time_ms(), max_items),
+    )
+    .await
+    {
+        Ok(attempt) => DestinationOutcome {
+            report: attempt.report,
+            failure: attempt.error.map(AttemptFailure::Inbox),
+        },
+        Err(_) => DestinationOutcome {
+            report: MailboxPollReport::default(),
+            failure: Some(AttemptFailure::Inbox(MailboxInboxError::PollRoundTimeout)),
+        },
+    }
+}
+
+async fn run_runtime<P: MailboxPoller>(
+    mut scheduler: PollScheduler<P>,
     endpoint: IrohEndpoint,
     mut destinations: MailboxPollDestinations,
-    config: MailboxPollRuntimeConfig,
-    startup_reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
+    startup_reply: PollReply,
     mut command_rx: mpsc::Receiver<RuntimeCommand>,
-    snapshots: watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
-    completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
 ) {
-    let mut active = None;
-    let mut pending = None;
-    let mut entropy = OsEntropy;
+    let local_mailbox = scheduler.config.local_mailbox;
     let mut observed_addr = endpoint.addr();
     let mut interval = tokio::time::interval_at(
-        tokio::time::Instant::now() + config.interval,
-        config.interval,
+        tokio::time::Instant::now() + scheduler.config.interval,
+        scheduler.config.interval,
     );
-    start_poll(
-        &mut active,
-        &mut entropy,
-        Arc::clone(&inbox),
-        endpoint.clone(),
-        destinations.clone(),
-        config.max_items,
-        MailboxPollTrigger::Startup,
-        1,
-        Some(startup_reply),
-        &snapshots,
-        &completions,
-    );
-    let mut receipt_retry = Some(spawn_receipt_retry(Arc::clone(&inbox), endpoint.clone()));
+    scheduler.set_destinations(poll_targets(&destinations, local_mailbox));
+    let _ = scheduler.request_poll(MailboxPollTrigger::Startup, startup_reply);
+    let mut receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
     loop {
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::PollNow { reply }) => {
-                    if active.is_none() {
-                        start_poll(
-                            &mut active,
-                            &mut entropy,
-                            Arc::clone(&inbox),
-                            endpoint.clone(),
-                            destinations.clone(),
-                            config.max_items,
-                            MailboxPollTrigger::Manual,
-                            1,
-                            Some(reply),
-                            &snapshots,
-                            &completions,
-                        );
-                    } else if let Err(reply) = queue_manual_poll(&mut pending, reply) {
+                    if let Err(reply) = scheduler.request_poll(MailboxPollTrigger::Manual, reply) {
                         let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
                     }
                 }
@@ -316,134 +760,39 @@ async fn run_runtime(
                     let changed = destinations != next;
                     if changed {
                         destinations = next;
-                        start_automatic_poll(
-                            &mut active,
-                            &mut pending,
-                            &mut entropy,
-                            Arc::clone(&inbox),
-                            endpoint.clone(),
-                            destinations.clone(),
-                            config.max_items,
-                            MailboxPollTrigger::DestinationsChanged,
-                            &snapshots,
-                            &completions,
-                        );
+                        scheduler.set_destinations(poll_targets(&destinations, local_mailbox));
+                        scheduler.trigger_automatic(MailboxPollTrigger::DestinationsChanged);
                     }
                     let _ = reply.send(changed);
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
-                    if let Some(active) = active.take() {
-                        active.join.abort();
-                    }
-                    if let Some(retry) = receipt_retry.take() {
-                        retry.abort();
-                        let _ = retry.await;
-                    }
+                    stop(&mut scheduler, &mut receipt_retry).await;
                     let _ = reply.send(());
                     return;
                 }
                 None => {
-                    if let Some(active) = active.take() {
-                        active.join.abort();
-                    }
-                    if let Some(retry) = receipt_retry.take() {
-                        retry.abort();
-                        let _ = retry.await;
-                    }
+                    stop(&mut scheduler, &mut receipt_retry).await;
                     return;
                 },
             },
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else {
-                    if let Some(active) = active.take() {
-                        active.join.abort();
-                    }
-                    if let Some(retry) = receipt_retry.take() {
-                        retry.abort();
-                        let _ = retry.await;
-                    }
+                    stop(&mut scheduler, &mut receipt_retry).await;
                     return;
                 };
                 observed_addr = changed;
-                start_automatic_poll(
-                    &mut active,
-                    &mut pending,
-                    &mut entropy,
-                    Arc::clone(&inbox),
-                    endpoint.clone(),
-                    destinations.clone(),
-                    config.max_items,
-                    MailboxPollTrigger::EndpointAddressChanged,
-                    &snapshots,
-                    &completions,
-                );
+                scheduler.trigger_automatic(MailboxPollTrigger::EndpointAddressChanged);
             },
             _ = interval.tick() => {
                 if receipt_retry.is_none() {
-                    receipt_retry = Some(spawn_receipt_retry(Arc::clone(&inbox), endpoint.clone()));
+                    receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
                 }
-                start_automatic_poll(
-                    &mut active,
-                    &mut pending,
-                    &mut entropy,
-                    Arc::clone(&inbox),
-                    endpoint.clone(),
-                    destinations.clone(),
-                    config.max_items,
-                    MailboxPollTrigger::Interval,
-                    &snapshots,
-                    &completions,
-                );
+                scheduler.trigger_automatic(MailboxPollTrigger::Interval);
             },
-            result = async {
-                (&mut active
-                    .as_mut()
-                    .expect("active poll is guarded")
-                    .join)
-                    .await
-            }, if active.is_some() => {
-                let completed = active.take().expect("completed poll was active");
-                let continue_quantum = pending.is_none()
-                    && should_continue_quantum(&result, config.max_items, completed.round);
-                finish_poll(
-                    completed.trigger,
-                    result,
-                    completed.reply,
-                    &snapshots,
-                    &completions,
-                );
-                if let Some(queued) = pending.take() {
-                    start_poll(
-                        &mut active,
-                        &mut entropy,
-                        Arc::clone(&inbox),
-                        endpoint.clone(),
-                        destinations.clone(),
-                        config.max_items,
-                        queued.trigger,
-                        1,
-                        queued.reply,
-                        &snapshots,
-                        &completions,
-                    );
-                } else if continue_quantum {
-                    tokio::task::yield_now().await;
-                    start_poll(
-                        &mut active,
-                        &mut entropy,
-                        Arc::clone(&inbox),
-                        endpoint.clone(),
-                        destinations.clone(),
-                        config.max_items,
-                        MailboxPollTrigger::Continuation,
-                        completed.round + 1,
-                        None,
-                        &snapshots,
-                        &completions,
-                    );
-                }
+            (index, result) = scheduler.next_completion(), if scheduler.has_active() => {
+                scheduler.complete(index, result);
                 if receipt_retry.is_none() {
-                    receipt_retry = Some(spawn_receipt_retry(Arc::clone(&inbox), endpoint.clone()));
+                    receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
                 }
             },
             _ = async {
@@ -458,58 +807,20 @@ async fn run_runtime(
     }
 }
 
-fn spawn_receipt_retry(inbox: Arc<MailboxInbox>, endpoint: IrohEndpoint) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        inbox
-            .retry_receipt_obligations(&endpoint, unix_time_ms())
-            .await;
-    })
+async fn stop<P: MailboxPoller>(
+    scheduler: &mut PollScheduler<P>,
+    receipt_retry: &mut Option<JoinHandle<()>>,
+) {
+    scheduler.abort_all();
+    if let Some(retry) = receipt_retry.take() {
+        retry.abort();
+        let _ = retry.await;
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_automatic_poll(
-    active: &mut Option<ActivePoll>,
-    pending: &mut Option<PendingPoll>,
-    entropy: &mut OsEntropy,
-    inbox: Arc<MailboxInbox>,
-    endpoint: IrohEndpoint,
-    destinations: MailboxPollDestinations,
-    max_items: u16,
-    trigger: MailboxPollTrigger,
-    snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
-    completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
-) {
-    if active.is_none() {
-        start_poll(
-            active,
-            entropy,
-            inbox,
-            endpoint,
-            destinations,
-            max_items,
-            trigger,
-            1,
-            None,
-            snapshots,
-            completions,
-        );
-    } else {
-        match pending {
-            None => {
-                *pending = Some(PendingPoll {
-                    trigger,
-                    reply: None,
-                });
-            }
-            Some(queued) if queued.reply.is_none() => {
-                if automatic_trigger_priority(trigger) > automatic_trigger_priority(queued.trigger)
-                {
-                    queued.trigger = trigger;
-                }
-            }
-            Some(_) => {}
-        }
-    }
+fn spawn_receipt_retry<P: MailboxPoller>(poller: &Arc<P>) -> JoinHandle<()> {
+    let poller = Arc::clone(poller);
+    tokio::spawn(async move { poller.retry_receipts().await })
 }
 
 const fn automatic_trigger_priority(trigger: MailboxPollTrigger) -> u8 {
@@ -523,167 +834,15 @@ const fn automatic_trigger_priority(trigger: MailboxPollTrigger) -> u8 {
     }
 }
 
-fn queue_manual_poll(
-    pending: &mut Option<PendingPoll>,
-    reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
-) -> Result<(), oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>> {
-    match pending {
-        None => {
-            *pending = Some(PendingPoll {
-                trigger: MailboxPollTrigger::Manual,
-                reply: Some(reply),
-            });
-            Ok(())
-        }
-        Some(queued) if queued.reply.is_none() => {
-            queued.trigger = MailboxPollTrigger::Manual;
-            queued.reply = Some(reply);
-            Ok(())
-        }
-        Some(_) => Err(reply),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn start_poll(
-    active: &mut Option<ActivePoll>,
-    entropy: &mut OsEntropy,
-    inbox: Arc<MailboxInbox>,
-    endpoint: IrohEndpoint,
-    destinations: MailboxPollDestinations,
-    max_items: u16,
-    trigger: MailboxPollTrigger,
-    round: u8,
-    reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
-    snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
-    completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
-) {
-    let request_ids = match destinations
-        .as_slice()
-        .iter()
-        .map(|_| next_request_ids(entropy))
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(request_ids) => request_ids,
-        Err(error) => {
-            let snapshot = MailboxPollRuntimeSnapshot {
-                trigger,
-                outcome: MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
-            };
-            snapshots.send_replace(Some(snapshot));
-            let _ = completions.send(snapshot);
-            if let Some(reply) = reply {
-                let _ = reply.send(Err(error));
-            }
-            return;
-        }
-    };
-    snapshots.send_replace(Some(MailboxPollRuntimeSnapshot {
-        trigger,
-        outcome: MailboxPollRuntimeOutcome::Running,
-    }));
-    let join = tokio::spawn(async move {
-        match tokio::time::timeout(
-            POLL_ROUND_TIMEOUT,
-            poll_destinations(
-                inbox,
-                endpoint,
-                &destinations,
-                request_ids,
-                unix_time_ms(),
-                max_items,
-            ),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(MailboxPollBatchError {
-                report: MailboxPollReport::default(),
-                source: Box::new(MailboxInboxError::PollRoundTimeout),
-            }),
-        }
-    });
-    *active = Some(ActivePoll {
-        trigger,
-        round,
-        reply,
-        join,
-    });
-}
-
 fn should_continue_quantum(
-    result: &Result<Result<MailboxPollReport, MailboxPollBatchError>, tokio::task::JoinError>,
+    outcome: &DestinationOutcome,
     max_items: u16,
     completed_round: u8,
 ) -> bool {
     completed_round < MAX_CONTINUATION_ROUNDS
-        && matches!(
-            result,
-            Ok(Ok(report))
-                if report.fetched >= max_items && report.lease_items_acknowledged > 0
-        )
-}
-
-async fn poll_destinations(
-    inbox: Arc<MailboxInbox>,
-    endpoint: IrohEndpoint,
-    destinations: &MailboxPollDestinations,
-    request_ids: Vec<MailboxPollRequestIds>,
-    now_ms: u64,
-    max_items: u16,
-) -> Result<MailboxPollReport, MailboxPollBatchError> {
-    let first = inbox.poll_attempt(
-        &endpoint,
-        destinations.as_slice()[0].clone(),
-        request_ids[0],
-        now_ms,
-        max_items,
-    );
-    let attempts = if destinations.as_slice().len() == 1 {
-        vec![first.await]
-    } else {
-        let second = inbox.poll_attempt(
-            &endpoint,
-            destinations.as_slice()[1].clone(),
-            request_ids[1],
-            now_ms,
-            max_items,
-        );
-        let (first, second) = tokio::join!(first, second);
-        vec![first, second]
-    };
-
-    combine_attempts(destinations.as_slice().len(), attempts)
-}
-
-fn combine_attempts(
-    destination_count: usize,
-    attempts: Vec<crate::mailbox_inbox::MailboxPollAttempt>,
-) -> Result<MailboxPollReport, MailboxPollBatchError> {
-    let mut combined = MailboxPollReport {
-        destinations_attempted: u8::try_from(destination_count).unwrap_or(u8::MAX),
-        ..MailboxPollReport::default()
-    };
-    let mut first_error = None;
-    for attempt in attempts {
-        merge_report(&mut combined, attempt.report);
-        match attempt.error {
-            None => {
-                combined.destinations_succeeded = combined.destinations_succeeded.saturating_add(1);
-            }
-            Some(error) => {
-                combined.destinations_failed = combined.destinations_failed.saturating_add(1);
-                first_error.get_or_insert(error);
-            }
-        }
-    }
-    if combined.destinations_succeeded == 0 {
-        return Err(MailboxPollBatchError {
-            report: combined,
-            source: Box::new(first_error.expect("non-empty destination set produced an error")),
-        });
-    }
-    Ok(combined)
+        && outcome.failure.is_none()
+        && outcome.report.fetched >= max_items
+        && outcome.report.lease_items_acknowledged > 0
 }
 
 fn merge_report(combined: &mut MailboxPollReport, report: MailboxPollReport) {
@@ -704,36 +863,6 @@ fn merge_report(combined: &mut MailboxPollReport, report: MailboxPollReport) {
     combined.lease_items_acknowledged = combined
         .lease_items_acknowledged
         .saturating_add(report.lease_items_acknowledged);
-    combined.space_entries_staged = combined
-        .space_entries_staged
-        .saturating_add(report.space_entries_staged);
-    combined.space_operations_admitted = combined
-        .space_operations_admitted
-        .saturating_add(report.space_operations_admitted);
-}
-
-fn finish_poll(
-    trigger: MailboxPollTrigger,
-    result: Result<Result<MailboxPollReport, MailboxPollBatchError>, tokio::task::JoinError>,
-    reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
-    snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
-    completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
-) {
-    let outcome = match &result {
-        Ok(Ok(report)) => MailboxPollRuntimeOutcome::Completed(*report),
-        Ok(Err(error)) => MailboxPollRuntimeOutcome::Failed(error.report),
-        Err(_) => MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
-    };
-    let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome };
-    snapshots.send_replace(Some(snapshot));
-    let _ = completions.send(snapshot);
-    if let Some(reply) = reply {
-        let result = match result {
-            Ok(result) => result.map_err(|error| MailboxPollRuntimeError::Poll(Box::new(error))),
-            Err(_) => Err(MailboxPollRuntimeError::PollTask),
-        };
-        let _ = reply.send(result);
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -790,21 +919,30 @@ pub enum MailboxPollRuntimeError {
     PollTask,
     #[error("mailbox poll failed: {0}")]
     Poll(Box<MailboxPollBatchError>),
+    #[error("mailbox poll destinations were replaced before the poll reached them")]
+    DestinationsReplaced,
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::Arc, time::Duration};
+
     use super::{
-        MAX_CONTINUATION_ROUNDS, MailboxPollBatchError, MailboxPollDestinations,
-        MailboxPollRuntimeConfig, MailboxPollRuntimeError, MailboxPollTrigger, PendingPoll,
-        automatic_trigger_priority, combine_attempts, next_request_ids, queue_manual_poll,
-        should_continue_quantum,
+        AttemptFailure, DestinationOutcome, MAX_CONTINUATION_ROUNDS, MailboxPollDestinations,
+        MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+        MailboxPollRuntimeOutcome, MailboxPollTrigger, MailboxPoller, PollScheduler, PollWaiter,
+        automatic_trigger_priority, next_request_ids, poll_targets, should_continue_quantum,
     };
-    use crate::{MailboxInboxError, MailboxPollReport, mailbox_inbox::MailboxPollAttempt};
+    use crate::{
+        MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
+        mailbox_inbox::MailboxPollAttempt,
+    };
     use hub_crypto::{EntropyError, EntropySource};
+    use hub_net::{EndpointConfig, EndpointMode, IrohEndpointAddr, IrohEndpointId};
     use iroh::{EndpointAddr, SecretKey};
+    use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
     struct FixedEntropy(u8);
 
@@ -827,10 +965,81 @@ mod tests {
         }
     }
 
+    /// Records every destination it polls; the `stuck` one never answers.
+    struct FakePoller {
+        calls: mpsc::UnboundedSender<IrohEndpointId>,
+        stuck: Option<IrohEndpointId>,
+    }
+
+    impl MailboxPoller for FakePoller {
+        fn poll(
+            &self,
+            destination: IrohEndpointAddr,
+            _request_ids: MailboxPollRequestIds,
+            _now_ms: u64,
+            _max_items: u16,
+        ) -> impl Future<Output = MailboxPollAttempt> + Send {
+            let _ = self.calls.send(destination.id);
+            let stuck = self.stuck == Some(destination.id);
+            async move {
+                if stuck {
+                    std::future::pending::<()>().await;
+                }
+                MailboxPollAttempt {
+                    report: MailboxPollReport::default(),
+                    error: None,
+                }
+            }
+        }
+
+        fn retry_receipts(&self) -> impl Future<Output = ()> + Send {
+            async {}
+        }
+    }
+
+    fn addr(marker: u8) -> EndpointAddr {
+        EndpointAddr::new(SecretKey::from_bytes(&[marker; 32]).public())
+    }
+
+    fn spawn_fake(
+        stuck: Option<IrohEndpointId>,
+        endpoint: hub_net::IrohEndpoint,
+        destinations: Vec<EndpointAddr>,
+        config: MailboxPollRuntimeConfig,
+    ) -> (MailboxPollRuntime, mpsc::UnboundedReceiver<IrohEndpointId>) {
+        let (calls, received) = mpsc::unbounded_channel();
+        let runtime = MailboxPollRuntime::spawn_with(
+            Arc::new(FakePoller { calls, stuck }),
+            endpoint,
+            MailboxPollDestinations::new(destinations).unwrap(),
+            config,
+        )
+        .unwrap();
+        (runtime, received)
+    }
+
+    async fn local_endpoint(marker: u8) -> hub_net::IrohEndpoint {
+        EndpointConfig::new(
+            SecretKey::from_bytes(&[marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap()
+    }
+
+    fn drain(received: &mut mpsc::UnboundedReceiver<IrohEndpointId>) -> Vec<IrohEndpointId> {
+        let mut calls = Vec::new();
+        while let Ok(call) = received.try_recv() {
+            calls.push(call);
+        }
+        calls
+    }
+
     #[test]
     fn config_and_request_ids_are_bounded() {
-        assert!(MailboxPollRuntimeConfig::new(std::time::Duration::ZERO, 1).is_err());
-        assert!(MailboxPollRuntimeConfig::new(std::time::Duration::from_secs(1), 0).is_err());
+        assert!(MailboxPollRuntimeConfig::new(Duration::ZERO, 1).is_err());
+        assert!(MailboxPollRuntimeConfig::new(Duration::from_secs(1), 0).is_err());
         assert!(matches!(
             next_request_ids(&mut FixedEntropy(7)),
             Err(MailboxPollRuntimeError::EntropyCollision)
@@ -839,19 +1048,27 @@ mod tests {
 
     #[test]
     fn destination_set_requires_one_or_two_distinct_endpoint_ids() {
-        let first = EndpointAddr::new(SecretKey::from_bytes(&[1; 32]).public());
-        let second = EndpointAddr::new(SecretKey::from_bytes(&[2; 32]).public());
-        let third = EndpointAddr::new(SecretKey::from_bytes(&[3; 32]).public());
+        let first = addr(1);
+        let second = addr(2);
+        let third = addr(3);
         assert!(MailboxPollDestinations::new(Vec::new()).is_err());
         assert!(MailboxPollDestinations::new(vec![first.clone(), first.clone()]).is_err());
         assert!(MailboxPollDestinations::new(vec![first, second]).is_ok());
-        assert!(
-            MailboxPollDestinations::new(vec![
-                EndpointAddr::new(SecretKey::from_bytes(&[1; 32]).public()),
-                EndpointAddr::new(SecretKey::from_bytes(&[2; 32]).public()),
-                third,
-            ])
-            .is_err()
+        assert!(MailboxPollDestinations::new(vec![addr(1), addr(2), third]).is_err());
+    }
+
+    #[test]
+    fn poll_targets_drop_only_a_grace_route_to_the_local_mailbox() {
+        let current = addr(1);
+        let local = addr(2);
+        let grace = MailboxPollDestinations::new(vec![current.clone(), local.clone()]).unwrap();
+        assert_eq!(poll_targets(&grace, Some(local.id)), vec![current.clone()]);
+        assert_eq!(poll_targets(&grace, None).len(), 2);
+        // An account whose card names the embedded mailbox has no other route.
+        let embedded = MailboxPollDestinations::new(vec![local.clone(), current.clone()]).unwrap();
+        assert_eq!(
+            poll_targets(&embedded, Some(local.id)),
+            vec![local, current]
         );
     }
 
@@ -863,28 +1080,51 @@ mod tests {
         assert_ne!(first_ids.fetch, second_ids.fetch);
         assert_ne!(first_ids.lease_ack, second_ids.lease_ack);
 
-        let combined = combine_attempts(
-            2,
-            vec![
-                MailboxPollAttempt {
-                    report: MailboxPollReport {
-                        fetched: 2,
-                        packets_admitted: 1,
-                        ..MailboxPollReport::default()
-                    },
-                    error: Some(MailboxInboxError::InvalidFetchResult),
+        let (calls, _received) = mpsc::unbounded_channel();
+        let (summary_snapshots, _) = watch::channel(None);
+        let (completions, _) = broadcast::channel(4);
+        let mut scheduler = PollScheduler {
+            poller: Arc::new(FakePoller { calls, stuck: None }),
+            config: MailboxPollRuntimeConfig::default(),
+            destinations: Vec::new(),
+            waiters: Vec::new(),
+            next_waiter: 0,
+            summary_snapshots,
+            completions,
+        };
+        let (reply, mut response) = oneshot::channel();
+        scheduler.waiters.push(PollWaiter {
+            id: 7,
+            trigger: MailboxPollTrigger::Manual,
+            remaining: 2,
+            report: MailboxPollReport::default(),
+            failure: None,
+            reply,
+        });
+        scheduler.settle_waiter(
+            7,
+            Some(DestinationOutcome {
+                report: MailboxPollReport {
+                    fetched: 2,
+                    packets_admitted: 1,
+                    ..MailboxPollReport::default()
                 },
-                MailboxPollAttempt {
-                    report: MailboxPollReport {
-                        fetched: 1,
-                        receipts_applied: 1,
-                        ..MailboxPollReport::default()
-                    },
-                    error: None,
+                failure: Some(AttemptFailure::Inbox(MailboxInboxError::InvalidFetchResult)),
+            }),
+        );
+        assert!(response.try_recv().is_err());
+        scheduler.settle_waiter(
+            7,
+            Some(DestinationOutcome {
+                report: MailboxPollReport {
+                    fetched: 1,
+                    receipts_applied: 1,
+                    ..MailboxPollReport::default()
                 },
-            ],
-        )
-        .unwrap();
+                failure: None,
+            }),
+        );
+        let combined = response.try_recv().unwrap().unwrap();
         assert_eq!(combined.destinations_attempted, 2);
         assert_eq!(combined.destinations_succeeded, 1);
         assert_eq!(combined.destinations_failed, 1);
@@ -892,18 +1132,29 @@ mod tests {
         assert_eq!(combined.packets_admitted, 1);
         assert_eq!(combined.receipts_applied, 1);
 
-        let failed = combine_attempts(
-            1,
-            vec![MailboxPollAttempt {
+        let (reply, mut response) = oneshot::channel();
+        scheduler.waiters.push(PollWaiter {
+            id: 8,
+            trigger: MailboxPollTrigger::Manual,
+            remaining: 1,
+            report: MailboxPollReport::default(),
+            failure: None,
+            reply,
+        });
+        scheduler.settle_waiter(
+            8,
+            Some(DestinationOutcome {
                 report: MailboxPollReport {
                     fetched: 1,
                     rejected: 1,
                     ..MailboxPollReport::default()
                 },
-                error: Some(MailboxInboxError::InvalidFetchResult),
-            }],
-        )
-        .unwrap_err();
+                failure: Some(AttemptFailure::Inbox(MailboxInboxError::InvalidFetchResult)),
+            }),
+        );
+        let Err(MailboxPollRuntimeError::Poll(failed)) = response.try_recv().unwrap() else {
+            panic!("an all-failed poll answers its batch error");
+        };
         assert_eq!(failed.report.destinations_attempted, 1);
         assert_eq!(failed.report.destinations_failed, 1);
         assert_eq!(failed.report.fetched, 1);
@@ -912,9 +1163,11 @@ mod tests {
 
     #[test]
     fn continuation_requires_full_acknowledged_page_and_stops_at_round_cap() {
-        let result =
-            |report| Ok::<_, tokio::task::JoinError>(Ok::<_, MailboxPollBatchError>(report));
-        let progressing = result(MailboxPollReport {
+        let outcome = |report| DestinationOutcome {
+            report,
+            failure: None,
+        };
+        let progressing = outcome(MailboxPollReport {
             fetched: 16,
             lease_items_acknowledged: 1,
             ..MailboxPollReport::default()
@@ -926,7 +1179,7 @@ mod tests {
             MAX_CONTINUATION_ROUNDS,
         ));
         assert!(!should_continue_quantum(
-            &result(MailboxPollReport {
+            &outcome(MailboxPollReport {
                 fetched: 16,
                 lease_items_acknowledged: 0,
                 ..MailboxPollReport::default()
@@ -935,7 +1188,7 @@ mod tests {
             1,
         ));
         assert!(!should_continue_quantum(
-            &result(MailboxPollReport {
+            &outcome(MailboxPollReport {
                 fetched: 15,
                 lease_items_acknowledged: 15,
                 ..MailboxPollReport::default()
@@ -946,7 +1199,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_triggers_coalesce_and_one_manual_waiter_upgrades_them() {
+    fn automatic_triggers_rank_by_what_changed() {
         assert!(
             automatic_trigger_priority(MailboxPollTrigger::DestinationsChanged)
                 > automatic_trigger_priority(MailboxPollTrigger::EndpointAddressChanged)
@@ -955,19 +1208,60 @@ mod tests {
             automatic_trigger_priority(MailboxPollTrigger::EndpointAddressChanged)
                 > automatic_trigger_priority(MailboxPollTrigger::Interval)
         );
-        let mut pending = Some(PendingPoll {
-            trigger: MailboxPollTrigger::Interval,
-            reply: None,
-        });
-        let (first_reply, _first_response) = tokio::sync::oneshot::channel();
-        queue_manual_poll(&mut pending, first_reply).unwrap();
-        assert_eq!(
-            pending.as_ref().unwrap().trigger,
-            MailboxPollTrigger::Manual
-        );
-        assert!(pending.as_ref().unwrap().reply.is_some());
+    }
 
-        let (second_reply, _second_response) = tokio::sync::oneshot::channel();
-        assert!(queue_manual_poll(&mut pending, second_reply).is_err());
+    #[tokio::test]
+    async fn a_grace_route_to_the_local_mailbox_is_never_polled() {
+        let endpoint = local_endpoint(40).await;
+        let current = addr(41);
+        let local = addr(42);
+        let config = MailboxPollRuntimeConfig::new(Duration::from_secs(3_600), 16)
+            .unwrap()
+            .with_local_mailbox(local.id);
+        let (mut runtime, mut received) =
+            spawn_fake(None, endpoint.clone(), vec![current.clone(), local], config);
+        assert_eq!(
+            runtime.wait_startup().await.unwrap().destinations_attempted,
+            1
+        );
+        assert_eq!(runtime.poll_now().await.unwrap().destinations_attempted, 1);
+        runtime.shutdown().await.unwrap();
+        endpoint.close().await;
+        assert_eq!(drain(&mut received), vec![current.id, current.id]);
+    }
+
+    #[tokio::test]
+    async fn a_hung_destination_never_delays_another() {
+        let endpoint = local_endpoint(43).await;
+        let healthy = addr(44);
+        let stuck = addr(45);
+        let config = MailboxPollRuntimeConfig::new(Duration::from_millis(10), 16).unwrap();
+        let (runtime, mut received) = spawn_fake(
+            Some(stuck.id),
+            endpoint.clone(),
+            vec![healthy.clone(), stuck.clone()],
+            config,
+        );
+        let mut completions = runtime.subscribe_completions();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut completed = 0;
+            while completed < 3 {
+                let Ok(snapshot) = completions.recv().await else {
+                    continue;
+                };
+                if snapshot.trigger == MailboxPollTrigger::Interval
+                    && matches!(snapshot.outcome, MailboxPollRuntimeOutcome::Completed(_))
+                {
+                    completed += 1;
+                }
+            }
+        })
+        .await
+        .expect("the healthy destination keeps its rounds");
+        runtime.shutdown().await.unwrap();
+        endpoint.close().await;
+        let calls = drain(&mut received);
+        assert_eq!(calls.iter().filter(|id| **id == stuck.id).count(), 1);
+        assert!(calls.iter().filter(|id| **id == healthy.id).count() >= 4);
     }
 }

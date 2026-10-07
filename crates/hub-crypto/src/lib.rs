@@ -7,7 +7,10 @@ pub mod account_governance;
 pub mod audio_media;
 pub mod audio_session;
 pub mod channel_epoch_key_grant;
-pub use channel_epoch_key_grant::{open_channel_epoch_key_grant, seal_channel_epoch_key_grant};
+pub use channel_epoch_key_grant::{
+    open_channel_epoch_key_grant, open_compact_key_grant, seal_channel_epoch_key_grant,
+    seal_compact_key_grant,
+};
 pub use signing::verify_channel_epoch_key_grant_signature;
 pub mod channel_key_epoch;
 pub mod channel_object;
@@ -41,7 +44,6 @@ pub mod seed;
 pub mod short_code;
 pub mod signing;
 pub mod space_avatar;
-pub mod space_mailbox;
 pub mod stream_resume;
 pub mod stream_session;
 pub mod vault;
@@ -60,10 +62,11 @@ pub use audio_session::{
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
 };
 pub use channel_key_epoch::{
-    ChannelEpochKey, VerifiedChannelAttachment, derive_channel_epoch_key_commitment,
+    ChannelEpochKey, ChannelHistoryKey, VerifiedChannelAttachment,
+    derive_channel_epoch_key_commitment, derive_channel_history_key_commitment,
     derive_channel_message_key, encrypt_channel_attachment_with_epoch,
     encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
-    open_channel_object_with_epoch,
+    open_channel_history_link, open_channel_object_with_epoch, seal_channel_history_link,
 };
 pub use channel_object::{
     ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,
@@ -86,7 +89,7 @@ pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::encrypt_packet_with_recipient_wrap_key_override_for_test;
 pub use envelope::{
     PacketMetadata, VerifiedPacket, decrypt_packet, decrypt_verified_packet, encrypt_packet,
-    encrypt_packet_with_nonce,
+    encrypt_packet_for_devices, encrypt_packet_with_nonce, open_kept_packet,
 };
 pub use error::{CryptoError, EntropyError};
 pub use governance::{
@@ -146,8 +149,9 @@ pub use signing::{
     MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
     verify_catalog_page_signature, verify_catalog_request_signature,
-    verify_content_provider_claim_signature, verify_current_carriage_proof_signature,
-    verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
+    verify_checkpoint_attestation_signature, verify_content_provider_claim_signature,
+    verify_current_carriage_proof_signature, verify_device_operation,
+    verify_device_route_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
@@ -160,20 +164,13 @@ pub use signing::{
     verify_receipt_for_manifest, verify_relationship_event_signature,
     verify_room_member_profile_card, verify_room_scoped_operation_signature,
     verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
-    verify_root_governance, verify_space_mailbox_cancel_request_signature,
-    verify_space_mailbox_submit_request_signature, verify_stream_session_proof_signature,
-    verify_typing_signal_signature, verify_video_frame_signature,
+    verify_root_governance, verify_stream_session_proof_signature, verify_typing_signal_signature,
+    verify_video_frame_signature, verify_voice_frame_signature,
     verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };
 pub use space_avatar::{
     EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
     encrypt_space_avatar, open_space_avatar,
-};
-pub use space_mailbox::{
-    SealedSpaceMailboxObject, SpaceMailboxBundleKey, SpaceMailboxCryptoError,
-    SpaceMailboxHandleKey, derive_space_mailbox_channel_handle, derive_space_mailbox_space_handle,
-    open_space_mailbox_body, open_space_mailbox_fetch_item, open_space_mailbox_header,
-    open_space_mailbox_key_slot, seal_space_mailbox_key_slot, seal_space_mailbox_object,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,

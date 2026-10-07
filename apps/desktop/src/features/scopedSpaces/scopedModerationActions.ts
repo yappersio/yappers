@@ -25,7 +25,11 @@ import {
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { CALL_NOT_ENDED, endSpaceCall } from "../calls/callImpact";
 
-import { appointScopedAdminAction, removeScopedAdminAction } from "./scopedRoleActions";
+import {
+  appointScopedAdminAction,
+  cutScopedMemberUseAction,
+  removeScopedAdminAction,
+} from "./scopedRoleActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
   fetchScopedSpaceList,
@@ -41,7 +45,8 @@ export type ScopedModerationTarget =
   | { kind: "ban"; accountId: string }
   | { kind: "leave" }
   | { kind: "appointAdmin"; accountId: string }
-  | { kind: "removeAdmin"; accountId: string };
+  | { kind: "removeAdmin"; accountId: string }
+  | { kind: "cutUse"; accountId: string };
 
 /**
  * Whether the last settled lists still show what a confirmed target is about: the member (kick and
@@ -64,7 +69,8 @@ export function moderationTargetListed(
     }
     case "kick":
     case "appointAdmin":
-    case "removeAdmin": {
+    case "removeAdmin":
+    case "cutUse": {
       const members = entries[scopedMembersKey(spaceId)];
       if (members?.kind !== "members" || members.status !== "ready") return true;
       return members.members.some((member) => member.accountId === target.accountId);
@@ -150,5 +156,7 @@ export function runScopedModerationAction(
       return appointScopedAdminAction(store, spaceId, target.accountId);
     case "removeAdmin":
       return removeScopedAdminAction(store, spaceId, target.accountId);
+    case "cutUse":
+      return cutScopedMemberUseAction(store, spaceId, target.accountId);
   }
 }

@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 
+import { windowAttention } from "../../app/notifications/windowAttention";
 import { useStageComposer } from "../../app/shell/StageFrame";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -191,9 +192,11 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
   // The divider fades once something newer than what the channel opened
   // with has been read: until then the reader is still going through the
-  // backlog it marks.
+  // backlog it marks. Only while the reader looks at the window (focused and
+  // visible): a message that arrives while it is minimised, in the
+  // background or hidden stays unread until the reader comes back.
   const markRead = useCallback(() => {
-    if (document.visibilityState !== "visible") return;
+    if (!windowAttention.attended()) return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
@@ -215,12 +218,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   useEffect(() => {
     if (!settled) return undefined;
     markRead();
-    // A window that comes back into view reads what arrived meanwhile.
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") markRead();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    // A reader who comes back to the window reads what arrived meanwhile.
+    return windowAttention.onAttended(markRead);
   }, [markRead, settled]);
 
   const loadOlder = useCallback(() => {
@@ -289,7 +288,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
       abbreviation: text.e2eeAbbreviation,
       tooltip: text.composerE2eeTooltip,
       bandDetail: text.composerE2eeBandDetail,
-      footerDetail: text.composerE2eeFooterDetail,
     }),
     [text],
   );
@@ -297,7 +295,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
   return (
     <div ref={root} data-scope="space-channel" data-part="root" data-phase={phase} data-chat-surface="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-root">
-      <div data-scope="space-channel" data-part="messages" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
+      <div data-scope="space-channel" data-part="messages" className="hub-empty-body hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         {phase === "loading" && <ScopedChannelSkeleton />}
 
         {phase === "error" && (
@@ -318,7 +316,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         )}
 
         {phase === "empty" && (
-          <div data-scope="space-channel" data-part="empty" data-variant={variant} className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-empty">
+          <div data-scope="space-channel" data-part="empty" data-variant={variant} className="hub-empty-region hub-has-scope hub-scope-space-channel hub-has-part hub-part-empty">
             {variant === "start" ? head : <EmptyChannel variant={variant} channelName={channel.name} place={place} />}
           </div>
         )}
@@ -458,7 +456,7 @@ function ScopedChannelSkeleton() {
 export function ScopedChannelLoading() {
   return (
     <div data-scope="space-channel" data-part="root" data-phase="loading" data-chat-surface="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-root">
-      <div data-scope="space-channel" data-part="messages" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
+      <div data-scope="space-channel" data-part="messages" className="hub-empty-body hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         <ScopedChannelSkeleton />
       </div>
     </div>

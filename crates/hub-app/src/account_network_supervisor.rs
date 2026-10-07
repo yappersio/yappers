@@ -10,14 +10,15 @@ use hub_net::{
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
 };
 use hub_store::{HubCardStoreError, LocalIdentity};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
-    AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
-    AccountProtocolServerError, AccountShortCodeError, AccountSyncRuntimeSnapshot,
-    DefaultMailboxRoute, HubApp, IncomingAudioSessions, LocalHubCardError, ShortCodeUseError,
+    AccountContentRuntimeConfig, AccountNetworkDegradation, AccountNetworkReconcileReport,
+    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeConfig,
+    AccountNetworkRuntimeError, AccountProtocolServerError, AccountShortCodeError,
+    AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, IncomingAudioSessions,
+    LocalHubCardError, ShortCodeUseError, account_network_runtime::optional_retry_delay,
     spawn_short_code_republisher,
 };
 
@@ -30,7 +31,6 @@ pub enum AccountNetworkFailureClass {
     RestartCounterExhausted,
     AuthorityUnstable,
     MailboxRoute,
-    RefreshStopFailed,
     RestartValidationStopFailed,
     AccountNotInitialized,
     ClockUnavailable,
@@ -38,7 +38,7 @@ pub enum AccountNetworkFailureClass {
     ChildShutdown,
     StartupCleanup,
     RelationshipPublicationStartupFatal,
-    InboxProcessingStartupFatal,
+    AuthorityChanged,
     AuthorityRestartRequired,
     Protocol,
     RebuildSyncedRelationshipDescriptorMismatch,
@@ -61,9 +61,7 @@ pub enum AccountNetworkFailureClass {
     RoutePublication,
     AccountSync,
     InboxProcessing,
-    AccountRecoveryDiscovery,
     RelationshipPublication,
-    DmAttachmentMaintenance,
     PairingRuntime,
     LocalAccountActivation,
 }
@@ -77,7 +75,6 @@ impl AccountNetworkFailureClass {
             Self::RestartCounterExhausted => "restart_counter_exhausted",
             Self::AuthorityUnstable => "authority_unstable",
             Self::MailboxRoute => "mailbox_route",
-            Self::RefreshStopFailed => "refresh_stop_failed",
             Self::RestartValidationStopFailed => "restart_validation_stop_failed",
             Self::AccountNotInitialized => "account_not_initialized",
             Self::ClockUnavailable => "clock_unavailable",
@@ -85,7 +82,7 @@ impl AccountNetworkFailureClass {
             Self::ChildShutdown => "child_shutdown",
             Self::StartupCleanup => "startup_cleanup",
             Self::RelationshipPublicationStartupFatal => "relationship_publication_startup_fatal",
-            Self::InboxProcessingStartupFatal => "inbox_processing_startup_fatal",
+            Self::AuthorityChanged => "authority_changed",
             Self::AuthorityRestartRequired => "authority_restart_required",
             Self::Protocol => "protocol",
             Self::RebuildSyncedRelationshipDescriptorMismatch => {
@@ -114,9 +111,7 @@ impl AccountNetworkFailureClass {
             Self::RoutePublication => "route_publication",
             Self::AccountSync => "account_sync",
             Self::InboxProcessing => "inbox_processing",
-            Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::RelationshipPublication => "relationship_publication",
-            Self::DmAttachmentMaintenance => "content_provider_lifecycle",
             Self::PairingRuntime => "pairing_runtime",
             Self::LocalAccountActivation => "local_account_activation",
         }
@@ -143,9 +138,21 @@ impl CleanupDisposition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkRefresh {
     Reconciled(AccountNetworkReconcileReport),
+    /// R-PAIR-4: the account's manifest changed -- a sibling paired, revoked
+    /// or recovered -- and the running runtime carried it in place: no
+    /// session, call or stream dropped.
+    AuthorityApplied {
+        previous_manifest_id: ManifestId,
+        current_manifest_id: ManifestId,
+        report: AccountNetworkReconcileReport,
+    },
+    /// The refresh did not complete; the running runtime runs on and the
+    /// supervisor asks for another refresh after a backoff.
     Deferred {
         failure: AccountNetworkFailureClass,
     },
+    /// Only a restart could carry the account's changed manifest: this
+    /// device's own place in it changed.
     Restarted {
         previous_manifest_id: ManifestId,
         current_manifest_id: ManifestId,
@@ -184,9 +191,21 @@ pub struct AccountNetworkSupervisor {
     runtime: Option<AccountNetworkRuntime>,
     restart_count: u64,
     last_refresh_failure: Option<&'static str>,
+    /// R-PAIR-4: route refreshes that failed in a row, which the next
+    /// refresh request backs off by.
+    refresh_failures: u32,
+    /// R-PAIR-4, R-NET-4: the pending request for another refresh, if one is
+    /// due ([`Self::schedule_refresh_retry`]).
+    refresh_retry: Option<RefreshRetry>,
     /// Plan slice FF1: the short-code registry and its republisher, once
     /// this account shares a code.
     short_codes: Option<ShortCodeRuntime>,
+}
+
+/// A request for another refresh at `due`, given up when dropped.
+struct RefreshRetry {
+    due: Instant,
+    _stop: DropGuard,
 }
 
 /// The registry short codes go through and the task republishing them
@@ -241,9 +260,7 @@ impl AccountNetworkSupervisor {
     /// names (plan slice M07i, owner decision 58): adopted at every runtime
     /// start the card can take it, else the card keeps the mailbox it names,
     /// or `fallback` -- the host's own embedded mailbox -- while it names
-    /// none. [`Self::mailbox_adoption`] says which. `config.hosted_mailbox`
-    /// names `chosen` when that is a hosted mailbox, so the account's Space
-    /// routes advertise it once the card names it.
+    /// none. [`Self::mailbox_adoption`] says which.
     pub async fn start_adopting_mailbox(
         app: Arc<HubApp>,
         mode: EndpointMode,
@@ -274,15 +291,19 @@ impl AccountNetworkSupervisor {
             runtime: None,
             restart_count: 0,
             last_refresh_failure: None,
+            refresh_failures: 0,
+            refresh_retry: None,
             short_codes: None,
         };
         let runtime = supervisor.start_stable_runtime().await?;
         supervisor.runtime = Some(runtime);
+        supervisor.schedule_refresh_retry();
         // Plan slice FF1: codes kept from an earlier run are republished.
+        // R-NET-4: optional; the network runs without them.
         if supervisor.app.short_codes().has_codes().unwrap_or(false)
             && let Err(error) = supervisor.short_code_registry()
         {
-            tracing::debug!(?error, "account network: short codes are not republished");
+            tracing::warn!(?error, "account network: short codes are not republished");
         }
         Ok(supervisor)
     }
@@ -342,12 +363,9 @@ impl AccountNetworkSupervisor {
         &self,
         timeout: std::time::Duration,
     ) -> Result<(), AccountNetworkTransportReadinessError> {
-        let runtime = self.active_runtime().map_err(|error| match error {
-            AccountNetworkSupervisorError::Unhealthy(_) => {
-                AccountNetworkTransportReadinessError::InboxProcessingFatal
-            }
-            _ => AccountNetworkTransportReadinessError::Closed,
-        })?;
+        let runtime = self
+            .active_runtime()
+            .map_err(|_| AccountNetworkTransportReadinessError::Closed)?;
         let endpoint = runtime.endpoint();
         if !runtime.transport_is_active() {
             return Err(AccountNetworkTransportReadinessError::Closed);
@@ -358,16 +376,10 @@ impl AccountNetworkSupervisor {
         }
         if self.mode != EndpointMode::LocalOnly {
             wait_for_endpoint_online(endpoint, timeout).await?;
-            runtime
-                .require_inbox_processing_healthy()
-                .map_err(|_| AccountNetworkTransportReadinessError::InboxProcessingFatal)?;
         }
         if !runtime.transport_is_active() {
             return Err(AccountNetworkTransportReadinessError::Closed);
         }
-        runtime
-            .require_inbox_processing_healthy()
-            .map_err(|_| AccountNetworkTransportReadinessError::InboxProcessingFatal)?;
         Ok(())
     }
 
@@ -386,6 +398,21 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn dm_history_snapshot(&self) -> Option<crate::dm_history::DmHistoryRuntimeSnapshot> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::dm_history_snapshot)
+    }
+
+    pub fn subscribe_dm_history(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::dm_history::DmHistoryRuntimeSnapshot>> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::subscribe_dm_history)
+    }
+
+    #[must_use]
     pub fn delivery_retry_snapshot(&self) -> Option<crate::DeliveryRetryRuntimeSnapshot> {
         self.active_runtime()
             .ok()
@@ -397,6 +424,23 @@ impl AccountNetworkSupervisor {
         self.runtime
             .as_ref()
             .map(AccountNetworkRuntime::inbox_processing_snapshot)
+    }
+
+    /// R-NET-4: the optional subsystems the running network runs without,
+    /// for diagnostics; empty while none is missing or nothing runs.
+    #[must_use]
+    pub fn degraded_subsystems(&self) -> Vec<AccountNetworkDegradation> {
+        self.runtime
+            .as_ref()
+            .map(AccountNetworkRuntime::degraded_subsystems)
+            .unwrap_or_default()
+    }
+
+    /// When the supervisor next asks for a refresh by itself: after a failed
+    /// route refresh, or for a retried optional subsystem.
+    #[must_use]
+    pub fn refresh_retry_due(&self) -> Option<Instant> {
+        self.refresh_retry.as_ref().map(|retry| retry.due)
     }
 
     #[must_use]
@@ -508,14 +552,9 @@ impl AccountNetworkSupervisor {
     pub(crate) fn active_runtime(
         &self,
     ) -> Result<&AccountNetworkRuntime, AccountNetworkSupervisorError> {
-        let runtime = self
-            .runtime
+        self.runtime
             .as_ref()
-            .ok_or(AccountNetworkSupervisorError::Stopped)?;
-        runtime
-            .require_inbox_processing_healthy()
-            .map_err(|error| AccountNetworkSupervisorError::Unhealthy(Box::new(error)))?;
-        Ok(runtime)
+            .ok_or(AccountNetworkSupervisorError::Stopped)
     }
 
     pub fn take_incoming_audio_sessions(
@@ -526,20 +565,43 @@ impl AccountNetworkSupervisor {
             .map_err(|error| AccountNetworkSupervisorError::IncomingAudio(Box::new(error)))
     }
 
+    /// Refreshes the running network after a mutation: reconciles its
+    /// routes, or carries a changed manifest in place (R-PAIR-4) -- a restart
+    /// only when this device's own place in it changed. A refresh that fails
+    /// keeps the running runtime and is asked for again after a backoff
+    /// ([`AccountNetworkRefresh::Deferred`]).
     pub async fn refresh_after_mutation(
         &mut self,
     ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {
-        self.active_runtime()?;
-        let result = self
+        let runtime = self
             .runtime
             .as_mut()
-            .ok_or(AccountNetworkSupervisorError::Stopped)?
-            .reconcile_routes()
-            .await;
-        match result {
-            Ok(report) => {
+            .ok_or(AccountNetworkSupervisorError::Stopped)?;
+        let refreshed = match runtime.reconcile_routes().await {
+            Err(AccountNetworkRuntimeError::AuthorityChanged {
+                started_manifest_id,
+                ..
+            }) => runtime.apply_authority_change().await.map(|report| {
+                // A view that only lagged its authority applies nothing.
+                let current_manifest_id = runtime.authority_manifest_id();
+                if current_manifest_id == started_manifest_id {
+                    AccountNetworkRefresh::Reconciled(report)
+                } else {
+                    AccountNetworkRefresh::AuthorityApplied {
+                        previous_manifest_id: started_manifest_id,
+                        current_manifest_id,
+                        report,
+                    }
+                }
+            }),
+            reconciled => reconciled.map(AccountNetworkRefresh::Reconciled),
+        };
+        match refreshed {
+            Ok(refresh) => {
                 self.last_refresh_failure = None;
-                Ok(AccountNetworkRefresh::Reconciled(report))
+                self.refresh_failures = 0;
+                self.schedule_refresh_retry();
+                Ok(refresh)
             }
             Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
                 started_manifest_id,
@@ -548,44 +610,68 @@ impl AccountNetworkSupervisor {
                 self.restart_for_authority_change(started_manifest_id, current_manifest_id)
                     .await
             }
-            Err(error) if deferred_route_refresh_failure(&error).is_some() => {
-                let failure = deferred_route_refresh_failure(&error)
-                    .expect("guarded exact route refresh failure");
-                self.last_refresh_failure = Some(failure.as_code());
-                Ok(AccountNetworkRefresh::Deferred { failure })
-            }
             Err(error) => {
                 let failure = classify_runtime_failure(&error);
                 self.last_refresh_failure = Some(failure.as_code());
-                tracing::info!(
+                self.refresh_failures = self.refresh_failures.saturating_add(1);
+                tracing::warn!(
                     reason = failure.as_code(),
+                    failures = self.refresh_failures,
                     ?error,
-                    "account network: stopping the runtime; refreshing its routes failed"
+                    "account network: refreshing the routes failed; the network runs on and \
+                     tries again"
                 );
-                let runtime = self
-                    .runtime
-                    .take()
-                    .ok_or(AccountNetworkSupervisorError::Stopped)?;
-                match runtime.shutdown().await {
-                    Ok(()) => Err(AccountNetworkSupervisorError::RefreshStopped(Box::new(
-                        error,
-                    ))),
-                    Err(shutdown) => Err(AccountNetworkSupervisorError::RefreshStopFailed {
-                        refresh: Box::new(error),
-                        shutdown: Box::new(shutdown),
-                    }),
-                }
+                self.schedule_refresh_retry();
+                Ok(AccountNetworkRefresh::Deferred { failure })
             }
         }
+    }
+
+    /// R-PAIR-4, R-NET-4: asks for another refresh once one is due -- after a
+    /// failed route refresh, with a backoff that grows with each failure in
+    /// a row, or when a retried optional subsystem of the runtime is due --
+    /// by telling that the account's routes changed, which the host answers
+    /// with a refresh. Replaces any earlier request; none while nothing is
+    /// due.
+    fn schedule_refresh_retry(&mut self) {
+        self.refresh_retry = None;
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        let refresh_due = (self.refresh_failures > 0)
+            .then(|| Instant::now() + optional_retry_delay(self.refresh_failures));
+        let Some(due) = [refresh_due, runtime.next_optional_retry()]
+            .into_iter()
+            .flatten()
+            .min()
+        else {
+            return;
+        };
+        let account_id = runtime.identity().account_id();
+        let app = Arc::clone(&self.app);
+        let cancel = CancellationToken::new();
+        let stopped = cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stopped.cancelled() => {}
+                () = tokio::time::sleep_until(due) => {
+                    let _ = app.publish_state_invalidation(
+                        account_id,
+                        [crate::StateInvalidationScope::NetworkRoutes],
+                    );
+                }
+            }
+        });
+        self.refresh_retry = Some(RefreshRetry {
+            due,
+            _stop: cancel.drop_guard(),
+        });
     }
 
     pub async fn recover(
         &mut self,
     ) -> Result<AccountNetworkRouteReport, AccountNetworkSupervisorError> {
         if let Some(runtime) = self.runtime.as_ref() {
-            runtime
-                .require_inbox_processing_healthy()
-                .map_err(|error| AccountNetworkSupervisorError::Unhealthy(Box::new(error)))?;
             return Ok(runtime.route_report());
         }
         tracing::info!(
@@ -596,9 +682,13 @@ impl AccountNetworkSupervisor {
         let routes = runtime.route_report();
         self.runtime = Some(runtime);
         self.last_refresh_failure = None;
+        self.refresh_failures = 0;
+        self.schedule_refresh_retry();
         Ok(routes)
     }
 
+    /// Restarts the runtime for a manifest change only a restart carries:
+    /// this device's own place in it changed (R-PAIR-4).
     async fn restart_for_authority_change(
         &mut self,
         previous_manifest_id: ManifestId,
@@ -609,12 +699,14 @@ impl AccountNetworkSupervisor {
             ?previous_manifest_id,
             ?detected_manifest_id,
             restart_count = self.restart_count,
-            "account network: restarting the runtime; the account's manifest changed"
+            "account network: restarting the runtime; this device's place in the account's \
+             manifest changed"
         );
         let next_restart_count = self
             .restart_count
             .checked_add(1)
             .ok_or(AccountNetworkSupervisorError::RestartCounterExhausted)?;
+        self.refresh_retry = None;
         let runtime = self
             .runtime
             .take()
@@ -629,6 +721,8 @@ impl AccountNetworkSupervisor {
         self.runtime = Some(runtime);
         self.restart_count = next_restart_count;
         self.last_refresh_failure = None;
+        self.refresh_failures = 0;
+        self.schedule_refresh_retry();
         Ok(AccountNetworkRefresh::Restarted {
             previous_manifest_id,
             current_manifest_id: captured_manifest_id,
@@ -667,7 +761,10 @@ impl AccountNetworkSupervisor {
             };
             let runtime = match started {
                 Ok(runtime) => runtime,
-                Err(AccountNetworkRuntimeError::AuthorityRestartRequired { .. }) => {
+                Err(
+                    AccountNetworkRuntimeError::AuthorityChanged { .. }
+                    | AccountNetworkRuntimeError::AuthorityRestartRequired { .. },
+                ) => {
                     tracing::info!(
                         reason = AccountNetworkFailureClass::AuthorityRestartRequired.as_code(),
                         "account network: starting the runtime again; the manifest changed as \
@@ -787,9 +884,19 @@ impl AccountNetworkSupervisor {
     // and so could not itself be named from there without also adding a
     // `lib.rs` re-export.
 
+    /// R-DESK-2: the running runtime's scoped session handle, which redeems
+    /// invites and join links without borrowing this supervisor, so a caller
+    /// holding it behind a lock releases the lock before the dial. See
+    /// [`crate::AccountScopedSessions`].
+    pub fn scoped_sessions(
+        &self,
+    ) -> Result<crate::AccountScopedSessions, AccountNetworkSupervisorError> {
+        Ok(self.active_runtime()?.scoped_sessions())
+    }
+
     /// Redeems an out-of-band scoped-room invite ticket (ADR 0055 plan slice
     /// S15): dials the ticket's issuer and runs the join exchange. See
-    /// [`AccountNetworkRuntime::redeem_scoped_invite`].
+    /// [`crate::AccountScopedSessions::redeem_invite`].
     pub async fn redeem_scoped_invite(
         &self,
         ticket: crate::ScopedInviteTicket,
@@ -797,22 +904,24 @@ impl AccountNetworkSupervisor {
         Result<hub_core::ids::RoomId, crate::ScopedInviteRedemptionError>,
         AccountNetworkSupervisorError,
     > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime.redeem_scoped_invite(ticket).await)
+        Ok(self.scoped_sessions()?.redeem_invite(ticket).await)
     }
 
     /// Redeems a scoped-room approval join link (ADR 0055 plan slice S25b2).
-    /// See [`AccountNetworkRuntime::redeem_scoped_join_link`].
+    /// See [`crate::AccountScopedSessions::redeem_join_link`].
     pub async fn redeem_scoped_join_link(
         &self,
         link: crate::ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<
         Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError>,
         AccountNetworkSupervisorError,
     > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime.redeem_scoped_join_link(link, display_name).await)
+        Ok(self
+            .scoped_sessions()?
+            .redeem_join_link(link, display_name, note)
+            .await)
     }
 
     /// Creates a scoped-room approval join link naming this device's own
@@ -842,66 +951,14 @@ impl AccountNetworkSupervisor {
         Ok(runtime.scoped_endpoint_hint())
     }
 
-    /// Fetches a scoped channel message attachment's ciphertext from a
-    /// connected peer (ADR 0055 plan slice S23). See
-    /// [`AccountNetworkRuntime::fetch_scoped_attachment`].
-    pub async fn fetch_scoped_attachment(
+    /// R-DESK-2: the running runtime's attachment fetcher, which downloads
+    /// scoped attachments, Space avatars and DM files without borrowing this
+    /// supervisor, so a caller holding it behind a lock releases the lock
+    /// first. See [`crate::AccountAttachmentFetcher`].
+    pub fn attachment_fetcher(
         &self,
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-        create_operation_id: hub_core::ids::RoomOperationId,
-        origin_operation_id: hub_core::ids::RoomOperationId,
-        intent: &crate::AttachmentFetchIntent,
-    ) -> Result<
-        Result<crate::ScopedAttachmentFetchOutcome, crate::ScopedAttachmentFetchError>,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime
-            .fetch_scoped_attachment(
-                room_id,
-                channel_id,
-                create_operation_id,
-                origin_operation_id,
-                intent,
-            )
-            .await)
-    }
-
-    /// Test round 1, T29h: fetches one file of a DM this device received
-    /// from the sender's device. See
-    /// [`AccountNetworkRuntime::fetch_direct_message_attachment`].
-    pub async fn fetch_direct_message_attachment(
-        &self,
-        peer_account_id: hub_core::ids::AccountId,
-        delivery_id: hub_core::ids::DeliveryId,
-        content_id: hub_core::ids::ContentId,
-        intent: &crate::AttachmentFetchIntent,
-    ) -> Result<
-        Result<
-            crate::DirectMessageAttachmentFetchOutcome,
-            crate::DirectMessageAttachmentFetchError,
-        >,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime
-            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id, intent)
-            .await)
-    }
-
-    /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
-    /// plan slice S24b). See
-    /// [`AccountNetworkRuntime::fetch_scoped_space_avatar`].
-    pub async fn fetch_scoped_space_avatar(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<
-        Result<crate::ScopedSpaceAvatarFetchOutcome, crate::ScopedSpaceAvatarFetchError>,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime.fetch_scoped_space_avatar(room_id).await)
+    ) -> Result<crate::AccountAttachmentFetcher, AccountNetworkSupervisorError> {
+        Ok(self.active_runtime()?.attachment_fetcher())
     }
 }
 
@@ -913,8 +970,6 @@ pub enum AccountNetworkTransportReadinessError {
     Unbound,
     #[error("account transport readiness deadline elapsed")]
     Timeout,
-    #[error("inbox processing runtime is fatal")]
-    InboxProcessingFatal,
 }
 
 async fn wait_for_endpoint_online(
@@ -970,14 +1025,11 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::RelationshipPublicationStartupFatal { .. } => {
             AccountNetworkFailureClass::RelationshipPublicationStartupFatal
         }
-        AccountNetworkRuntimeError::InboxProcessingStartupFatal { .. } => {
-            AccountNetworkFailureClass::InboxProcessingStartupFatal
-        }
-        AccountNetworkRuntimeError::InboxProcessingFatal { .. } => {
-            AccountNetworkFailureClass::InboxProcessing
-        }
         AccountNetworkRuntimeError::StartupCleanup { .. } => {
             AccountNetworkFailureClass::StartupCleanup
+        }
+        AccountNetworkRuntimeError::AuthorityChanged { .. } => {
+            AccountNetworkFailureClass::AuthorityChanged
         }
         AccountNetworkRuntimeError::AuthorityRestartRequired { .. } => {
             AccountNetworkFailureClass::AuthorityRestartRequired
@@ -1008,14 +1060,8 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::InboxProcessing(_) => {
             AccountNetworkFailureClass::InboxProcessing
         }
-        AccountNetworkRuntimeError::AccountRecoveryDiscovery(_) => {
-            AccountNetworkFailureClass::AccountRecoveryDiscovery
-        }
         AccountNetworkRuntimeError::RelationshipPublication(_) => {
             AccountNetworkFailureClass::RelationshipPublication
-        }
-        AccountNetworkRuntimeError::DmAttachmentMaintenance(_) => {
-            AccountNetworkFailureClass::DmAttachmentMaintenance
         }
         AccountNetworkRuntimeError::PairingRuntime(_) => AccountNetworkFailureClass::PairingRuntime,
         AccountNetworkRuntimeError::LocalAccountActivation(_) => {
@@ -1053,18 +1099,6 @@ fn primary_runtime_detail(error: &AccountNetworkRuntimeError) -> Option<&'static
         AccountNetworkRuntimeError::RoutePublication(error) => Some(error.as_code()),
         _ => None,
     }
-}
-
-fn deferred_route_refresh_failure(
-    error: &AccountNetworkRuntimeError,
-) -> Option<AccountNetworkFailureClass> {
-    matches!(
-        error,
-        AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
-            hub_store::AccountViewCheckpointStoreError::CandidateChanged
-        ))
-    )
-    .then_some(AccountNetworkFailureClass::RebuildCandidateChanged)
 }
 
 fn classify_rebuild_failure(error: &crate::RebuildAccountViewError) -> AccountNetworkFailureClass {
@@ -1142,19 +1176,8 @@ pub enum AccountNetworkSupervisorError {
     MailboxRoute(LocalHubCardError),
     #[error("incoming live-audio session receiver is unavailable: {0}")]
     IncomingAudio(Box<AccountNetworkRuntimeError>),
-    #[error("account network inbox processing runtime is unhealthy: {0}")]
-    Unhealthy(Box<AccountNetworkRuntimeError>),
     #[error("account network route refresh was deferred: {failure:?}")]
     RefreshDeferred { failure: AccountNetworkFailureClass },
-    #[error("account network route refresh failed and networking was stopped: {0}")]
-    RefreshStopped(Box<AccountNetworkRuntimeError>),
-    #[error(
-        "account network route refresh failed ({refresh}) and fail-closed shutdown also failed ({shutdown})"
-    )]
-    RefreshStopFailed {
-        refresh: Box<AccountNetworkRuntimeError>,
-        shutdown: Box<AccountNetworkRuntimeError>,
-    },
     #[error("account network shutdown failed: {0}")]
     Shutdown(Box<AccountNetworkRuntimeError>),
     #[error("account network authority restart failed: {0}")]
@@ -1181,12 +1204,9 @@ impl AccountNetworkSupervisorError {
             Self::MailboxRoute(_) => AccountNetworkFailureClass::MailboxRoute,
             Self::RefreshDeferred { failure } => *failure,
             Self::IncomingAudio(error)
-            | Self::Unhealthy(error)
-            | Self::RefreshStopped(error)
             | Self::Shutdown(error)
             | Self::Restart(error)
             | Self::RestartValidation(error) => classify_runtime_failure(error),
-            Self::RefreshStopFailed { .. } => AccountNetworkFailureClass::RefreshStopFailed,
             Self::RestartValidationStopFailed { .. } => {
                 AccountNetworkFailureClass::RestartValidationStopFailed
             }
@@ -1197,10 +1217,9 @@ impl AccountNetworkSupervisorError {
     pub fn cleanup_disposition(&self) -> CleanupDisposition {
         match self {
             Self::CleanupAmbiguous
-            | Self::RefreshStopFailed { .. }
             | Self::Shutdown(_)
             | Self::RestartValidationStopFailed { .. } => CleanupDisposition::Ambiguous,
-            Self::IncomingAudio(error) | Self::Unhealthy(error) | Self::Restart(error)
+            Self::IncomingAudio(error) | Self::Restart(error)
                 if matches!(
                     classify_runtime_failure(error),
                     AccountNetworkFailureClass::ChildShutdown
@@ -1214,10 +1233,8 @@ impl AccountNetworkSupervisorError {
             | Self::AuthorityUnstable
             | Self::MailboxRoute(_)
             | Self::IncomingAudio(_)
-            | Self::Unhealthy(_)
             | Self::RefreshDeferred { .. }
             | Self::Restart(_)
-            | Self::RefreshStopped(_)
             | Self::RestartValidation(_) => CleanupDisposition::ProvenClean,
         }
     }
@@ -1232,12 +1249,9 @@ impl AccountNetworkSupervisorError {
             Self::MailboxRoute(_) => AccountNetworkFailureClass::MailboxRoute,
             Self::RefreshDeferred { failure } => *failure,
             Self::IncomingAudio(error)
-            | Self::Unhealthy(error)
-            | Self::RefreshStopped(error)
             | Self::Shutdown(error)
             | Self::Restart(error)
             | Self::RestartValidation(error) => classify_primary_runtime_failure(error),
-            Self::RefreshStopFailed { refresh, .. } => classify_primary_runtime_failure(refresh),
             Self::RestartValidationStopFailed { validation, .. } => {
                 classify_primary_runtime_failure(validation)
             }
@@ -1248,12 +1262,9 @@ impl AccountNetworkSupervisorError {
     pub fn primary_failure_code(&self) -> &'static str {
         match self {
             Self::IncomingAudio(error)
-            | Self::Unhealthy(error)
-            | Self::RefreshStopped(error)
             | Self::Shutdown(error)
             | Self::Restart(error)
             | Self::RestartValidation(error) => primary_runtime_detail(error),
-            Self::RefreshStopFailed { refresh, .. } => primary_runtime_detail(refresh),
             Self::RestartValidationStopFailed { validation, .. } => {
                 primary_runtime_detail(validation)
             }
@@ -1271,13 +1282,10 @@ impl AccountNetworkSupervisorError {
     pub fn cleanup_child_runtime(&self) -> Option<crate::AccountNetworkChildRuntime> {
         match self {
             Self::IncomingAudio(error)
-            | Self::Unhealthy(error)
-            | Self::RefreshStopped(error)
             | Self::Shutdown(error)
             | Self::Restart(error)
             | Self::RestartValidation(error) => runtime_cleanup_child(error),
-            Self::RefreshStopFailed { shutdown, .. }
-            | Self::RestartValidationStopFailed { shutdown, .. } => runtime_cleanup_child(shutdown),
+            Self::RestartValidationStopFailed { shutdown, .. } => runtime_cleanup_child(shutdown),
             Self::Stopped
             | Self::CleanupAmbiguous
             | Self::RestartCounterExhausted
@@ -1294,21 +1302,7 @@ mod tests {
     use crate::{AccountNetworkChildRuntime, RoutePublicationRuntimeError};
 
     #[test]
-    fn only_candidate_changed_route_refresh_is_deferred() {
-        let changed =
-            AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
-                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
-            ));
-        let mismatch =
-            AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
-                hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
-            ));
-
-        assert_eq!(
-            deferred_route_refresh_failure(&changed),
-            Some(AccountNetworkFailureClass::RebuildCandidateChanged)
-        );
-        assert_eq!(deferred_route_refresh_failure(&mismatch), None);
+    fn a_deferred_refresh_is_proven_clean() {
         let deferred = AccountNetworkSupervisorError::RefreshDeferred {
             failure: AccountNetworkFailureClass::RebuildCandidateChanged,
         };
@@ -1364,12 +1358,15 @@ mod tests {
             supervisor.last_refresh_failure(),
             Some(AccountNetworkFailureClass::RebuildCandidateChanged.as_code())
         );
+        // R-PAIR-4: another refresh is asked for after a backoff.
+        assert!(supervisor.refresh_retry_due().is_some());
 
         assert!(matches!(
             supervisor.refresh_after_mutation().await.unwrap(),
             AccountNetworkRefresh::Reconciled(_)
         ));
         assert_eq!(supervisor.last_refresh_failure(), None);
+        assert_eq!(supervisor.refresh_retry_due(), None);
         assert_eq!(supervisor.identity(), identity);
         assert_eq!(
             supervisor.endpoint_addr().map(|address| address.id),
@@ -1494,15 +1491,14 @@ mod tests {
     }
 
     #[test]
-    fn typed_inbox_processing_fatal_keeps_runtime_failure_class() {
-        let error = AccountNetworkSupervisorError::Unhealthy(Box::new(
-            AccountNetworkRuntimeError::InboxProcessingFatal {
-                failure: crate::InboxProcessingFailure::Join,
-            },
-        ));
+    fn a_changed_authority_has_its_own_failure_class() {
+        let changed = AccountNetworkRuntimeError::AuthorityChanged {
+            started_manifest_id: ManifestId::from_bytes([1; 32]),
+            current_manifest_id: ManifestId::from_bytes([2; 32]),
+        };
         assert_eq!(
-            error.failure_class(),
-            AccountNetworkFailureClass::InboxProcessing
+            classify_runtime_failure(&changed),
+            AccountNetworkFailureClass::AuthorityChanged
         );
     }
 
@@ -1583,29 +1579,17 @@ mod tests {
 
     #[test]
     fn supervisor_refresh_wrappers_preserve_primary_failure_class() {
-        let stopped = AccountNetworkSupervisorError::RefreshStopped(Box::new(
-            AccountNetworkRuntimeError::StartupCleanup {
-                startup: Box::new(AccountNetworkRuntimeError::AccountNotInitialized),
-                child: AccountNetworkChildRuntime::RelationshipPublication,
-            },
-        ));
-        let stop_failed = AccountNetworkSupervisorError::RefreshStopFailed {
-            refresh: Box::new(AccountNetworkRuntimeError::AuthorityRestartRequired {
-                started_manifest_id: ManifestId::from_bytes([1; 32]),
-                current_manifest_id: ManifestId::from_bytes([2; 32]),
-            }),
-            shutdown: Box::new(AccountNetworkRuntimeError::Shutdown {
-                child: AccountNetworkChildRuntime::ProtocolServer,
-            }),
+        let deferred = AccountNetworkSupervisorError::RefreshDeferred {
+            failure: AccountNetworkFailureClass::RebuildCandidateChanged,
         };
 
         assert_eq!(
-            stopped.failure_class(),
-            AccountNetworkFailureClass::StartupCleanup
+            deferred.failure_class(),
+            AccountNetworkFailureClass::RebuildCandidateChanged
         );
         assert_eq!(
-            stop_failed.failure_class(),
-            AccountNetworkFailureClass::RefreshStopFailed
+            deferred.primary_failure_code(),
+            AccountNetworkFailureClass::RebuildCandidateChanged.as_code()
         );
         assert_eq!(
             AccountNetworkSupervisorError::Stopped.failure_class(),
@@ -1622,16 +1606,6 @@ mod tests {
         assert_eq!(
             AccountNetworkSupervisorError::Restart(Box::new(startup_cleanup)).cleanup_disposition(),
             CleanupDisposition::Ambiguous
-        );
-        assert_eq!(
-            AccountNetworkSupervisorError::RefreshStopped(Box::new(
-                AccountNetworkRuntimeError::StartupCleanup {
-                    startup: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
-                    child: AccountNetworkChildRuntime::RelationshipPublication,
-                },
-            ))
-            .cleanup_disposition(),
-            CleanupDisposition::ProvenClean
         );
         assert_eq!(
             AccountNetworkSupervisorError::RestartValidation(Box::new(

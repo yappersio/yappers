@@ -12,7 +12,7 @@ use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     profile_card::ProfileCard,
-    receipt::ReceiptUnsigned,
+    receipt::{ReceiptUnsigned, ReceiptUnsignedExt},
     sender_authority::FinalizedArtifactAuthorityEvidence,
     wire::{ReceiptStatus, WireVersion},
 };
@@ -331,6 +331,10 @@ impl FriendPacketIngress {
                     receipt_seq,
                     status: ReceiptStatus::RECEIVED,
                     received_at_ms: now_ms,
+                    ext: ReceiptUnsignedExt::owed_to(
+                        envelope.from_device,
+                        envelope.from_device_generation,
+                    ),
                 })
                 .map_err(FriendPacketIngressError::LocalReceiptCrypto)?;
             let receipt = verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
@@ -344,13 +348,17 @@ impl FriendPacketIngress {
             };
             let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
                 Ok(match content {
+                    // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
+                    // or waits for it.
                     SupportedFriendPacketContent::TextPlain
                     | SupportedFriendPacketContent::DirectMessageReply
-                    | SupportedFriendPacketContent::DirectMessageAttachments => self
+                    | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageEdit
+                    | SupportedFriendPacketContent::DirectMessageDelete => self
                         .app
                         .store()
                         .inbox()
-                        .receive_text_message_with_prepared_authority(
+                        .receive_direct_message_with_prepared_authority(
                             &verified_packet,
                             &prepared_accepted,
                             &self.recipient,
@@ -457,6 +465,18 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
+                    // P-FORWARD-COMPAT D9: receipted, so the sender's outbox completes, and
+                    // parked for a build that knows it.
+                    SupportedFriendPacketContent::Unknown => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_unknown_content_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            now_ms,
+                            build_receipt,
+                        )?,
                     SupportedFriendPacketContent::Opaque => self
                         .app
                         .store()
@@ -479,26 +499,45 @@ impl FriendPacketIngress {
                 Err(error) => return Err(error),
             }
         };
-        // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
-        let _ = self.app.activity().publish_received(
-            &self.recipient,
-            &self.recipient_manifest,
-            envelope,
-            &outcome.receipt,
-        );
-        if outcome.kind == InboxReceiveKind::NewDelivery
-            && matches!(
-                content,
+        if crate::message_history::is_direct_message_packet(&envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                local = %crate::latency_trace::Short(envelope.to_account.as_bytes()),
+                peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                admission = ?outcome.kind,
+                "dm receive: admitted and receipt persisted"
+            );
+        }
+        // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2), and a DM's
+        // message, its edit or delete, or the placeholder row of one this build does not know.
+        if outcome.kind == InboxReceiveKind::NewDelivery {
+            if content == SupportedFriendPacketContent::DirectMessageDelete {
+                // A deleted DM's files lose their pins unless another DM names them.
+                self.app
+                    .dm_pin_cleanup_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain
-                    | SupportedFriendPacketContent::DirectMessageReply
-                    | SupportedFriendPacketContent::DirectMessageAttachments
-            )
-        {
+                | SupportedFriendPacketContent::DirectMessageReply
+                | SupportedFriendPacketContent::DirectMessageAttachments
+                | SupportedFriendPacketContent::DirectMessageEdit
+                | SupportedFriendPacketContent::DirectMessageDelete => true,
+                SupportedFriendPacketContent::Unknown => {
+                    crate::supported_friend_content::shows_placeholder(
+                        envelope.content_type.as_str(),
+                    )
+                }
+                _ => false,
+            };
+            let conversation = shows_row.then_some(StateInvalidationScope::Conversation {
+                peer_account_id: envelope.from_account,
+            });
             let _ = self.app.publish_state_invalidation(
                 envelope.to_account,
-                [StateInvalidationScope::Conversation {
-                    peer_account_id: envelope.from_account,
-                }],
+                conversation
+                    .into_iter()
+                    .chain([StateInvalidationScope::Activity]),
             );
         }
         if content == SupportedFriendPacketContent::ProfileCard {
@@ -831,7 +870,8 @@ const fn friend_ingress_diagnostic_failure(
             LocalDiagnosticFriendPacketFailure::ManifestProof
         }
         crate::FriendIngressError::LocalAuthority(_)
-        | crate::FriendIngressError::PreparedReceiptAuthority(_) => {
+        | crate::FriendIngressError::PreparedReceiptAuthority(_)
+        | crate::FriendIngressError::AccountView(_) => {
             LocalDiagnosticFriendPacketFailure::LocalAuthority
         }
         crate::FriendIngressError::PeerGovernance(_)
@@ -869,6 +909,8 @@ const fn friend_ingress_diagnostic_failure(
             LocalDiagnosticFriendPacketFailure::Payload
         }
         crate::FriendIngressError::Inbox(_)
+        | crate::FriendIngressError::Relationship(_)
+        | crate::FriendIngressError::Publication(_)
         | crate::FriendIngressError::RelationshipHubCardReceive(_) => {
             LocalDiagnosticFriendPacketFailure::DurableIngress
         }

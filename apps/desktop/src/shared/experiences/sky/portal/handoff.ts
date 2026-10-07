@@ -1,19 +1,6 @@
-// Open Sky's handoff from onboarding into Home (design-system 5.3.7, 4.1.1):
-// the bundled Tokyo-to-Istanbul video under the cloud veil. Phase A: the
-// veil rolls in (0 to 400, `coverAt` 400) while the onboarding card sinks
-// away; the video plays inside the iris as it widens from the Continue
-// button (400 to 1400, its playback rate fitted to that second); the
-// Istanbul still holds (1400 to `revealAt` 1700, longer while Home has not
-// arrived). Phase B (1700 to 2200): the live world is Istanbul under the
-// iris and takes over from it at once, and the shell rises. The video
-// starts loading at Prepare; when it cannot play by Commit, the iris opens
-// onto the Istanbul still on the same timeline (the stills fallback), and
-// the video is unloaded. Raw durations are allowed in this module (plan
-// 6.6).
-
-import warpVideo from "../../../../assets/onboarding/tokyo-to-istanbul.mp4";
+// Open Sky onboarding uses its iris transition between the two fixed catalog images.
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../../theme/themePack";
-import type { Choreography, LayerAnimation } from "../../../ui/motion/choreograph";
+import type { LayerAnimation } from "../../../ui/motion/choreograph";
 import { RIM_SIZE, SKY_HANDOFF_TIMING, clamp01, ease, hermite, IRIS_KEYS, lerp, veilX } from "./curves";
 import {
   ABANDONED,
@@ -31,7 +18,7 @@ import {
 import { syncAnatomy } from "../../../ui/anatomy";
 
 const { coverAt, revealAt, duration } = SKY_HANDOFF_TIMING;
-/** The iris opens, and the video plays, over this span. */
+/** The iris opens over this span. */
 const IRIS_FROM = 400;
 const IRIS_TO = 1_400;
 const SPRING_SOFT =
@@ -51,32 +38,6 @@ function handoffIris(t: number, geometry: PortalGeometry): { r: number; c: { x: 
 function handoffVeilX(t: number): number {
   const rideIn = 462;
   return t <= coverAt ? veilX((t / coverAt) * rideIn) : veilX(rideIn + ((t - coverAt) / (revealAt - coverAt)) * (814 - rideIn));
-}
-
-/** The bundled video, loading from Prepare on; Commit decides whether it plays. */
-function loadVideo(doc: Document): HTMLVideoElement {
-  const video = doc.createElement("video");
-  video.muted = true;
-  video.playsInline = true;
-  video.preload = "auto";
-  video.src = warpVideo;
-  video.dataset.part = "video";
-  syncAnatomy(video);
-  video.style.position = "absolute";
-  video.style.inset = "-1.5%";
-  video.style.width = "103%";
-  video.style.height = "103%";
-  video.style.maxWidth = "none";
-  video.style.objectFit = "cover";
-  return video;
-}
-
-/** Stops the video and lets go of its data. */
-function unloadVideo(video: HTMLVideoElement): void {
-  video.pause();
-  video.removeAttribute("src");
-  video.load();
-  video.remove();
 }
 
 /** Phase A of the handoff (exported for the phase tests). */
@@ -108,7 +69,7 @@ export function handoffPhaseA(scene: IrisScene, ctx: PortalContext, cue: HTMLEle
       return { transform: ringTransformAt(r, c, RIM_SIZE), opacity: clamp01((t - IRIS_FROM) / 70) };
     }),
     { element: scene.marker, keyframes: [{ opacity: 0 }, { opacity: 0 }], timing: { duration: coverAt } },
-    // The video starts when the iris does: this cue ends at IRIS_FROM on phase A's clock.
+    // The cue keeps phase A's existing iris timing.
     { element: cue, keyframes: [{ opacity: 0 }, { opacity: 0 }], timing: { duration: IRIS_FROM } },
   ];
   if (scene.veil !== null) {
@@ -121,15 +82,11 @@ export const handoff: PortalDirector = {
   ...SKY_HANDOFF_TIMING,
   async prepare(req: PortalRequest, ctx: PortalContext): Promise<PreparedPortal> {
     const doc = ctx.root.ownerDocument;
-    const video = loadVideo(doc);
     const textures = await sceneTextures(req, ctx, { full: false, veil: true });
     if (!ctx.root.isConnected) {
-      unloadVideo(video);
       return ABANDONED;
     }
     const scene = await buildIrisScene(req, ctx, textures, { full: false, veil: true });
-    // The video plays over the still inside the lens's world view.
-    scene.lensContent.append(video);
     const cue = doc.createElement("div");
     cue.dataset.part = "cue";
     syncAnatomy(cue);
@@ -138,30 +95,12 @@ export const handoff: PortalDirector = {
     cue.style.height = "0px";
     ctx.root.append(cue);
     const layers = handoffPhaseA(scene, ctx, cue);
-    const cueIndex = layers.findIndex((layer) => layer.element === cue);
-    // Decided at Commit: a video that can play by now plays when the iris opens; else the still shows.
-    const decide = (phaseA: Choreography) => {
-      if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
-        unloadVideo(video);
-        return;
-      }
-      void phaseA.animations[cueIndex]?.finished.then(
-        () => {
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            video.playbackRate = video.duration / ((IRIS_TO - IRIS_FROM) / 1_000);
-          }
-          void video.play().catch(() => undefined);
-        },
-        () => undefined,
-      );
-    };
-    const prepared = preparedIris(req, ctx, scene, layers, () => handoffPhaseB(scene, ctx), decide);
+    const prepared = preparedIris(req,ctx,scene,layers,()=>handoffPhaseB(scene,ctx));
     return {
       cover: prepared.cover,
       reveal: prepared.reveal,
       dispose: () => {
-        unloadVideo(video);
-        cue.remove();
+          cue.remove();
         prepared.dispose();
       },
     };

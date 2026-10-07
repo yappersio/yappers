@@ -21,6 +21,7 @@ function stateOf(inputSensitivity: number): ScopedVoiceState {
     outputDeviceId: null,
     aiNoiseSuppression: true,
     inputSensitivity,
+    call: { forwarded: false, relayingFor: 0, notice: null },
   };
 }
 

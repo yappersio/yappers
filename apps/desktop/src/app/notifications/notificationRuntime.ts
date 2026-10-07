@@ -14,6 +14,7 @@ import {
   fetchScopedVoiceParticipants,
 } from "../../features/scopedSpaces/scopedVoiceParticipantsQuery";
 import { scopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
+import { logoNotification } from "../../shared/ui/brand/logoMotionSignals";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { badgeIcon } from "./badgeIcon";
@@ -51,6 +52,7 @@ export function createDesktopNotificationEngine(
       conversationQueryAdapter.refreshNewest(accountId, peerAccountId),
     fetchVoiceParticipants: (spaceId, channelId) =>
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
+    visualNotice: logoNotification,
     notifier: createOsNotifier(),
     sounds: createNotificationSounds({
       player: soundPlayer,

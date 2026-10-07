@@ -5,7 +5,6 @@ import {
   UI_LAYOUT_MAX_RADIUS,
 } from "./limits";
 
-export type AppearanceMaterial = "solid" | "soft-glass";
 export type AppearanceFrameTint = "neutral" | "accent";
 export type AppearanceBubbleSurface = "neutral" | "soft" | "accent";
 
@@ -24,9 +23,7 @@ export type AppearanceBackground =
     };
 
 export interface AppearanceConfig {
-  material: AppearanceMaterial;
   background: AppearanceBackground;
-  surfaceOpacity: number;
   frameStrength: number;
   frameTint: AppearanceFrameTint;
   panelRadius: number;
@@ -36,6 +33,22 @@ export interface AppearanceConfig {
 }
 
 export type AppearanceOverrides = Partial<AppearanceConfig>;
+
+const APPEARANCE_KEYS = [
+  "background",
+  "frameStrength",
+  "frameTint",
+  "panelRadius",
+  "incomingBubbleSurface",
+  "outgoingBubbleSurface",
+  "bubbleRadius",
+] as const;
+
+/**
+ * Keys older builds wrote that no longer change anything (batch 3, C23: panels take the look's
+ * own opacity, and the material follows the look). A stored layer that has them reads without them.
+ */
+const RETIRED_APPEARANCE_KEYS = ["material", "surfaceOpacity"] as const;
 
 export type MessagesAppearanceTarget =
   | { scope: "defaults"; accountId: string }
@@ -76,9 +89,7 @@ export function sameMessagesAppearanceTarget(
 
 export function createDefaultAppearance(): AppearanceConfig {
   return {
-    material: "solid",
     background: { kind: "none" },
-    surfaceOpacity: 1,
     frameStrength: 0.35,
     frameTint: "neutral",
     panelRadius: 16,
@@ -95,18 +106,7 @@ export function sameAppearanceLayer(
   right: AppearanceConfig | AppearanceOverrides,
 ): boolean {
   if (left === null) return false;
-  const keys = [
-    "material",
-    "background",
-    "surfaceOpacity",
-    "frameStrength",
-    "frameTint",
-    "panelRadius",
-    "incomingBubbleSurface",
-    "outgoingBubbleSurface",
-    "bubbleRadius",
-  ] as const;
-  return keys.every((key) => {
+  return APPEARANCE_KEYS.every((key) => {
     const leftHasKey = Object.hasOwn(left, key);
     const rightHasKey = Object.hasOwn(right, key);
     if (leftHasKey !== rightHasKey) return false;
@@ -132,31 +132,16 @@ export function parseAppearance(
   partial: boolean,
   managedAssets: Set<string>,
 ): AppearanceConfig | AppearanceOverrides | null {
-  const keys = [
-    "material",
-    "background",
-    "surfaceOpacity",
-    "frameStrength",
-    "frameTint",
-    "panelRadius",
-    "incomingBubbleSurface",
-    "outgoingBubbleSurface",
-    "bubbleRadius",
-  ] as const;
-  if (!hasOnlyKeys(input, keys)) return null;
-  if (!partial && keys.some((key) => input[key] === undefined)) return null;
+  // Retired keys of older stores are read and dropped, never refused (startup must always work).
+  if (!hasOnlyKeys(input, [...APPEARANCE_KEYS, ...RETIRED_APPEARANCE_KEYS])) return null;
+  if (!partial && APPEARANCE_KEYS.some((key) => input[key] === undefined)) return null;
   const result: AppearanceOverrides = {};
-  if (input.material !== undefined) {
-    if (input.material !== "solid" && input.material !== "soft-glass") return null;
-    result.material = input.material;
-  }
   if (input.background !== undefined) {
     const background = parseBackground(input.background, managedAssets);
     if (background === null) return null;
     result.background = background;
   }
   for (const [key, min, max] of [
-    ["surfaceOpacity", 0, 1],
     ["frameStrength", 0, 1],
     ["panelRadius", 0, UI_LAYOUT_MAX_RADIUS],
     ["bubbleRadius", 0, UI_LAYOUT_MAX_RADIUS],

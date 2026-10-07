@@ -91,6 +91,7 @@ impl ScopedRoomUseCases {
                 .map(|topic| RoomChannelTopic::new(topic.to_owned()))
                 .transpose()?,
             icon,
+            ext: Default::default(),
         };
         action.validate_shape()?;
         let control = RoomScopedControlAction::channel_updated(&action)?;
@@ -124,6 +125,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let action = RoomChannelArchivedAction {
             version: WireVersion::new(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_archived(&action)?;
         // The channel leaves the Space list's channel count, the channel
@@ -159,6 +161,7 @@ impl ScopedRoomUseCases {
         let action = RoomSpaceUpdatedAction {
             version: WireVersion::new(),
             name: RoomName::new(name.to_owned())?,
+            ext: Default::default(),
         };
         action.validate_shape()?;
         let control = RoomScopedControlAction::space_updated(&action)?;
@@ -187,13 +190,14 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let action = RoomSpaceArchivedAction {
             version: WireVersion::new(),
+            ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_archived(&action)?;
         let mut invalidations = vec![
             StateInvalidationScope::SpaceList,
             StateInvalidationScope::Space { room_id },
         ];
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             invalidations.push(StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,

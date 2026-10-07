@@ -55,7 +55,10 @@ pub(super) fn upsert_in_write(
         documents.insert(key, next).map_err(StoreError::from)?;
         previous
     };
-    apply_change(write, account_id, key, previous.as_deref(), Some(next))
+    apply_change(write, account_id, key, previous.as_deref(), Some(next))?;
+    // Every document of the account is account-view evidence.
+    crate::account_evidence::touch_in_write(write, account_id)?;
+    Ok(())
 }
 
 pub(super) fn remove_in_write(
@@ -81,9 +84,11 @@ pub(super) fn remove_in_write(
     };
     validate_record_shape(account_id, key, &previous)?;
     apply_change(write, account_id, key, Some(&previous), None)?;
+    crate::account_evidence::touch_in_write(write, account_id)?;
     Ok(true)
 }
 
+#[cfg(test)]
 pub(crate) fn raw_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -396,10 +401,13 @@ mod tests {
         drop(states);
         write.commit().unwrap();
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(_))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]
@@ -413,12 +421,13 @@ mod tests {
             .unwrap();
         write.commit().unwrap();
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "document rows are missing account state"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]
@@ -432,12 +441,13 @@ mod tests {
             .unwrap();
         write.commit().unwrap();
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "document account state mismatches document rows"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]

@@ -191,3 +191,107 @@ fn persisted_record_golden_vectors() {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+/// A-6: a pin write checks the stored byte total of the pin rows, never the rows: a total at the
+/// quota refuses a new pin, and the repair derives a total that disagrees with the rows again.
+#[test]
+fn pin_metadata_quota_reads_the_byte_total_not_the_rows() {
+    let (_directory, store) = store();
+    let repository = ContentPinRepository::new(&store);
+    repository
+        .add_reference(content(1), hash(2), 1_024, owner(1, None), 20)
+        .unwrap();
+    audit_derived_rows(store.database()).unwrap();
+
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::CONTENT_PIN_USAGE)
+        .unwrap()
+        .insert(PIN_USAGE_KEY, MAX_CONTENT_PIN_METADATA_BYTES_TOTAL as u64)
+        .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        repository.add_reference(content(3), hash(4), 1_024, owner(1, None), 20),
+        Err(ContentPinStoreError::MetadataQuota)
+    ));
+    assert!(audit_derived_rows(store.database()).is_err());
+
+    rebuild_derived_rows(&store).unwrap();
+    audit_derived_rows(store.database()).unwrap();
+    repository
+        .add_reference(content(3), hash(4), 1_024, owner(1, None), 20)
+        .unwrap();
+    audit_derived_rows(store.database()).unwrap();
+}
+
+/// A-6: taking, listing and releasing a lease read the same pin and lease rows with no other
+/// lease as with two hundred live leases on other content.
+#[test]
+fn lease_operations_read_rows_independent_of_other_leases() {
+    let (_directory, store) = store();
+    let repository = ContentPinRepository::new(&store);
+    let acquire = |byte: u8| {
+        repository
+            .acquire_lease(
+                content(byte),
+                hash(byte),
+                1_024,
+                ContentLeaseToken::from_bytes([byte; 16]),
+                ContentLeaseKind::Serve,
+                20,
+                MAX_CONTENT_LEASE_TTL_MS,
+            )
+            .unwrap();
+    };
+    let cycle = |byte: u8| {
+        ROWS_READ.set(0);
+        acquire(byte);
+        assert_eq!(
+            repository.list_active_leases(content(byte)).unwrap().len(),
+            1
+        );
+        repository
+            .release_lease(content(byte), ContentLeaseToken::from_bytes([byte; 16]), 30)
+            .unwrap();
+        ROWS_READ.get()
+    };
+
+    let small = cycle(1);
+    for byte in 2..=201 {
+        acquire(byte);
+    }
+    assert_eq!(cycle(250), small);
+    assert_eq!(
+        repository
+            .active_lease_count(ContentLeaseKind::Serve)
+            .unwrap(),
+        200
+    );
+    audit_derived_rows(store.database()).unwrap();
+}
+
+/// Schema 87 derives the pin rows' byte total from the rows of a schema-86 store.
+#[test]
+fn schema_87_migration_derives_the_pin_byte_total() {
+    let (directory, store) = store();
+    ContentPinRepository::new(&store)
+        .add_reference(content(1), hash(2), 1_024, owner(1, None), 20)
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 86);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
+    audit_derived_rows(store.database()).unwrap();
+    let read = store.database().begin_read().unwrap();
+    let usage = read.open_table(schema::CONTENT_PIN_USAGE).unwrap();
+    assert!(usage.get(PIN_USAGE_KEY).unwrap().unwrap().value() > 0);
+}

@@ -205,6 +205,11 @@
   transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
+/* A member's row opens their profile. */
+.hub-scope-space-members.hub-part-row {
+  cursor: pointer;
+}
+
 .hub-scope-space-members.hub-part-row:hover,
 .hub-scope-space-members.hub-part-row:focus-within {
   background: var(--hub-surface-hover);
@@ -654,20 +659,7 @@
   font: var(--hub-type-micro);
 }
 
-.hub-scope-space-members.hub-part-foot-node {
-  display: block;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-space-members.hub-part-foot-node > .hub-part-kicker-sep {
-  margin-inline: 6px;
-}
-
-.hub-scope-space-members.hub-part-foot > :not(.hub-part-foot-node) {
+.hub-scope-space-members.hub-part-foot > * {
   flex: none;
 }
 
@@ -922,6 +914,15 @@
   grid-column: 2 / -1;
 }
 
+.hub-scope-space-join-requests.hub-part-note {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .hub-scope-space-join-requests.hub-part-message:empty {
   display: none;
 }
@@ -1140,10 +1141,6 @@
 
   .hub-scope-space-members.hub-part-mesh .hub-part-mesh-core {
     fill: Canvas;
-  }
-
-  .hub-scope-space-members.hub-part-foot[data-foot="node"] > :not(.hub-part-foot-node) {
-    display: none;
   }
 }
 .hub-scope-moderation-log.hub-part-root {

@@ -29,7 +29,7 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedCreateSpace: vi.fn(),
   scopedSpaceChannels: vi.fn(),
   scopedCreateChannel: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -87,7 +87,7 @@ describe("redeemScopedLinkAction", () => {
     let current = true;
     vi.mocked(scopedRedeemInviteLink).mockImplementation(() => new Promise((done) => { resolve = done; }));
     const store = createScopedSpaceQueryStore();
-    const pending = redeemScopedLinkAction(store, "hubinvite1:Abc", null, () => current);
+    const pending = redeemScopedLinkAction(store, "hubinvite1:Abc", null, null, () => current);
     current = false; resolve({ spaceId: SPACE_ID });
     await pending;
     expect(scopedListSpaces).not.toHaveBeenCalled();
@@ -108,13 +108,14 @@ describe("redeemScopedLinkAction", () => {
           channelCount: 0,
           avatar: null,
           archived: false,
+          updateRequired: false,
         },
       ],
       syncing: [],
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await redeemScopedLinkAction(store, "hubinvite1:Abc", null);
+    const result = await redeemScopedLinkAction(store, "hubinvite1:Abc", null, null);
 
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
@@ -129,7 +130,7 @@ describe("redeemScopedLinkAction", () => {
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await redeemScopedLinkAction(store, "hubjoin1:Abc", "Display Name");
+    const result = await redeemScopedLinkAction(store, "hubjoin1:Abc", "Display Name", null);
 
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
     expect(scopedListSpaces).not.toHaveBeenCalled();

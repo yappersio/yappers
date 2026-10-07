@@ -31,6 +31,7 @@ export const deviceMessages = {
   connectedRtt: (ms: number) => `Shortest round trip: ${ms < 1 ? "<1" : ms} ms`,
   ledgerTitle: "Your devices",
   ledgerDescription: "This device first, then your other devices.",
+  deviceCap: (active: number, limit: number) => `${active} of ${limit} devices`,
   securityNotesTitle: "Security notes",
   rootSeedNote:
     "Your recovery words control your account. They are never sent to a device you pair.",
@@ -47,13 +48,16 @@ export const deviceMessages = {
   onlyThisDeviceTitle: "Just this device so far",
   onlyThisDeviceDescription:
     "Pair another device to sync Hub across more of your computers.",
-  activeCount: (count: number) => `${count} active`,
+  activeCount: (count: number) => `${count} signed in`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,
   revokedCount: (count: number) => `${count} removed`,
   openDetails: (name: string) => `Open details for ${name}`,
   inspectorTitle: "Device details",
   closeDetails: "Close device details",
+  connectionOnline: "Online",
+  connectionOffline: "Offline",
+  connectionUnknown: "Connection unknown",
   statusLabel: "Status",
   nameLabel: "Name",
   platformLabel: "Platform",
@@ -133,7 +137,7 @@ export const deviceMessages = {
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {
       case "active":
-        return "Active";
+        return "Signed in";
       case "revoked":
         return "Removed";
       case "conflict":
@@ -154,6 +158,8 @@ export const deviceMessages = {
         return "Connection is not ready for pairing.";
       case "pairing_approval_failed":
         return "Device could not be authorized.";
+      case "pairing_device_limit":
+        return "This account already has its most devices. Remove one first.";
       case "device_admin_required":
         return "This needs a device with admin access. Enable administration first.";
       case "device_admin_unavailable":

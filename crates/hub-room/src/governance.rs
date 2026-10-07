@@ -161,9 +161,11 @@
 //! acceptances and cancellations, a message's pins and unpins, and a role's
 //! writes (its mask and its reductions). Honest subjects hold a handful;
 //! bounding a hot one is T-G13, which plan slice S46i measures. The
-//! [`GovernanceSnapshot`] a content judgment reads is rebuilt whole, O(stored
-//! records), on the first read after any change, which S46m may narrow to
-//! the subjects a change touched.
+//! [`GovernanceState`] every read goes through, with the
+//! [`GovernanceSnapshot`] a content judgment reads, is kept one change at a
+//! time (P-SPACE-CHECKPOINTS slice SC1, [`GovernanceEvaluator::current_state`]):
+//! a change recomputes the parts of the records, channels and accounts that
+//! read what it changed, never the whole state.
 //!
 //! # Differences from today's fold
 //!
@@ -200,10 +202,39 @@
 //!
 //! Pins keep today's set semantics and a role deletion stays final (erratum
 //! E12).
+//!
+//! # Records this build cannot apply
+//!
+//! A record whose action kind, a value or critical field of its action, or a
+//! subject its header names this build does not know (P-FORWARD-COMPAT slice
+//! 4) is stored as signed and becomes present as any record does -- its
+//! parents, its named records and its clocks -- with no check of its subjects
+//! against its action. Its verdict is
+//! `NoEffect(UnknownToThisBuild)` when its author stands as a member there,
+//! so every record resting on it is judged as usual and keeps the member
+//! list, bans and key epochs moving. While a critical one (an odd code or a
+//! critical field) is admitted, a record this
+//! build would refuse only for a permission its author lacks is stored
+//! without effect instead, since a rule this build cannot read may grant it,
+//! and [`GovernanceEvaluator::update_required`] holds: the device then writes
+//! no governance here beyond its own membership. A newer build folds the same
+//! stored bytes with the kind known.
+//!
+//! # Checkpoints
+//!
+//! A `GOVERNANCE_CHECKPOINT` (P-SPACE-CHECKPOINTS sections 2 and 3) commits to
+//! the Space's governance at its own causal frontier: the covered frontier,
+//! the current-state rows and the stubs of what it lets a device prune. It
+//! needs no bit, only its author's standing as a member, and has effect once
+//! due -- `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
+//! `GOVERNANCE_CHECKPOINT_DUE_BYTES` above the effective checkpoint it names --
+//! when its roots equal this device's recomputation from the covered records
+//! alone (`checkpoint`), which every device holding them reaches alike. It
+//! changes no other record's verdict.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 use hub_core::{
@@ -218,25 +249,33 @@ use hub_core::{
 use crate::ScopedRejectReason;
 
 mod author;
+mod checkpoint;
 mod cuts;
 mod graph;
 mod input;
 mod rules;
+mod sharded;
 mod state;
 mod store;
+mod stub;
 mod subject;
 mod view;
 
 pub use author::{
     GovernanceDraft, GovernanceDraftError, HEADER_CLOCK_ENTRY_BUDGET, acceptance_header,
 };
+pub use checkpoint::CheckpointDigest;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
-    GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord, GovernanceState,
-    GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    BundleEpochStanding, GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord,
+    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
+pub use stub::GovernanceStub;
+/// Whether a record of this action gets a frontier when it becomes present:
+/// a loss, or a channel's record of one.
+pub use subject::is_loss as has_frontier;
 #[cfg(test)]
 pub(crate) use subject::{action_references, implied_subject_keys};
 pub use view::GovernanceSnapshot;
@@ -244,6 +283,7 @@ pub use view::GovernanceSnapshot;
 use cuts::Cuts;
 use graph::{Graph, NodeId, Watch};
 use rules::Ctx;
+use state::StateTracker;
 
 /// How far ahead of the receiver's clock a record may be dated before it
 /// waits (ADR 0055 design section 3.1.6): five minutes.
@@ -335,6 +375,9 @@ pub enum GovernanceRejectReason {
     /// the owner's, another account's incarnation, or a record of a kind
     /// that proves no right.
     InvalidAuthority,
+    /// A channel-scope record's anchor does not hold the anchor of a parent
+    /// it names there (P-SPACE-AUTHZ rule 3): anchors only move forward.
+    InvalidAnchor,
 }
 
 /// Why [`GovernanceEvaluator::insert`] did not store a record.
@@ -352,6 +395,9 @@ pub enum GovernanceRefusal {
     Duplicate,
     /// Its chain is past [`REMOVED_CHAIN_BOUND`] above a removing loss.
     StoreBound,
+    /// It was pruned below a final checkpoint, and its stub stands in for it
+    /// (P-SPACE-CHECKPOINTS slice SC4b): settled, never stored again.
+    Settled,
 }
 
 /// What one [`GovernanceEvaluator::remove`] did.
@@ -390,7 +436,11 @@ pub struct GovernanceEvaluator {
     /// Records a batch stopped re-judging at [`MAX_VERDICT_CHANGES`], judged
     /// again first thing next time.
     deferred: BTreeSet<NodeId>,
-    snapshot: OnceLock<Arc<GovernanceSnapshot>>,
+    /// Records waiting for the clock: what [`Self::set_now`] judges again.
+    future_dated: BTreeSet<NodeId>,
+    /// The governance state kept one change at a time, once read
+    /// ([`Self::current_state`]).
+    tracker: Option<StateTracker>,
 }
 
 impl GovernanceEvaluator {
@@ -406,7 +456,8 @@ impl GovernanceEvaluator {
             readers: BTreeMap::new(),
             reads: Vec::new(),
             deferred: BTreeSet::new(),
-            snapshot: OnceLock::new(),
+            future_dated: BTreeSet::new(),
+            tracker: None,
         }
     }
 
@@ -431,12 +482,13 @@ impl GovernanceEvaluator {
         for node in added.iter().chain(&settled) {
             self.mark(&mut dirty, *node);
             self.mark_dependents(&mut dirty, *node);
+            touch(&mut self.tracker, &self.graph, *node);
         }
         for node in self.cuts.add(&self.graph, &settled) {
             self.mark(&mut dirty, node);
+            touch(&mut self.tracker, &self.graph, node);
         }
         report.capped = self.propagate(dirty, &mut report.changed);
-        self.snapshot = OnceLock::new();
         report
     }
 
@@ -470,6 +522,7 @@ impl GovernanceEvaluator {
                     }
                 }
             }
+            touch(&mut self.tracker, &self.graph, *node);
         }
         for node in &removed {
             let record = &self.graph.nodes[*node];
@@ -479,15 +532,16 @@ impl GovernanceEvaluator {
             });
             self.replace_reads(*node, Vec::new());
             self.deferred.remove(node);
+            self.future_dated.remove(node);
             self.graph.remove(*node);
         }
         for loss in self.cuts.remove(&self.graph, &removed) {
             if !removed.contains(&loss) {
                 self.mark(&mut dirty, loss);
+                touch(&mut self.tracker, &self.graph, loss);
             }
         }
         self.propagate(dirty, &mut report.changed);
-        self.snapshot = OnceLock::new();
         if self.graph.removed_slots() * 2 > self.graph.by_id.len() {
             self.compact();
         }
@@ -513,6 +567,7 @@ impl GovernanceEvaluator {
         }
         self.readers.retain(|_, readers| !readers.is_empty());
         self.deferred = self.deferred.iter().filter_map(new).collect();
+        self.future_dated = self.future_dated.iter().filter_map(new).collect();
         self.cuts.renumber(&map);
     }
 
@@ -522,20 +577,11 @@ impl GovernanceEvaluator {
     pub fn set_now(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
         self.now_ms = now_ms;
         let mut dirty = BTreeSet::new();
-        let waiting: Vec<NodeId> = (0..self.graph.nodes.len())
-            .filter(|node| {
-                self.graph.nodes[*node].verdict
-                    == GovernanceVerdict::Pending(GovernanceWait::FutureDated)
-            })
-            .collect();
-        for node in waiting {
-            self.mark(&mut dirty, node);
+        for node in &self.future_dated {
+            self.mark(&mut dirty, *node);
         }
         let mut changed = BTreeSet::new();
         self.propagate(dirty, &mut changed);
-        if !changed.is_empty() {
-            self.snapshot = OnceLock::new();
-        }
         changed
     }
 
@@ -587,6 +633,50 @@ impl GovernanceEvaluator {
             .map_or(1, |node| self.cuts.size(node))
     }
 
+    /// Whether an admitted record this build cannot apply is critical
+    /// (P-FORWARD-COMPAT slice 4; see "Records this build cannot apply").
+    #[must_use]
+    pub fn update_required(&self) -> bool {
+        self.graph
+            .bucket(Watch::CriticalUnknown)
+            .iter()
+            .any(|node| self.graph.nodes[*node].verdict.is_admitted())
+    }
+
+    /// Whether an anchor naming `heads` holds the loss `loss` (P-SPACE-AUTHZ
+    /// section 2): it is one of them, or lies in the causal past of one in
+    /// its own scope. False while the loss or the head is not stored.
+    #[must_use]
+    pub fn anchor_holds(&self, heads: &[RoomOperationId], loss: RoomOperationId) -> bool {
+        let Some(loss) = self.graph.get(loss) else {
+            return false;
+        };
+        heads
+            .iter()
+            .filter_map(|head| self.graph.get(*head))
+            .any(|head| head == loss || self.graph.reaches(head, loss))
+    }
+
+    /// The Space heads the stored channel-scope record `operation_id`'s
+    /// anchor names (P-SPACE-AUTHZ), `None` for a record without one.
+    #[must_use]
+    pub fn record_anchor_heads(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<Vec<RoomOperationId>> {
+        let node = self.graph.get(operation_id)?;
+        let record = &self.graph.nodes[node];
+        record.anchor.as_ref()?;
+        Some(record.anchor_heads().collect())
+    }
+
+    /// Whether an anchor naming `heads` holds every one of `earlier`: what
+    /// an anchor naming `earlier` holds, since anchors only move forward.
+    #[must_use]
+    pub fn anchor_covers(&self, heads: &[RoomOperationId], earlier: &[RoomOperationId]) -> bool {
+        earlier.iter().all(|head| self.anchor_holds(heads, *head))
+    }
+
     /// The Space's owner now, once its genesis is effective: the one the
     /// last record of its chain of ownership makes owner (plan slice S38).
     #[must_use]
@@ -621,14 +711,24 @@ impl GovernanceEvaluator {
         self.quiet().current_channel_access(account_id, channel_id)
     }
 
-    /// The governance a content judgment reads, built from the current
-    /// verdicts once and shared until the next change.
+    /// The governance a content judgment reads, built from nothing as
+    /// [`Self::state`] is.
     #[must_use]
     pub fn snapshot(&self) -> Arc<GovernanceSnapshot> {
-        Arc::clone(
-            self.snapshot
-                .get_or_init(|| Arc::new(GovernanceSnapshot::build(&self.quiet()))),
-        )
+        Arc::clone(&self.state().view)
+    }
+
+    /// The governance every read goes through, kept one change at a time
+    /// (P-SPACE-CHECKPOINTS slice SC1): built from the stored records on the
+    /// first call, then brought up to date with only the parts that read
+    /// what changed since, sharing everything else with the version a
+    /// reader still holds. Equal to [`Self::state`] at every point.
+    pub fn current_state(&mut self) -> Arc<GovernanceState> {
+        let tracker = self
+            .tracker
+            .get_or_insert_with(|| StateTracker::new(self.room_id, &self.graph));
+        tracker.apply(&self.graph, &self.cuts, self.now_ms);
+        tracker.state()
     }
 
     /// A judging context whose reads nobody keeps.
@@ -645,12 +745,12 @@ impl GovernanceEvaluator {
         if body.operation_kind != RoomOperationKind::GOVERNANCE {
             return Err(GovernanceRefusal::NotGovernance);
         }
-        if self
-            .graph
-            .get(record.operation.unsigned.operation_id)
-            .is_some()
-        {
+        let operation_id = record.operation.unsigned.operation_id;
+        if self.graph.get(operation_id).is_some() {
             return Err(GovernanceRefusal::Duplicate);
+        }
+        if self.graph.stubs.contains_key(&operation_id) {
+            return Err(GovernanceRefusal::Settled);
         }
         if record.header.validate_shape().is_err() {
             return Err(GovernanceRefusal::InvalidHeader);
@@ -786,8 +886,14 @@ impl GovernanceEvaluator {
             if recent.len() > 6 {
                 recent.remove(0);
             }
+            if verdict == GovernanceVerdict::Pending(GovernanceWait::FutureDated) {
+                self.future_dated.insert(node);
+            } else {
+                self.future_dated.remove(&node);
+            }
             self.graph.nodes[node].verdict = verdict;
             changed.insert(self.graph.nodes[node].id());
+            touch(&mut self.tracker, &self.graph, node);
             for reader in self.dependents(node) {
                 *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
                 dirty.insert((self.graph.nodes[reader].depth, reader));
@@ -798,6 +904,7 @@ impl GovernanceEvaluator {
             for loss in self.cuts.refresh(&self.graph, node) {
                 *causes.entry(loss).or_default().entry(node).or_insert(0) += 1;
                 dirty.insert((self.graph.nodes[loss].depth, loss));
+                touch(&mut self.tracker, &self.graph, loss);
             }
         }
         debug_assert!(
@@ -850,5 +957,21 @@ impl GovernanceEvaluator {
             self.readers.entry(*watch).or_default().insert(node);
         }
         self.reads[node] = reads;
+    }
+}
+
+/// Tells `tracker`, once a state is kept, that `node` changed: the record
+/// itself, by id, and every bucket it writes while present.
+fn touch(tracker: &mut Option<StateTracker>, graph: &Graph, node: NodeId) {
+    let Some(tracker) = tracker else {
+        return;
+    };
+    let record = &graph.nodes[node];
+    tracker.touch_record(record.id());
+    tracker.touch(Watch::Id(record.id()));
+    if record.is_present() {
+        for watch in graph.touched(node) {
+            tracker.touch(watch);
+        }
     }
 }

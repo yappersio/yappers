@@ -22,6 +22,16 @@
 //! its message holds already, so a plain text message costs its admission
 //! no queue row and the worker no transaction.
 //!
+//! # Mentions
+//!
+//! P2.1 (ADR 0057 D10): a message revision of another account is queued
+//! whatever its length, and the worker that opens it notes once whether it
+//! mentions the local account -- names it as `@` and its display name, or
+//! answers one of its messages -- in `room_scoped_mentions`, under the
+//! create's timeline position ([`set_mention`]); the row leaves with the
+//! revision's other derived rows. Unread mention counts read those rows
+//! (`super::ScopedRoomUseCases::unread_mentions`), never decrypting.
+//!
 //! Content that stops counting -- its standing flipped by fallout, its
 //! message deleted or no longer shown, an edit no longer the winning one --
 //! leaves every derived table in that same transaction ([`forget_reaction`],
@@ -85,7 +95,9 @@ use std::{
 };
 
 use hub_core::{
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
+    channel_epoch_key_grant::{
+        ChannelEpochKeyGrant, CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor,
+    },
     channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
@@ -100,9 +112,10 @@ use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::{
     ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, REACTION_CACHE_KEY_BYTES,
     REACTION_CHIPS_KEY_BYTES, REACTION_WINNERS_KEY_BYTES, RoomScopedIndexTable as Table, Store,
-    attachment_refs_key, decrypt_queue_key, message_payload_refs_key, reaction_cache_key,
-    reaction_chips_key, reaction_winners_key,
+    attachment_refs_key, decrypt_queue_key, mentions_key, message_payload_refs_key,
+    reaction_cache_key, reaction_chips_key, reaction_winners_key,
 };
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use tokio::{
     sync::broadcast::error::{RecvError, TryRecvError},
@@ -113,6 +126,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases,
     index::{self, IndexBatch, Rows},
+    member_profiles,
 };
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInvalidationScope};
 
@@ -493,12 +507,14 @@ pub(super) fn forget_reaction(
     set_winner(rows, topic, target, hash, account_id, &emoji, next)
 }
 
-/// The message `target` no longer shows undeleted: every row derived from
-/// it -- its reactions, winners, chips and attachment references -- leaves.
+/// The message `target`, created at `created_at_ms`, no longer shows
+/// undeleted: every row derived from it -- its reactions, winners, chips,
+/// attachment references and mention -- leaves.
 pub(super) fn forget_message(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     target: RoomOperationId,
+    created_at_ms: u64,
 ) -> Result<(), ScopedRoomError> {
     let mut prefix = topic.as_bytes().to_vec();
     prefix.extend_from_slice(target.as_bytes());
@@ -512,17 +528,81 @@ pub(super) fn forget_message(
             rows.delete(table, &key);
         }
     }
-    forget_references(rows, topic, target)
+    forget_references(rows, topic, target, created_at_ms)
 }
 
-/// The revision `target`'s references were derived from is no longer its
-/// current one: they leave until its current one is derived.
+/// The revision `target`'s references and mention were derived from is no
+/// longer its current one: they leave until its current one is derived.
 pub(super) fn forget_references(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     target: RoomOperationId,
+    created_at_ms: u64,
 ) -> Result<(), ScopedRoomError> {
+    set_mention(rows, topic, target, created_at_ms, false)?;
     set_references(rows, topic, target, &BTreeSet::new())
+}
+
+/// Notes whether `target`, created at `created_at_ms`, mentions the local
+/// account (see the module doc's "Mentions").
+fn set_mention(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    created_at_ms: u64,
+    mentions: bool,
+) -> Result<(), ScopedRoomError> {
+    let key = mentions_key(topic, created_at_ms, target);
+    let held = rows.get(Table::Mentions, &key)?.is_some();
+    if mentions && !held {
+        rows.put(Table::Mentions, &key, Vec::new());
+    } else if !mentions && held {
+        rows.delete(Table::Mentions, &key);
+    }
+    Ok(())
+}
+
+/// Whether any content of `room_id` waits for the worker -- queued, or for
+/// its epoch's key: what it finds is not all found yet.
+pub(super) fn waits(store: &Store, room_id: RoomId) -> Result<bool, ScopedRoomError> {
+    for state in [QUEUED, AWAITING_KEY] {
+        let (start, end) = queue_range(room_id, state, None);
+        if !store
+            .room_scoped_index_range(Table::DecryptQueue, &start, &end, 1)?
+            .is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Folds `value` for a mention match: without accents, lowercase, the
+/// dotless i as i, single spaces.
+fn fold_mention(value: &str) -> String {
+    let letters: String = value
+        .nfd()
+        .filter(|point| !is_combining_mark(*point))
+        .flat_map(|point| if point == '\u{131}' { 'i' } else { point }.to_lowercase())
+        .collect();
+    letters.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` names `name` as a mention: `@` and the whole name, not
+/// inside a word or an address.
+fn mentions_name(text: &str, name: &str) -> bool {
+    let target = fold_mention(name);
+    if target.encode_utf16().count() < 2 {
+        return false;
+    }
+    let haystack = fold_mention(text);
+    let needle = format!("@{target}");
+    haystack.match_indices(&needle).any(|(at, _)| {
+        let word = |point: char| point.is_alphanumeric() || point == '_';
+        let before = haystack[..at].chars().next_back();
+        let after = haystack[at + needle.len()..].chars().next();
+        !before.is_some_and(|point| word(point) || point == '.') && !after.is_some_and(word)
+    })
 }
 
 /// Makes `origins` the attachments `target`'s current revision references.
@@ -973,8 +1053,11 @@ impl Worker<'_> {
                 self.channels.insert(item.channel_id);
             }
             DerivedKind::Revision => {
-                // A revision that does not decode references nothing.
-                let origins: BTreeSet<RoomOperationId> = ChannelMessageBody::decode(&plaintext)
+                // A revision that does not decode references and mentions
+                // nothing.
+                let body = ChannelMessageBody::decode(&plaintext).ok();
+                let origins: BTreeSet<RoomOperationId> = body
+                    .as_ref()
                     .map(|body| {
                         body.payload
                             .attachments
@@ -985,10 +1068,54 @@ impl Worker<'_> {
                     })
                     .unwrap_or_default();
                 set_references(rows, item.topic, item.target, &origins)?;
+                if let Some((created_at_ms, _)) = self.batch.create_of(item.target)? {
+                    let mentions = match &body {
+                        Some(body) => self.mentions_local(&item, body)?,
+                        None => false,
+                    };
+                    set_mention(
+                        self.batch.rows(),
+                        item.topic,
+                        item.target,
+                        created_at_ms,
+                        mentions,
+                    )?;
+                }
                 self.channels.insert(item.channel_id);
             }
         }
         Ok(Outcome::Done)
+    }
+
+    /// Whether `body`, the current revision `item` of another account's
+    /// message, mentions the local account (see the module doc's
+    /// "Mentions"): names its display name in the room, or answers one of
+    /// its messages.
+    fn mentions_local(
+        &self,
+        item: &DeriveItem,
+        body: &ChannelMessageBody,
+    ) -> Result<bool, ScopedRoomError> {
+        let app = &self.uses.app;
+        let local_account_id = app.scoped_room_runtime.local_account_id(app.store())?;
+        if item.account_id == local_account_id {
+            return Ok(false);
+        }
+        if let Some(reply) = &body.reply_to
+            && self
+                .batch
+                .create_of(reply.target_operation_id)?
+                .is_some_and(|(_, author)| author == local_account_id)
+        {
+            return Ok(true);
+        }
+        let Some(text) = body.payload.text.as_ref() else {
+            return Ok(false);
+        };
+        Ok(
+            member_profiles::member_name(app, self.room_id, local_account_id, local_account_id)
+                .is_some_and(|(name, _)| mentions_name(text.as_str(), &name)),
+        )
     }
 
     /// `operation_id`'s plaintext under `epoch_key`: `None` when this store
@@ -1075,6 +1202,29 @@ impl EpochKeyFailures {
     }
 }
 
+/// P-KEY-BUNDLE: opens a compact grant sealed to `local_device`, its AAD
+/// rebuilt from its group, epoch and grantor. No signature to check: the seal
+/// carrying it was judged with effect, or the bundle it came from was checked
+/// against its announcement.
+fn open_compact_epoch_key(
+    local_device: &DeviceKeyBundle,
+    epoch_id: ChannelKeyEpochId,
+    grantor: &KeyGrantor,
+    group: &CompactKeyGrantGroup,
+    device: &CompactKeyGrantDevice,
+) -> GrantOpening {
+    let aad = group.aad(
+        epoch_id,
+        grantor,
+        device,
+        local_device.encryption_key().key_id(),
+    );
+    match hub_crypto::open_compact_key_grant(local_device, &aad, device) {
+        Ok((epoch_key, _history_key)) => GrantOpening::Opened(epoch_key),
+        Err(_) => GrantOpening::Failed,
+    }
+}
+
 /// What opening one sealed epoch key grant came to.
 enum GrantOpening {
     Opened(ChannelEpochKey),
@@ -1120,7 +1270,18 @@ impl ScopedRoomUseCases {
         }
         let mut unverifiable = false;
         for counted in &grants {
-            match self.open_epoch_key_grant(room_id, local_device, &counted.grant)? {
+            let opening = match &counted.grant {
+                index::SealedKeyGrant::V1(grant) => {
+                    self.open_epoch_key_grant(room_id, local_device, grant)?
+                }
+                index::SealedKeyGrant::V2 {
+                    epoch_id,
+                    grantor,
+                    group,
+                    device,
+                } => open_compact_epoch_key(local_device, *epoch_id, grantor, group, device),
+            };
+            match opening {
                 GrantOpening::Opened(epoch_key)
                     if derive_channel_epoch_key_commitment(epoch.epoch_id, &epoch_key)
                         == epoch.key_commitment =>
@@ -1255,7 +1416,7 @@ impl ScopedRoomUseCases {
         // PERF1: derived rows do not wait for the disk, as a relayed
         // admission does not: a crash that loses this commit brings back
         // the queue rows it removed, which the next chunk derives again.
-        let delta = worker.batch.into_delta();
+        let delta = worker.batch.into_delta()?;
         self.app.store().commit_room_scoped_index_deferred(&delta)?;
         Ok(DecryptChunk { emptied, channels })
     }
@@ -1551,4 +1712,32 @@ pub(super) fn message_rows(
         count += 1;
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::mentions_name;
+
+    #[test]
+    fn mentions_match_bilingual_whole_names_and_address_boundaries() {
+        for text in [
+            "Hi @\u{c7}A\u{11e}RI",
+            "@cagri'ya",
+            "@Cagri  hello",
+            "(@Cagri)",
+        ] {
+            assert!(mentions_name(text, "\u{c7}a\u{11f}r\u{131}"), "{text}");
+        }
+        for text in [
+            "mail@cagri.test",
+            "@Cagrilar",
+            "prefix.@Cagri",
+            "@Cagri_2",
+            "@a",
+        ] {
+            assert!(!mentions_name(text, "\u{c7}a\u{11f}r\u{131}"), "{text}");
+        }
+        assert!(mentions_name("hello @Deniz Kaya!", "Deniz   Kaya"));
+        assert!(!mentions_name("@a", "a"));
+    }
 }

@@ -116,7 +116,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   relayedCount: (count: number) => `${count} aktarıcı üzerinden`,
   shelfNote: (direct: number, relayed: number) =>
     `${direct} doğrudan, ${relayed} aktarıcı üzerinden.`,
-  relayBrand: "Relay",
   waitingForPeers: "Eşler bekleniyor.",
   waitingForPeersDetail: (space: string) =>
     space.length > 0 ? `${space} içinden şu an kimseye ulaşılamıyor.` : "Şu an kimseye ulaşılamıyor.",

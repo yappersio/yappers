@@ -24,8 +24,7 @@
 //! ## Applying it
 //!
 //! A full network start on public transport has the card adopt a chosen
-//! hosted mailbox (`DesktopAdoptedMailbox`), which the Space routes
-//! advertise. `this_device`, and `operator` without an operator route, adopt
+//! hosted mailbox. `this_device`, and `operator` without an operator route, adopt
 //! nothing at a start unless a move to this device's embedded mailbox still
 //! waits (see "Which choice wins"): adopting it at every start would have the
 //! devices of one account rotate the card back and forth between their own
@@ -78,7 +77,7 @@ use hub_mailbox::MailboxRouteFile;
 use hub_net::{EndpointMode, MailboxProbeError, probe_mailbox};
 use serde::{Deserialize, Serialize};
 
-use crate::network::{DesktopAdoptedMailbox, DesktopNetwork};
+use crate::network::DesktopNetwork;
 
 use super::settings_file::{read_settings_file, write_settings_file};
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
@@ -289,7 +288,7 @@ impl DesktopMailboxSettings {
         &self,
         embedded: &DefaultMailboxRoute,
         card: Option<IrohEndpointId>,
-    ) -> Option<DesktopAdoptedMailbox> {
+    ) -> Option<DefaultMailboxRoute> {
         let choice = self.choice();
         let target = self.target(&choice, embedded)?;
         let target_id = endpoint_id(target);
@@ -298,21 +297,15 @@ impl DesktopMailboxSettings {
             return None;
         }
         match self.hosted(&choice) {
-            Some(route) => Some(DesktopAdoptedMailbox {
-                route: route.clone(),
-                hosted: Some(target_id),
-            }),
-            None => (standing == CardStanding::Waiting).then(|| DesktopAdoptedMailbox {
-                route: embedded.clone(),
-                hosted: None,
-            }),
+            Some(route) => Some(route.clone()),
+            None => (standing == CardStanding::Waiting).then(|| embedded.clone()),
         }
     }
 
     /// What a choice the user just made has the card adopt: its hosted
     /// mailbox, or this device's embedded one (`embedded`) -- leaving a hosted
     /// mailbox for this device is an explicit move, unlike a start.
-    pub(super) fn chosen_adoption(&self, embedded: &DefaultMailboxRoute) -> DesktopAdoptedMailbox {
+    pub(super) fn chosen_adoption(&self, embedded: &DefaultMailboxRoute) -> DefaultMailboxRoute {
         self.adopted_for(&self.choice(), embedded)
     }
 
@@ -347,17 +340,8 @@ impl DesktopMailboxSettings {
         &self,
         choice: &MailboxChoice,
         embedded: &DefaultMailboxRoute,
-    ) -> DesktopAdoptedMailbox {
-        match self.hosted(choice) {
-            Some(route) => DesktopAdoptedMailbox {
-                route: route.clone(),
-                hosted: Some(endpoint_id(route)),
-            },
-            None => DesktopAdoptedMailbox {
-                route: embedded.clone(),
-                hosted: None,
-            },
-        }
+    ) -> DefaultMailboxRoute {
+        self.hosted(choice).unwrap_or(embedded).clone()
     }
 
     /// Has the next probe answer as `probe` says, whatever the route.
@@ -421,7 +405,7 @@ impl DesktopState {
             let route = if mode == EndpointMode::LocalOnly {
                 embedded.as_ref()
             } else {
-                adopted.as_ref().map(|adopted| &adopted.route)
+                adopted.as_ref()
             };
             route.map(endpoint_id)
         });
@@ -439,7 +423,7 @@ impl DesktopState {
         let reason = fallback_reason(operator_unavailable, adoption, standing);
         let kinds = [
             (
-                adopted.as_ref().map(|adopted| endpoint_id(&adopted.route)),
+                adopted.as_ref().map(endpoint_id),
                 if operator_unavailable {
                     "this_device"
                 } else {
@@ -619,7 +603,7 @@ impl DesktopState {
     pub(super) fn start_mailbox_adoption(
         &self,
         embedded: &DefaultMailboxRoute,
-    ) -> Option<DesktopAdoptedMailbox> {
+    ) -> Option<DefaultMailboxRoute> {
         let card = self.card_mailboxes().ok()?.map(|(current, _)| current);
         self.mailbox_settings.start_adoption(embedded, card)
     }
@@ -996,17 +980,13 @@ mod tests {
             DesktopMailboxSettings::open(directory.path(), EndpointMode::Public, None);
 
         let adopted = with_operator.adopted_for(&choice(MailboxSetting::Operator), &embedded);
-        assert_eq!(endpoint_id(&adopted.route), endpoint_id(&operator));
-        assert_eq!(adopted.hosted, Some(endpoint_id(&operator)));
+        assert_eq!(endpoint_id(&adopted), endpoint_id(&operator));
         let adopted = without_operator.adopted_for(&choice(MailboxSetting::Operator), &embedded);
-        assert_eq!(endpoint_id(&adopted.route), endpoint_id(&embedded));
-        assert_eq!(adopted.hosted, None);
+        assert_eq!(endpoint_id(&adopted), endpoint_id(&embedded));
         let adopted = with_operator.adopted_for(&choice(MailboxSetting::ThisDevice), &embedded);
-        assert_eq!(endpoint_id(&adopted.route), endpoint_id(&embedded));
-        assert_eq!(adopted.hosted, None);
+        assert_eq!(endpoint_id(&adopted), endpoint_id(&embedded));
         let adopted = with_operator.adopted_for(&custom, &embedded);
-        assert_eq!(endpoint_id(&adopted.route), endpoint_id(&route(6)));
-        assert_eq!(adopted.hosted, Some(endpoint_id(&route(6))));
+        assert_eq!(endpoint_id(&adopted), endpoint_id(&route(6)));
     }
 
     /// A start adopts a hosted mailbox, and keeps whatever the card names
@@ -1028,8 +1008,7 @@ mod tests {
             let adopted = with_operator
                 .start_adoption(&embedded, card)
                 .expect("the operator's mailbox");
-            assert_eq!(endpoint_id(&adopted.route), endpoint_id(&operator));
-            assert_eq!(adopted.hosted, Some(endpoint_id(&operator)));
+            assert_eq!(endpoint_id(&adopted), endpoint_id(&operator));
         }
 
         let without_operator =
@@ -1052,8 +1031,7 @@ mod tests {
         let moved = with_operator
             .start_adoption(&embedded, elsewhere)
             .expect("the move to this device waits");
-        assert_eq!(endpoint_id(&moved.route), endpoint_id(&embedded));
-        assert_eq!(moved.hosted, None);
+        assert_eq!(endpoint_id(&moved), endpoint_id(&embedded));
     }
 
     /// The choice of `this_device`, made while the network was down: the
@@ -1079,7 +1057,7 @@ mod tests {
             let moved = restarted
                 .start_adoption(&embedded, Some(operator_id))
                 .expect("the move to this device still waits");
-            assert_eq!(endpoint_id(&moved.route), endpoint_id(&embedded));
+            assert_eq!(endpoint_id(&moved), endpoint_id(&embedded));
         }
 
         // A start moves the card, and notes it.
@@ -1182,7 +1160,7 @@ mod tests {
             /// A network start of this device on the account's `card`.
             fn start(&self, card: &mut Option<IrohEndpointId>, moves: &mut usize) {
                 if let Some(adopted) = self.settings.start_adoption(&self.embedded, *card) {
-                    let next = Some(endpoint_id(&adopted.route));
+                    let next = Some(endpoint_id(&adopted));
                     *moves += usize::from(next != *card);
                     *card = next;
                 }
@@ -1197,9 +1175,7 @@ mod tests {
                 moves: &mut usize,
             ) {
                 self.settings.save(choice(setting)).unwrap();
-                let next = Some(endpoint_id(
-                    &self.settings.chosen_adoption(&self.embedded).route,
-                ));
+                let next = Some(endpoint_id(&self.settings.chosen_adoption(&self.embedded)));
                 *moves += usize::from(next != *card);
                 *card = next;
                 self.note(*card);

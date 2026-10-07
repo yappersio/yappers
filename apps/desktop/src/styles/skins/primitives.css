@@ -162,7 +162,7 @@
       .hub-scope-number-field,
       .hub-scope-text-area
     ).hub-part-control {
-    --_frame: var(--hub-field-edge, var(--hub-check-border));
+    --_frame: var(--hub-check-border);
 
     &::before,
     &:hover::before {
@@ -177,7 +177,7 @@
     }
   }
   .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-field-edge, var(--hub-check-border));
+    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-check-border);
   }
   .hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-danger);
@@ -352,7 +352,7 @@
     ).hub-part-control {
     --_cut: var(--hub-cut-m);
     --_fill: var(--hub-field-bg);
-    --_line: var(--hub-field-edge, var(--hub-check-border));
+    --_line: var(--hub-check-border);
     --_line-w: 1px;
 
     &:hover {
@@ -440,7 +440,7 @@
     color: var(--hub-accent);
   }
 
-  /* The stepper reads "01 // 02 // 03": markers become step numbers. */
+  /* The stepper reads "01, 02, 03" with middle dots between: markers become step numbers. */
   .hub-scope-stepper.hub-part-root {
     counter-reset: hub-step;
   }
@@ -448,7 +448,7 @@
     counter-increment: hub-step;
   }
   .hub-scope-stepper.hub-part-step + .hub-part-step::before {
-    content: "//" / "";
+    content: "\00b7" / "";
     color: var(--hub-text-tertiary);
     font: var(--hub-type-micro);
   }
@@ -474,12 +474,7 @@
     border: 0;
     block-size: 6px;
     background: repeating-linear-gradient(-60deg, var(--hub-line-default) 0 1px, transparent 1px 6px);
-  }
-  .hub-scope-divider.hub-part-label::before {
-    content: "// " / "";
-    color: var(--hub-accent);
-  }
-  .hub-scope-progress.hub-part-track {
+  }  .hub-scope-progress.hub-part-track {
     block-size: 6px;
     mask-image: repeating-linear-gradient(
       to right,

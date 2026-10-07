@@ -12,7 +12,7 @@ use hub_net::{PairingClient, PairingClientError};
 use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     LocalAccountActivationError, LocalHubCardError, LocalRootUnlockError, PairingApprovalError,
-    PairingBootstrapReport, PairingRuntimeError,
+    PairingBootstrapReport, PairingRootAuthorizationError, PairingRuntimeError,
 };
 
 const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
@@ -99,10 +99,10 @@ impl AccountNetworkSupervisor {
             .await?;
         let approval = app.pairing_approval();
         let received = approval
-            .request_authorization(&endpoint, destination.clone(), transcript)
+            .request_authorization(&endpoint, destination.clone(), transcript.clone())
             .await?;
         let preparing_authorization_app = Arc::clone(&app);
-        let prepared_authorization = tokio::task::spawn_blocking(move || {
+        let prepared_authorization = match tokio::task::spawn_blocking(move || {
             preparing_authorization_app
                 .pairing_approval()
                 .prepare_root_authorization(received)
@@ -112,7 +112,23 @@ impl AccountNetworkSupervisor {
             stage: PairingBlockingStage::RootAuthorizationPreparation,
             task,
             reconciled: false,
-        })??;
+        })? {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if matches!(
+                    error,
+                    PairingApprovalError::Authorization(
+                        PairingRootAuthorizationError::DeviceLimitReached { .. }
+                    )
+                ) {
+                    // P-DEVICE-CAP: the joiner learns why instead of waiting out its session.
+                    let _ = PairingClient::new()
+                        .refuse_for_device_limit(&endpoint, destination.clone(), &transcript)
+                        .await;
+                }
+                return Err(error.into());
+            }
+        };
         let root = app.unlock_local_root_platform_user().await?;
         let authorizing_app = Arc::clone(&app);
         let authorized = match tokio::task::spawn_blocking(move || {
@@ -419,7 +435,7 @@ mod tests {
             let approved = supervisor.approve_pairing(&qr).await.unwrap();
             assert!(matches!(
                 approved.network_refresh,
-                AccountNetworkRefresh::Restarted { .. }
+                AccountNetworkRefresh::AuthorityApplied { .. }
             ));
 
             let joined = joiner_task.await.unwrap().unwrap();

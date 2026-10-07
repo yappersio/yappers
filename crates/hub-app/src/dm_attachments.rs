@@ -371,7 +371,7 @@ pub fn direct_message_attachment(
 /// Downloads one file of a DM this device received (see this module's doc):
 /// `content_id` of the DM archived under `delivery_id` in the conversation
 /// with `peer_account_id`, from the sender's device that holds it. `pub(crate)`
-/// because only `crate::AccountNetworkRuntime::fetch_direct_message_attachment`
+/// because only `crate::AccountAttachmentFetcher::fetch_direct_message_attachment`
 /// shares `guards` -- one fetch per content id at a time -- across every
 /// fetch the account runs.
 #[allow(clippy::too_many_arguments)]

@@ -7,9 +7,8 @@
 // Block and Unblock go through the contact commands by account id
 // (`blockContact`, `unblockContact`, plan slice S40c), each behind its
 // confirmation: any member can be blocked, a friendship ends with it, and
-// the other side is never told; a full contact list refuses a new block
-// (`contact_capacity`). Unblocking someone who was no contact removes the
-// entry again. Add friend sends the request at once (plan slice FF1,
+// the other side is never told; no count refuses a block (P-NO-CAPS D2).
+// Unblocking someone who was no contact removes the entry again. Add friend sends the request at once (plan slice FF1,
 // `request_friend_from_space`): the backend reaches the member through the
 // friend code on its member card, and the receiver sees an ordinary
 // request. While it is on its way the item says so and cannot be chosen

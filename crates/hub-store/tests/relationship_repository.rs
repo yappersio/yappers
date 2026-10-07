@@ -1110,7 +1110,13 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
         .unwrap();
     write.commit().unwrap();
     drop(database);
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -1175,11 +1181,6 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
-    let post_publish_token = reopened
-        .account_views()
-        .load_checkpoint_candidate(fixture.peer)
-        .unwrap()
-        .evidence_token();
     assert_eq!(
         reopened
             .relationships()
@@ -1202,16 +1203,6 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
             .unwrap(),
         Some(expected.clone())
     );
-    let retention = reopened
-        .activity_retention()
-        .ready(fixture.peer)
-        .unwrap()
-        .expect("validated checkpoint publishes retention Ready");
-    assert_eq!(retention.account_view_id, expected.snapshot.view_id);
-    assert_eq!(
-        retention.selected,
-        expected.snapshot.id_body.activity_retention
-    );
     drop(reopened);
 
     let database = redb::Database::open(&path).unwrap();
@@ -1229,23 +1220,11 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     assert_eq!(decoded, expected);
     drop(stored);
     drop(checkpoints);
-    let validated_evidence = read
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "account_view_validated_evidence",
-        ))
-        .unwrap();
-    let stored = validated_evidence
-        .get(fixture.peer.as_bytes().as_slice())
-        .unwrap()
-        .unwrap();
-    assert_eq!(&stored.value()[..32], post_publish_token.as_slice());
     assert_eq!(decoded.snapshot.id_body.relationship_heads.len(), 1);
     assert_eq!(
         decoded.snapshot.id_body.relationship_heads.as_slice()[0].event_id,
         event.unsigned.event_id
     );
-    drop(stored);
-    drop(validated_evidence);
     drop(read);
     drop(database);
 
@@ -1264,7 +1243,19 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     drop(checkpoints);
     write.commit().unwrap();
     drop(database);
-    assert!(Store::open(Some(temp.path())).is_err());
+    // The stored checkpoint is derived: the deferred audit drops the corrupt one, and the next read
+    // rebuilds the view.
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(reopened.run_deferred_audits().iter().any(|finding| {
+        finding.table == "account_views" && finding.state == hub_store::StoreTableState::Repaired
+    }));
+    assert_eq!(
+        reopened
+            .account_views()
+            .load_current_checkpoint(fixture.peer)
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -1547,7 +1538,13 @@ fn corrupt_publication_marker_fails_startup_audit() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -2404,7 +2401,14 @@ fn restart_rejects_missing_relationship_publication_cross_evidence() {
             .unwrap();
         write.commit().unwrap();
         drop(database);
-        assert!(Store::open(Some(temp.path())).is_err(), "lost {table_name}");
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded),
+            "lost {table_name}"
+        );
     }
 }
 
@@ -2538,14 +2542,18 @@ fn restart_audit_rejects_quarantine_row_or_frontier_loss() {
         write.commit().unwrap();
         drop(database);
         assert!(
-            Store::open(Some(temp.path())).is_err(),
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded),
             "accepted loss of {table_name}"
         );
     }
 }
 
 #[test]
-fn restart_audit_rejects_each_cross_index_and_usage_loss() {
+fn each_cross_index_and_usage_loss_opens_with_relationships_degraded() {
     for table_name in [
         "relationship_events",
         "relationship_lane_index",
@@ -2576,8 +2584,15 @@ fn restart_audit_rejects_each_cross_index_and_usage_loss() {
         write.commit().unwrap();
         drop(database);
         assert!(
-            Store::open(Some(temp.path())).is_err(),
-            "accepted loss of {table_name}"
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| {
+                    finding.table == "relationships"
+                        && finding.state == hub_store::StoreTableState::Degraded
+                }),
+            "unreported loss of {table_name}"
         );
     }
 }
@@ -3525,7 +3540,8 @@ impl Fixture {
             documents: AccountDocumentFrontiers::new(document_frontiers).unwrap(),
             peer_governance: AccountPeerGovernanceFrontiers::new(peer_frontiers).unwrap(),
         };
-        prepare_account_view_checkpoint(&built, frontier).unwrap()
+        prepare_account_view_checkpoint(&built, frontier, std::collections::BTreeMap::new())
+            .unwrap()
     }
 
     fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceipt {
@@ -3548,6 +3564,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap();
         verify_receipt_for_manifest(&receipt, &self.sender_manifest).unwrap()
@@ -3568,6 +3585,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap()
     }

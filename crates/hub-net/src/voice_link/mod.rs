@@ -32,8 +32,10 @@
 //! per unidirectional stream ([`VoiceLink::open_video_stream`],
 //! [`write_video_frame`], [`read_video_frame`]), each at most
 //! `VIDEO_FRAME_MAX_BYTES` of ciphertext, below the control stream's
-//! priority; a frame given up is reset ([`VideoSend::reset`]). A voice link
-//! lets its peer hold `STREAM_MAX_UNI_STREAMS` of them open at once.
+//! priority; a frame given up is reset ([`VideoSend::reset`]). Its sound's
+//! frames go the same way ([`VoiceLink::open_sound_stream`]), ahead of the
+//! video. A voice link lets its peer hold `STREAM_MAX_UNI_STREAMS` of them
+//! open at once.
 //! [`VoiceLink::stats`] reads the connection's path, round-trip time and
 //! congestion window.
 //!
@@ -77,13 +79,14 @@ pub use transport::{
     VoiceLinkStats, VoiceLinkTransport,
 };
 pub use video::{
-    CONTROL_STREAM_PRIORITY, VIDEO_FRAME_READ_TIMEOUT, VIDEO_STREAM_PRIORITY, VideoFrameIoError,
-    VideoSend, VideoSendStream, read_video_frame, write_video_frame,
+    CONTROL_STREAM_PRIORITY, SOUND_STREAM_PRIORITY, VIDEO_FRAME_READ_TIMEOUT,
+    VIDEO_STREAM_PRIORITY, VideoFrameIoError, VideoSend, VideoSendStream, read_video_frame,
+    read_video_frame_body, read_video_frame_header, write_video_frame,
 };
 
 /// Most voice links one device holds: one to every other participant of a
-/// 100-member voice channel, or 99 of those and one media forwarder.
-pub const MAX_VOICE_LINKS: usize = 100;
+/// call of 75 (P-VOICE-FORWARDERS), and one media forwarder.
+pub const MAX_VOICE_LINKS: usize = 75;
 
 /// Counts the voice links one device holds, dialed and accepted alike. Share
 /// one per device between its dials and its accepts.

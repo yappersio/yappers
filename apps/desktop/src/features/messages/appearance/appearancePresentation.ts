@@ -20,7 +20,6 @@ import { resolveAppearance } from "./appearanceResolver";
 /** The CSS variables one appearance sets on its surface (the same names the preview writes). */
 function appearanceVariables(appearance: AppearanceConfig): Record<string, string> {
   return {
-    "--messages-surface-opacity-percent": `${appearance.surfaceOpacity * 100}%`,
     "--messages-frame-strength-percent": `${appearance.frameStrength * 100}%`,
     "--messages-panel-radius": `${appearance.panelRadius}px`,
     "--messages-bubble-radius": `${appearance.bubbleRadius}px`,
@@ -29,7 +28,6 @@ function appearanceVariables(appearance: AppearanceConfig): Record<string, strin
 
 export function appearancePresentation(appearance: AppearanceConfig): {
   style: CSSProperties;
-  material: AppearanceConfig["material"];
   background: string;
   frameTint: AppearanceConfig["frameTint"];
   incomingSurface: AppearanceConfig["incomingBubbleSurface"];
@@ -37,7 +35,6 @@ export function appearancePresentation(appearance: AppearanceConfig): {
 } {
   return {
     style: appearanceVariables(appearance) as CSSProperties,
-    material: appearance.material,
     background:
       appearance.background.kind === "safe-color"
         ? appearance.background.token
@@ -53,7 +50,6 @@ export function appearanceAttributes(appearance: AppearanceConfig) {
   const presentation = appearancePresentation(appearance);
   return {
     style: presentation.style,
-    "data-appearance-material": presentation.material,
     "data-appearance-background": presentation.background,
     "data-appearance-frame-tint": presentation.frameTint,
     "data-appearance-incoming": presentation.incomingSurface,

@@ -286,7 +286,6 @@ export const LANDMARK_SPRITES: Readonly<Record<LandmarkKind, LandmarkSprite>> = 
  * pixel landmark is the Galata tower of both artworks (the mockup's `galata`).
  */
 export function landmarkSprite(model: PlaceModel): LandmarkSprite {
-  if (model.artwork?.id === "istanbul") return GALATA;
   return LANDMARK_SPRITES[model.landmark.kind];
 }
 

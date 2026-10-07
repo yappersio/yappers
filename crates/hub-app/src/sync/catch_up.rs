@@ -79,19 +79,7 @@ impl HubApp {
         local_device: &DeviceKeyBundle,
         budget: SyncBudget,
     ) -> Result<SyncOpen, DocumentCatchUpError> {
-        self.build_managed_document_sync_open(descriptor, local_device, budget, None)
-    }
-
-    pub(crate) fn build_managed_document_sync_open(
-        &self,
-        descriptor: &AccountDocumentDescriptor,
-        local_device: &DeviceKeyBundle,
-        budget: SyncBudget,
-        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<SyncOpen, DocumentCatchUpError> {
         descriptor.validate()?;
-        self.ensure_managed_activity_document_retained(descriptor, admission)
-            .map_err(DocumentCatchUpError::Authority)?;
         let before_document = self.document_snapshot(descriptor)?;
         let before = self
             .store()
@@ -135,8 +123,6 @@ impl HubApp {
         local_budget: SyncBudget,
     ) -> Result<DocumentCatchUpPlan, DocumentCatchUpError> {
         descriptor.validate()?;
-        self.ensure_activity_document_retained(descriptor)
-            .map_err(DocumentCatchUpError::Authority)?;
         local_budget
             .validate()
             .map_err(|_| DocumentCatchUpError::InvalidLocalBudget)?;

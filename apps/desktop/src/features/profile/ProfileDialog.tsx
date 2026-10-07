@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useStore } from "zustand";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
 import {
@@ -6,33 +7,47 @@ import {
   MAX_PROFILE_STATUS_GRAPHEMES,
 } from "../onboarding/create/profileDraft";
 import { useI18n } from "../../i18n/I18nProvider";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
+import { profileBannerPickerValue } from "./profileBanner";
+import type { ProfilePhotoChange } from "./profilePhoto";
+import { ProfilePhotoEditor, type ProfilePhotoOutcome } from "./ProfilePhotoEditor";
 
 /**
- * Edit profile (design-system 10.11, 10.12.2): display name, about, and the
- * status Combobox with templates -- the same draft/commit control as
- * Settings and onboarding (fixing F-04: a custom status could be submitted
- * half-typed, before the combobox committed it).
+ * Edit profile (design-system 10.11, 10.12.2): the photo, display name, about, the status Combobox
+ * with templates -- the same draft/commit control as Settings and onboarding (fixing F-04: a
+ * custom status could be submitted half-typed, before the combobox committed it) -- and the
+ * banner. As in Settings, the photo saves at once (`onChangePhoto`) and the rest with Save.
  */
 export function ProfileDialog({
+  accountId,
   profile,
   busy,
   error,
   errorCode,
   onClose,
   onSubmit,
+  onChangePhoto,
 }: {
+  accountId: string;
   profile: ProfileSnapshot | null;
   busy: boolean;
   error: string | null;
   errorCode: string | null;
   onClose(): void;
-  onSubmit(displayName: string, about: string, status: string): Promise<void>;
+  /** `banner` is the banner picker's value (`profileBanner.ts`). */
+  onSubmit(displayName: string, about: string, status: string, banner: string): Promise<void>;
+  onChangePhoto(change: ProfilePhotoChange): Promise<ProfilePhotoOutcome>;
 }) {
   const { messages } = useI18n();
+  const offline = useNetworkOffline();
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const [banner, setBanner] = useState(profileBannerPickerValue(profile?.banner));
   const [displayName, setDisplayName] = useState(profile?.displayName ?? "");
   const [about, setAbout] = useState(profile?.about ?? "");
   const [status, setStatus] = useState(profile?.status ?? "");
@@ -50,7 +65,8 @@ export function ProfileDialog({
   const dirty =
     displayName !== (profile?.displayName ?? "") ||
     about !== (profile?.about ?? "") ||
-    status !== (profile?.status ?? "");
+    status !== (profile?.status ?? "") ||
+    banner !== profileBannerPickerValue(profile?.banner);
 
   async function submit(): Promise<FormSubmitResult> {
     if (statusSelectionPending) {
@@ -59,7 +75,7 @@ export function ProfileDialog({
     if (!draftAnalysis.canSubmit) {
       return { ok: false, message: messages.people.error(draftAnalysis.errorCode ?? "profile_update_failed") };
     }
-    await onSubmit(analysis.displayName, analysis.about, analysis.status);
+    await onSubmit(analysis.displayName, analysis.about, analysis.status, banner);
     return undefined;
   }
 
@@ -68,7 +84,7 @@ export function ProfileDialog({
       open
       onClose={onClose}
       title={messages.profile.editProfile}
-      size="md"
+      size="lg"
       dirty={dirty}
       busy={busy}
       submitLabel={messages.common.save}
@@ -85,6 +101,15 @@ export function ProfileDialog({
         )
       }
     >
+      <ProfilePhotoEditor
+        accountId={accountId}
+        name={displayName.trim() || messages.common.unknownPeer}
+        hasPhoto={profile?.hasAvatar === true}
+        blockedReason={null}
+        offline={offline}
+        hint={messages.photos.profileHint}
+        onChange={onChangePhoto}
+      />
       <HubField label={messages.profile.displayName}>
         <input
           data-hub-initial-focus
@@ -123,6 +148,10 @@ export function ProfileDialog({
           aria-invalid={statusErrorCode !== null}
         />
       </HubField>
+      <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look}
+        legend={messages.settings.profileBanner} value={banner}
+        onValueIntent={setBanner} onValueChange={setBanner}
+      />
     </HubFormDialog>
   );
 }

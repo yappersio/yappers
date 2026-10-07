@@ -130,11 +130,26 @@ pub enum RelationshipHubCardReceiveError {
     PreparedHubCardAuthorityMismatch,
 }
 
+/// What staging a received relationship packet did with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RelationshipStagingDisposition {
+pub enum RelationshipStagingDisposition {
+    /// Staged for publication.
     Staged,
+    /// Refused: a new relationship would pass the account's relationship cap or a staging
+    /// quota (R-SYNC-2). The packet is acknowledged and nothing of its sender is kept.
     Muted,
+    /// Held behind a capacity hold of the relationship it belongs to.
     Held,
+}
+
+/// What [`RelationshipRepository::receive_staged_relationship_with_prepared_authority_and_hub_card`]
+/// wrote.
+#[derive(Clone, Debug)]
+pub struct RelationshipHubCardReceiveOutcome {
+    pub inbox: InboxReceiveOutcome,
+    pub hub_card: HubCardPutOutcome,
+    /// The new delivery's staging; `None` for a duplicate, which stages nothing.
+    pub staging: Option<RelationshipStagingDisposition>,
 }
 
 #[derive(Clone, Copy)]
@@ -947,61 +962,12 @@ impl RelationshipRepository<'_> {
         )
     }
 
-    /// Durably admits a verified relationship packet under prepared artifact authority,
-    /// applies its peer-governance transition, and stages relationship evidence in one
-    /// transaction.
-    pub fn receive_staged_relationship_with_prepared_authority<F>(
-        &self,
-        verified_packet: &VerifiedPacket,
-        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
-        plaintext: &[u8],
-        staging: &RelationshipStaging,
-        verified_lane: &RelationshipLaneReduction,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        validate_staging_packet_binding(verified_packet, plaintext, staging)
-            .map_err(InboxStoreError::from)?;
-        let event_account =
-            validate_staged_lane_binding(staging, verified_lane).map_err(InboxStoreError::from)?;
-        let envelope = verified_packet.envelope();
-        validate_prepared_relationship_admission(
-            prepared_authority,
-            envelope,
-            staging,
-            verified_lane,
-            event_account,
-        )
-        .map_err(InboxStoreError::from)?;
-        let inbox = InboxRepository::new(self.store);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
-        apply_prepared_sender_authority_in_write(self.store, &write, prepared_authority, envelope)?;
-        let outcome = inbox.receive_with_kind_hook_in_write(
-            &write,
-            verified_packet,
-            build_receipt,
-            |write, kind| {
-                if kind == InboxReceiveKind::NewDelivery {
-                    stage_in_write(write, staging)
-                        .map(|_| ())
-                        .map_err(InboxStoreError::from)?;
-                }
-                Ok(())
-            },
-        )?;
-        write.commit().map_err(StoreError::from)?;
-        Ok(outcome)
-    }
-
     /// Durably admits a verified relationship packet, its return HubCard, and
-    /// its prepared artifact authority in one transaction.
+    /// its prepared artifact authority in one transaction. The sender's governance and
+    /// HubCard are kept only beside a relationship reservation (R-SYNC-2): a request muted
+    /// at a limit is acknowledged and leaves nothing of a stranger behind. Without
+    /// `admit_new_relationship` -- the caller's pending-request limit or a block -- a sender
+    /// holding no reservation yet is muted too.
     #[allow(
         clippy::too_many_arguments,
         reason = "explicit atomic packet, HubCard and authority guards"
@@ -1014,8 +980,9 @@ impl RelationshipRepository<'_> {
         plaintext: &[u8],
         staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
+        admit_new_relationship: bool,
         build_receipt: F,
-    ) -> Result<(InboxReceiveOutcome, HubCardPutOutcome), RelationshipHubCardReceiveError>
+    ) -> Result<RelationshipHubCardReceiveOutcome, RelationshipHubCardReceiveError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
@@ -1046,8 +1013,8 @@ impl RelationshipRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
-        apply_prepared_sender_authority_in_write(self.store, &write, prepared_authority, envelope)?;
         let mut hub_card_outcome = HubCardPutOutcome::AlreadyPresent;
+        let mut staging_disposition = None;
         let inbox_outcome = inbox.receive_with_kind_effect_in_write(
             &write,
             verified_packet,
@@ -1067,24 +1034,59 @@ impl RelationshipRepository<'_> {
             },
             |write, kind, checked_hub_card| {
                 if kind == InboxReceiveKind::NewDelivery {
-                    stage_in_write(write, staging)
-                        .map(|_| ())
-                        .map_err(InboxStoreError::from)?;
-                    let checked_hub_card = checked_hub_card.ok_or(InboxStoreError::Corrupt(
-                        "missing prepared HubCard mutation for new relationship delivery",
-                    ))?;
+                    if checked_hub_card.is_none() {
+                        return Err(InboxStoreError::Corrupt(
+                            "missing prepared HubCard mutation for new relationship delivery",
+                        ));
+                    }
+                    let admitted = admit_new_relationship
+                        || super::reservation::peer_reserved_in_write(
+                            write,
+                            envelope.to_account,
+                            envelope.from_account,
+                        )?;
+                    let disposition = if admitted {
+                        stage_in_write(write, staging).map_err(InboxStoreError::from)?
+                    } else {
+                        RelationshipStagingDisposition::Muted
+                    };
+                    staging_disposition = Some(disposition);
+                    if disposition == RelationshipStagingDisposition::Muted {
+                        // R-FRIEND-5: acknowledged, and nothing of the stranger kept -- no
+                        // replay state and no activity record.
+                        return crate::inbox::forget_refused_delivery_in_write(write, envelope);
+                    }
+                } else {
+                    debug_assert!(checked_hub_card.is_none());
+                }
+                if !super::reservation::peer_reserved_in_write(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                )? {
+                    return Ok(());
+                }
+                apply_prepared_sender_authority_in_write(
+                    self.store,
+                    write,
+                    prepared_authority,
+                    envelope,
+                )?;
+                if let Some(checked_hub_card) = checked_hub_card {
                     hub_card_outcome =
                         crate::hub_card::apply_checked_bootstrap_contact_card_in_write(
                             checked_hub_card,
                         )?;
-                } else {
-                    debug_assert!(checked_hub_card.is_none());
                 }
                 Ok(())
             },
         )?;
         write.commit().map_err(StoreError::from)?;
-        Ok((inbox_outcome, hub_card_outcome))
+        Ok(RelationshipHubCardReceiveOutcome {
+            inbox: inbox_outcome,
+            hub_card: hub_card_outcome,
+            staging: staging_disposition,
+        })
     }
 }
 
@@ -2496,10 +2498,6 @@ mod prepared_authority_source_tests {
             source,
             "fn validate_staged_governance_against_prepared_authority(",
         );
-        let plain_writer = body(
-            source,
-            "pub fn receive_staged_relationship_with_prepared_authority<F>(",
-        );
         let card_writer = body(
             source,
             "pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(",
@@ -2517,25 +2515,10 @@ mod prepared_authority_source_tests {
                 "staging must not call {forbidden}",
             );
             assert!(
-                !plain_writer.contains(forbidden),
-                "plain prepared writer must not call {forbidden}",
-            );
-            assert!(
                 !card_writer.contains(forbidden),
                 "HubCard prepared writer must not call {forbidden}",
             );
         }
-        for forbidden in [
-            "decode_return_hub_card(",
-            "validate_prepared_bootstrap_contact_card_binding(",
-            "check_prepared_bootstrap_contact_card_in_write(",
-        ] {
-            assert!(
-                !plain_writer.contains(forbidden),
-                "plain prepared writer must not contain {forbidden}",
-            );
-        }
-        assert!(plain_writer.contains("apply_prepared_sender_authority_in_write("));
         let write_at = card_writer.find(".begin_write()").expect("composite write");
         for required in [
             "decode_return_hub_card(",

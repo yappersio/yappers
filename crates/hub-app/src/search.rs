@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use hub_core::{
     ids::AccountId,
     manifest::DeviceManifest,
-    profile_card::{ProfileCard, ProfileCardUnsigned},
+    profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
     wire::{ContactState, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_profile_card};
@@ -27,6 +27,10 @@ pub struct KnownProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub small_avatar: Option<Vec<u8>>,
+    /// Hash photo bytes are loaded on demand by the existing avatar loader.
+    pub small_avatar_ref: Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
+    /// C25: the built-in backdrop key the profile names as its banner.
+    pub banner: Option<String>,
     pub profile_revision: u64,
     pub cached_at_ms: u64,
 }
@@ -65,7 +69,25 @@ impl<'app> ProfileSearchUseCases<'app> {
             .id_body
             .profile
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let banner = self
+            .app
+            .profile_banner(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let manifest = checkpoint.snapshot.id_body.manifest;
+        let selected_reference = self
+            .app
+            .profile_avatar_reference_for_operation(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let small_avatar_ref = match selected_reference {
+            Some(reference) => Some(reference),
+            None => profile
+                .small_avatar
+                .as_ref()
+                .map(|avatar| {
+                    crate::profile_photo::store_photo(self.app, identity.account_id(), avatar)
+                })
+                .transpose()?,
+        };
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
@@ -78,8 +100,13 @@ impl<'app> ProfileSearchUseCases<'app> {
             display_name: profile.display_name,
             about: profile.about,
             status: profile.status,
-            small_avatar: profile.small_avatar,
+            small_avatar: None,
             issued_at_ms: now_ms,
+            ext: ProfileCardExt {
+                banner,
+                small_avatar_ref,
+                ..ProfileCardExt::default()
+            },
         };
         let card = device.sign_profile_card(unsigned)?;
         let validated = validate_local_manifest(self.app, &manifest)?;
@@ -141,15 +168,14 @@ impl<'app> ProfileSearchUseCases<'app> {
     ) -> Result<Vec<KnownProfile>, ProfileSearchError> {
         require_local_identity(self.app, local_account)?;
         let visible_accounts = current_visible_profile_accounts(self.app, local_account)?;
-        Ok(self
-            .app
+        self.app
             .store()
             .profile_cache()
             .search(local_account, query, limit)?
             .into_iter()
             .filter(|snapshot| visible_accounts.contains(&snapshot.card().unsigned.account_id))
             .map(known_profile)
-            .collect())
+            .collect()
     }
 }
 
@@ -241,9 +267,9 @@ fn validate_manifest(
         .ok_or(ProfileSearchError::ManifestNotValidated)
 }
 
-fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
+fn known_profile(snapshot: ProfileCacheSnapshot) -> Result<KnownProfile, ProfileSearchError> {
     let card = snapshot.card();
-    KnownProfile {
+    Ok(KnownProfile {
         account_id: card.unsigned.account_id,
         display_name: card.unsigned.display_name.as_str().to_owned(),
         about: card
@@ -261,9 +287,16 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
             .small_avatar
             .as_ref()
             .map(|value| value.as_slice().to_vec()),
+        small_avatar_ref: card.unsigned.ext.small_avatar_ref,
+        banner: card
+            .unsigned
+            .ext
+            .banner
+            .as_ref()
+            .map(|key| key.as_str().to_owned()),
         profile_revision: card.unsigned.profile_revision,
         cached_at_ms: snapshot.cached_at_ms(),
-    }
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -284,6 +317,10 @@ pub enum ProfileSearchError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
     ProfileCache(#[from] hub_store::ProfileCacheStoreError),
+    #[error(transparent)]
+    Avatar(#[from] crate::ProfileAvatarError),
+    #[error(transparent)]
+    Photo(#[from] crate::profile_photo::ProfilePhotoError),
     #[error("local identity is unavailable")]
     LocalIdentityUnavailable,
     #[error("local identity does not match the requested account/device")]
@@ -442,6 +479,65 @@ mod tests {
         assert_eq!(profile.status.as_deref(), Some("busy"));
         assert!(profile.has_avatar);
         assert_eq!(profile.revision, Some(peer_profile.revision));
+    }
+
+    #[tokio::test]
+    async fn search_returns_photo_reference_without_materializing_present_blob_bytes() {
+        let friendship = pending_friendship().await;
+        accept_pending_friendship(&friendship).await;
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(data);
+            bytes.extend_from_slice(&[0; 4]);
+        };
+        let mut header = 1_u32.to_be_bytes().to_vec();
+        header.extend_from_slice(&1_u32.to_be_bytes());
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk(b"IHDR", &header);
+        chunk(b"IDAT", &[0x78; 8]);
+        chunk(b"IEND", &[]);
+        let photo = ProfileSmallAvatar::new(bytes).unwrap();
+        let reference = crate::profile_photo::store_photo(
+            &friendship.receiver_app,
+            friendship.sender_account,
+            &photo,
+        )
+        .unwrap();
+        let mut unsigned = peer_profile_card(&friendship, "Alice", "about", "busy", &[9, 8, 7])
+            .card
+            .unsigned;
+        unsigned.small_avatar = None;
+        unsigned.ext.small_avatar_ref = Some(reference);
+        let card = friendship
+            .sender_device
+            .sign_profile_card(unsigned)
+            .unwrap();
+        friendship
+            .receiver_app
+            .profile_search()
+            .cache_peer_profile_card(friendship.receiver_account, &card, 3_000)
+            .unwrap();
+        for _ in 0..3 {
+            let found = friendship
+                .receiver_app
+                .profile_search()
+                .search(friendship.receiver_account, "alice", 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].small_avatar_ref, Some(reference));
+            assert_eq!(found[0].small_avatar, None);
+        }
+        assert_eq!(
+            crate::profile_photo::read_photo(
+                &friendship.receiver_app,
+                friendship.sender_account,
+                &reference
+            )
+            .unwrap(),
+            Some(photo)
+        );
     }
 
     #[tokio::test]
@@ -667,6 +763,7 @@ mod tests {
                 status: Some(ProfileText::new(status.to_owned()).unwrap()),
                 small_avatar: Some(ProfileSmallAvatar::new(avatar.to_vec()).unwrap()),
                 issued_at_ms: 2_500,
+                ext: ProfileCardExt::default(),
             })
             .unwrap();
         PeerProfile { card, revision }

@@ -14,7 +14,7 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, decrypt_packet,
-    decrypt_verified_packet, encrypt_packet, encrypt_packet_with_nonce,
+    decrypt_verified_packet, encrypt_packet, encrypt_packet_for_devices, encrypt_packet_with_nonce,
 };
 
 struct PatternEntropy {
@@ -115,6 +115,57 @@ fn manifest_slots_cover_active_devices() {
         .unwrap(),
         plaintext
     );
+}
+
+#[test]
+fn served_devices_get_slots_and_an_unserved_device_none() {
+    let sender = device(1, 12);
+    let served = device(1, 32);
+    let unserved = device(2, 52);
+    let sender_manifest = manifest(AccountId::from_bytes([1; 32]), 1, &[&sender]);
+    let recipient_manifest = manifest(AccountId::from_bytes([2; 32]), 1, &[&served, &unserved]);
+    let served_entry = recipient_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == served.device_id())
+        .unwrap()
+        .clone();
+
+    let envelope = encrypt_packet_for_devices(
+        &sender,
+        &sender_manifest,
+        &recipient_manifest,
+        std::slice::from_ref(&served_entry),
+        metadata(1),
+        PacketNonce::from_bytes([9; 24]),
+        b"served payload",
+        &mut PatternEntropy::new(72),
+    )
+    .unwrap();
+    assert_eq!(envelope.recipient_key_slots.len(), 1);
+    assert_eq!(
+        decrypt_packet(&served, &recipient_manifest, &sender_manifest, &envelope).unwrap(),
+        b"served payload"
+    );
+    assert!(decrypt_packet(&unserved, &recipient_manifest, &sender_manifest, &envelope).is_err());
+
+    let mut stranger = served_entry;
+    stranger.device_id = DeviceId::from_bytes([99; 32]);
+    assert!(matches!(
+        encrypt_packet_for_devices(
+            &sender,
+            &sender_manifest,
+            &recipient_manifest,
+            &[stranger],
+            metadata(1),
+            PacketNonce::from_bytes([9; 24]),
+            b"served payload",
+            &mut PatternEntropy::new(73),
+        ),
+        Err(CryptoError::SelectorMismatch)
+    ));
 }
 
 #[test]

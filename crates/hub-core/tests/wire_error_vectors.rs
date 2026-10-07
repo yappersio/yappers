@@ -4,6 +4,7 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
     device_sync::DeviceSyncBody,
     frame::{FrameError, decode_frame},
+    room_scoped_session::RoomScopedFrame,
 };
 
 const ERROR_VECTORS: &str = include_str!("../../../testdata/wire/error-vectors.txt");
@@ -39,13 +40,16 @@ fn checked_in_error_vectors_fail_closed() {
             "device_sync" => {
                 classify_body(decode_canonical_body::<DeviceSyncBody>(&bytes).unwrap_err())
             }
+            "room_scoped_frame" => {
+                classify_body(decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap_err())
+            }
             other => panic!("unknown decoder {other} in {name}"),
         };
         assert_eq!(actual, expected, "wrong error classification for {name}");
         count += 1;
     }
 
-    assert_eq!(count, 16);
+    assert_eq!(count, 17);
 }
 
 fn parse_input(input: &str) -> Vec<u8> {
@@ -89,6 +93,8 @@ fn classify_body(error: CanonicalWireError) -> &'static str {
         CanonicalWireError::InconsistentEncodedLength { .. } => "INCONSISTENT_LENGTH",
         CanonicalWireError::TrailingBytes { .. } => "TRAILING_BYTES",
         CanonicalWireError::NonCanonical => "NON_CANONICAL",
+        CanonicalWireError::ExtensionTooLarge { .. } => "EXTENSION_TOO_LARGE",
+        CanonicalWireError::Unknown(_) => "UNKNOWN",
         CanonicalWireError::UnexpectedMessageType { .. } => "UNEXPECTED_MESSAGE_TYPE",
         CanonicalWireError::Frame(_) => "FRAME",
     }

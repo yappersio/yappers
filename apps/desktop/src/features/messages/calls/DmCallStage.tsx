@@ -21,6 +21,10 @@ import { PeerStream } from "../../screenShare/PeerStream";
 import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
 import { useAnnouncedSharer } from "../../screenShare/screenShareStore";
 import { useShareScreenAvailable } from "../../screenShare/useScreenShare";
+import {
+  VoiceLocalMuteFlag,
+  useVoiceParticipantMenu,
+} from "../../scopedSpaces/ScopedVoiceParticipantMenu";
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
 import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
@@ -37,6 +41,7 @@ import {
 } from "./dmCallModel";
 import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
+import { useDmCallSpeakers } from "./useDmCallSpeakers";
 
 /**
  * The stage notice slot of the conversation with `peerAccountId` while a call with them is
@@ -80,6 +85,7 @@ function ConnectedDmCallStage({
   const { muted, deafened, mediaError } = useDmCallStore((state) => state.state);
   const pending = useDmCallStore((state) => state.pending);
   const sharer = useAnnouncedSharer(call.peerAccountId);
+  const speakers = useDmCallSpeakers(call.callId);
   const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
   return (
     <DmCallStage
@@ -88,6 +94,7 @@ function ConnectedDmCallStage({
       self={{ accountId, name: own }}
       peer={{ accountId: call.peerAccountId, name: peerName }}
       connectedAtMs={call.connectedAtMs}
+      speakers={speakers}
       muted={muted}
       deafened={deafened}
       mediaError={mediaError}
@@ -109,7 +116,10 @@ interface Person {
 /**
  * The call's view in the conversation, presentational: the two people side by side -- this
  * device's account with its mute and deafen, the friend with the look's pulsing ring while their
- * devices ring -- what the call is doing ("Calling...", "Ringing...", "Connecting...", or how
+ * devices ring; each wears the speaking ring while they speak (`speakers`), as on the voice
+ * stage. The friend opens the voice stage's menu of the person (a click, Enter, Space, a
+ * right-click, the Menu key or Shift+F10): their volume here and Mute for me. Then what the call
+ * is doing ("Calling...", "Ringing...", "Connecting...", or how
  * long it has run), the media error with Try again, and Mute, Deafen, Share screen (T13), the
  * voice settings and Cancel or Hang up. While a command runs the controls wait. The friend's
  * screen share (`stream`) takes the top of the view: a line with Watch, then the stream itself.
@@ -120,6 +130,7 @@ export function DmCallStage({
   self,
   peer,
   connectedAtMs,
+  speakers,
   muted,
   deafened,
   mediaError,
@@ -135,6 +146,8 @@ export function DmCallStage({
   self: Person;
   peer: Person;
   connectedAtMs: number | null;
+  /** The accounts that speak in the call now. */
+  speakers: readonly string[];
   muted: boolean;
   deafened: boolean;
   mediaError: DmCallMediaError | null;
@@ -152,6 +165,15 @@ export function DmCallStage({
   const busy = pending !== null;
   const shareShown = useShareScreenAvailable();
   const ringingOut = stage === "calling" || stage === "ringing";
+  const selfSpeaking = speakers.includes(self.accountId);
+  const peerSpeaking = speakers.includes(peer.accountId);
+  const peerMenu = useVoiceParticipantMenu({
+    accountId: peer.accountId,
+    name: peer.name,
+    isLocal: false,
+    spaceId: null,
+    pressable: true,
+  });
   const stateText =
     display === "calling"
       ? text.calling
@@ -182,6 +204,7 @@ export function DmCallStage({
         className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-people"
       >
         <div data-scope="dm-call" data-part="person" data-side="self"
+          data-speaking={selfSpeaking ? "" : undefined}
           className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-person"
         >
           <HubAvatar
@@ -189,6 +212,7 @@ export function DmCallStage({
             name={self.name}
             size="3xl"
             flags={{ muted, deafened }}
+            speaking={selfSpeaking}
             standalone={false}
           />
           <span
@@ -209,13 +233,16 @@ export function DmCallStage({
           <i />
         </span>
         <div data-scope="dm-call" data-part="person" data-side="peer"
+          data-speaking={peerSpeaking ? "" : undefined}
+          aria-label={text.peerVolumeLabel(peer.name)}
           className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-person"
+          {...peerMenu.targetProps}
         >
           <HubAvatar
             seed={peer.accountId}
             name={peer.name}
             size="3xl"
-            speaking={ringingOut}
+            speaking={ringingOut || peerSpeaking}
             standalone={false}
           />
           <span
@@ -227,6 +254,8 @@ export function DmCallStage({
           >
             {peer.name}
           </span>
+          <VoiceLocalMuteFlag accountId={peer.accountId} scope="dm-call" />
+          {peerMenu.layer}
         </div>
       </div>
       <div data-scope="dm-call" data-part="status"

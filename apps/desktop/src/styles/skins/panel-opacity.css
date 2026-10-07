@@ -1,0 +1,120 @@
+/* One paint alpha per look, never opacity on a parent or text. Structural
+ * frames stay transparent so a reading/nav/header plate is not painted twice. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-shell.hub-part-root :is(.hub-scope-shell.hub-part-nav, .hub-scope-shell.hub-part-stage,
+    .hub-scope-shell.hub-part-stage-content) {
+  background: transparent;
+}
+
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-nav-surface {
+  background: var(--hub-surface-nav);
+}
+
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-shell.hub-part-root :is(.hub-scope-space-channel.hub-part-root,
+    .hub-scope-messages-conversation.hub-part-root, .hub-scope-shell.hub-part-stage-header,
+    .hub-scope-shell.hub-part-stage-content:has(> .hub-scope-people-stage.hub-part-body)) {
+  background: var(--hub-surface-reading);
+}
+
+/* Activity, Devices and Settings read on the world in Sky and Night, where no skin plate sits
+ * under them (Lens's sheet, Pixel's and Relay's layout and Horizon's stage pane already do). */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark)
+  .hub-scope-shell.hub-part-root
+  .hub-scope-shell.hub-part-stage-content:has(> :is(.activity-route, .devices-route,
+    .settings-route)) {
+  background: var(--hub-surface-reading);
+}
+
+/* The titlebar is inside the live shell root; WindowChromeStrip is also used
+ * by pre-product/error frames where there is no shell-root ancestor. Both
+ * actual chrome elements paint through the same local variable. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  :is(.hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-titlebar,
+    .hub-scope-shell.hub-part-window-strip) {
+  --hub-chrome-bg: var(--hub-surface-chrome);
+}
+
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-context
+  > .hub-scope-sheet.hub-part-content[role="complementary"] {
+  background: var(--hub-surface-aside);
+}
+
+/* Header/composer containers inherit the one channel plate. Fields, buttons,
+ * attachments, warnings and message bubbles keep their established tokens. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-shell.hub-part-root :is(.hub-scope-space-nav.hub-part-header,
+    .hub-scope-space-channel.hub-part-messages, .hub-scope-space-composer.hub-part-root,
+    .hub-scope-composer.hub-part-root, .hub-scope-composer.hub-part-bar,
+    .hub-scope-composer.hub-part-footer, .hub-scope-channel-header.hub-part-root) {
+  background: transparent;
+}
+
+/* Home cards are panel owners. Use the existing opaque reading base without
+ * changing --hub-surface-raised for every nested card/control in the app. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-home-panel.hub-part-root {
+  background: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
+}
+
+/* Settings groups float on the world as Home's cards do. Horizon's sit on its stage pane, a
+ * panel already, so they keep their glass. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-settings-page .hub-scope-surface.hub-part-root.settings-group {
+  background: color-mix(in srgb, var(--hub-surface-raised) var(--hub-panel-opacity), transparent);
+}
+
+/* Floating decisions and menus remain opaque. A docked complementary sheet
+ * is a panel; its modal counterpart is an opaque dialog. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  :is(.hub-scope-dialog.hub-part-content, .hub-scope-menu.hub-part-content,
+    .hub-scope-select.hub-part-content, .hub-scope-popover.hub-part-content,
+    .hub-scope-sheet.hub-part-content[role="dialog"]) {
+  background: var(--hub-surface-overlay-solid);
+}
+
+:root[data-hub-material="solid"],
+:root[data-hub-material="solid"] :is(.hub-look-sky-light, .hub-look-sky-dark,
+  .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark,
+  .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark,
+  .hub-look-relay-dark) {
+  --hub-panel-opacity: 100%;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+    .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+    .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark) {
+    --hub-panel-opacity: 100%;
+  }
+}
+
+@media (forced-colors: active) {
+  :root,
+  :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+    .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
+    .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark) {
+    --hub-panel-opacity: 100%;
+  }
+}

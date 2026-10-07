@@ -13,7 +13,7 @@ use hub_crypto::{
     AccountMnemonic, CryptographicallyVerifiedHubCard, DeviceKeyBundle, EntropyError,
     EntropySource, RootSigningKey, verify_hub_card,
 };
-use hub_store::{HubCardPutOutcome, HubCardStoreError, Store, StoreError};
+use hub_store::{HubCardPutOutcome, HubCardStoreError, Store};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 use redb::{ReadableDatabase, ReadableTableMetadata};
 
@@ -635,10 +635,13 @@ fn startup_rejects_malformed_hub_card_rows_without_reset() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("HubCard startup audit failed"))
-    ));
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
     let database = redb::Database::create(&database_path).unwrap();
     assert_eq!(
         database

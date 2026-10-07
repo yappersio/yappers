@@ -30,6 +30,8 @@ export interface HubMessageGroupProps {
   time: { label: string; dateTime: string };
   /** The group holds the reader's own messages. */
   own?: boolean;
+  /** Opens the author's profile: the name (and, for the pointer, the avatar) becomes its button. */
+  onOpenAuthor?(): void;
   /** `HubMessageRow`s. */
   children: ReactNode;
 }
@@ -42,7 +44,13 @@ export interface MessageGroupIds {
 
 export const MessageGroupContext = createContext<MessageGroupIds | null>(null);
 
-export function HubMessageGroup({ author, time, own = false, children }: HubMessageGroupProps) {
+export function HubMessageGroup({
+  author,
+  time,
+  own = false,
+  onOpenAuthor,
+  children,
+}: HubMessageGroupProps) {
   const headerId = useId();
   const authorId = useId();
   const timeId = useId();
@@ -59,23 +67,51 @@ export function HubMessageGroup({ author, time, own = false, children }: HubMess
       <div data-scope="message-group" data-part="avatar"
         className="hub-has-scope hub-scope-message-group hub-has-part hub-part-avatar"
       >
-        <HubAvatar name={author.name} seed={author.seed} image={author.image ?? null} size="xl" standalone={false} />
+        {onOpenAuthor === undefined ? (
+          <HubAvatar name={author.name} seed={author.seed} image={author.image ?? null} size="xl" standalone={false} />
+        ) : (
+          // The name is the keyboard's way in; the avatar is a second target for the pointer.
+          <button type="button" tabIndex={-1} aria-hidden="true" onClick={onOpenAuthor}
+            data-scope="message-group" data-part="author-open" data-focus-origin="person-profile-trigger"
+            className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author-open"
+          >
+            <HubAvatar name={author.name} seed={author.seed} image={author.image ?? null} size="xl" standalone={false} />
+          </button>
+        )}
       </div>
       <div id={headerId} data-scope="message-group" data-part="header"
         className="hub-has-scope hub-scope-message-group hub-has-part hub-part-header"
       >
-        <span
-          id={authorId}
-          data-scope="message-group"
-          data-part="author"
-          data-type="author"
-          data-truncate=""
-          lang={userTextLang(author.name)}
-          style={author.color == null ? undefined : { color: author.color }}
-          className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
-        >
-          {author.name}
-        </span>
+        {onOpenAuthor === undefined ? (
+          <span
+            id={authorId}
+            data-scope="message-group"
+            data-part="author"
+            data-type="author"
+            data-truncate=""
+            lang={userTextLang(author.name)}
+            style={author.color == null ? undefined : { color: author.color }}
+            className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
+          >
+            {author.name}
+          </span>
+        ) : (
+          <button
+            type="button"
+            id={authorId}
+            data-scope="message-group"
+            data-part="author"
+            data-type="author"
+            data-truncate=""
+            data-focus-origin="person-profile-trigger"
+            lang={userTextLang(author.name)}
+            style={author.color == null ? undefined : { color: author.color }}
+            onClick={onOpenAuthor}
+            className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
+          >
+            {author.name}
+          </button>
+        )}
         {author.badge}
         {author.roleLabel !== undefined && author.roleLabel !== null && (
           <span data-scope="message-group" data-part="role" data-type="badge" data-truncate=""

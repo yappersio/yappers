@@ -53,7 +53,7 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId},
-    limits::PRESENCE_EXPIRY_MS,
+    limits::PRESENCE_RENEWAL_MIN_MS,
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
@@ -103,6 +103,10 @@ fn loopback_endpoint_hint(endpoint_id: IrohEndpointId) -> ScopedEndpointHint {
 /// (virtual time). Mirrors `session_runtime_tests.rs`'s/`sync_tests.rs`'s
 /// own constant of the same name and purpose.
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
+
+/// How long a presence state of the small Spaces here lives: two and a half
+/// of the shortest renewal.
+const PRESENCE_EXPIRY_MS: u64 = PRESENCE_RENEWAL_MIN_MS * 5 / 2;
 
 /// Installs a `tracing` subscriber the first time any test in this file
 /// calls it, so `session_runtime.rs`'s own `tracing::debug!`/`tracing::warn!`
@@ -1732,8 +1736,9 @@ async fn a_crashed_member_expires_and_its_last_seen_survives_a_restart() {
 }
 
 /// Plan slice S44g: a typing signal in a private channel reaches its reader
-/// B and is forwarded to nobody else: C, outside the channel, is never
-/// among the channel's readers at B, and nothing of it shows at C.
+/// B, which views the channel (P-PRESENCE-SCALE D2), and is forwarded to
+/// nobody else: C, outside the channel, is never among the channel's
+/// readers at B, and nothing of it shows at C.
 #[tokio::test(start_paused = true)]
 async fn typing_never_reaches_a_member_outside_a_private_channel() {
     init_test_logging();
@@ -1785,6 +1790,19 @@ async fn typing_never_reaches_a_member_outside_a_private_channel() {
         vec![a_id],
         "B sends the channel's signals to A alone"
     );
+
+    b.app
+        .scoped_rooms()
+        .set_on_screen(Some(room_id), Some(channel_id))
+        .expect("B views the channel");
+    wait_for(|| {
+        !a.app
+            .scoped_room_runtime
+            .viewing()
+            .viewer_queues(room_id, channel_id, &topic, None)
+            .is_empty()
+    })
+    .await;
 
     let mut at_c = c.app.scoped_rooms().subscribe_typing();
     a.app

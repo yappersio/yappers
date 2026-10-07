@@ -168,11 +168,13 @@ export function rememberTyperNames(
 export interface TypingWords {
   /** After a single name. */
   one: string;
-  /** Between two names. */
+  /** Between the first two of three names. */
+  comma: string;
+  /** Before the last of two or three names. */
   and: string;
-  /** After two names. */
+  /** After two or three names. */
   two: string;
-  /** The whole line for three or more typers, who are not named. */
+  /** The whole line for more than three typers, who are not named (P-PRESENCE-SCALE). */
   several: string;
 }
 
@@ -187,7 +189,7 @@ export function typingSegments(
   typers: readonly TyperName[],
   words: TypingWords,
 ): TypingSegment[] | null {
-  const [first, second, third] = typers;
+  const [first, second, third, fourth] = typers;
   if (first === undefined) return null;
   if (second === undefined) {
     return [
@@ -200,6 +202,16 @@ export function typingSegments(
       { text: first.name, name: true },
       { text: words.and, name: false },
       { text: second.name, name: true },
+      { text: words.two, name: false },
+    ];
+  }
+  if (fourth === undefined) {
+    return [
+      { text: first.name, name: true },
+      { text: words.comma, name: false },
+      { text: second.name, name: true },
+      { text: words.and, name: false },
+      { text: third.name, name: true },
       { text: words.two, name: false },
     ];
   }

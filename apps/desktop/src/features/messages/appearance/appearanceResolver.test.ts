@@ -10,7 +10,7 @@ describe("Messages appearance resolution", () => {
   it("inherits absent panel fields and applies explicit overrides", () => {
     const canvas = {
       ...createDefaultAppearance(),
-      material: "soft-glass" as const,
+      frameStrength: 0.5,
       panelRadius: 20,
     };
     expect(
@@ -19,7 +19,7 @@ describe("Messages appearance resolution", () => {
         bubbleRadius: 8,
       }),
     ).toMatchObject({
-      material: "soft-glass",
+      frameStrength: 0.5,
       panelRadius: 20,
       frameTint: "accent",
       bubbleRadius: 8,
@@ -27,10 +27,9 @@ describe("Messages appearance resolution", () => {
     expect(resolveAppearance(canvas, {})).toEqual(canvas);
   });
 
-  it("strengthens unsafe image and accent readability without mutating input", () => {
+  it("strengthens an unsafe image's dim without mutating input", () => {
     const image = {
       ...createDefaultAppearance(),
-      surfaceOpacity: 0.1,
       background: {
         kind: "managed-image" as const,
         assetId: "asset-a",
@@ -43,23 +42,9 @@ describe("Messages appearance resolution", () => {
       },
     };
     const guarded = applyReadabilityGuard(image);
-    expect(guarded.surfaceOpacity).toBe(0.72);
     expect(guarded.background).toMatchObject({ dim: 0.55 });
-    expect(image.surfaceOpacity).toBe(0.1);
     expect(image.background.dim).toBe(0);
-
-    expect(
-      applyReadabilityGuard({
-        ...createDefaultAppearance(),
-        surfaceOpacity: 0,
-        background: { kind: "safe-color", token: "accent" },
-      }).surfaceOpacity,
-    ).toBe(0.82);
-    expect(
-      applyReadabilityGuard({
-        ...createDefaultAppearance(),
-        surfaceOpacity: 0,
-      }).surfaceOpacity,
-    ).toBe(0.72);
+    const plain = createDefaultAppearance();
+    expect(applyReadabilityGuard(plain)).toBe(plain);
   });
 });

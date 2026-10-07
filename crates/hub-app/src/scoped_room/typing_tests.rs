@@ -1,10 +1,13 @@
-//! In-process tests for plan slice S45b: typing signals (`super::typing`)
-//! over real sessions on `hub_net::scoped_link::MemoryNetwork` with a paused
-//! clock, which also moves the presence clock
-//! (`voice_presence::presence_now_ms`) typing runs on. Members' sides of
-//! their sessions with the owner are driven by hand ([`ManualPeer`]), so a
-//! test writes typing signals of its own -- replayed or hurried ones
-//! included -- and sees every frame the owner's session sends back.
+//! In-process tests for plan slice S45b and P-PRESENCE-SCALE D2 and D4:
+//! typing signals (`super::typing`), which reach only the viewers of their
+//! channel (`super::viewing`), and mention notices
+//! (`super::mention_notice`), over real sessions on
+//! `hub_net::scoped_link::MemoryNetwork` with a paused clock, which also
+//! moves the presence clock (`voice_presence::presence_now_ms`) typing runs
+//! on. Members' sides of their sessions with the owner are driven by hand
+//! ([`ManualPeer`]), so a test writes typing signals, viewing notices and
+//! mention notices of its own -- replayed or hurried ones included -- and
+//! sees every frame the owner's session sends back.
 //!
 //! `TestAccount`, `endpoint_id_from_seed`, `dial_pair`, `invite_and_join`,
 //! `space_with_members`, `handshake_with_owner`, `ManualPeer`, `eventually`
@@ -12,16 +15,18 @@
 //! helpers, per the convention of copying rather than sharing across sibling
 //! test modules.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{TYPING_DISPLAY_MS, TYPING_REPEAT_MS},
     message::MessageType,
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
-    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind},
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedViewers,
+    },
     typing_signal::{SignedTypingSignal, TypingFlags, TypingSignalUnsigned},
     wire::WireVersion,
 };
@@ -37,7 +42,8 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     EstablishedScopedSession, authoring, governance, scoped_session_accept,
-    scoped_session_initiate, sync, typing::TYPING_REPEAT_DUE_MS, voice_presence,
+    scoped_session_initiate, sync, typing::TYPING_REPEAT_DUE_MS,
+    viewing::OFF_SCREEN_OUTBOUND_TARGET, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers: well inside a
@@ -353,9 +359,29 @@ fn presence_now_ms() -> u64 {
 /// A harmless first frame that starts a hand-driven member's session.
 fn opening_request(room_id: RoomId) -> RoomScopedFrameKind {
     RoomScopedFrameKind::PresenceRequest {
-        topic: derive_room_scope_id(&authoring::space_scope(room_id))
-            .expect("derive the Space's topic"),
+        topic: space_topic(room_id),
         with_last_seen: false,
+        after: None,
+    }
+}
+
+/// The topic a Space's governance, presence and viewing travel on.
+fn space_topic(room_id: RoomId) -> RoomScopeId {
+    derive_room_scope_id(&authoring::space_scope(room_id)).expect("derive the Space's topic")
+}
+
+/// The topic of `channel_id`, which its typing and mention notices name.
+fn channel_topic(room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeId {
+    derive_room_scope_id(&authoring::channel_scope(room_id, channel_id))
+        .expect("derive the channel's topic")
+}
+
+/// A hand-driven member's `Viewing` notice: it views `channel_id`, or
+/// nothing.
+fn viewing(room_id: RoomId, channel_id: Option<RoomChannelId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::Viewing {
+        topic: space_topic(room_id),
+        channel: channel_id,
     }
 }
 
@@ -434,6 +460,8 @@ async fn this_device_types_at_most_every_four_seconds_and_stops_once() {
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (30, 31)).await;
     peer.start(opening_request(room_id)).await;
+    peer.write(viewing(room_id, Some(channel_id))).await;
+    settle().await;
     let rooms = owner.app.scoped_rooms();
 
     rooms
@@ -552,8 +580,8 @@ async fn a_member_typing_shows_for_eight_seconds_or_until_stopped() {
 }
 
 /// Plan slice S45b: a valid signal is forwarded to the channel's other
-/// readers; a replayed one and one hurried within 2.5 seconds are neither
-/// shown nor forwarded.
+/// readers that view it; a replayed one and one hurried within 2.5 seconds
+/// are neither shown nor forwarded.
 #[tokio::test(start_paused = true)]
 async fn replayed_and_hurried_signals_are_neither_shown_nor_forwarded() {
     let owner = TestAccount::create("s45b-drop-owner").await;
@@ -570,6 +598,7 @@ async fn replayed_and_hurried_signals_are_neither_shown_nor_forwarded() {
     let network = MemoryNetwork::new();
     let mut listener = ManualPeer::connect(&network, &reader, &owner, room_id, (34, 35)).await;
     listener.start(opening_request(room_id)).await;
+    listener.write(viewing(room_id, Some(channel_id))).await;
     let mut peer = ManualPeer::connect(&network, &typist, &owner, room_id, (36, 37)).await;
     peer.start(opening_request(room_id)).await;
     settle().await;
@@ -624,6 +653,7 @@ async fn a_flood_of_stops_is_neither_shown_nor_forwarded() {
     let network = MemoryNetwork::new();
     let mut listener = ManualPeer::connect(&network, &reader, &owner, room_id, (40, 41)).await;
     listener.start(opening_request(room_id)).await;
+    listener.write(viewing(room_id, Some(channel_id))).await;
     let mut peer = ManualPeer::connect(&network, &typist, &owner, room_id, (42, 43)).await;
     peer.start(opening_request(room_id)).await;
     settle().await;
@@ -752,6 +782,8 @@ async fn typing_indicators_off_neither_send_nor_show() {
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (38, 39)).await;
     peer.start(opening_request(room_id)).await;
+    peer.write(viewing(room_id, Some(channel_id))).await;
+    settle().await;
     rooms
         .set_typing(room_id, channel_id, true)
         .expect("typing with indicators off");
@@ -777,6 +809,319 @@ async fn typing_indicators_off_neither_send_nor_show() {
         .next_frame(LIVE_BOUND, |kind| carried_signal(kind, owner_id))
         .await;
     assert!(sent.is_some(), "typing goes out once indicators are on");
+
+    peer.stop().await;
+}
+
+/// P-PRESENCE-SCALE D2: this device's typing goes to the session peers that
+/// view its channel and to no one else, and stops reaching a peer once it
+/// views nothing.
+#[tokio::test(start_paused = true)]
+async fn typing_reaches_viewers_and_no_one_else() {
+    let owner = TestAccount::create("psd2-typing-owner").await;
+    let viewer = TestAccount::create("psd2-typing-viewer").await;
+    let elsewhere = TestAccount::create("psd2-typing-elsewhere").await;
+    let room_id = space_with_members(&owner, &[&viewer, &elsewhere], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .expect("create a text channel");
+    let owner_id = owner.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut watching = ManualPeer::connect(&network, &viewer, &owner, room_id, (60, 61)).await;
+    watching.start(opening_request(room_id)).await;
+    watching.write(viewing(room_id, Some(channel_id))).await;
+    let mut away = ManualPeer::connect(&network, &elsewhere, &owner, room_id, (62, 63)).await;
+    away.start(opening_request(room_id)).await;
+    settle().await;
+
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_typing(room_id, channel_id, true)
+        .expect("the owner types");
+    let seen = watching
+        .next_frame(LIVE_BOUND, |kind| carried_signal(kind, owner_id))
+        .await;
+    assert!(seen.is_some(), "the viewer never saw the typing");
+    let unseen = away
+        .next_frame(Duration::from_secs(3), |kind| {
+            carried_signal(kind, owner_id)
+        })
+        .await;
+    assert_eq!(unseen, None, "a peer viewing nothing received typing");
+
+    watching.write(viewing(room_id, None)).await;
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(TYPING_REPEAT_DUE_MS)).await;
+    rooms
+        .set_typing(room_id, channel_id, true)
+        .expect("the owner keeps typing");
+    let after = watching
+        .next_frame(Duration::from_secs(3), |kind| {
+            carried_signal(kind, owner_id)
+        })
+        .await;
+    assert_eq!(after, None, "a peer that left the channel received typing");
+
+    watching.stop().await;
+    away.stop().await;
+}
+
+/// P-PRESENCE-SCALE D2: a device viewing a channel dials, for its viewer
+/// cover, the viewers its peers name until two of its sessions view the
+/// channel, and none while two do.
+#[tokio::test(start_paused = true)]
+async fn viewer_cover_keeps_two_sessions_with_other_viewers() {
+    let owner = TestAccount::create("psd2-cover-owner").await;
+    let first = TestAccount::create("psd2-cover-first").await;
+    let second = TestAccount::create("psd2-cover-second").await;
+    let third = TestAccount::create("psd2-cover-third").await;
+    let room_id = space_with_members(&owner, &[&first, &second, &third], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .expect("create a text channel");
+    owner
+        .app
+        .scoped_rooms()
+        .set_on_screen(Some(room_id), Some(channel_id))
+        .expect("the owner shows the channel");
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &first, &owner, room_id, (64, 65)).await;
+    peer.start(opening_request(room_id)).await;
+    peer.write(viewing(room_id, Some(channel_id))).await;
+    let mut named = vec![second.account_id(), third.account_id()];
+    named.sort_unstable();
+    peer.write(RoomScopedFrameKind::Viewers {
+        topic: channel_topic(room_id, channel_id),
+        viewers: RoomScopedViewers::new(named.clone()).expect("bounded viewers"),
+    })
+    .await;
+    settle().await;
+
+    let viewing_book = owner.app.scoped_room_runtime.viewing();
+    let connected = BTreeSet::from([first.account_id()]);
+    let dials = viewing_book.cover_dials(room_id, &connected, &named);
+    assert_eq!(dials, vec![named[0]], "one session views the channel");
+
+    let mut second_peer = ManualPeer::connect(&network, &second, &owner, room_id, (66, 67)).await;
+    second_peer.start(opening_request(room_id)).await;
+    second_peer.write(viewing(room_id, Some(channel_id))).await;
+    settle().await;
+    let connected = BTreeSet::from([first.account_id(), second.account_id()]);
+    assert!(
+        viewing_book
+            .cover_dials(room_id, &connected, &named)
+            .is_empty(),
+        "two sessions view the channel"
+    );
+
+    peer.write(viewing(room_id, None)).await;
+    second_peer.write(viewing(room_id, None)).await;
+    settle().await;
+    let connected = BTreeSet::from([first.account_id()]);
+    let dials = viewing_book.cover_dials(room_id, &connected, &named);
+    assert_eq!(dials.len(), 2, "no session views the channel");
+
+    peer.stop().await;
+    second_peer.stop().await;
+}
+
+/// P-PRESENCE-SCALE section 5: until the desktop says what it shows, every
+/// Space keeps the full outbound target; then only the Space on screen
+/// does, and every other joined Space keeps two.
+#[tokio::test(start_paused = true)]
+async fn a_space_not_on_screen_keeps_two_outbound_sessions() {
+    let owner = TestAccount::create("ps5-target-owner").await;
+    let member = TestAccount::create("ps5-target-member").await;
+    let shown = space_with_members(&owner, &[&member], 1_000);
+    let other = space_with_members(&owner, &[&member], 5_000);
+    let viewing_book = owner.app.scoped_room_runtime.viewing();
+    let mut changes = viewing_book.subscribe_on_screen();
+    assert_eq!(viewing_book.outbound_target(other, 5), 5, "never told");
+
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_on_screen(Some(shown), None)
+        .expect("the desktop shows a Space");
+    assert!(changes.has_changed().expect("the book keeps its sender"));
+    changes.borrow_and_update();
+    assert_eq!(viewing_book.outbound_target(shown, 5), 5);
+    assert_eq!(
+        viewing_book.outbound_target(other, 5),
+        OFF_SCREEN_OUTBOUND_TARGET
+    );
+
+    rooms
+        .set_on_screen(Some(shown), None)
+        .expect("the same again");
+    assert!(
+        !changes.has_changed().expect("the book keeps its sender"),
+        "nothing changed"
+    );
+    rooms.set_on_screen(None, None).expect("the window hides");
+    assert!(changes.has_changed().expect("the book keeps its sender"));
+    assert_eq!(
+        viewing_book.outbound_target(shown, 5),
+        OFF_SCREEN_OUTBOUND_TARGET
+    );
+}
+
+/// Sends `text` to `channel_id` as `author`, returning its operation id.
+fn send(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+) -> RoomOperationId {
+    let rooms = author.app.scoped_rooms();
+    let now_ms = presence_now_ms();
+    rooms
+        .ensure_writer_lane(&author.device, room_id, channel_id, now_ms)
+        .expect("open the author's writer lane");
+    rooms
+        .send_text(&author.device, room_id, channel_id, text, now_ms)
+        .expect("send a message")
+        .operation_id
+}
+
+/// The operation a `MentionNotice` names, if `kind` is one on `topic`.
+fn noticed(kind: &RoomScopedFrameKind, topic: RoomScopeId) -> Option<RoomOperationId> {
+    match kind {
+        RoomScopedFrameKind::MentionNotice {
+            topic: noticed,
+            operation_id,
+        } if *noticed == topic => Some(*operation_id),
+        _ => None,
+    }
+}
+
+/// P-PRESENCE-SCALE D4: a message naming a member sends that member's
+/// session a mention notice of it, on the channel's topic; a member it does
+/// not name receives none.
+#[tokio::test(start_paused = true)]
+async fn mention_notice_reaches_the_mentioned_account_and_no_one_else() {
+    let owner = TestAccount::create("psd4-notice-owner").await;
+    let named = TestAccount::create("psd4-notice-named").await;
+    let bystander = TestAccount::create("psd4-notice-bystander").await;
+    let room_id = space_with_members(&owner, &[&named, &bystander], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .expect("create a text channel");
+    let topic = channel_topic(room_id, channel_id);
+
+    let network = MemoryNetwork::new();
+    let mut named_peer = ManualPeer::connect(&network, &named, &owner, room_id, (68, 69)).await;
+    named_peer.start(opening_request(room_id)).await;
+    let mut other_peer = ManualPeer::connect(&network, &bystander, &owner, room_id, (70, 71)).await;
+    other_peer.start(opening_request(room_id)).await;
+    settle().await;
+
+    let operation_id = send(&owner, room_id, channel_id, "hello @named");
+    owner
+        .app
+        .scoped_rooms()
+        .notify_mentions(room_id, channel_id, operation_id, &[named.account_id()])
+        .expect("tell the mentioned member");
+    let told = named_peer
+        .next_frame(LIVE_BOUND, |kind| noticed(kind, topic))
+        .await;
+    assert_eq!(told, Some(operation_id));
+    let untold = other_peer
+        .next_frame(Duration::from_secs(3), |kind| noticed(kind, topic))
+        .await;
+    assert_eq!(untold, None, "a member the message does not name was told");
+
+    named_peer.stop().await;
+    other_peer.stop().await;
+}
+
+/// P-PRESENCE-SCALE D4: a notice for a member this device holds no session
+/// with waits for one -- the session runtime dials it -- and goes out as it
+/// starts.
+#[tokio::test(start_paused = true)]
+async fn a_mention_notice_waits_for_the_mentioned_account_s_session() {
+    let owner = TestAccount::create("psd4-wait-owner").await;
+    let named = TestAccount::create("psd4-wait-named").await;
+    let room_id = space_with_members(&owner, &[&named], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .expect("create a text channel");
+    let topic = channel_topic(room_id, channel_id);
+
+    let operation_id = send(&owner, room_id, channel_id, "hello @named");
+    owner
+        .app
+        .scoped_rooms()
+        .notify_mentions(room_id, channel_id, operation_id, &[named.account_id()])
+        .expect("tell the mentioned member");
+
+    let network = MemoryNetwork::new();
+    let mut named_peer = ManualPeer::connect(&network, &named, &owner, room_id, (72, 73)).await;
+    named_peer.start(opening_request(room_id)).await;
+    let told = named_peer
+        .next_frame(LIVE_BOUND, |kind| noticed(kind, topic))
+        .await;
+    assert_eq!(told, Some(operation_id), "the waiting notice went out");
+
+    named_peer.stop().await;
+}
+
+/// P-PRESENCE-SCALE D4: a forged notice is only a hint. One naming a message
+/// this device does not hold has it ask the peer for that message and
+/// nothing else -- no message appears -- and one on a topic that is no
+/// channel of the Space is dropped.
+#[tokio::test(start_paused = true)]
+async fn forged_mention_notice_without_the_message_notifies_nothing() {
+    let owner = TestAccount::create("psd4-forged-owner").await;
+    let member = TestAccount::create("psd4-forged-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .expect("create a text channel");
+    let forged = RoomOperationId::from_bytes([0x5A; 32]);
+    let wanted = |kind: &RoomScopedFrameKind| match kind {
+        RoomScopedFrameKind::WantOps { operation_ids } => {
+            operation_ids.as_slice().contains(&forged).then_some(())
+        }
+        _ => None,
+    };
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (74, 75)).await;
+    peer.start(opening_request(room_id)).await;
+    peer.write(RoomScopedFrameKind::MentionNotice {
+        topic: space_topic(room_id),
+        operation_id: forged,
+    })
+    .await;
+    let asked = peer.next_frame(Duration::from_secs(3), wanted).await;
+    assert_eq!(asked, None, "a notice on no channel's topic was taken");
+
+    peer.write(RoomScopedFrameKind::MentionNotice {
+        topic: channel_topic(room_id, channel_id),
+        operation_id: forged,
+    })
+    .await;
+    let asked = peer.next_frame(LIVE_BOUND, wanted).await;
+    assert_eq!(asked, Some(()), "the notice's message was asked for");
+    settle().await;
+    assert!(
+        super::index::indexed_content_channel(owner.app.store(), forged)
+            .expect("read the content index")
+            .is_none(),
+        "a notice alone holds no message"
+    );
 
     peer.stop().await;
 }

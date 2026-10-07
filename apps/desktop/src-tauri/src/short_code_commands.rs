@@ -105,10 +105,11 @@ pub async fn request_friend_from_space(
 pub async fn join_space_by_code(
     code: String,
     display_name: Option<String>,
+    note: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
     state
-        .join_space_by_code(code, display_name)
+        .join_space_by_code(code, display_name, note)
         .await
         .map_err(Into::into)
 }

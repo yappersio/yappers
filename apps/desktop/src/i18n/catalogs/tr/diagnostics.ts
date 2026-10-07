@@ -97,4 +97,25 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   syncFailures: "Hatalar",
   syncFailuresNone: "Yok",
   syncLastFailure: "Son cihaz eşitleme hatası",
+  syncSkippedContacts: "Atlanan kişiler",
+  syncLastGovernanceFailure: "Son eş yönetim hatası",
+  healthTitle: "Durum",
+  healthData: "Yerel veriler",
+  healthDataValue: (damaged: number, repaired: number, checking: boolean): string => {
+    const running = checking ? "; denetimler sürüyor" : "";
+    if (damaged === 0 && repaired === 0) return `Sorun bulunmadı${running}`;
+    return `${damaged} hasarlı, ${repaired} onarıldı${running}`;
+  },
+  healthStorage: "Depolama",
+  healthStorageFull: "Dolu",
+  healthStorageOk: "Sınırın içinde",
+  healthStopped: "Duran hizmetler",
+  healthStoppedNone: "Yok",
+  healthNoticeDamagedTitle: "Bazı yerel veriler hasarlı",
+  healthNoticeDamaged:
+    "Hub'ın bazı bölümleri çalışmayabilir. Hesabını kurtarma kelimeleriyle geri yüklemek bunu düzeltir.",
+  healthNoticeFullTitle: "Depolama dolu",
+  healthNoticeFull: "Yeni dosyalar saklanabilsin diye biraz yer aç.",
+  healthNoticeStoppedTitle: "Bir arka plan hizmeti durdu",
+  healthNoticeStopped: "Hub yeniden başlayana kadar mesajlar gecikebilir.",
 };

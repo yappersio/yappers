@@ -9,14 +9,14 @@ use hub_app::{
     AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
     AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport,
-    DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
+    DeliveryRetryRuntimeReport, HubApp, MailboxPollRuntimeConfig, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError, ScopedInviteTicket,
+    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
 };
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, RoomId},
+    ids::{AccountId, DeliveryId, FriendRequestId},
     pairing::PairingQrPayload,
 };
 use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
@@ -101,28 +101,18 @@ pub struct DesktopNetworkConfig {
     mailbox: DefaultMailboxRoute,
     /// The mailbox the card adopts (plan slice M07i); `None` keeps the one
     /// the card names, as on the local-only network.
-    adopted: Option<DesktopAdoptedMailbox>,
+    adopted: Option<DefaultMailboxRoute>,
     /// The relays the account endpoint uses (plan slice N1).
     relays: RelayChoice,
     /// The process's relay status, which every account runtime reports to.
     relay_status: Option<RelayStatusPublisher>,
 }
 
-/// The mailbox the account's HubCard adopts at every network start (plan
-/// slice M07i, owner decision 58), and the hosted mailbox service it is,
-/// which the account's Space routes advertise; `hosted` is `None` for the
-/// embedded mailbox, which is never advertised.
-#[derive(Clone)]
-pub(crate) struct DesktopAdoptedMailbox {
-    pub(crate) route: DefaultMailboxRoute,
-    pub(crate) hosted: Option<IrohEndpointId>,
-}
-
 impl DesktopNetworkConfig {
     pub(crate) fn embedded(
         mode: EndpointMode,
         mailbox: DefaultMailboxRoute,
-        adopted: Option<DesktopAdoptedMailbox>,
+        adopted: Option<DefaultMailboxRoute>,
         relays: RelayChoice,
         relay_status: RelayStatusPublisher,
     ) -> Self {
@@ -158,6 +148,7 @@ pub struct DesktopNetwork {
     cleanup: CleanupLatch,
     lifecycle_generation: u64,
     full_owner_generation: u64,
+    dm_history_lifecycle: tokio::sync::watch::Sender<()>,
 }
 
 enum DesktopNetworkOwner {
@@ -430,6 +421,7 @@ impl DesktopNetwork {
             cleanup: CleanupLatch::new(process_session),
             lifecycle_generation: 0,
             full_owner_generation: 0,
+            dm_history_lifecycle: tokio::sync::watch::channel(()).0,
         }
     }
 
@@ -447,7 +439,7 @@ impl DesktopNetwork {
     /// Read only when a full network starts, so it applies at the next
     /// start; [`Self::restart`] applies it to a running one. Nothing for an
     /// unconfigured network.
-    pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DesktopAdoptedMailbox>) {
+    pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DefaultMailboxRoute>) {
         if let Some(config) = self.config.as_mut() {
             config.adopted = adopted;
         }
@@ -553,6 +545,7 @@ impl DesktopNetwork {
             account_id,
             runtime,
         });
+        self.notify_dm_history_lifecycle();
         Ok(snapshots)
     }
 
@@ -574,6 +567,9 @@ impl DesktopNetwork {
                 return Err(DesktopRecoveryNetworkError::ShuttingDown);
             }
             _ => {}
+        }
+        if self.owner.is_some() {
+            self.notify_dm_history_lifecycle();
         }
         Ok(match self.owner.take() {
             Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(DetachedRecoveryRuntime {
@@ -668,6 +664,33 @@ impl DesktopNetwork {
         }
     }
 
+    /// R-STORE-8: the optional subsystems the running full network runs
+    /// without; empty without one.
+    pub fn degraded_subsystems(&self) -> Vec<hub_app::AccountNetworkDegradation> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.degraded_subsystems(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn dm_history_snapshot(&self) -> Option<hub_app::DmHistoryRuntimeSnapshot> {
+        self.full_supervisor()?.dm_history_snapshot()
+    }
+
+    pub(crate) fn subscribe_dm_history(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<hub_app::DmHistoryRuntimeSnapshot>> {
+        self.full_supervisor()?.subscribe_dm_history()
+    }
+
+    pub(crate) fn subscribe_dm_history_lifecycle(&self) -> tokio::sync::watch::Receiver<()> {
+        self.dm_history_lifecycle.subscribe()
+    }
+
+    fn notify_dm_history_lifecycle(&self) {
+        self.dm_history_lifecycle.send_replace(());
+    }
+
     pub fn diagnostic_snapshot(&self) -> DesktopNetworkDiagnosticSnapshot {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => DesktopNetworkDiagnosticSnapshot {
@@ -749,6 +772,7 @@ impl DesktopNetwork {
                 );
                 let result = Box::pin(supervisor.recover()).await;
                 guard.complete(supervisor_result_disposition(&result));
+                self.notify_dm_history_lifecycle();
                 result?;
                 Ok(true)
             }
@@ -783,6 +807,9 @@ impl DesktopNetwork {
                         operation: "full_start",
                     },
                 );
+                // The poll never dials this process's own mailbox as a grace route.
+                let mailbox_poll = MailboxPollRuntimeConfig::default()
+                    .with_local_mailbox(config.mailbox.destination().id);
                 // Keep supervisor lifecycle futures off every enclosing IPC future.
                 let result = match config.adopted.clone() {
                     // Plan slice M07i: the card adopts the chosen mailbox.
@@ -790,10 +817,10 @@ impl DesktopNetwork {
                         Box::pin(AccountNetworkSupervisor::start_adopting_mailbox(
                             app,
                             config.mode,
-                            adopted.route,
+                            adopted,
                             config.mailbox.clone(),
                             AccountNetworkRuntimeConfig {
-                                hosted_mailbox: adopted.hosted,
+                                mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
                                 ..AccountNetworkRuntimeConfig::default()
@@ -808,6 +835,7 @@ impl DesktopNetwork {
                             config.mode,
                             config.mailbox.clone(),
                             AccountNetworkRuntimeConfig {
+                                mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
                                 ..AccountNetworkRuntimeConfig::default()
@@ -821,6 +849,7 @@ impl DesktopNetwork {
                 let supervisor = result?;
                 self.full_owner_generation = attempted_generation;
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
+                self.notify_dm_history_lifecycle();
                 Ok(true)
             }
         }
@@ -858,6 +887,7 @@ impl DesktopNetwork {
                 .map(|_: AccountNetworkRefresh| ())
         };
         guard.complete(supervisor_result_disposition(&result));
+        self.notify_dm_history_lifecycle();
         result?;
         Ok(true)
     }
@@ -1038,24 +1068,6 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
-    /// Redeems an out-of-band scoped-room invite link (ADR 0055 plan slice
-    /// S7b1a): dials the ticket's issuer and runs the join exchange,
-    /// returning the joined Space's room id.
-    pub async fn redeem_scoped_invite(
-        &mut self,
-        app: Arc<HubApp>,
-        ticket: ScopedInviteTicket,
-    ) -> Result<RoomId, DesktopScopedInviteRedemptionNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopScopedInviteRedemptionNetworkError::Unconfigured);
-        }
-        self.full_supervisor()
-            .ok_or(DesktopScopedInviteRedemptionNetworkError::Unconfigured)?
-            .redeem_scoped_invite(ticket)
-            .await?
-            .map_err(Into::into)
-    }
-
     /// Stops a running full network and starts it again from the current
     /// configuration (plan slices M07i and N1: a changed mailbox or relay
     /// choice applies at a start only). The full owner's shutdown completes before the start begins,
@@ -1107,6 +1119,7 @@ impl DesktopNetwork {
                 }
             });
             self.owner = Some(DesktopNetworkOwner::ShuttingDown { task, attempt });
+            self.notify_dm_history_lifecycle();
         }
         let (result, attempt) = match self.owner.as_mut() {
             Some(DesktopNetworkOwner::ShuttingDown { task, attempt }) => (
@@ -1118,6 +1131,7 @@ impl DesktopNetwork {
             _ => unreachable!("network owner must be a shutdown task"),
         };
         self.owner = None;
+        self.notify_dm_history_lifecycle();
         let disposition = result.as_ref().err().map_or(
             CleanupDisposition::ProvenClean,
             DesktopNetworkShutdownError::cleanup_disposition,

@@ -1,10 +1,12 @@
 //! T13 (`docs/design/screen-share.md`): a screen share's video frames, one
 //! per QUIC unidirectional stream. A frame's stream carries its `HVF1` header
 //! and its ciphertext and is finished after them; a sender that gives a frame
-//! up resets its stream instead, and the receiver's read of it fails. The
-//! control stream is written at a higher priority than any video stream, so
-//! heartbeats and key grants never wait behind a keyframe; the voice
-//! datagrams go ahead of both, which QUIC writes first in every packet.
+//! up resets its stream instead, and the receiver's read of it fails. A
+//! share's sound rides frame streams too, one per 20 ms frame. The control
+//! stream is written at the highest priority, so heartbeats and key grants
+//! never wait behind a keyframe; the sound's streams come next, ahead of any
+//! video; the voice datagrams go ahead of all of them, which QUIC writes
+//! first in every packet.
 //!
 //! These helpers read and write one frame over any stream half: a voice
 //! link's ([`super::VoiceLink::open_video_stream`]) or a DM call's live-audio
@@ -26,7 +28,10 @@ use crate::HubSendStream;
 
 /// The priority of a voice link's or live-audio connection's control stream.
 pub const CONTROL_STREAM_PRIORITY: i32 = 10;
-/// The priority of every video frame stream, below the control stream's.
+/// The priority of every frame stream of a share's sound, below the control
+/// stream's and above any video's.
+pub const SOUND_STREAM_PRIORITY: i32 = 5;
+/// The priority of every video frame stream, below the sound's.
 pub const VIDEO_STREAM_PRIORITY: i32 = 0;
 /// How long reading one frame's stream may take before it is given up.
 pub const VIDEO_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -99,17 +104,33 @@ pub async fn write_video_frame<W: AsyncWrite + Unpin + ?Sized>(
 pub async fn read_video_frame<R: AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
 ) -> Result<EncryptedVideoFrame, VideoFrameIoError> {
-    timeout(VIDEO_FRAME_READ_TIMEOUT, read_frame(stream))
-        .await
-        .map_err(|_| VideoFrameIoError::Timeout)?
+    timeout(VIDEO_FRAME_READ_TIMEOUT, async {
+        let header = read_video_frame_header(stream).await?;
+        read_video_frame_body(stream, header).await
+    })
+    .await
+    .map_err(|_| VideoFrameIoError::Timeout)?
 }
 
-async fn read_frame<R: AsyncRead + Unpin + ?Sized>(
+/// Reads and checks the header that starts a frame's stream, so a reader can
+/// make room for the ciphertext it declares before reading it
+/// ([`read_video_frame_body`]). No timeout of its own: the caller bounds the
+/// whole read.
+pub async fn read_video_frame_header<R: AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
-) -> Result<EncryptedVideoFrame, VideoFrameIoError> {
+) -> Result<VideoFrameHeader, VideoFrameIoError> {
     let mut header = [0_u8; VIDEO_FRAME_HEADER_BYTES];
     stream.read_exact(&mut header).await.map_err(truncated)?;
-    let header = VideoFrameHeader::decode(&header)?;
+    Ok(VideoFrameHeader::decode(&header)?)
+}
+
+/// Reads the rest of a frame's stream after its `header`: exactly the
+/// ciphertext it declares, then the stream's end. The buffer grows only as
+/// bytes arrive. No timeout of its own: the caller bounds the whole read.
+pub async fn read_video_frame_body<R: AsyncRead + Unpin + ?Sized>(
+    stream: &mut R,
+    header: VideoFrameHeader,
+) -> Result<EncryptedVideoFrame, VideoFrameIoError> {
     let declared = usize::try_from(header.ciphertext_len).unwrap_or(usize::MAX);
     let mut ciphertext = Vec::with_capacity(declared.min(READ_CHUNK_BYTES));
     (&mut *stream)

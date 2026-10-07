@@ -27,7 +27,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Store, StoreError, room_support_staging::closure::scratch, schema};
+use crate::{
+    Store, StoreError, room_scoped_held_from, room_support_staging::closure::scratch, schema,
+};
 use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
@@ -761,7 +763,9 @@ impl Store {
 
     /// Backward same-scope traversal from `heads` over the durable operation
     /// table, stopping at `base_frontier` (an accepted checkpoint's base,
-    /// which may already be pruned away and is never looked up). Reuses
+    /// which may already be pruned away and is never looked up), and at an
+    /// operation absent by design ([`crate::room_scoped_held_from`]), which
+    /// is a leaf missing from the result. Reuses
     /// `room_support_staging::closure::scratch::traverse` verbatim, the same
     /// disk-backed cycle-detecting traversal engine the staging causal
     /// closure uses, but with point lookups against this durable table
@@ -801,6 +805,9 @@ impl Store {
                     .map_err(StoreError::from)?;
                 let key = operation_key(scope_id, operation_id);
                 let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+                    if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
+                        return Ok(Vec::new());
+                    }
                     return Err(RoomScopedDurableStoreError::MissingOperation { operation_id });
                 };
                 let operation = decode_operation_row(raw.value(), scope_id, operation_id)?;

@@ -103,14 +103,24 @@ impl Sharer {
     }
 }
 
+/// What the sharer's upload carries before its own children: the video it
+/// relays of another share, and the voice it forwards in a large call,
+/// which spends its relay budget first too (P-VOICE-FORWARDERS section
+/// 3.12).
+#[derive(Clone, Copy)]
+struct Reserved {
+    upload_bps: u64,
+    voice_relay_bps: u64,
+}
+
 /// The sharer's own capacity at `bitrate_bps`: what its upload feeds, at
 /// least one child.
-fn root_capacity(bitrate_bps: u32, budget: UploadBudget, reserved: u64) -> Capacity {
+fn root_capacity(bitrate_bps: u32, budget: UploadBudget, reserved: Reserved) -> Capacity {
     let bitrate = u64::from(bitrate_bps);
-    let children = budget.children(bitrate, reserved, false).max(1);
+    let children = budget.children(bitrate, reserved.upload_bps, false).max(1);
     Capacity {
         children,
-        relayed: relayed_children_for(bitrate).min(children),
+        relayed: relayed_children_for(bitrate, reserved.voice_relay_bps).min(children),
     }
 }
 
@@ -124,6 +134,15 @@ fn fresh_generation() -> u64 {
 }
 
 impl ShareHub {
+    fn root_reserved(&self) -> Reserved {
+        Reserved {
+            upload_bps: self
+                .relay_video_reserved_bps()
+                .saturating_add(self.voice_upload_bps()),
+            voice_relay_bps: self.voice_relay_bps(),
+        }
+    }
+
     pub(super) fn start_share(
         &mut self,
         settings: ShareSettings,
@@ -144,11 +163,7 @@ impl ShareHub {
             events,
             next_sequence: 0,
             tree: RelayTree::new(
-                root_capacity(
-                    bitrate,
-                    self.upload.budget(),
-                    self.relay_video_reserved_bps(),
-                ),
+                root_capacity(bitrate, self.upload.budget(), self.root_reserved()),
                 bitrate,
             ),
             rate,
@@ -346,7 +361,7 @@ impl ShareHub {
     /// follow.
     fn apply_bitrate(&mut self) {
         let budget = self.upload.budget();
-        let reserved = self.relay_video_reserved_bps();
+        let reserved = self.root_reserved();
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
@@ -800,7 +815,7 @@ impl ShareHub {
 
     pub(super) fn reconsider_upload_room(&mut self) {
         let budget = self.upload.budget();
-        let reserved = self.relay_video_reserved_bps();
+        let reserved = self.root_reserved();
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
@@ -827,7 +842,7 @@ impl ShareHub {
     pub(super) fn sharer_tick(&mut self) {
         let now = Instant::now();
         let budget = self.upload.budget();
-        let reserved = self.relay_video_reserved_bps();
+        let reserved = self.root_reserved();
         let Some(sharer) = self.sharer.as_ref() else {
             return;
         };

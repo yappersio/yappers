@@ -26,7 +26,8 @@ use crate::{
     governance::persisted_frontier_in_write,
     peer_governance::{
         PeerGovernanceDeltaApplyError, PeerGovernanceDeltaPrepareError, PeerGovernanceStoreError,
-        PreparedPeerGovernanceDelta, mark_refresh_required_in_write,
+        PreparedPeerGovernanceDelta, clear_refresh_required_in_write,
+        mark_refresh_required_in_write,
     },
     repository_usage, schema,
 };
@@ -243,6 +244,15 @@ impl PeerGovernanceRefreshState {
     fn is_known(self) -> bool {
         matches!(self, Self::RECEIVING | Self::VALIDATING)
     }
+}
+
+/// What [`PeerGovernanceRefreshRepository::abort_leftover`] did at startup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerGovernanceLeftoverCleanup {
+    /// Leftover markers aborted, their frontiers no longer fail-closed.
+    pub aborted: u32,
+    /// Markers left in place: unreadable, or their abort failed.
+    pub skipped: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -527,16 +537,16 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         let authority = complete
             .authority_snapshot()
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?;
-        let manifest_id = authority.manifest().manifest_id;
-        if manifest_id != closure.target_manifest_id {
+        let target_manifest_id = authority.manifest().manifest_id;
+        if target_manifest_id != closure.target_manifest_id {
             return Err(PeerGovernanceRefreshStoreError::TargetManifestMismatch);
         }
         let mut catalog = ManifestCatalog::new();
         catalog.validate_and_insert(authority.manifest(), &operations)?;
         let validated_manifest = catalog
-            .validated_manifest(manifest_id)
+            .validated_manifest(target_manifest_id)
             .ok_or(PeerGovernanceRefreshStoreError::InvalidEvidence)?;
-        if validated_manifest.manifest().manifest_id != manifest_id {
+        if validated_manifest.manifest().manifest_id != target_manifest_id {
             return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
         }
         let actual_local_governance_frontier =
@@ -557,6 +567,9 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .peer_governance()
             .prepare_refresh(local, peer, &operations)
             .map_err(map_refresh_prepare_error)?;
+        // The stored closure may already hold the target (a sibling served an older one) or
+        // operations the responder lacks; completion installs the validated union.
+        let manifest_id = governance.proposed_manifest().manifest_id;
         let inserted_records = u64::try_from(governance.operations().len())
             .map_err(|_| PeerGovernanceRefreshStoreError::QuotaExceeded)?;
         let inserted_bytes = governance
@@ -651,6 +664,86 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         Ok(manifest_id)
     }
 
+    /// Abandons `request_id`'s refresh after a failure: removes its marker and staging and
+    /// reopens the stored peer frontier with the evidence it already holds.
+    ///
+    /// Idempotent. A missing marker, or one another request owns, stays untouched. Returns
+    /// whether this call removed the marker.
+    pub fn abort(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        request_id: PeerGovernanceRequestId,
+    ) -> Result<bool, PeerGovernanceRefreshStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable(&mut write)?;
+        let aborted = match marker_in_write(&write, local, peer)? {
+            Some(marker) if marker.request.request_id == request_id => {
+                abort_marker_in_write(&write, &marker)?
+            }
+            _ => false,
+        };
+        if aborted {
+            write.commit().map_err(StoreError::from)?;
+        } else {
+            write.abort().map_err(StoreError::from)?;
+        }
+        Ok(aborted)
+    }
+
+    /// Startup cleanup. No refresh is in flight before the app starts, so every leftover
+    /// marker whose stored snapshot still validates is aborted; a marker over invalid evidence
+    /// keeps its frontier fail-closed. Each marker is aborted in its own transaction, so a marker
+    /// that does not decode or cannot be aborted is skipped, counted and kept for the store
+    /// checks, and never stops the cleanup of the others.
+    pub fn abort_leftover(&self) -> Result<PeerGovernanceLeftoverCleanup, StoreError> {
+        let mut cleanup = PeerGovernanceLeftoverCleanup::default();
+        let markers = {
+            let read = self.store.database().begin_read()?;
+            let table = read.open_table(schema::PEER_GOVERNANCE_REFRESH)?;
+            let mut markers = Vec::new();
+            for row in table.iter()? {
+                let (_, value) = row?;
+                match decode_marker(value.value()) {
+                    Ok(marker) => markers.push(marker),
+                    Err(_) => cleanup.skipped = cleanup.skipped.saturating_add(1),
+                }
+            }
+            markers
+        };
+        for marker in &markers {
+            match self.abort_leftover_marker(marker) {
+                Ok(true) => cleanup.aborted = cleanup.aborted.saturating_add(1),
+                Ok(false) => {}
+                Err(_) => cleanup.skipped = cleanup.skipped.saturating_add(1),
+            }
+        }
+        Ok(cleanup)
+    }
+
+    fn abort_leftover_marker(
+        &self,
+        marker: &PeerGovernanceRefresh,
+    ) -> Result<bool, PeerGovernanceRefreshStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable(&mut write)?;
+        if abort_marker_in_write(&write, marker)? {
+            write.commit().map_err(StoreError::from)?;
+            Ok(true)
+        } else {
+            write.abort().map_err(StoreError::from)?;
+            Ok(false)
+        }
+    }
+
     pub fn marker(
         &self,
         local: AccountId,
@@ -687,6 +780,35 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .is_some();
         Ok(marker)
     }
+}
+
+/// Removes one marker, its staging and its usage, and clears the frontier flag `begin` set.
+/// The audit ties the flag to the marker, so the flag can only return to `false` here.
+fn abort_marker_in_write(
+    write: &WriteTransaction,
+    marker: &PeerGovernanceRefresh,
+) -> Result<bool, PeerGovernanceRefreshStoreError> {
+    if !clear_refresh_required_in_write(write, marker.local_account, marker.peer_account)? {
+        return Ok(false);
+    }
+    let mut account = account_usage(write, marker.local_account)?;
+    let mut directory = directory_usage(write)?;
+    remove_staging(write, marker, &mut account, &mut directory)?;
+    account.refresh_count = account
+        .refresh_count
+        .checked_sub(1)
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    directory.refresh_count = directory
+        .refresh_count
+        .checked_sub(1)
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    write
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)
+        .map_err(StoreError::from)?
+        .remove(refresh_key(marker.local_account, marker.peer_account).as_slice())
+        .map_err(StoreError::from)?;
+    persist_usage(write, &account, &directory)?;
+    Ok(true)
 }
 
 fn prepare_staging_guards(
