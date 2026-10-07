@@ -573,6 +573,7 @@ pub struct HubApp {
     room_owners: sync::RoomOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
+    friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
@@ -695,6 +696,7 @@ impl HubApp {
             room_owners: sync::RoomOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
+            friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
                 relationship_publication_runtime::RelationshipPublicationOwnerRegistry::default(),

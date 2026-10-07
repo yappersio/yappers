@@ -1,6 +1,7 @@
 use std::{
+    collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -56,6 +57,54 @@ pub const MAX_PENDING_INBOUND_REQUESTS: usize = 128;
 
 /// The least time between two warnings that a friend request was refused at a limit.
 const LIMIT_WARNING_INTERVAL_MS: u64 = 60_000;
+
+/// Short-lived account gates shared by every ingress instance of one app. Only lookup and
+/// last-holder removal touch the directory; admission never scans other accounts or history.
+#[derive(Default)]
+pub(crate) struct FriendRequestAdmissionLocks {
+    locks: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, Weak<Mutex<()>>>>>,
+}
+
+pub(crate) struct FriendRequestAdmissionLease {
+    locks: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, Weak<Mutex<()>>>>>,
+    account: hub_core::ids::AccountId,
+    gate: Arc<Mutex<()>>,
+}
+
+impl FriendRequestAdmissionLocks {
+    fn acquire(&self, account: hub_core::ids::AccountId) -> FriendRequestAdmissionLease {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        let gate = locks
+            .get(&account)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let gate = Arc::new(Mutex::new(()));
+                locks.insert(account, Arc::downgrade(&gate));
+                gate
+            });
+        FriendRequestAdmissionLease {
+            locks: Arc::clone(&self.locks),
+            account,
+            gate,
+        }
+    }
+}
+
+impl FriendRequestAdmissionLease {
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        // The unit gate owns no data invariants; durable publication recovery owns them.
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for FriendRequestAdmissionLease {
+    fn drop(&mut self) {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(&self.gate) == 1 {
+            locks.remove(&self.account);
+        }
+    }
+}
 
 pub struct FriendRequestIngress {
     app: Arc<HubApp>,
@@ -278,6 +327,13 @@ impl FriendRequestIngress {
             FriendControlBody::Request(body) => (&body.packet, PayloadKind::Request),
             FriendControlBody::Decision(body) => (&body.packet, PayloadKind::Decision),
         };
+        // This synchronous path holds no lock across await. Include recovery/publication so
+        // a second instance observes the first admission before deciding whether to reserve.
+        let admission = self
+            .app
+            .friend_request_admission_locks
+            .acquire(envelope.to_account);
+        let _admission = admission.lock();
         if authenticated_sender.is_none() {
             let historical = hub_viewbase::ValidatedHistoricalArtifactGovernance::validate(
                 body.authority(),

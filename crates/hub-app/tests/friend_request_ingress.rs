@@ -2659,6 +2659,122 @@ fn eleven_hundred_strangers_do_not_exhaust_peer_reservations() {
     );
 }
 
+#[test]
+fn concurrent_ingress_instances_admit_only_one_request_into_the_last_pending_slot() {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&device),
+        receiver.proof_bytes(),
+        fixed_time,
+    )
+    .unwrap();
+    for marker in 1..=127_u64 {
+        let mnemonic = AccountMnemonic::generate(&mut StrangerEntropy(marker)).unwrap();
+        let sender = AccountFixture::new(&mnemonic.expose_words(), marker as u8);
+        ingress
+            .receive_from_mailbox_test(FriendControlBody::Request(
+                request_body_with_delivery_id_at(
+                    &sender,
+                    &receiver,
+                    DeliveryId::from_bytes(u128::from(marker).to_le_bytes()),
+                    1_000,
+                ),
+            ))
+            .unwrap();
+    }
+    let account = receiver.root.account_id();
+    assert_eq!(
+        app.store()
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .peer_reservation_count,
+        127
+    );
+    let ready = Arc::new(std::sync::Barrier::new(3));
+    let mut contenders = Vec::new();
+    let mut workers = Vec::new();
+    for marker in [128_u64, 129] {
+        let mnemonic = AccountMnemonic::generate(&mut StrangerEntropy(marker)).unwrap();
+        let sender = AccountFixture::new(&mnemonic.expose_words(), marker as u8);
+        contenders.push(sender.root.account_id());
+        let body = request_body_with_delivery_id_at(
+            &sender,
+            &receiver,
+            DeliveryId::from_bytes(u128::from(marker).to_le_bytes()),
+            1_000,
+        );
+        let ingress = FriendRequestIngress::with_clock(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            receiver.proof_bytes(),
+            fixed_time,
+        )
+        .unwrap();
+        let ready = Arc::clone(&ready);
+        workers.push(std::thread::spawn(move || {
+            ready.wait();
+            // RefusedAtLimit still returns a durable receipt, rather than a protocol failure.
+            ingress
+                .receive_from_mailbox_test(FriendControlBody::Request(body))
+                .unwrap();
+        }));
+    }
+    ready.wait();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let view = app.rebuild_account_view(account).unwrap();
+    let pending = view
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == hub_core::wire::ContactState::PENDING)
+        .collect::<Vec<_>>();
+    assert_eq!(pending.len(), 128);
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|contact| contenders.contains(&contact.peer_account))
+            .count(),
+        1
+    );
+    assert_eq!(
+        app.store()
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .peer_reservation_count,
+        128
+    );
+    let outcomes = app
+        .store()
+        .local_diagnostics()
+        .recent_for_protocol(account, LocalDiagnosticProtocol::FriendRequest, 2)
+        .unwrap();
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|record| record.observation.outcome == LocalDiagnosticOutcome::Accepted)
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|record| record.observation.outcome == LocalDiagnosticOutcome::RateLimited)
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn private_block_is_idempotent_and_survives_restart() {
     let (directory, app, device, receiver_account, sender_account, _request_id) =
