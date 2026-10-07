@@ -213,7 +213,6 @@ export function ScopedMessageRow({
           description: text.deleteMessageDetail(channelName),
           confirmLabel: text.deleteMessage,
           tone: "danger",
-          allowShiftSkip: true,
           target: {
             key: `scoped-message:${message.messageId}`,
             // The message as the store holds it now: deleted meanwhile, the question is stale.

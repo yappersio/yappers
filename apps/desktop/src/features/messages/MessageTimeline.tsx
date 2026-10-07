@@ -625,7 +625,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
           description: text.deleteMessageDetail,
           confirmLabel: text.deleteMessage,
           tone: "danger",
-          allowShiftSkip: true,
           action: async () => {
             try {
               await deleteDirectMessage(message.peerAccountId, message.deliveryId);
