@@ -33,18 +33,30 @@ fn counters_spec() -> NetworkSpec {
     }
 }
 
-/// Writes `run` and fails on every gate it missed, except the open-channel
-/// p95 gate, which is reported until the gossip repair path is tuned: the
-/// first run (2026-10-06, 12 devices) measured p50 105 ms but p95 1.67 s,
-/// the deliveries that take the IHAVE/GRAFT repair path.
-fn judge(name: &str, run: &LivenessRun) {
+/// Enforces every 12-device gate after five consecutive F1 runs passed.
+/// The optional 40-device run retains its existing report-only open-channel
+/// status until the coordinator explicitly asks to enforce that larger gate.
+fn judge(name: &str, run: &LivenessRun, enforce_open: bool) {
     run.write(name).unwrap_or_else(|error| panic!("{error}"));
-    let (reported, violations): (Vec<_>, Vec<_>) = run
-        .violations()
-        .into_iter()
-        .partition(|violation| violation.starts_with("open channel"));
-    for violation in &reported {
-        eprintln!("{name} (reported, not enforced yet): {violation}");
+    let mut violations = run.violations();
+    if enforce_open {
+        if !run
+            .measured
+            .open_channel
+            .iter()
+            .all(|delivery| delivery.is_some_and(|latency| latency <= Duration::from_secs(10)))
+        {
+            violations.push("open channel: a delivery missing or over the 10 s hard bound".into());
+        }
+    } else {
+        violations.retain(|violation| {
+            if violation.starts_with("open channel") {
+                eprintln!("{name} (larger run, reported only): {violation}");
+                false
+            } else {
+                true
+            }
+        });
     }
     assert!(
         violations.is_empty(),
@@ -66,7 +78,7 @@ async fn twelve_devices_hold_the_liveness_budget() {
     let run = liveness("liveness-12", spec)
         .await
         .unwrap_or_else(|error| panic!("{error}"));
-    judge("liveness-12", &run);
+    judge("liveness-12", &run, true);
 }
 
 /// One isolated multi-device run verifies real non-zero counter production. The focused
@@ -76,7 +88,7 @@ async fn liveness_counters_measure_a_nonzero_multi_device_window() {
     let run = liveness_counter_probe("liveness-counters-isolated", counters_spec())
         .await
         .unwrap_or_else(|error| panic!("{error}"));
-    judge("liveness-counters-isolated", &run);
+    judge("liveness-counters-isolated", &run, true);
     let counters = &run.measured.message_counters;
     assert!(counters.grafts_sent > 0, "no real graft sent: {counters:?}");
     assert!(
@@ -116,5 +128,5 @@ async fn forty_devices_of_five_hundred_members_hold_the_liveness_budget() {
     let run = liveness("liveness-40-of-500", spec)
         .await
         .unwrap_or_else(|error| panic!("{error}"));
-    judge("liveness-40-of-500", &run);
+    judge("liveness-40-of-500", &run, false);
 }
