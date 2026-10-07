@@ -2107,6 +2107,22 @@
     text-transform: uppercase;
   }
 
+  /* The artwork's caption and profile action must leave the greeting room in a narrow stage. */
+  @container hub-stage (max-width: 560px) {
+    .hub-scope-home-hero.hub-part-content {
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-areas:
+        "place place"
+        "avatar identity"
+        "actions actions";
+      row-gap: var(--hub-space-2);
+    }
+
+    .hub-scope-home-hero.hub-part-actions {
+      justify-content: flex-start;
+    }
+  }
+
   .hub-scope-onboarding-stage.hub-part-backdrop {
     overflow: hidden;
     background: var(--horizon-world);
