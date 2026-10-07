@@ -1,5 +1,5 @@
 import { ArrowLeftRight, ArrowRight, PenLine, UserPlus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ContextSlot } from "../../app/shell/RegionSlots";
 import { homePlace } from "../../app/shell/spaceTravel";
@@ -208,21 +208,39 @@ function HomeContext({
   const [activity, setActivity] = useState<
     { status: "loading" } | { status: "ready"; items: ActivityItemSnapshot[] } | { status: "error"; code: string }
   >({ status: "loading" });
+  const [reading, setReading] = useState(false);
+  const mounted = useRef(false);
+  const generation = useRef(0);
+  const readBusy = useRef(false);
+
+  const loadActivity = useCallback(async () => {
+    if (!mounted.current || readBusy.current) return;
+    readBusy.current = true;
+    const request = ++generation.current;
+    const current = () => mounted.current && request === generation.current;
+    setReading(true);
+    try {
+      const response = await getRecentActivity();
+      if (current()) setActivity({ status: "ready", items: response.items });
+    } catch (error) {
+      if (current()) setActivity({ status: "error", code: commandErrorCode(error) });
+    } finally {
+      if (current()) {
+        readBusy.current = false;
+        setReading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let current = true;
-    void getRecentActivity().then(
-      (response) => {
-        if (current) setActivity({ status: "ready", items: response.items });
-      },
-      (error: unknown) => {
-        if (current) setActivity({ status: "error", code: commandErrorCode(error) });
-      },
-    );
+    mounted.current = true;
+    void loadActivity();
     return () => {
-      current = false;
+      mounted.current = false;
+      generation.current += 1;
+      readBusy.current = false;
     };
-  }, []);
+  }, [loadActivity]);
 
   function peerName(peerAccountId: string): string {
     const contact = contacts.find((candidate) => candidate.accountId === peerAccountId);
@@ -248,6 +266,7 @@ function HomeContext({
         }))}
       />
       <section data-scope="home-context" data-part="activity" aria-labelledby="home-context-activity-title"
+        aria-busy={reading}
         className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity"
       >
         <h3
@@ -262,9 +281,16 @@ function HomeContext({
         {activity.status === "loading" ? (
           <p data-type="caption">{messages.home.recentActivityLoading}</p>
         ) : activity.status === "error" ? (
-          <p data-type="caption" role="alert">
-            {messages.home.recentActivityFailed(activity.code)}
-          </p>
+          <div>
+            <p data-type="caption" role="alert">
+              {messages.home.recentActivityFailed(activity.code)}
+            </p>
+            <HubButton type="button" variant="quiet" size="compact" busy={reading}
+              busyLabel={messages.common.loading} onClick={() => void loadActivity()}
+            >
+              {messages.common.retry}
+            </HubButton>
+          </div>
         ) : activity.items.length === 0 ? (
           <HubEmptyState kind="no-activity" size="inline" description={messages.home.recentActivityEmpty} />
         ) : (
