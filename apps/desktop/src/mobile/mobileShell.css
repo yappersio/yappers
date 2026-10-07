@@ -37,6 +37,7 @@
   .mobile-tabs button:active, .mobile-dock-space:active, .mobile-nav-fallback button:active { background: var(--hub-surface-pressed); }
   .mobile-call-bar:empty, .mobile-call-bar:not(:has(> *)) { display: none; }
   .mobile-call-bar { flex: none; background: var(--hub-surface-nav-solid); }
+  .mobile-call-bar .hub-scope-voice-chip.hub-part-root { min-block-size: 48px; block-size: auto; }
   .mobile-drawer { position: absolute; inset-block: 0; inline-size: min(336px, calc(100% - 48px)); display: flex; flex-direction: column;
     padding-block: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
     background: var(--hub-surface-nav-solid); z-index: var(--hub-layer-local-overlay); visibility: hidden;
