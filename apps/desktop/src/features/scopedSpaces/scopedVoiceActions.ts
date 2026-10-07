@@ -165,6 +165,9 @@ export async function toggleScopedVoiceFlag(
 }
 
 export async function loadScopedVoiceDevices(store: ScopedVoiceStore): Promise<void> {
+  const session = store.getState();
+  // Share a pending read within an activation; a new activation resets this status.
+  if (session.accountId === null || session.devicesStatus === "loading") return;
   const current = currentActivation(store);
   store.getState().setDevices("loading", null, null);
   try {

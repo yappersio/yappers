@@ -426,6 +426,38 @@ describe("devices", () => {
     expect(store.getState().voice?.inputDeviceId).toBe("mic");
   });
 
+  it("shares an activation's pending device read across simultaneous callers", async () => {
+    const { store } = stores();
+    const answer = deferred<typeof devices>();
+    vi.mocked(scopedVoiceDevices).mockReturnValue(answer.promise);
+    const first = loadScopedVoiceDevices(store);
+    const second = loadScopedVoiceDevices(store);
+    const calls = vi.mocked(scopedVoiceDevices).mock.calls.length;
+    answer.resolve(devices);
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect(store.getState().devicesStatus).toBe("ready");
+    expect(store.getState().devices).toEqual(devices);
+  });
+
+  it("a new activation can read while the old activation is pending", async () => {
+    const { store } = stores();
+    const old = deferred<typeof devices>();
+    const fresh = deferred<typeof devices>();
+    vi.mocked(scopedVoiceDevices).mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    const first = loadScopedVoiceDevices(store);
+    store.getState().activateAccount("acc-2", DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE);
+    const second = loadScopedVoiceDevices(store);
+    fresh.resolve(devices);
+    await second;
+    old.reject({ code: "scoped_audio_unavailable" });
+    await first;
+    expect(scopedVoiceDevices).toHaveBeenCalledTimes(2);
+    expect(store.getState().accountId).toBe("acc-2");
+    expect(store.getState().devicesStatus).toBe("ready");
+    expect(store.getState().devicesErrorCode).toBeNull();
+  });
+
   it("retries media by selecting the current devices again", async () => {
     const { store } = stores(
       inChannel(LOUNGE_ID, undefined, {
