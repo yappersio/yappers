@@ -8,9 +8,11 @@ import {
   type ContactSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubDialog } from "../../shared/ui/overlay/HubDialog";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import type { ConfirmActionResult } from "../../shared/ui/overlay/confirmQueue";
+
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
+import { utilityStore } from "../../state/utility/utilityStore";
 import {
   endPersonCallsAfter,
   heldPersonCalls,
@@ -25,8 +27,8 @@ import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * Block confirmation (design-system 7.5, 10.11): a danger alert dialog
- * naming the person, direct on `HubDialog` since this modal carries its own
- * async claim and stale-target tracking through `peopleSessionStore`. A call
+ * naming the person through `useConfirm`, retaining its async claim and
+ * stale-target tracking through `peopleSessionStore`. A call
  * with the person, or a stream of theirs the reader watches, is named in what
  * it says and ends with the block (`callImpact.ts`).
  */
@@ -50,7 +52,7 @@ export function BlockContactModal({
   const { messages } = useI18n();
   const text = messages.people;
   const [busy, setBusy] = useState(false);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const ask = useConfirm();
   // The calls the reader had with the person when the question opened.
   const [calls] = useState(() => heldPersonCalls(contact.accountId, true));
   const activeClaim = useRef<RelationshipMutationClaim | null>(null);
@@ -71,8 +73,9 @@ export function BlockContactModal({
     };
   }, []);
 
-  async function confirm() {
-    if (busy || !contact.canBlock) return;
+  async function confirm(): Promise<ConfirmActionResult<void>> {
+    const stale = { ok: false, message: messages.common.confirm.invalidated } as const;
+    if (busy || !contact.canBlock) return stale;
     const starting = target.current;
     if (
       !Number.isSafeInteger(starting.snapshotRevision) ||
@@ -80,17 +83,16 @@ export function BlockContactModal({
       accountId !== starting.accountId ||
       contact.accountId !== starting.peerAccountId
     ) {
-      return;
+      return stale;
     }
     const operation = beginModalAsyncOperation(sessionId);
-    if (operation === null) return;
+    if (operation === null) return stale;
     let keepsModalOpen = true;
     const invalidate = () => {
       keepsModalOpen = false;
       operation.invalidate();
     };
     setBusy(true);
-    setErrorCode(null);
     activeClaim.current?.abandon();
     const claim = peopleSessionStore
       .getState()
@@ -102,19 +104,19 @@ export function BlockContactModal({
       await endPersonCallsAfter(starting.peerAccountId, true);
       if (!claim.isPending()) {
         invalidate();
-        return;
+        return stale;
       }
       if (!blockSnapshotMatchesTarget(snapshot, starting)) {
         claim.abandon();
         activeClaim.current = null;
         invalidate();
-        return;
+        return stale;
       }
       if (!onSnapshot(snapshot)) {
         claim.abandon();
         activeClaim.current = null;
         invalidate();
-        return;
+        return stale;
       }
       const accepted = getCurrentSnapshot();
       if (
@@ -125,100 +127,81 @@ export function BlockContactModal({
         claim.abandon();
         activeClaim.current = null;
         invalidate();
-        return;
+        return stale;
       }
       if (!claim.complete()) {
         invalidate();
-        return;
+        return stale;
       }
       activeClaim.current = null;
       keepsModalOpen = false;
       operation.complete();
+      return { ok: true };
     } catch (error) {
       if (!claim.isPending()) {
         invalidate();
-        return;
+        return stale;
       }
       const code = commandErrorCode(error);
       claim.fail(code);
       activeClaim.current = null;
-      if (mounted.current) setErrorCode(code);
+      return { ok: false, message: text.relationshipError(code) };
     } finally {
       operation.release();
       if (keepsModalOpen && mounted.current) setBusy(false);
     }
   }
 
-  return (
-    <HubDialog
-      open
-      onClose={onClose}
-      role="alertdialog"
-      size="sm"
-      titleId="block-contact-title"
-      title={text.blockContactTitle}
-      description={withCallLines(
-        text.blockContactDetail(displayName),
-        personCallLines(messages.calls, displayName, calls),
-      )}
-      closeLabel={messages.common.close}
-      dismissLocked={busy}
-      busy={busy}
-      contentProps={{ "data-tone": "danger" }}
-      feedback={
-        errorCode === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" role="alert"
-            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
-          >
-            {text.relationshipError(errorCode)}
-          </p>
-        )
-      }
-      footer={
-        <>
-          <div data-scope="dialog" data-part="footer-secondary"
-            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
-          >
-            <HubButton
-              type="button"
-              variant="secondary"
-              disabled={busy}
-              data-least-destructive=""
-              onClick={onClose}
-            >
-              {messages.common.cancel}
-            </HubButton>
-          </div>
-          <HubButton type="button" variant="danger" busy={busy} onClick={() => void confirm()}>
-            <Ban aria-hidden="true" size={17} />
-            {text.block}
-          </HubButton>
-        </>
-      }
-    >
-      <div data-scope="confirm" data-part="details"
-        className="hub-has-scope hub-scope-confirm hub-has-part hub-part-details"
-      >
-        <span data-scope="confirm" data-part="icon" aria-hidden="true"
-          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-icon"
-        >
-          <Ban aria-hidden="true" size={25} />
-        </span>
-        <p data-scope="confirm" data-part="subject"
-          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-subject"
-        >
-          {displayName}
-        </p>
-        <p data-scope="confirm" data-part="boundary"
-          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-boundary"
-        >
-          {text.blockContactBoundary}
-        </p>
-      </div>
-    </HubDialog>
-  );
+  const latest = useRef({ confirm, onClose, getCurrentSnapshot });
+  latest.current = { confirm, onClose, getCurrentSnapshot };
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      const result = await ask({
+        title: text.blockContactTitle,
+        description: withCallLines(
+          text.blockContactDetail(displayName),
+          personCallLines(messages.calls, displayName, calls),
+        ),
+        details: (
+          <>
+            <span data-scope="confirm" data-part="icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-confirm hub-has-part hub-part-icon">
+              <Ban aria-hidden="true" size={25} />
+            </span>
+            <p data-scope="confirm" data-part="subject"
+              className="hub-has-scope hub-scope-confirm hub-has-part hub-part-subject">
+              {displayName}
+            </p>
+            <p data-scope="confirm" data-part="boundary"
+              className="hub-has-scope hub-scope-confirm hub-has-part hub-part-boundary">
+              {text.blockContactBoundary}
+            </p>
+          </>
+        ),
+        confirmLabel: text.block,
+        tone: "danger",
+        target: {
+          key: `block:${sessionId}:${accountId}:${contact.accountId}`,
+          isCurrent: () => {
+            const current = latest.current.getCurrentSnapshot();
+            const modal = utilityStore.getState().modal;
+            return active && mounted.current && modal.status === "open" &&
+              modal.sessionId === sessionId && current?.account.state === "ready" &&
+              current.account.accountId === accountId && current.account.contacts.some(
+                (candidate) => candidate.accountId === contact.accountId && candidate.canBlock,
+              );
+          },
+        },
+        action: () => latest.current.confirm(),
+      });
+      if (active && result.status !== "confirmed") latest.current.onClose();
+    });
+    return () => { active = false; };
+  }, [ask, accountId, calls, contact.accountId, displayName, messages.calls, sessionId, text]);
+  return null;
 }
-
 /** The person as the latest canonical snapshot has them (a stale-target guard). */
 function blockSnapshotMatchesTarget(
   snapshot: AppSnapshot | null,
