@@ -12,6 +12,7 @@ import { formatBytes, formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
@@ -49,6 +50,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [noticeCode, setNoticeCode] = useState<string | null>(null);
   const loadGeneration = useRef(0);
+  const pendingRead = useRef<number | null>(null);
   const actionGeneration = useRef(0);
   const confirm = useConfirm();
   /** Preview/confirmation is in flight: a second Enter asks nothing more. */
@@ -62,8 +64,10 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   }
 
   async function loadCurrent(showLoading: boolean) {
+    if (!session.current() || pendingRead.current === loadGeneration.current) return false;
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
+    pendingRead.current = generation;
     actionGeneration.current += 1;
     const action = actionGeneration.current;
     const current = () => loadGeneration.current === generation && actionGeneration.current === action && session.current();
@@ -83,6 +87,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       }
       return false;
     } finally {
+      if (pendingRead.current === generation) pendingRead.current = null;
       if (current()) setLoading(false);
     }
   }
@@ -92,6 +97,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
     return () => {
       loadGeneration.current += 1;
       actionGeneration.current += 1;
+      pendingRead.current = null;
     };
   }, [session]);
 
@@ -156,7 +162,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       >
         {text.contributionBoundary}
       </p>
-      {loading && settings === null && (
+      {loading && settings === null && errorCode === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
         >
@@ -166,7 +172,12 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       )}
       {errorCode !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          {text.error(errorCode)}
+          <span>{text.error(errorCode)}</span>
+          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+            disabled={loading} busyLabel={messages.common.loading}
+            onClick={() => void loadCurrent(true)}>
+            {messages.common.retry}
+          </HubButton>
         </SettingsResult>
       )}
       {settings !== null && draft !== null && (
