@@ -1234,11 +1234,19 @@ async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revis
     let staging_prefix = format!("{hash_hex}.staging-");
     for entry in std::fs::read_dir(photo_path.parent().unwrap()).unwrap() {
         let entry = entry.unwrap();
-        if entry.file_name().to_string_lossy().starts_with(&staging_prefix) {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&staging_prefix)
+        {
             let source = std::fs::canonicalize(entry.path()).unwrap();
             assert!(source.starts_with(&owned_root));
-            let target = entry.path().with_file_name(format!("retained-test-{}", entry.file_name().to_string_lossy()));
-            std::fs::rename(source, target).expect("retain this owned staging fixture outside lookup");
+            let target = entry.path().with_file_name(format!(
+                "retained-test-{}",
+                entry.file_name().to_string_lossy()
+            ));
+            std::fs::rename(source, target)
+                .expect("retain this owned staging fixture outside lookup");
         }
     }
     assert!(matches!(

@@ -369,7 +369,10 @@ impl NetworkAccount {
                 .unwrap();
             // A real pairing activation persists both the governance closure and its validated
             // current manifest. The HubCard route guard intentionally requires that exact row.
-            apps[i].app.store().manifests()
+            apps[i]
+                .app
+                .store()
+                .manifests()
                 .put_trusted(&catalog.validated_manifest(manifest.manifest_id).unwrap())
                 .unwrap();
             let descriptor = crate::sync::AccountDocumentDescriptor::account_core(account).unwrap();
@@ -412,11 +415,17 @@ impl PhotoServer {
             .current_manifest_authority(identity.account_id())
             .map_err(|error| error.to_string())?;
         let catalog = crate::DeviceCatalogIngress::new_with_manifest(
-            Arc::clone(&app), Arc::clone(&device), authority.manifest().clone(),
-        ).map_err(|error| error.to_string())?;
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority.manifest().clone(),
+        )
+        .map_err(|error| error.to_string())?;
         let governance = crate::PeerGovernanceIngress::new_with_manifest(
-            Arc::clone(&app), Arc::clone(&device), authority.manifest().clone(),
-        ).map_err(|error| error.to_string())?;
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority.manifest().clone(),
+        )
+        .map_err(|error| error.to_string())?;
         let request = crate::FriendRequestIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&device),
@@ -458,9 +467,15 @@ impl PhotoServer {
                 ),
             )
             .map_err(|error| error.to_string())?
-            .accept_handler(hub_net::HubProtocol::DeviceCatalog, hub_net::DeviceCatalogHandler::new(catalog))
+            .accept_handler(
+                hub_net::HubProtocol::DeviceCatalog,
+                hub_net::DeviceCatalogHandler::new(catalog),
+            )
             .map_err(|error| error.to_string())?
-            .accept_handler(hub_net::HubProtocol::PeerGovernance, hub_net::PeerGovernanceHandler::new(governance))
+            .accept_handler(
+                hub_net::HubProtocol::PeerGovernance,
+                hub_net::PeerGovernanceHandler::new(governance),
+            )
             .map_err(|error| error.to_string())?
             .spawn()
             .map_err(|error| error.to_string())?;
