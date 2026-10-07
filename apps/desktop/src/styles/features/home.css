@@ -771,6 +771,12 @@
   font-weight: 600;
 }
 
+.hub-scope-home-unread.hub-part-count {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
 .hub-scope-home-unread.hub-part-channels {
   color: var(--hub-text-tertiary);
 }

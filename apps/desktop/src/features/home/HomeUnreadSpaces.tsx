@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { useMemo, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import {
@@ -10,13 +10,24 @@ import {
 import { placeOfSpace, useSpaceTravel } from "../../app/shell/spaceTravel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
-import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
-import { useScopedSpaceQueries, useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  SCOPED_SPACES_DASHBOARD_KEY,
+  scopedChannelsKey,
+} from "../scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  scopedSpaceQueryStore,
+  useScopedSpaceQueries,
+  useScopedSpaceQuery,
+} from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedUnreadDisplay } from "../scopedSpaces/scopedSpaceViewModel";
+import { leaseScopedSpacesDashboard } from "../scopedSpaces/scopedSpacesDashboardQuery";
 import { HomeSpaceThumb } from "./HomeNav";
 import { deriveUnreadSpaces, type CachedChannelList, type UnreadSpace } from "./unreadSpaces";
 
@@ -26,12 +37,23 @@ const MAX_UNREAD_SPACES = 5;
 const NAMED_CHANNELS = 2;
 
 const NO_SPACES: readonly ScopedSpaceSummary[] = [];
+const NO_DASHBOARDS: readonly ScopedSpaceDashboard[] = [];
 
-/** The Spaces with unread messages, from the lists already cached; live with their entries. */
+/** Live unread Spaces, with dashboard facts and cached-channel fallback while facts load. */
 export function useUnreadSpaces(accountId: string): UnreadSpace[] {
   const { localeTag } = useI18n();
   const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const dashboardEntry = useScopedSpaceQuery(accountId, SCOPED_SPACES_DASHBOARD_KEY);
+  const hasSpaceList = listEntry?.kind === "spaceList";
   const spaces = listEntry?.kind === "spaceList" ? listEntry.spaces : NO_SPACES;
+  const dashboards = dashboardEntry?.kind === "spacesDashboard" &&
+    (dashboardEntry.status === "ready" || dashboardEntry.status === "refreshing")
+    ? dashboardEntry.spaces : NO_DASHBOARDS;
+  useEffect(() => {
+    if (!hasSpaceList || accountId === "" ||
+      scopedSpaceQueryStore.getState().accountId !== accountId) return;
+    return leaseScopedSpacesDashboard(scopedSpaceQueryStore);
+  }, [accountId, hasSpaceList]);
   const keys = useMemo(() => spaces.map((space) => scopedChannelsKey(space.spaceId)), [spaces]);
   const entries = useScopedSpaceQueries(accountId, keys);
   return useMemo(() => {
@@ -43,8 +65,8 @@ export function useUnreadSpaces(accountId: string): UnreadSpace[] {
       }
     });
     const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
-    return deriveUnreadSpaces(spaces, lists, collator.compare);
-  }, [entries, localeTag, spaces]);
+    return deriveUnreadSpaces(spaces, lists, collator.compare, dashboards);
+  }, [dashboards, entries, localeTag, spaces]);
 }
 
 /**
@@ -97,6 +119,16 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
   const named = row.channels.slice(0, NAMED_CHANNELS);
   const others = row.channels.length - named.length;
   const total = `${new Intl.NumberFormat(localeTag).format(row.total)}${row.saturated ? "+" : ""}`;
+  const mentions = row.mentionCount === null ? null :
+    `${new Intl.NumberFormat(localeTag).format(row.mentionCount)}${row.mentionsPartial ? "+" : ""}`;
+  const mentionLabel = mentions !== null && row.mentionCount !== null && row.mentionCount > 0
+    ? `${text.unreadMentionsLabel(mentions)}${row.mentionsPartial ? `. ${text.unreadMentionsPartial}` : ""}`
+    : text.unreadMentionsPartial;
+  const mentionBadge = row.mentionCount !== null &&
+    (row.mentionCount > 0 || row.mentionsPartial)
+    ? `@${row.mentionCount > 0 ? mentions : "?"}` : null;
+  const accessibleLabel = text.unreadSpaceLabel(row.name, total, first.name) +
+    (mentionBadge === null ? "" : `. ${mentionLabel}`);
 
   function onClick(event: MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -117,7 +149,7 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
         {...anatomyProps("a", {
 "data-scope": "home-unread",
 "data-part": "row",
-"aria-label": text.unreadSpaceLabel(row.name, total, first.name),
+"aria-label": accessibleLabel,
 "onClick": onClick,
 ...(prepare)
 })}
@@ -149,6 +181,13 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
           </span>
         </span>
         <span data-scope="home-unread" data-part="count" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-count">
+          {mentionBadge !== null && (
+            <HubTooltip label={mentionLabel} kind="label">
+              <span>
+                <HubBadge kind="count" tone="danger" size="sm" value={mentionBadge} />
+              </span>
+            </HubTooltip>
+          )}
           <HubBadge kind="count" tone="accent" size="sm" value={total} />
         </span>
       </Link>
