@@ -390,6 +390,8 @@ pub enum ScopedAuthorization {
 /// arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedRejectReason {
+    #[error("this Space is full")]
+    SpaceFull,
     #[error("scoped operation belongs to a different room")]
     WrongRoom,
     #[error("scoped operation kind or action is outside this slice's genesis-generation model")]

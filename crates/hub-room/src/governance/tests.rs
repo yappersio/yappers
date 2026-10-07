@@ -5135,6 +5135,84 @@ fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
     );
 }
 
+#[test]
+fn a_digest_stored_without_a_member_count_still_loads() {
+    let cast = cast();
+    let story = Story::new(&cast, 74, member_bits());
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[story.genesis])
+        .unwrap();
+    assert_eq!(digest.members, Some(1));
+    let encoded = digest.to_bytes();
+    assert_eq!(encoded.len(), 128);
+    assert_eq!(&encoded[124..], &1_u32.to_be_bytes());
+    assert_eq!(
+        crate::CheckpointDigest::from_bytes(&encoded),
+        Some(digest.clone())
+    );
+    let legacy = crate::CheckpointDigest::from_bytes(&encoded[..124]).unwrap();
+    assert_eq!(legacy.members, None);
+    assert_eq!(legacy.to_bytes(), encoded[..124]);
+    assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..116]), None);
+    assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..127]), None);
+    let mut counted = legacy.clone();
+    counted.members = Some(3_001);
+    let action = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        previous: None,
+        covered_chains: digest.covered_chains,
+        covered_root: digest.covered_root,
+        state_rows: digest.state_rows,
+        state_root: digest.state_root,
+        stub_count: digest.stub_count,
+        stub_root: digest.stub_root,
+        ext: Default::default(),
+    };
+    assert!(legacy.matches(&action));
+    assert!(
+        counted.matches(&action),
+        "member metadata is not a wire commitment"
+    );
+    assert_eq!(hub_core::limits::MAX_SPACE_MEMBERS, 3_000);
+}
+
+#[test]
+fn checkpoint_member_count_tracks_effective_join_and_leave() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 75, member_bits());
+    let count_at = |story: &Story<'_>, head| {
+        evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[head])
+            .unwrap()
+            .members
+    };
+    assert_eq!(count_at(&story, story.genesis), Some(1));
+    let invite = story.invite(0, MEMBER, vec![story.genesis]);
+    assert_eq!(
+        count_at(&story, invite),
+        Some(1),
+        "an invite is not a member"
+    );
+    let member = story.accept(2, invite, vec![invite]);
+    assert_eq!(
+        verdict(&evaluate(&story.inputs()), member),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(count_at(&story, member), Some(2));
+    let leave = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    assert_eq!(
+        verdict(&evaluate(&story.inputs()), leave),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(count_at(&story, leave), Some(1));
+}
+
 /// An epoch of `story`'s Space key line (P-KEY-BUNDLE section 1) announced
 /// by `author` in the Space scope, resting on `parents`: its record and its
 /// epoch id.

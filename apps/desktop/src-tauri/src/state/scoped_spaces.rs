@@ -49,6 +49,7 @@ pub(crate) enum ScopedErrorKind {
     NoChannelAccess,
     NotFound,
     Rejected,
+    SpaceFull,
     NetworkUnavailable,
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
@@ -95,6 +96,7 @@ impl ScopedErrorKind {
             Self::NoChannelAccess => "scoped_no_channel_access",
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
+            Self::SpaceFull => "scoped_space_full",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
@@ -843,6 +845,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Signature(_)
         | E::GovernanceDraft(_)
         | E::ClockUnavailable => ScopedErrorKind::Internal,
+        E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,
         E::Pending { .. }
         | E::Rejected(_)
         | E::NoVoiceStanding { .. }
@@ -1879,6 +1882,24 @@ mod tests {
             };
             assert_eq!(scoped_room_error_kind(&error).code(), code);
         }
+    }
+
+    #[test]
+    fn a_full_space_has_its_own_error_code() {
+        assert_eq!(
+            scoped_room_error_kind(&ScopedRoomError::Rejected(
+                hub_app::ScopedRejectReason::SpaceFull,
+            ))
+            .code(),
+            "scoped_space_full"
+        );
+        assert_eq!(
+            scoped_room_error_kind(&ScopedRoomError::Rejected(
+                hub_app::ScopedRejectReason::InvitePermissionDenied,
+            ))
+            .code(),
+            "scoped_rejected"
+        );
     }
 
     #[tokio::test]

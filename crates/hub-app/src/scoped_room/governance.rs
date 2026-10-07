@@ -517,6 +517,8 @@ fn stored_frontier(
 
 /// Every checkpoint digest the governance checkpoints table holds of
 /// `room_id`, verified when its checkpoint was stored.
+/// Legacy 124-byte digests seed with no member count. Loading does not walk their past;
+/// lazy enrichment belongs to the future causal member-count consumer.
 fn stored_digests(
     app: &HubApp,
     room_id: RoomId,

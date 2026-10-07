@@ -59,16 +59,21 @@ pub struct CheckpointDigest {
     pub state_root: [u8; 32],
     pub stub_count: u32,
     pub stub_root: [u8; 32],
+    /// Live members in the recomputed state, local metadata outside the commitments.
+    /// Legacy stored digests have no count. A future causal-count consumer must enrich
+    /// those lazily; loading a seeded digest does not recompute its covered history.
+    pub members: Option<u32>,
 }
 
 /// A digest's stored length: two counters, then three commitments.
 const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32);
+const COUNTED_DIGEST_BYTES: usize = DIGEST_BYTES + 4;
 
 impl CheckpointDigest {
     /// The digest as the governance checkpoints table stores it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(DIGEST_BYTES);
+        let mut bytes = Vec::with_capacity(COUNTED_DIGEST_BYTES);
         bytes.extend_from_slice(&self.covered_records.to_be_bytes());
         bytes.extend_from_slice(&self.covered_bytes.to_be_bytes());
         for (count, root) in [
@@ -79,13 +84,16 @@ impl CheckpointDigest {
             bytes.extend_from_slice(&count.to_be_bytes());
             bytes.extend_from_slice(root);
         }
+        if let Some(members) = self.members {
+            bytes.extend_from_slice(&members.to_be_bytes());
+        }
         bytes
     }
 
     /// A stored digest; `None` for bytes that are not one.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != DIGEST_BYTES {
+        if bytes.len() != DIGEST_BYTES && bytes.len() != COUNTED_DIGEST_BYTES {
             return None;
         }
         let u64_at = |at: usize| Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
@@ -100,6 +108,11 @@ impl CheckpointDigest {
             state_root: root_at(56)?,
             stub_count: u32_at(88)?,
             stub_root: root_at(92)?,
+            members: if bytes.len() == COUNTED_DIGEST_BYTES {
+                Some(u32_at(DIGEST_BYTES)?)
+            } else {
+                None
+            },
         })
     }
 
@@ -207,6 +220,7 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
             .collect(),
     );
     let state = evaluator.state();
+    let members = Some(u32::try_from(state.members().count()).unwrap_or(u32::MAX));
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
@@ -225,6 +239,7 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
         state_root,
         stub_count,
         stub_root,
+        members,
     }
 }
 

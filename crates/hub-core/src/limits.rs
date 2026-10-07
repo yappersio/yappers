@@ -1354,6 +1354,9 @@ pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 /// incarnations one account's Space directory lists; its reduction refuses
 /// more rather than truncating.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
+/// Product cap on live Space members. Its governance verdict is enforced separately from
+/// wire bounds; checkpoint metadata may record counts above it for concurrent joins.
+pub const MAX_SPACE_MEMBERS: usize = 3_000;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
 pub const SPACE_DIRECTORY_BOOTSTRAP_HINTS: usize = 4;

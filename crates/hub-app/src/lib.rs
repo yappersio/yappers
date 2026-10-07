@@ -298,6 +298,7 @@ pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 pub use hub_card_bootstrap_import::{
     AcceptedContactHubCardAdoptionError, HubCardBootstrapImportError,
 };
+pub use hub_room::ScopedRejectReason;
 use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
 pub use inbox_processing_runtime::{
     InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
