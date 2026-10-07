@@ -85,6 +85,7 @@ function render({
         onRemove={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onRetry={() => {}}
         onDiscard={() => {}}
       />
     </I18nProvider>,

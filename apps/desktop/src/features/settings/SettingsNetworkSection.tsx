@@ -64,6 +64,7 @@ export function SettingsNetworkSection() {
   const [applyError, setApplyError] = useState<RelayApplyError | null>(null);
   const [applied, setApplied] = useState(false);
   const loadGeneration = useRef(0);
+  const readBusy = useRef(false);
   const actionGeneration = useRef(0);
   const mounted = useRef(false);
   /** An apply is under way, a question to the person included: a second click starts nothing. */
@@ -72,24 +73,34 @@ export function SettingsNetworkSection() {
   const confirm = useConfirm();
   const { messages } = useI18n();
 
-  useEffect(() => {
-    mounted.current = true;
+  async function loadCurrent() {
+    if (readBusy.current || !mounted.current) return;
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
-    getRelaySettings()
-      .then((value) => {
-        if (loadGeneration.current !== generation) return;
-        setSettings(value);
-        setStatus((held) => latestRelayStatus(held, value.status));
-        dispatch({ type: "reset", settings: value });
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        if (loadGeneration.current === generation) setLoadError(commandErrorCode(error));
-      })
-      .finally(() => {
-        if (loadGeneration.current === generation) setLoading(false);
-      });
+    readBusy.current = true;
+    setLoading(true);
+    try {
+      const value = await getRelaySettings();
+      if (!mounted.current || loadGeneration.current !== generation) return;
+      setSettings(value);
+      setStatus((held) => latestRelayStatus(held, value.status));
+      dispatch({ type: "reset", settings: value });
+      setLoadError(null);
+    } catch (error) {
+      if (mounted.current && loadGeneration.current === generation) {
+        setLoadError(commandErrorCode(error));
+      }
+    } finally {
+      if (mounted.current && loadGeneration.current === generation) {
+        readBusy.current = false;
+        setLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    mounted.current = true;
+    void loadCurrent();
     let disposed = false;
     let unlisten: (() => void) | null = null;
     listenForRelayStatus((event) => {
@@ -103,6 +114,7 @@ export function SettingsNetworkSection() {
     return () => {
       disposed = true;
       mounted.current = false;
+      readBusy.current = false;
       loadGeneration.current += 1;
       actionGeneration.current += 1;
       unlisten?.();
@@ -208,6 +220,7 @@ export function SettingsNetworkSection() {
       }}
       onTest={(field) => void test(field)}
       onApply={() => void apply()}
+      onRetry={() => void loadCurrent()}
       onDiscard={() => {
         if (settings === null) return;
         dispatch({ type: "reset", settings });
@@ -253,6 +266,7 @@ export function NetworkSettingsView({
   onRemove,
   onTest,
   onApply,
+  onRetry,
   onDiscard,
 }: {
   settings: RelaySettings | null;
@@ -272,6 +286,7 @@ export function NetworkSettingsView({
   onRemove(id: number): void;
   onTest(field: RelayField): void;
   onApply(): void;
+  onRetry(): void;
   /** Returns the draft to the saved relays. */
   onDiscard(): void;
 }) {
@@ -299,7 +314,7 @@ export function NetworkSettingsView({
       title={text.title}
       description={text.description}
     >
-      {loading && settings === null && (
+      {loading && settings === null && loadError === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
         >
@@ -309,7 +324,11 @@ export function NetworkSettingsView({
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          {text.loadError}
+          <span>{text.loadError}</span>
+          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+            disabled={loading} busyLabel={messages.common.loading} onClick={onRetry}>
+            {messages.common.retry}
+          </HubButton>
         </SettingsResult>
       )}
       {settings !== null && (
