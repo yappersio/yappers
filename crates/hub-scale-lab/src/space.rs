@@ -528,3 +528,46 @@ pub fn causal_order(carried: Vec<Carried>) -> Vec<Carried> {
     ordered.extend(by_id.into_values());
     ordered
 }
+
+/// Untimed harness evidence: every scope's exact signed records and heads.
+/// Call outside measurement/probe batches, never inside a timed event.
+pub fn room_storage_snapshot(
+    app: &HubApp,
+    room: RoomId,
+) -> LabResult<
+    Vec<(
+        hub_core::ids::RoomScopeId,
+        Vec<RoomOperationId>,
+        Vec<Vec<u8>>,
+    )>,
+> {
+    let mut snapshot = Vec::new();
+    for scope in app
+        .store()
+        .room_scoped_known_scopes(room)
+        .lab("snapshot the room's scopes")?
+    {
+        let scope_id = derive_room_scope_id(&scope).lab("snapshot scope id")?;
+        let generation = derive_room_scope_generation_id(&member::genesis_generation(&scope)?)
+            .lab("snapshot generation id")?;
+        let heads = app
+            .store()
+            .room_scoped_heads(scope_id, generation)
+            .lab("snapshot scope heads")?;
+        let mut operations = app
+            .store()
+            .room_scoped_admission_operations(scope_id, generation, LAB_WORK_LIMIT)
+            .lab("snapshot signed records")?;
+        operations.sort_unstable_by_key(|operation| operation.unsigned.operation_id);
+        let encoded = operations
+            .iter()
+            .map(|operation| {
+                hub_core::codec::encode_canonical_body(operation)
+                    .lab("snapshot exact signed record")
+            })
+            .collect::<LabResult<Vec<_>>>()?;
+        snapshot.push((scope_id, heads, encoded));
+    }
+    snapshot.sort_unstable_by_key(|(scope, _, _)| *scope);
+    Ok(snapshot)
+}

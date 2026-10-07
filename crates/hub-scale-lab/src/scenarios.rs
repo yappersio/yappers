@@ -219,6 +219,17 @@ pub fn message_applied(members: usize) -> LabResult<EventCost> {
 /// Scenario 2 on `fixture`: a join applied on the reader, per event; the
 /// newcomers are the pool members after the Space's own.
 pub fn join_on(fixture: &mut SpaceFixture, label: String) -> LabResult<EventCost> {
+    let room = fixture.space()?.room_id;
+    let live = fixture
+        .owner
+        .app()?
+        .scoped_rooms()
+        .space_members_page(room, None, 0)
+        .lab("read live count for join measurement")?
+        .total;
+    if live >= hub_core::limits::MAX_SPACE_MEMBERS {
+        return join_refused_on(fixture, label);
+    }
     let authorities = fixture.authorities();
     let room_id = fixture.space()?.room_id;
     let joined = fixture.space()?.members.len();
@@ -243,6 +254,69 @@ pub fn join_on(fixture: &mut SpaceFixture, label: String) -> LabResult<EventCost
         let import = time_import(reader_app, room_id, delta)?;
         Ok(Timed::from(import).with("owner admits", owner_part))
     })
+}
+
+/// Full-space action cost, not an applied join. All full-history evidence reads
+/// are outside the measured probe batch; the event times only public invite.
+pub fn join_refused_on(fixture: &mut SpaceFixture, label: String) -> LabResult<EventCost> {
+    let room = fixture.space()?.room_id;
+    let authorities = fixture.authorities();
+    let joined = fixture.space()?.members.len();
+    let newcomers = member::pool(joined + EVENTS)?.split_off(joined);
+    let before = space::room_storage_snapshot(fixture.owner.app()?, room)?;
+    let revision = fixture
+        .owner
+        .app()?
+        .store()
+        .room_scoped_revision(room)
+        .lab("full join revision before")?;
+    let SpaceFixture { clock, owner, .. } = fixture;
+    let signing = Arc::clone(owner.signing());
+    let cost = measure_events(
+        owner,
+        &authorities,
+        format!("join refused (full), {label}"),
+        EVENTS,
+        |app, index| {
+            let began = std::time::Instant::now();
+            let result = app.scoped_rooms().invite(
+                &signing,
+                room,
+                newcomers[index].account_id(),
+                clock.now(),
+            );
+            let elapsed = began.elapsed();
+            match result {
+                Err(hub_app::ScopedRoomError::Rejected(
+                    hub_room::ScopedRejectReason::SpaceFull,
+                )) => {}
+                Err(error) => {
+                    return Err(LabError::new(format!(
+                        "full join returned unexpected typed error: {error}"
+                    )));
+                }
+                Ok(_) => return Err(LabError::new("full join unexpectedly signed an invite")),
+            }
+            Ok(Timed::from(elapsed))
+        },
+    )?;
+    assert!(cost.events > 0);
+    if owner
+        .app()?
+        .store()
+        .room_scoped_revision(room)
+        .lab("full join revision after")?
+        != revision
+        || space::room_storage_snapshot(owner.app()?, room)? != before
+    {
+        return Err(LabError::new(
+            "full refusal changed signed room history or heads",
+        ));
+    }
+    if cost.rows_per_event != 0.0 || cost.stored_bytes_per_event != 0.0 || !cost.tables.is_empty() {
+        return Err(LabError::new("full refusal changed stored rows or bytes"));
+    }
+    Ok(cost)
 }
 
 /// Scenario 2: a join applied on a member device.
