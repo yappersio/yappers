@@ -1908,6 +1908,27 @@ impl ScopedRoomUseCases {
             let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
             let committed =
                 self.commit_admitted(room_id, immediate, verified, objects_to_commit, index_rows)?;
+            #[cfg(feature = "scale-lab")]
+            if let Some(device) = local_account_id {
+                let at = tokio::time::Instant::now().into_std();
+                for operation in &newly_admitted {
+                    let id = operation.unsigned.operation_id;
+                    let path = match arrival_path(&arrivals, &supplied_by, id) {
+                        registry::ScopedAdmissionPath::Broadcast => "authored",
+                        registry::ScopedAdmissionPath::Pushed { .. } => "pushed",
+                        registry::ScopedAdmissionPath::Released => "released",
+                        registry::ScopedAdmissionPath::Pulled => "pulled",
+                    };
+                    crate::lab_support::record(
+                        crate::lab_support::LabCounterEvent::OperationCommitted {
+                            device,
+                            operation: id,
+                            path,
+                            at,
+                        },
+                    );
+                }
+            }
             tracing::info!(
                 target: "hub_latency",
                 room = %crate::latency_trace::Short(room_id.as_bytes()),
@@ -2133,6 +2154,28 @@ impl ScopedRoomUseCases {
             }
             applied.ids
         };
+        #[cfg(feature = "scale-lab")]
+        if let Some(device) = local_account_id {
+            let at = tokio::time::Instant::now().into_std();
+            for pending in report
+                .pending
+                .iter()
+                .filter(|pending| pending_ids.contains(&pending.operation_id))
+            {
+                let missing = match &pending.reason {
+                    ScopedAdmissionPendingReason::MissingReference { missing } => {
+                        missing.iter().map(|(_, id)| *id).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                crate::lab_support::record(crate::lab_support::LabCounterEvent::PendingBuffered {
+                    device,
+                    operation: pending.operation_id,
+                    missing,
+                    at,
+                });
+            }
+        }
         let buffered = !pending_ids.is_empty();
         if governance_moved {
             runtime.request_pending_sweep(room_id);

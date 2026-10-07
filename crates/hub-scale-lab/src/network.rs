@@ -31,7 +31,7 @@
 //! runtime over real endpoints, which has no in-memory transport.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt::{self, Write as _},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -209,6 +209,8 @@ pub struct Measured {
     /// repair); `None` when the device's admission broadcast did not name
     /// it.
     pub open_channel_paths: Vec<Option<String>>,
+    /// Bounded actual-write metadata joined to observed release; not read-side ingress.
+    pub released_frame_traces: Vec<String>,
     /// Every delivery of a message in a Space off screen.
     pub any_space: Vec<Option<Duration>>,
     /// Every mention's delivery to its mentioned device.
@@ -377,6 +379,9 @@ Open-channel deliveries by path: {}. One message with its object is {} bytes,   
                 events.join(", ")
             }
         );
+        for trace in &measured.released_frame_traces {
+            let _ = writeln!(text, "Released dependency frame trace: {trace}");
+        }
         let counters = &measured.message_counters;
         let _ = writeln!(
             text,
@@ -655,7 +660,11 @@ fn count_window(
             LabCounterEvent::GraftLost { reason, .. } => {
                 *counters.graft_lost_reasons.entry(reason).or_default() += 1;
             }
-            LabCounterEvent::ForwardHeldBack { .. } | LabCounterEvent::RepairServed { .. } => {}
+            LabCounterEvent::ForwardHeldBack { .. }
+            | LabCounterEvent::RepairServed { .. }
+            | LabCounterEvent::OperationIngress { .. }
+            | LabCounterEvent::PendingBuffered { .. }
+            | LabCounterEvent::OperationCommitted { .. } => {}
             LabCounterEvent::Rotation {
                 side,
                 reason,
@@ -1057,6 +1066,7 @@ impl Run<'_> {
             None => 0,
         };
         let message_bytes = per_device(self.wire.stop(), self.nodes.len(), OPEN_MESSAGES as f64);
+        let frame_traces = self.wire.frame_traces();
         let message_session_events: BTreeMap<String, u64> = session_events()
             .into_iter()
             .map(|(name, count)| {
@@ -1135,12 +1145,35 @@ impl Run<'_> {
             })
             .collect();
         let mut open_channel_paths = Vec::with_capacity(open_channel.len());
+        let mut released_frame_traces = Vec::new();
         for (sender, operation_id) in &sent {
             for (node, held) in paths.iter().enumerate() {
                 if node == *sender {
                     continue;
                 }
                 let app = self.nodes[node].app()?;
+                if let Some(("released", observed)) = held.get(operation_id) {
+                    let sender_app = self.nodes[*sender].app()?;
+                    let previous = scope_of(sender_app, on_screen.room_id, *operation_id)
+                        .ok()
+                        .and_then(|scope| {
+                            sender_app
+                                .store()
+                                .room_scoped_durable_operation(scope, *operation_id)
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|op| op.unsigned.id_body.previous_operation_id);
+                    released_frame_traces.push(dependency_frame_trace(
+                        &frame_traces,
+                        self.nodes[node].identity.iroh_endpoint_id(),
+                        *operation_id,
+                        previous,
+                        *observed,
+                        &window_records,
+                        self.nodes[node].account_id(),
+                    ));
+                }
                 let path = match held.get(operation_id).map(|(path, _)| *path) {
                     Some("released") => Some(format!(
                         "released ({})",
@@ -1241,6 +1274,7 @@ impl Run<'_> {
             presence_after,
             open_channel,
             open_channel_paths,
+            released_frame_traces,
             any_space,
             mentions,
             cards_held,
@@ -1601,11 +1635,247 @@ impl StreamCursor {
     }
 }
 
+/// Written-byte completion is observable here; actual recv/decode/admission
+/// and pending entry are not. Never label this timestamp received_at.
+#[derive(Clone, Debug)]
+struct OperationFrameTrace {
+    writer: IrohEndpointId,
+    reader: IrohEndpointId,
+    operation: RoomOperationId,
+    previous: Option<RoomOperationId>,
+    subtype: &'static str,
+    frame: &'static str,
+    written_at: std::time::Instant,
+}
+const OPERATION_FRAME_TRACE_CAP: usize = 65_536;
+fn record_operation_frame_traces(
+    traces: &mut VecDeque<OperationFrameTrace>,
+    frame: &RoomScopedFrame,
+    writer: IrohEndpointId,
+    reader: IrohEndpointId,
+    at: std::time::Instant,
+) {
+    use hub_core::room_scoped_session::RoomScopedFrameKind;
+    let (operations, kind): (Vec<_>, _) = match &frame.kind {
+        RoomScopedFrameKind::OpsPush { ops, .. } => (ops.as_slice().iter().collect(), "OpsPush"),
+        RoomScopedFrameKind::GossipPush { entries, .. } => (
+            entries
+                .as_slice()
+                .iter()
+                .map(|entry| &entry.operation)
+                .collect(),
+            "GossipPush",
+        ),
+        _ => return,
+    };
+    for operation in operations {
+        let subtype = hub_core::room_scoped_writer::room_scoped_writer_action_kind(operation)
+            .ok()
+            .map_or("not-writer-control-or-undecoded", |kind| {
+                match kind.code() {
+                    1 => "OPENED",
+                    2 => "ROLLED",
+                    3 => "REPAIRED",
+                    4 => "KEYS_SEALED",
+                    5 => "ANCHORED",
+                    6 => "KEYS_SEALED_V2",
+                    _ => "unknown",
+                }
+            });
+        if traces.len() >= OPERATION_FRAME_TRACE_CAP {
+            traces.pop_front();
+        }
+        traces.push_back(OperationFrameTrace {
+            writer,
+            reader,
+            operation: operation.unsigned.operation_id,
+            previous: operation.unsigned.id_body.previous_operation_id,
+            subtype,
+            frame: kind,
+            written_at: at,
+        });
+    }
+}
+fn dependency_frame_trace(
+    traces: &[OperationFrameTrace],
+    reader: IrohEndpointId,
+    operation: RoomOperationId,
+    previous: Option<RoomOperationId>,
+    released_observed: std::time::Instant,
+    records: &[LabCounterEvent],
+    device: AccountId,
+) -> String {
+    let first = |id| {
+        traces
+            .iter()
+            .filter(|trace| trace.reader == reader && trace.operation == id)
+            .min_by_key(|trace| trace.written_at)
+    };
+    let message = first(operation);
+    let predecessor = previous.and_then(first);
+    let interval = |trace: &OperationFrameTrace| {
+        released_observed
+            .checked_duration_since(trace.written_at)
+            .map(|time| format!("{} ms", time.as_millis()))
+            .unwrap_or_else(|| "invalid observation order".to_owned())
+    };
+    let show = |trace: Option<&OperationFrameTrace>| {
+        trace.map(|trace| format!("{} {:?}->{:?}, subtype {}, previous {:?}, write_complete_to_release_observed {}", trace.frame, trace.writer, trace.reader, trace.subtype, trace.previous, interval(trace))).unwrap_or_else(|| "frame not observed".to_owned())
+    };
+    let relative = match (message, predecessor) {
+        (Some(message), Some(predecessor)) => {
+            if let Some(after) = predecessor
+                .written_at
+                .checked_duration_since(message.written_at)
+            {
+                format!(
+                    "predecessor write completed {} ms after message",
+                    after.as_millis()
+                )
+            } else {
+                format!(
+                    "predecessor write completed {} ms before message",
+                    message
+                        .written_at
+                        .duration_since(predecessor.written_at)
+                        .as_millis()
+                )
+            }
+        }
+        _ => "write order unobserved".to_owned(),
+    };
+    format!(
+        "op {:?}, predecessor {:?}; message [{}]; predecessor [{}]; {}; {}",
+        operation,
+        previous,
+        show(message),
+        show(predecessor),
+        relative,
+        verified_dependency_trace(records, device, operation, previous)
+    )
+}
+
+fn verified_dependency_trace(
+    records: &[LabCounterEvent],
+    device: AccountId,
+    operation: RoomOperationId,
+    previous: Option<RoomOperationId>,
+) -> String {
+    let ingress = |id| {
+        records
+            .iter()
+            .filter_map(|event| match event {
+                LabCounterEvent::OperationIngress {
+                    device: receiver,
+                    operation,
+                    from,
+                    subtype,
+                    previous,
+                    previous_held,
+                    frame,
+                    at,
+                } if *receiver == device && *operation == id => {
+                    Some((*at, *from, *subtype, *previous, *previous_held, *frame))
+                }
+                _ => None,
+            })
+            .min_by_key(|record| record.0)
+    };
+    let committed = |id| {
+        records
+            .iter()
+            .filter_map(|event| match event {
+                LabCounterEvent::OperationCommitted {
+                    device: receiver,
+                    operation,
+                    path,
+                    at,
+                } if *receiver == device && *operation == id => Some((*at, *path)),
+                _ => None,
+            })
+            .min_by_key(|record| record.0)
+    };
+    let pending = records
+        .iter()
+        .filter_map(|event| match event {
+            LabCounterEvent::PendingBuffered {
+                device: receiver,
+                operation: id,
+                missing,
+                at,
+            } if *receiver == device && *id == operation => Some((*at, missing)),
+            _ => None,
+        })
+        .min_by_key(|record| record.0);
+    let interval = |first: Option<std::time::Instant>, last: Option<std::time::Instant>| {
+        first
+            .zip(last)
+            .and_then(|(first, last)| last.checked_duration_since(first))
+            .map(|duration| format!("{} ms", duration.as_millis()))
+            .unwrap_or_else(|| "unobserved".to_owned())
+    };
+    let arrived = ingress(operation);
+    let prior_arrived = previous.and_then(ingress);
+    let prior_committed = previous.and_then(committed);
+    let released = committed(operation);
+    let ingress_order = match (arrived, prior_arrived) {
+        (Some(message), Some(previous)) => {
+            if let Some(after) = previous.0.checked_duration_since(message.0) {
+                format!("{} ms after message", after.as_millis())
+            } else {
+                format!(
+                    "{} ms before message",
+                    message.0.duration_since(previous.0).as_millis()
+                )
+            }
+        }
+        _ => "unobserved".to_owned(),
+    };
+    let show = |value: Option<(
+        std::time::Instant,
+        AccountId,
+        &'static str,
+        Option<RoomOperationId>,
+        Option<bool>,
+        &'static str,
+    )>| {
+        value
+            .map(|(_, from, subtype, previous, held, frame)| {
+                format!(
+                    "from {:?}, {}, {}, previous {:?}, previous_held {:?}",
+                    from, frame, subtype, previous, held
+                )
+            })
+            .unwrap_or_else(|| "unobserved".to_owned())
+    };
+    format!(
+        "authenticated decoded ingress [{}]; predecessor ingress [{}]; predecessor_ingress_order {}; message_ingress_to_verified_commit {}; ingress_to_pending_buffer {}; pending_to_verified_commit {}; predecessor_ingress_to_verified_commit {}; predecessor_commit_to_message_commit {}; commit paths {:?}/{:?}; pending missing {:?}",
+        show(arrived),
+        show(prior_arrived),
+        ingress_order,
+        interval(arrived.map(|value| value.0), released.map(|value| value.0)),
+        interval(arrived.map(|value| value.0), pending.map(|value| value.0)),
+        interval(pending.map(|value| value.0), released.map(|value| value.0)),
+        interval(
+            prior_arrived.map(|value| value.0),
+            prior_committed.map(|value| value.0)
+        ),
+        interval(
+            prior_committed.map(|value| value.0),
+            released.map(|value| value.0)
+        ),
+        prior_committed.map(|value| value.1),
+        released.map(|value| value.1),
+        pending.map(|value| value.1)
+    )
+}
+
 #[derive(Default)]
 struct WireState {
     cursors: HashMap<(u64, u64, IrohEndpointId), StreamCursor>,
     counting: bool,
     bytes: BTreeMap<String, u64>,
+    frame_traces: VecDeque<OperationFrameTrace>,
 }
 
 /// Counts what every device writes over a [`MemoryNetwork`], by frame
@@ -1627,6 +1897,7 @@ impl WireCount {
         let state = &mut *guard;
         let counting = state.counting;
         let totals = &mut state.bytes;
+        let frame_traces = &mut state.frame_traces;
         let cursor = state
             .cursors
             .entry((write.link, write.stream, write.writer))
@@ -1641,13 +1912,35 @@ impl WireCount {
                 frame_kind(body)
             };
             *totals.entry(kind).or_default() += frame_len as u64;
+            if write.stream != 0 {
+                if let Ok(frame) = decode_canonical_body::<RoomScopedFrame>(body) {
+                    record_operation_frame_traces(
+                        frame_traces,
+                        &frame,
+                        write.writer,
+                        write.reader,
+                        Instant::now().into_std(),
+                    );
+                }
+            }
         });
     }
 
     fn start(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.bytes.clear();
+        state.frame_traces.clear();
         state.counting = true;
+    }
+
+    fn frame_traces(&self) -> Vec<OperationFrameTrace> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frame_traces
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Stops counting; what every device wrote since [`Self::start`].
@@ -2215,5 +2508,123 @@ mod tail_counter_tests {
             vec![],
         );
         assert_eq!(c.tail_verdict[TAIL_ROWS[6]], 0);
+    }
+}
+
+#[cfg(test)]
+mod dependency_frame_trace_tests {
+    use super::*;
+    #[test]
+    fn joins_receiver_operation_previous_and_subtype_without_inventing_missing_times() {
+        let at = std::time::Instant::now();
+        let writer = IrohEndpointId::from_bytes([171; 32]);
+        let reader = IrohEndpointId::from_bytes([172; 32]);
+        let operation = RoomOperationId::from_bytes([173; 32]);
+        let previous = RoomOperationId::from_bytes([174; 32]);
+        let message = OperationFrameTrace {
+            writer,
+            reader,
+            operation,
+            previous: Some(previous),
+            subtype: "not-writer-control-or-undecoded",
+            frame: "GossipPush",
+            written_at: at,
+        };
+        let predecessor = OperationFrameTrace {
+            writer,
+            reader,
+            operation: previous,
+            previous: None,
+            subtype: "KEYS_SEALED_V2",
+            frame: "GossipPush",
+            written_at: at + Duration::from_millis(400),
+        };
+        let shown = dependency_frame_trace(
+            &[message.clone(), predecessor.clone()],
+            reader,
+            operation,
+            Some(previous),
+            at + Duration::from_millis(505),
+            &[],
+            AccountId::from_bytes([176; 32]),
+        );
+        assert!(shown.contains("KEYS_SEALED_V2"));
+        assert!(shown.contains("predecessor write completed 400 ms after message"));
+        assert!(shown.contains("write_complete_to_release_observed 105 ms"));
+        let wrong_reader = IrohEndpointId::from_bytes([175; 32]);
+        let missing = dependency_frame_trace(
+            &[message, predecessor],
+            wrong_reader,
+            operation,
+            Some(previous),
+            at,
+            &[],
+            AccountId::from_bytes([176; 32]),
+        );
+        assert!(missing.contains("frame not observed"));
+        assert!(missing.contains("write order unobserved"));
+        assert!(!missing.contains("0 ms"));
+        assert!(missing.contains("pending_to_verified_commit unobserved"));
+    }
+    #[test]
+    fn exact_ingress_pending_and_verified_release_are_joined_without_watcher_timestamps() {
+        let at = std::time::Instant::now();
+        let device = AccountId::from_bytes([180; 32]);
+        let from = AccountId::from_bytes([181; 32]);
+        let message = RoomOperationId::from_bytes([182; 32]);
+        let previous = RoomOperationId::from_bytes([183; 32]);
+        let ingress = |operation, prior, subtype, held, offset| LabCounterEvent::OperationIngress {
+            device,
+            from,
+            operation,
+            previous: prior,
+            subtype,
+            previous_held: held,
+            frame: "GossipPush",
+            at: at + offset,
+        };
+        let events = vec![
+            ingress(
+                message,
+                Some(previous),
+                "not-writer-control-or-undecoded",
+                Some(false),
+                Duration::ZERO,
+            ),
+            LabCounterEvent::PendingBuffered {
+                device,
+                operation: message,
+                missing: vec![previous],
+                at: at + Duration::from_millis(5),
+            },
+            ingress(previous, None, "OPENED", None, Duration::from_millis(400)),
+            LabCounterEvent::OperationCommitted {
+                device,
+                operation: previous,
+                path: "pushed",
+                at: at + Duration::from_millis(405),
+            },
+            LabCounterEvent::OperationCommitted {
+                device,
+                operation: message,
+                path: "released",
+                at: at + Duration::from_millis(405),
+            },
+        ];
+        let shown = verified_dependency_trace(&events, device, message, Some(previous));
+        assert!(shown.contains("OPENED"));
+        assert!(shown.contains("previous_held Some(false)"));
+        assert!(shown.contains("predecessor_ingress_order 400 ms after message"));
+        assert!(shown.contains("message_ingress_to_verified_commit 405 ms"));
+        assert!(shown.contains("pending_to_verified_commit 400 ms"));
+        assert!(shown.contains("predecessor_commit_to_message_commit 0 ms"));
+        let other = verified_dependency_trace(
+            &events,
+            AccountId::from_bytes([184; 32]),
+            message,
+            Some(previous),
+        );
+        assert!(other.contains("pending_to_verified_commit unobserved"));
+        assert!(!other.contains("0 ms"));
     }
 }

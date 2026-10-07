@@ -1963,6 +1963,8 @@ async fn handle_inbound_frame(
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::OpsPush { ops, objects, ext } => {
+            #[cfg(feature = "scale-lab")]
+            crate::lab_support::record_operation_ingress(app, peer_account_id, "OpsPush", ops.as_slice().iter());
             // P-RANGED-HISTORY D3: what the peer holds only from a floor goes
             // to another peer.
             if let Some(chains) = &ext.not_held_below {
@@ -2095,6 +2097,8 @@ async fn handle_inbound_frame(
             entries,
             objects,
         } => {
+            #[cfg(feature = "scale-lab")]
+            crate::lab_support::record_operation_ingress(app, peer_account_id, "GossipPush", entries.as_slice().iter().map(|entry| &entry.operation));
             let entries = entries.into_inner();
             peer.note_held(
                 entries

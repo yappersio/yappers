@@ -259,6 +259,30 @@ pub enum LabCounterEvent {
         ids: u32,
         at: Instant,
     },
+    /// Decoded on an authenticated session, before triage or admission queue;
+    /// signature verification is reported separately by OperationCommitted.
+    OperationIngress {
+        device: AccountId,
+        from: AccountId,
+        operation: RoomOperationId,
+        previous: Option<RoomOperationId>,
+        subtype: &'static str,
+        previous_held: Option<bool>,
+        frame: &'static str,
+        at: Instant,
+    },
+    PendingBuffered {
+        device: AccountId,
+        operation: RoomOperationId,
+        missing: Vec<RoomOperationId>,
+        at: Instant,
+    },
+    OperationCommitted {
+        device: AccountId,
+        operation: RoomOperationId,
+        path: &'static str,
+        at: Instant,
+    },
     /// One session close in a live room, with whether the room had admitted
     /// anything in the last [`ROTATION_LIVE_TRAFFIC_WINDOW`] on this device.
     Rotation {
@@ -322,7 +346,10 @@ pub fn drain_counters_for(devices: &BTreeSet<AccountId>) -> Vec<LabCounterEvent>
             | LabCounterEvent::Rotation { device, .. }
             | LabCounterEvent::GraftLost { device, .. }
             | LabCounterEvent::ForwardHeldBack { device, .. }
-            | LabCounterEvent::RepairServed { device, .. } => device,
+            | LabCounterEvent::RepairServed { device, .. }
+            | LabCounterEvent::OperationIngress { device, .. }
+            | LabCounterEvent::PendingBuffered { device, .. }
+            | LabCounterEvent::OperationCommitted { device, .. } => device,
         };
         if devices.contains(device) {
             selected.push(event);
@@ -448,4 +475,50 @@ pub fn request_graft_probe(
 ) -> Result<bool, crate::ScopedRoomError> {
     app.scoped_rooms()
         .lab_request_graft_probe(room, topic, peer, operation)
+}
+
+/// Metadata only; no ciphertext, plaintext, sealed keys or signature bytes kept.
+pub fn record_operation_ingress<'a>(
+    app: &HubApp,
+    from: AccountId,
+    frame: &'static str,
+    operations: impl IntoIterator<Item = &'a hub_core::room_scoped_operation::SignedRoomScopedOperation>,
+) {
+    let Ok(Some(identity)) = app.store().local_identity() else {
+        return;
+    };
+    let at = tokio::time::Instant::now().into_std();
+    for operation in operations {
+        let body = &operation.unsigned.id_body;
+        let previous_held = body.previous_operation_id.and_then(|previous| {
+            let scope = hub_core::room_scope::derive_room_scope_id(&body.scope).ok()?;
+            app.store()
+                .room_scoped_durable_operation(scope, previous)
+                .ok()
+                .map(|held| held.is_some())
+        });
+        let subtype = hub_core::room_scoped_writer::room_scoped_writer_action_kind(operation)
+            .ok()
+            .map_or("not-writer-control-or-undecoded", |kind| {
+                match kind.code() {
+                    1 => "OPENED",
+                    2 => "ROLLED",
+                    3 => "REPAIRED",
+                    4 => "KEYS_SEALED",
+                    5 => "ANCHORED",
+                    6 => "KEYS_SEALED_V2",
+                    _ => "unknown",
+                }
+            });
+        record(LabCounterEvent::OperationIngress {
+            device: identity.account_id(),
+            from,
+            operation: operation.unsigned.operation_id,
+            previous: body.previous_operation_id,
+            subtype,
+            previous_held,
+            frame,
+            at,
+        });
+    }
 }
