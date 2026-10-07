@@ -111,6 +111,44 @@ impl<K, V> Sharded<K, V> {
 }
 
 impl<K: ShardKey, V> Sharded<K, V> {
+    /// Starts at `start` inclusively, ascending, then wraps once to smaller keys. The limit
+    /// counts examined entries before a caller filters them. Range seeks skip the prefix
+    /// without visiting it; at most the fixed 64 shard headers are inspected.
+    pub(super) fn range_from_wrapping(
+        &self,
+        start: K,
+        examined_budget: usize,
+    ) -> impl Iterator<Item = (&K, &V)> + '_
+    where
+        K: Clone,
+    {
+        let index = start.shard();
+        let starting_shard = self.shards[index].as_ref();
+        let first = starting_shard
+            .map(|shard| shard.range(start.clone()..))
+            .into_iter()
+            .flatten();
+        let wrapped_start = starting_shard
+            .map(|shard| shard.range(..start))
+            .into_iter()
+            .flatten();
+        first
+            .chain(
+                self.shards[index + 1..]
+                    .iter()
+                    .flatten()
+                    .flat_map(|shard| shard.iter()),
+            )
+            .chain(
+                self.shards[..index]
+                    .iter()
+                    .flatten()
+                    .flat_map(|shard| shard.iter()),
+            )
+            .chain(wrapped_start)
+            .take(examined_budget)
+    }
+
     pub(super) fn get(&self, key: &K) -> Option<&V> {
         self.shards[key.shard()].as_ref()?.get(key)
     }
@@ -232,5 +270,127 @@ mod tests {
         assert!(map.remove(&id(250, 0)).is_some());
         assert!(map.shards[untouched].is_none());
         assert_eq!(copy.get(&id(250, 0)), Some(&2));
+    }
+
+    #[test]
+    fn wrapping_ranges_seek_existing_and_missing_starts_across_shards() {
+        let mut map = Sharded::default();
+        let ordered = [(0, 7), (3, 2), (3, 9), (4, 1), (128, 4), (200, 1), (255, 0)]
+            .map(|(first, last)| id(first, last));
+        for key in ordered {
+            map.insert(key, key);
+        }
+        for (start, offset) in [
+            (id(3, 2), 1),
+            (id(3, 5), 2),
+            (id(4, 0), 3),
+            (id(127, 255), 4),
+            (id(255, 1), 0),
+            (id(0, 0), 0),
+        ] {
+            let expected: Vec<_> = ordered[offset..]
+                .iter()
+                .chain(&ordered[..offset])
+                .copied()
+                .collect();
+            let actual: Vec<_> = map
+                .range_from_wrapping(start, 100)
+                .map(|(key, value)| {
+                    assert_eq!(key, value);
+                    *key
+                })
+                .collect();
+            assert_eq!(actual, expected, "start={start:?}");
+            assert_eq!(
+                actual
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                ordered.len()
+            );
+        }
+        assert!(map.range_from_wrapping(id(3, 2), 0).next().is_none());
+        assert_eq!(
+            map.range_from_wrapping(id(255, 0), 1)
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            vec![id(255, 0)]
+        );
+        let empty: Sharded<AccountId, u32> = Sharded::default();
+        assert!(empty.range_from_wrapping(id(255, 0), 100).next().is_none());
+    }
+
+    #[test]
+    fn wrapping_range_bounds_rejected_entries_and_skips_a_large_prefix_by_seek() {
+        use std::{cell::Cell, cmp::Ordering, rc::Rc};
+        #[derive(Clone)]
+        struct CountedKey {
+            account: AccountId,
+            comparisons: Rc<Cell<usize>>,
+        }
+        impl PartialEq for CountedKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.account == other.account
+            }
+        }
+        impl Eq for CountedKey {}
+        impl PartialOrd for CountedKey {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl Ord for CountedKey {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.comparisons.set(self.comparisons.get() + 1);
+                self.account.cmp(&other.account)
+            }
+        }
+        impl ShardKey for CountedKey {
+            fn shard(&self) -> usize {
+                self.account.shard()
+            }
+        }
+        let comparisons = Rc::new(Cell::new(0));
+        let key = |value: u32| {
+            let mut bytes = [3; 32];
+            bytes[28..].copy_from_slice(&value.to_be_bytes());
+            CountedKey {
+                account: AccountId::from_bytes(bytes),
+                comparisons: Rc::clone(&comparisons),
+            }
+        };
+        let mut map = Sharded::default();
+        for value in 0..5_000 {
+            map.insert(key(value), value);
+        }
+        comparisons.set(0);
+        let values: Vec<_> = map
+            .range_from_wrapping(key(2_500), 4)
+            .map(|(_, value)| *value)
+            .collect();
+        assert_eq!(values, vec![2_500, 2_501, 2_502, 2_503]);
+        assert!(
+            comparisons.get() < 128,
+            "range setup compared {} keys instead of seeking past the 2,500-key prefix",
+            comparisons.get()
+        );
+        for budget in [0, 1, 4, 128, 6_000] {
+            let calls = Cell::new(0);
+            let found = map
+                .range_from_wrapping(key(4_990), budget)
+                .filter(|_| {
+                    calls.set(calls.get() + 1);
+                    false
+                })
+                .take(2)
+                .count();
+            assert_eq!(found, 0);
+            assert_eq!(
+                calls.get(),
+                budget.min(5_000),
+                "rejected members still spend the examined budget"
+            );
+        }
     }
 }

@@ -850,6 +850,19 @@ impl GovernanceState {
             .map(|(account_id, member)| (*account_id, member.membership))
     }
 
+    /// Samples current members in AccountId order from an inclusive start, wrapping once.
+    /// The examined-member budget applies before a caller filters busy/self/cooldown entries,
+    /// so even an entirely rejected sample cannot turn into a full member walk.
+    pub fn members_from_wrapping(
+        &self,
+        start: AccountId,
+        examined_budget: usize,
+    ) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {
+        self.members
+            .range_from_wrapping(start, examined_budget)
+            .map(|(account, member)| (*account, member.membership))
+    }
+
     /// Current live accounts, from fixed-size shard metadata rather than a member walk.
     #[must_use]
     pub fn member_count(&self) -> usize {
@@ -1746,5 +1759,88 @@ impl GovernanceView for GovernanceState {
 
     fn statement_free(&self, loss_id: RoomOperationId) -> bool {
         self.view.statement_free(loss_id)
+    }
+}
+
+#[cfg(test)]
+mod member_range_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn account(first: u8, last: u8) -> AccountId {
+        let mut bytes = [0; 32];
+        bytes[0] = first;
+        bytes[31] = last;
+        AccountId::from_bytes(bytes)
+    }
+
+    fn member(account: AccountId) -> Member {
+        Member {
+            membership: RoomOperationId::from_bytes(*account.as_bytes()),
+            permissions: RoomPermissions::NONE,
+            admin: false,
+            appointments: BTreeSet::new(),
+            roles: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn public_member_range_wraps_once_and_budgets_before_idle_filtering() {
+        let mut state = GovernanceState::empty(RoomId::from_bytes([9; 32]));
+        let keys = [
+            account(1, 1),
+            account(3, 1),
+            account(4, 1),
+            account(128, 1),
+            account(255, 1),
+        ];
+        for key in keys {
+            state.members.insert(key, member(key));
+        }
+        let snapshot = state.clone();
+        let expected = [keys[3], keys[4], keys[0], keys[1], keys[2]];
+        assert_eq!(
+            state
+                .members_from_wrapping(account(127, 255), 100)
+                .map(|(key, incarnation)| {
+                    assert_eq!(incarnation, RoomOperationId::from_bytes(*key.as_bytes()));
+                    key
+                })
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for budget in [0, 1, 3, 100] {
+            let examined = Cell::new(0);
+            assert_eq!(
+                state
+                    .members_from_wrapping(account(128, 1), budget)
+                    .filter(|_| {
+                        examined.set(examined.get() + 1);
+                        false
+                    })
+                    .take(2)
+                    .count(),
+                0
+            );
+            assert_eq!(examined.get(), budget.min(keys.len()));
+        }
+        state.members.remove(&keys[3]);
+        let added = account(129, 1);
+        state.members.insert(added, member(added));
+        assert_eq!(snapshot.member_count(), keys.len());
+        assert_eq!(
+            snapshot
+                .members_from_wrapping(keys[3], 2)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>(),
+            vec![keys[3], keys[4]]
+        );
+        assert_eq!(
+            state
+                .members_from_wrapping(keys[3], 2)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>(),
+            vec![added, keys[4]]
+        );
     }
 }
