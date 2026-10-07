@@ -49,6 +49,8 @@ const PUSH_TO_TALK = "push_to_talk";
  * Reads the voice store and loads the device list when it mounts.
  */
 export function ScopedVoiceSettings() {
+  const accountId = useScopedVoiceStore((state) => state.accountId);
+  const activation = useScopedVoiceStore((state) => state.activation);
   const devices = useScopedVoiceStore((state) => state.devices);
   const devicesStatus = useScopedVoiceStore((state) => state.devicesStatus);
   const devicesErrorCode = useScopedVoiceStore((state) => state.devicesErrorCode);
@@ -59,8 +61,9 @@ export function ScopedVoiceSettings() {
   const errorCode = useScopedVoiceStore((state) => state.errorCode);
 
   useEffect(() => {
+    if (accountId === null) return;
     void loadScopedVoiceDevices(scopedVoiceStore);
-  }, []);
+  }, [accountId, activation]);
 
   return (
     <ScopedVoiceSettingsControls
