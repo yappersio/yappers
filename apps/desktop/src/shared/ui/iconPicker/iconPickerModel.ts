@@ -3,6 +3,7 @@
 // in the grid. The view (IconPicker.tsx) only renders and moves focus.
 
 import type { MessageCatalog } from "../../../i18n/types";
+import type { IconDisplayNames } from "../icons/game/displayName";
 import {
   GAME_ICON_CATEGORIES,
   type GameIconCategory,
@@ -54,8 +55,30 @@ interface IndexedEntry extends IconEntry {
 }
 
 const indexes = new WeakMap<GameIconRegistry, readonly IndexedEntry[]>();
+const localizedIndexes = new WeakMap<
+  GameIconRegistry,
+  WeakMap<IconDisplayNames, readonly IndexedEntry[]>
+>();
 
-function indexOf(icons: GameIconRegistry): readonly IndexedEntry[] {
+function indexOf(icons: GameIconRegistry, names?: IconDisplayNames): readonly IndexedEntry[] {
+  if (names !== undefined) {
+    let byNames = localizedIndexes.get(icons);
+    if (byNames === undefined) {
+      byNames = new WeakMap();
+      localizedIndexes.set(icons, byNames);
+    }
+    let localized = byNames.get(names);
+    if (localized === undefined) {
+      localized = indexOf(icons).map((entry) => ({
+        ...entry,
+        names: names[entry.id] === undefined
+          ? entry.names
+          : [...entry.names, foldSearchText(names[entry.id])],
+      }));
+      byNames.set(names, localized);
+    }
+    return localized;
+  }
   let index = indexes.get(icons);
   if (index === undefined) {
     index = Object.entries(icons).map(([id, def]) => ({
@@ -86,8 +109,12 @@ function wordRank(entry: IndexedEntry, word: string): number {
  * name, then the start of, and part of, a search word. Equal matches keep library order, and an
  * empty query matches every icon in library order.
  */
-export function searchGameIcons(icons: GameIconRegistry, query: string): readonly IconEntry[] {
-  const index = indexOf(icons);
+export function searchGameIcons(
+  icons: GameIconRegistry,
+  query: string,
+  names?: IconDisplayNames,
+): readonly IconEntry[] {
+  const index = indexOf(icons, names);
   const words = foldSearchText(query).split(/\s+/u).filter((word) => word !== "");
   if (words.length === 0) return index;
   const hits: { entry: IndexedEntry; score: number; position: number }[] = [];
