@@ -404,6 +404,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }, [syncEngine]);
 
   const stopGeometryRestore = useCallback(() => {
+    if (geometryTarget.current === null && geometryFrame.current === null) return;
     if (geometryFrame.current !== null) cancelAnimationFrame(geometryFrame.current);
     geometryFrame.current = null;
     geometryTarget.current = null;
