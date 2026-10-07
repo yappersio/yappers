@@ -16,6 +16,7 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { profilePreview } from "../../dev/PreviewProfiler";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -321,7 +322,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           </div>
         )}
 
-        {phase === "ready" && (
+        {phase === "ready" && profilePreview("timeline", (
           <ScopedChannelTimeline
             spaceId={spaceId}
             channelId={channelId}
@@ -349,7 +350,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             highlightId={highlightId}
             onHighlightEnd={onHighlightEnd}
           />
-        )}
+        ))}
 
         {degraded && (
           <p data-scope="space-channel" data-part="notice" data-type="caption" role="status" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-notice">
@@ -364,7 +365,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         )}
       </div>
 
-      {phase !== "error" && (
+      {phase !== "error" && profilePreview("composer", (
         <ScopedComposer
           accountId={accountId}
           spaceId={spaceId}
@@ -380,7 +381,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           inputRef={composerRef}
           securityNote={securityNote}
         />
-      )}
+      ))}
     </div>
   );
 });

@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { profilePreview } from "../dev/PreviewProfiler";
 
 import { I18nProvider } from "../i18n/I18nProvider";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
@@ -36,7 +37,7 @@ export function mountDesktopApp(container: HTMLElement): void {
     removeGuard();
   };
   desktopRoot = createRoot(container);
-  desktopRoot.render(
+  desktopRoot.render(profilePreview("desktop",
     <StrictMode>
       <I18nProvider initialPreference={preference} systemLanguages={systemLanguages}>
         <HubMotionProvider>
@@ -49,7 +50,7 @@ export function mountDesktopApp(container: HTMLElement): void {
         </HubMotionProvider>
       </I18nProvider>
     </StrictMode>,
-  );
+  ));
 }
 
 export function unmountDesktopApp(): void {
