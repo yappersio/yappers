@@ -3183,3 +3183,102 @@ async fn a_withheld_topic_is_refused_until_released() {
         "a frame naming a released topic was refused"
     );
 }
+
+/// F1: the old session registered before the third member opened its lane.
+/// Its graft must get a GossipPush, not an OpsPush from a later repair.
+#[tokio::test(start_paused = true)]
+async fn a_graft_for_a_lane_opened_after_the_session_registered_is_answered() {
+    const LINK: Duration = Duration::from_millis(50);
+    const TWO_RTT: Duration = Duration::from_millis(200);
+    let owner = TestAccount::create("f1-old-session-owner").await;
+    let member = TestAccount::create("f1-old-session-member").await;
+    let third = TestAccount::create("f1-new-lane-author").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let network = MemoryNetwork::new().with_link_delay(LINK);
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (180, 181)).await;
+    let topic = channel_topic(room_id, channel_id);
+    peer.write(graft(topic, None)).await;
+    assert!(
+        peer.next_frame(LIVE_BOUND, |kind| matches!(
+            kind,
+            RoomScopedFrameKind::Heads { .. }
+        )
+        .then_some(()))
+            .await
+            .is_some()
+    );
+    settle().await;
+    let opened = open_member_lane(&owner, &third, room_id, channel_id, 2_000);
+    settle().await;
+    let began = tokio::time::Instant::now();
+    peer.write(graft(topic, Some(opened))).await;
+    assert_eq!(
+        peer.next_frame(TWO_RTT.saturating_sub(began.elapsed()), |kind| {
+            pushed_round(kind, opened).filter(|round| *round == GRAFT_ROUND)
+        })
+        .await,
+        Some(GRAFT_ROUND),
+        "a new lane is answered by the old session's actual GossipPush before repair grace"
+    );
+    assert!(began.elapsed() <= TWO_RTT);
+    assert!(began.elapsed() < GOSSIP_ANNOUNCED_GRACE);
+    peer.stop().await;
+}
+
+/// An archived channel keeps the authority topic but intentionally no writer
+/// lanes. A late signed lane operation must not demand repeated reader refresh.
+#[tokio::test(start_paused = true)]
+async fn an_archived_channels_authority_only_topic_does_not_refresh_for_late_writer_operations() {
+    let owner = TestAccount::create("f1-archived-owner").await;
+    let member = TestAccount::create("f1-archived-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    open_member_lane(&owner, &member, room_id, channel_id, 2_000);
+    let (late, _) = authored(&member, room_id, channel_id, "late history", 2_100);
+    let scope = late.unsigned.id_body.scope;
+    let lane = derive_room_scope_id(&scope).unwrap();
+    let topic = channel_topic(room_id, channel_id);
+    assert!(super::gossip::writer_lane_channel_is_live(
+        &owner.app, &scope
+    ));
+    assert!(
+        sync::visible_scopes_for_peer(&owner.app, room_id, member.account_id())
+            .unwrap()
+            .iter()
+            .any(|visible| derive_room_scope_id(visible).unwrap() == lane)
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .archive_channel(&owner.device, room_id, channel_id, 2_200)
+        .unwrap();
+    let visible = sync::visible_scopes_for_peer(&owner.app, room_id, member.account_id()).unwrap();
+    assert!(
+        visible
+            .iter()
+            .any(|scope| derive_room_scope_id(scope).unwrap() == topic),
+        "deletion authority still travels on the channel topic"
+    );
+    assert!(
+        !visible
+            .iter()
+            .any(|scope| derive_room_scope_id(scope).unwrap() == lane),
+        "archived content is deliberately not readable"
+    );
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(
+        state.is_member(member.account_id()),
+        "current membership is unchanged"
+    );
+    assert!(
+        state
+            .channel_lane_basis(channel_id, member.account_id())
+            .is_some(),
+        "the access basis remains; archive is the cause"
+    );
+    for _ in 0..3 {
+        assert!(
+            !super::gossip::writer_lane_channel_is_live(&owner.app, &late.unsigned.id_body.scope),
+            "late writer content cannot request an unproductive reader refresh"
+        );
+    }
+}

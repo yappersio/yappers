@@ -227,7 +227,7 @@ use crate::HubApp;
 use super::{
     ScopedRoomError,
     admission::{ScopedAdmissionRejectReason, ScopedAdmissionReport},
-    authoring, index, objects,
+    authoring, governance, index, objects,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
 };
@@ -1522,7 +1522,8 @@ impl SessionGossip {
 struct GossipPeer {
     /// The writer queues of its live sessions, newest last.
     sessions: Vec<(u64, WeakWriterQueue)>,
-    /// Every scope it may read, by the topic that scope travels on.
+    /// Every scope it may read, by topic; each vector sorted and deduplicated
+    /// by `topic_scopes`, so new-lane checks do not walk stored lane history.
     topics: BTreeMap<RoomScopeId, Vec<RoomScopeId>>,
 }
 
@@ -2018,10 +2019,10 @@ impl GossipDriver {
         });
         self.shared.digests().invalidate(topics);
         let mut actions = Vec::new();
-        let readers_may_change = admission
-            .operations
-            .iter()
-            .any(|live| changes_readers(&live.operation));
+        let readers_may_change = admission.operations.iter().any(|live| {
+            changes_readers(&live.operation)
+                || self.new_writer_lane_changes_readers(&live.operation)
+        });
         if readers_may_change {
             self.refresh_peers(&mut actions).await;
         }
@@ -2533,6 +2534,27 @@ impl GossipDriver {
                 }
             }
         }
+    }
+
+    /// Writer lanes can first appear after sessions registered. A fresh peer's
+    /// cache must not mask an older peer's missing lane. Recompute permissions
+    /// through the ordinary visibility path, never append a scope directly.
+    fn new_writer_lane_changes_readers(&self, operation: &SignedRoomScopedOperation) -> bool {
+        let scope = &operation.unsigned.id_body.scope;
+        if scope.kind != RoomScopeKind::WRITER_LANE {
+            return false;
+        }
+        let Ok(scope_id) = derive_room_scope_id(scope) else {
+            return false;
+        };
+        let Ok(Some(topic)) = derive_room_scoped_gossip_topic(scope) else {
+            return false;
+        };
+        lane_absent_from_peer_cache(&self.peers, topic, scope_id)
+            && self
+                .app
+                .upgrade()
+                .is_some_and(|app| writer_lane_channel_is_live(&app, scope))
     }
 
     /// Sends every session of `peer` a heads round for `visible`.
@@ -3209,6 +3231,99 @@ impl PushFrame {
     }
 }
 
+/// Archived channels retain their authority topic to spread deletion, while
+/// deliberately exposing no writer lanes. That absence cannot be repaired by
+/// refreshing the readers' cache and must not trigger a refresh per late op.
+pub(super) fn writer_lane_channel_is_live(app: &HubApp, scope: &RoomScopeIdBody) -> bool {
+    let Some(channel) = scope.channel_id else {
+        return false;
+    };
+    governance::state(app, scope.room_id)
+        .is_ok_and(|state| !state.is_archived() && !state.is_channel_archived(channel))
+}
+
+fn lane_absent_from_peer_cache(
+    peers: &BTreeMap<AccountId, GossipPeer>,
+    topic: RoomScopeId,
+    lane: RoomScopeId,
+) -> bool {
+    peers
+        .values()
+        .filter_map(|peer| peer.topics.get(&topic))
+        .any(|scopes| scopes.binary_search(&lane).is_err())
+}
+
+#[cfg(test)]
+mod lane_reader_cache_tests {
+    use super::*;
+    #[test]
+    fn a_fresh_peers_lane_does_not_mask_an_older_peers_missing_lane() {
+        let topic = RoomScopeId::from_bytes([91; 32]);
+        let lane = RoomScopeId::from_bytes([92; 32]);
+        let mut old = GossipPeer::default();
+        old.topics.insert(topic, Vec::new());
+        let mut fresh = GossipPeer::default();
+        fresh.topics.insert(topic, vec![lane]);
+        let mut peers = BTreeMap::from([
+            (AccountId::from_bytes([93; 32]), old),
+            (AccountId::from_bytes([94; 32]), fresh),
+        ]);
+        assert!(lane_absent_from_peer_cache(&peers, topic, lane));
+        peers
+            .get_mut(&AccountId::from_bytes([93; 32]))
+            .unwrap()
+            .topics
+            .insert(topic, vec![lane]);
+        assert!(!lane_absent_from_peer_cache(&peers, topic, lane));
+        // A peer with no read access to the topic never demands a lane refresh.
+        peers.insert(AccountId::from_bytes([95; 32]), GossipPeer::default());
+        assert!(!lane_absent_from_peer_cache(&peers, topic, lane));
+    }
+    #[test]
+    fn topic_cache_sorts_and_deduplicates_scrambled_lane_history_for_binary_search() {
+        let room = RoomId::from_bytes([101; 32]);
+        let channel = hub_core::ids::RoomChannelId::from_bytes([102; 32]);
+        let membership = RoomOperationId::from_bytes([103; 32]);
+        let authority = authoring::channel_scope(room, channel);
+        let topic = derive_room_scope_id(&authority).unwrap();
+        for count in [64_u16, 512] {
+            let mut lanes: Vec<_> = (0..count)
+                .map(|index| {
+                    let mut bytes = [0; 32];
+                    bytes[..2].copy_from_slice(&index.to_le_bytes());
+                    bytes[31] = 1;
+                    authoring::writer_scope(room, channel, AccountId::from_bytes(bytes), membership)
+                })
+                .collect();
+            lanes.sort_unstable_by_key(|scope| {
+                std::cmp::Reverse(derive_room_scope_id(scope).unwrap())
+            });
+            let present = derive_room_scope_id(&lanes[0]).unwrap();
+            lanes.extend([lanes[0], lanes[1], authority]);
+            let topics = topic_scopes(&lanes);
+            let scopes = &topics[&topic];
+            assert_eq!(scopes.len(), usize::from(count) + 1);
+            assert!(scopes.windows(2).all(|pair| pair[0] < pair[1]));
+            let peers = BTreeMap::from([(
+                AccountId::from_bytes([104; 32]),
+                GossipPeer {
+                    sessions: Vec::new(),
+                    topics,
+                },
+            )]);
+            assert!(!lane_absent_from_peer_cache(&peers, topic, present));
+            let missing = derive_room_scope_id(&authoring::writer_scope(
+                room,
+                channel,
+                AccountId::from_bytes([250; 32]),
+                membership,
+            ))
+            .unwrap();
+            assert!(lane_absent_from_peer_cache(&peers, topic, missing));
+        }
+    }
+}
+
 /// `visible`'s scope ids grouped by the topic each travels on; a scope on no
 /// topic is left out.
 fn topic_scopes(visible: &[RoomScopeIdBody]) -> BTreeMap<RoomScopeId, Vec<RoomScopeId>> {
@@ -3220,6 +3335,10 @@ fn topic_scopes(visible: &[RoomScopeIdBody]) -> BTreeMap<RoomScopeId, Vec<RoomSc
         if let Ok(scope_id) = derive_room_scope_id(scope) {
             topics.entry(topic).or_default().push(scope_id);
         }
+    }
+    for scopes in topics.values_mut() {
+        scopes.sort_unstable();
+        scopes.dedup();
     }
     topics
 }
