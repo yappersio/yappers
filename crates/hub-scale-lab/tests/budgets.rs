@@ -14,6 +14,9 @@ use hub_scale_lab::{
     scenarios::{self, Scenario},
 };
 
+#[path = "support/budget_lifecycle.rs"]
+mod budget_lifecycle;
+
 fn measured<T>(result: LabResult<T>) -> T {
     result.unwrap_or_else(|error| panic!("{error}"))
 }
@@ -35,6 +38,7 @@ fn by_members<T>(measure: fn(usize) -> LabResult<T>) -> [T; 2] {
 
 #[test]
 fn a_message_applied_stays_flat_from_50_to_500_members() {
+    let _lifecycle = budget_lifecycle::lock();
     let [small, large] = by_members(scenarios::message_applied);
     judge(
         scenarios::MESSAGE_APPLIED,
@@ -46,12 +50,14 @@ fn a_message_applied_stays_flat_from_50_to_500_members() {
 
 #[test]
 fn a_join_applied_stays_flat_from_50_to_500_members() {
+    let _lifecycle = budget_lifecycle::lock();
     let [small, large] = by_members(scenarios::join);
     judge(scenarios::JOIN, &small, &large, &[&small, &large]);
 }
 
 #[test]
 fn a_role_change_applied_stays_flat_from_50_to_500_members() {
+    let _lifecycle = budget_lifecycle::lock();
     let [small, large] = by_members(scenarios::role_change);
     judge(scenarios::ROLE_CHANGE, &small, &large, &[&small, &large]);
 }
@@ -60,6 +66,7 @@ fn a_role_change_applied_stays_flat_from_50_to_500_members() {
 #[ignore = "R-STORE-3: opening a Space store still grows with its history (33.5 ms at 10x \
            against 15.8 ms at 1x); P1.4 removes the remaining open-time work"]
 fn a_start_stays_flat_from_1x_to_10x_space_history() {
+    let _lifecycle = budget_lifecycle::lock();
     let small = measured(scenarios::space_start(1));
     let large = measured(scenarios::space_start(10));
     judge(scenarios::SPACE_START, &small, &large, &[&small, &large]);
@@ -67,6 +74,7 @@ fn a_start_stays_flat_from_1x_to_10x_space_history() {
 
 #[test]
 fn a_message_applied_stays_flat_from_10_to_50_spaces() {
+    let _lifecycle = budget_lifecycle::lock();
     let (message_10, start_10) = measured(scenarios::many_spaces(10));
     let (message_50, start_50) = measured(scenarios::many_spaces(50));
     let mut report = scenarios::MANY_SPACES.report("");
@@ -88,6 +96,7 @@ fn a_message_applied_stays_flat_from_10_to_50_spaces() {
 #[ignore = "A-15: every loss re-keys every channel with one sealed key per reader device, \
             and A-11: the denial reads the whole Space scope; enable when fixed"]
 fn a_kick_with_rotation_stays_flat_from_50_to_500_members() {
+    let _lifecycle = budget_lifecycle::lock();
     let [(owner_small, reader_small), (owner_large, reader_large)] =
         by_members(scenarios::kick_with_rotation);
     let costs = [&owner_small, &owner_large, &reader_small, &reader_large];
@@ -100,12 +109,14 @@ fn a_kick_with_rotation_stays_flat_from_50_to_500_members() {
             member device; enable when fixed (this measures the author's store work, the \
             batch itself needs the probe P-SCALE-LAB names)"]
 fn a_message_sent_stays_flat_from_50_to_500_members() {
+    let _lifecycle = budget_lifecycle::lock();
     let [small, large] = by_members(scenarios::message_sent);
     judge(scenarios::MESSAGE_SENT, &small, &large, &[&small, &large]);
 }
 
 #[test]
 fn the_channel_list_per_message_stays_flat_from_1x_to_10x_history() {
+    let _lifecycle = budget_lifecycle::lock();
     let small = measured(scenarios::channel_list_per_message(1));
     let large = measured(scenarios::channel_list_per_message(10));
     judge(scenarios::CHANNEL_LIST, &small, &large, &[&small, &large]);
@@ -115,6 +126,7 @@ fn the_channel_list_per_message_stays_flat_from_1x_to_10x_history() {
 #[ignore = "A-5: every DM appends to the never-pruned account log and rebuilds the whole \
             account view; enable when fixed"]
 async fn a_dm_stays_flat_from_1x_to_10x_account_history() {
+    let _lifecycle = budget_lifecycle::lock();
     let small = measured(scenarios::dm(1).await);
     let large = measured(scenarios::dm(10).await);
     let mut report = scenarios::DM.report("");
