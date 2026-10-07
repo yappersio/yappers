@@ -9,7 +9,7 @@ use std::{
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -220,6 +220,7 @@ pub enum HubProtocol {
     ByteStream,
     LiveAudio,
     AccountRecovery,
+    ProfilePhoto,
 }
 
 impl HubProtocol {
@@ -238,6 +239,7 @@ impl HubProtocol {
             Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
             Self::AccountRecovery => ALPN_ACCOUNT_RECOVERY,
+            Self::ProfilePhoto => ALPN_PROFILE_PHOTO,
         }
     }
 
@@ -256,6 +258,7 @@ impl HubProtocol {
             Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
             Self::AccountRecovery => "account-recovery",
+            Self::ProfilePhoto => "profile-photo",
         }
     }
 }

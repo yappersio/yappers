@@ -61,6 +61,7 @@ pub mod peer_governance_exchange;
 pub mod presence_state;
 pub mod profile_avatar;
 pub mod profile_card;
+pub mod profile_photo;
 pub mod receipt;
 pub mod recovery;
 pub mod relationship;
@@ -137,6 +138,7 @@ pub const ALPN_ROOM_SCOPED_PREVIEW: &[u8] = b"/hub/room-scoped-preview/1";
 pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
 /// P-MULTI-DEVICE-DM, D2: the DM history log session between current siblings (`dm_history`).
 pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
+pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,

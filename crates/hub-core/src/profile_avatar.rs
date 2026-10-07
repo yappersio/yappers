@@ -17,14 +17,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::CanonicalShapeError,
-    ids::CiphertextBlobHash,
+    ids::ProfilePhotoHash,
     limits::{PROFILE_SMALL_AVATAR_BYTES, PROFILE_SMALL_AVATAR_MAX_DIMENSION},
 };
 
 /// An immutable small avatar, named by the BLAKE3 hash of its image bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProfileAvatarBlobRef {
-    pub hash: CiphertextBlobHash,
+    pub hash: ProfilePhotoHash,
     pub bytes: u64,
 }
 
@@ -35,7 +35,7 @@ impl ProfileAvatarBlobRef {
             return None;
         }
         Some(Self {
-            hash: CiphertextBlobHash::from_bytes(*blake3::hash(encoded).as_bytes()),
+            hash: ProfilePhotoHash::from_bytes(*blake3::hash(encoded).as_bytes()),
             bytes: u64::try_from(encoded.len()).ok()?,
         })
     }

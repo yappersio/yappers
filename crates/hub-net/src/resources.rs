@@ -448,7 +448,17 @@ impl ProtocolLimits {
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
+            HubProtocol::ProfilePhoto => Self::profile_photo(),
         }
+    }
+
+    const fn profile_photo() -> Self {
+        let mut limits = Self::new(8, 1, 1, 3, 10, 3, 3);
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
+                as u32,
+        );
+        limits
     }
 
     const fn dm_history() -> Self {
@@ -1344,6 +1354,19 @@ mod authority_transfer_tests {
         );
         assert!(limits.frame_read_timeout >= std::time::Duration::from_secs(60));
         assert!(limits.handler_timeout.unwrap() > limits.frame_read_timeout);
+    }
+
+    #[test]
+    fn profile_photos_bound_one_endpoint_and_one_short_lived_frame_stream() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::ProfilePhoto);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
+        assert_eq!(limits.max_bi_streams, 1);
+        assert_eq!(limits.max_uni_streams, 0);
+        assert_eq!(limits.frame_read_timeout, std::time::Duration::from_secs(3));
+        assert_eq!(
+            limits.frame_write_timeout,
+            std::time::Duration::from_secs(3)
+        );
     }
 }
 

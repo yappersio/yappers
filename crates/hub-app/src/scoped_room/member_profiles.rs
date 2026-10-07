@@ -1030,7 +1030,7 @@ fn local_card(
         .flatten()
     {
         Some(Some(reference)) => Some(MemberPhoto {
-            hash: reference.hash,
+            hash: hub_core::ids::CiphertextBlobHash::from_bytes(reference.hash.into_bytes()),
             bytes: u32::try_from(reference.bytes).ok()?,
         }),
         Some(None) => profile

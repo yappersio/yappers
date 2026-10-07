@@ -322,8 +322,8 @@ async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
     .await
     .unwrap();
     let alice_router = hub_net::HubRouterBuilder::new(alice_endpoint.clone())
-        .accept_raw(
-            crate::profile_photo::PROFILE_PHOTO_ALPN,
+        .accept_handler(
+            hub_net::HubProtocol::ProfilePhoto,
             crate::profile_photo::ProfilePhotoHandler::new(
                 Arc::clone(&alice.app),
                 alice.account_id,
@@ -343,23 +343,40 @@ async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
     // authenticated request gives Iroh the peer's direct address without copying any photo.
     let connection = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        bob_endpoint.connect(
-            alice_endpoint.addr(),
-            crate::profile_photo::PROFILE_PHOTO_ALPN,
-        ),
+        hub_net::HubDialer::new(hub_net::HubProtocol::ProfilePhoto)
+            .connect(&bob_endpoint, alice_endpoint.addr()),
     )
     .await
     .unwrap()
     .unwrap();
-    let (mut send, mut receive) = connection.open_bi().await.unwrap();
-    let mut request = Vec::new();
-    request.extend_from_slice(alice.account_id.as_bytes());
-    request.extend_from_slice(bob.account_id.as_bytes());
-    request.extend_from_slice(&[0x7b; 32]);
-    request.extend_from_slice(&1_u64.to_le_bytes());
-    send.write_all(&request).await.unwrap();
-    send.finish().unwrap();
-    assert_eq!(receive.read_to_end(1).await.unwrap(), vec![0]);
+    let mut stream = connection.open_bi().await.unwrap();
+    let request = hub_core::profile_photo::ProfilePhotoRequest {
+        version: WireVersion::new(),
+        owner_account: alice.account_id,
+        requester_account: bob.account_id,
+        photo: hub_core::profile_avatar::ProfileAvatarBlobRef {
+            hash: hub_core::ids::ProfilePhotoHash::from_bytes([0x7b; 32]),
+            bytes: 1,
+        },
+        ext: Default::default(),
+    };
+    hub_net::write_wire_body(
+        stream.send_mut(),
+        &request,
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+    let response: hub_core::profile_photo::ProfilePhotoResponse =
+        hub_net::read_wire_body(stream.recv_mut(), std::time::Duration::from_secs(3))
+            .await
+            .unwrap();
+    stream
+        .require_response_end(std::time::Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(response.photo, None);
     let photo_recovery = crate::profile_photo::ProfilePhotoRuntime::spawn(
         Arc::clone(&bob.app),
         bob_endpoint.clone(),

@@ -46,6 +46,8 @@ pub enum MessageType {
     DmHistoryHello = 0x0022,
     DmHistoryWant = 0x0023,
     DmHistoryPage = 0x0024,
+    ProfilePhotoRequest = 0x0025,
+    ProfilePhotoResponse = 0x0026,
 }
 
 impl MessageType {
@@ -89,6 +91,8 @@ impl MessageType {
             0x0022 => Some(Self::DmHistoryHello),
             0x0023 => Some(Self::DmHistoryWant),
             0x0024 => Some(Self::DmHistoryPage),
+            0x0025 => Some(Self::ProfilePhotoRequest),
+            0x0026 => Some(Self::ProfilePhotoResponse),
             _ => None,
         }
     }

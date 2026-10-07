@@ -278,8 +278,8 @@ impl AccountProtocolServer {
                 // never a resource-bounded `HubConnection`.
                 .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)?
                 .accept_raw(ALPN_ROOM_SCOPED_PREVIEW, join_preview_handler)?
-                .accept_raw(
-                    crate::profile_photo::PROFILE_PHOTO_ALPN,
+                .accept_handler(
+                    HubProtocol::ProfilePhoto,
                     crate::profile_photo::ProfilePhotoHandler::new(
                         Arc::clone(&app),
                         identity.account_id(),

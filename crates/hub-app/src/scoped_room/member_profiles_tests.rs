@@ -1219,7 +1219,7 @@ async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revis
         .data_dir()
         .join("profile-photos")
         .join(account_hex)
-        .join(hash_hex);
+        .join(&hash_hex);
     let owned_root = std::fs::canonicalize(owner._dir.path()).expect("resolve owned test root");
     let canonical_photo = std::fs::canonicalize(&photo_path).expect("resolve owned photo fixture");
     assert!(
@@ -1229,6 +1229,18 @@ async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revis
     let retained_path = photo_path.with_extension("retained-test-photo");
     std::fs::rename(&photo_path, &retained_path)
         .expect("retain photo outside the active hash path");
+    // Own photos now remain available through verified staging twins as well. Retain
+    // those outside the lookup prefix so this fixture truly has no available photo bytes.
+    let staging_prefix = format!("{hash_hex}.staging-");
+    for entry in std::fs::read_dir(photo_path.parent().unwrap()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().starts_with(&staging_prefix) {
+            let source = std::fs::canonicalize(entry.path()).unwrap();
+            assert!(source.starts_with(&owned_root));
+            let target = entry.path().with_file_name(format!("retained-test-{}", entry.file_name().to_string_lossy()));
+            std::fs::rename(source, target).expect("retain this owned staging fixture outside lookup");
+        }
+    }
     assert!(matches!(
         owner.app.profile_avatar(owner_id),
         Err(crate::ProfileAvatarError::PhotoPending)
@@ -1265,7 +1277,7 @@ async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revis
         .await
         .expect("the live session advertises its owner despite missing photo bytes");
     let named = MemberPhoto {
-        hash: reference.hash,
+        hash: hub_core::ids::CiphertextBlobHash::from_bytes(reference.hash.into_bytes()),
         bytes: u32::try_from(reference.bytes).expect("bounded photo length"),
     };
     assert_eq!(advertised.unsigned.ext.photo, Some(named));

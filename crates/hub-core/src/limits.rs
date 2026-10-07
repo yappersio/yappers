@@ -1532,6 +1532,10 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DmHistoryHello => DM_HISTORY_HELLO_BODY_BYTES,
         MessageType::DmHistoryWant => DM_HISTORY_WANT_BODY_BYTES,
         MessageType::DmHistoryPage => DM_HISTORY_PAGE_BODY_BYTES,
+        MessageType::ProfilePhotoRequest => crate::profile_photo::PROFILE_PHOTO_REQUEST_BODY_BYTES,
+        MessageType::ProfilePhotoResponse => {
+            crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
+        }
         MessageType::RoomSession
         | MessageType::RoomLive
         | MessageType::RoomBootstrap

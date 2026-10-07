@@ -4,7 +4,7 @@ use hub_core::{
         OperationCausalParents, ProfileBannerKey, ProfileDisplayName, ProfileSet, ProfileSetExt,
         ProfileSmallAvatar, ProfileText,
     },
-    ids::{AccountId, CiphertextBlobHash, DeviceId, ManifestId},
+    ids::{AccountId, DeviceId, ManifestId, ProfilePhotoHash},
     limits::PROFILE_SMALL_AVATAR_BYTES,
     profile_avatar::ProfileAvatarBlobRef,
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
@@ -93,7 +93,7 @@ fn avatar_references_reject_zero_hash_empty_and_oversized_photos() {
     let reference = ProfileAvatarBlobRef::of(&[9; 400]).unwrap();
     for invalid in [
         ProfileAvatarBlobRef {
-            hash: CiphertextBlobHash::from_bytes([0; 32]),
+            hash: ProfilePhotoHash::from_bytes([0; 32]),
             ..reference
         },
         ProfileAvatarBlobRef {

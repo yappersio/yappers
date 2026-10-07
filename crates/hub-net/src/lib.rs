@@ -29,7 +29,8 @@ pub mod voice_link;
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK, MVP_ALPNS,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_VOICE_LINK,
+    MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -154,6 +155,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_FRIEND_PACKET => Some("friend-packet"),
         ALPN_DEVICE_SYNC => Some("device-sync"),
         ALPN_DM_HISTORY => Some("dm-history"),
+        ALPN_PROFILE_PHOTO => Some("profile-photo"),
         ALPN_PAIRING => Some("pairing"),
         ALPN_MAILBOX => Some("mailbox"),
         ALPN_DEVICE_CATALOG => Some("device-catalog"),

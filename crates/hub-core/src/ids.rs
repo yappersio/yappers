@@ -100,6 +100,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// BLAKE3 hash of the plaintext image bytes of an immutable profile photo.
+    ProfilePhotoHash,
+    32
+);
+fixed_id!(
     /// Domain-separated digest of one canonical Space Blob GET intent.
     SpaceBlobGetIntentDigest,
     32
