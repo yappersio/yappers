@@ -4444,7 +4444,7 @@ fn require_channel_manager(
 pub(crate) fn lab_admission_paths(
     app: &HubApp,
     room_id: RoomId,
-) -> tokio::sync::mpsc::UnboundedReceiver<(RoomOperationId, &'static str)> {
+) -> tokio::sync::mpsc::UnboundedReceiver<(RoomOperationId, &'static str, std::time::Instant)> {
     let mut live = app.scoped_room_runtime.subscribe_live(room_id);
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -4459,7 +4459,10 @@ pub(crate) fn lab_admission_paths(
                             registry::ScopedAdmissionPath::Pulled => "pulled",
                         };
                         let id = admitted.operation.unsigned.operation_id;
-                        if sender.send((id, path)).is_err() {
+                        if sender
+                            .send((id, path, tokio::time::Instant::now().into_std()))
+                            .is_err()
+                        {
                             return;
                         }
                     }

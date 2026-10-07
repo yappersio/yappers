@@ -874,6 +874,8 @@ impl ScopedGossipRoom {
             shared: Arc::clone(&shared),
             peers: BTreeMap::new(),
             timers: BinaryHeap::new(),
+            #[cfg(feature = "scale-lab")]
+            lab_answer: None,
             pulled: BTreeMap::new(),
             nudged: BTreeMap::new(),
             awaiting: AwaitingVerdicts::default(),
@@ -1484,7 +1486,31 @@ impl SessionGossip {
     /// already ended takes nothing more, and this session still admits what
     /// its peer pushes.
     fn forward(&self, event: GossipEvent) {
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.room.events.try_send(event) {
+        if let Err(mpsc::error::TrySendError::Full(event)) = self.room.events.try_send(event) {
+            #[cfg(feature = "scale-lab")]
+            {
+                let context = *self
+                    .room
+                    .shared
+                    .lab_context
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let GossipEvent::Graft {
+                    from, operation, ..
+                } = event
+                    && let Some((device, _)) = context
+                {
+                    crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftLost {
+                        device,
+                        from,
+                        operation,
+                        reason: "inbox-full",
+                        at: gossip_now(),
+                    });
+                }
+            }
+            #[cfg(not(feature = "scale-lab"))]
+            let _ = event;
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(super::metrics::SessionEvent::GossipEventDropped);
         }
@@ -1718,7 +1744,24 @@ struct DeferredGraft {
 }
 
 /// One room's gossip driver task (see the module doc).
+#[cfg(feature = "scale-lab")]
+#[derive(Default)]
+struct LabGraftAnswer {
+    peer: Option<AccountId>,
+    topic: Option<RoomScopeId>,
+    operation: Option<RoomOperationId>,
+    operations: BTreeSet<RoomOperationId>,
+    frames: u32,
+    accepted_at: Option<Instant>,
+    skipped_no_scope: u32,
+    skipped_lookup_miss: u32,
+    skipped_object: u32,
+    refused: u32,
+}
+
 struct GossipDriver {
+    #[cfg(feature = "scale-lab")]
+    lab_answer: Option<LabGraftAnswer>,
     app: Weak<HubApp>,
     room_id: RoomId,
     /// The local account, which the local account's other devices'
@@ -2028,6 +2071,13 @@ impl GossipDriver {
             // ADR 0055 plan slice S46g (design section 6.1): content its
             // index holds back travels by anti-entropy alone.
             if !forwards(app.as_deref(), self.room_id, id) {
+                #[cfg(feature = "scale-lab")]
+                crate::lab_support::record(crate::lab_support::LabCounterEvent::ForwardHeldBack {
+                    device: self.me,
+                    operation: id,
+                    kind: live.operation.unsigned.id_body.operation_kind.code(),
+                    at: now,
+                });
                 continue;
             }
             let fed = match live.path {
@@ -2209,6 +2259,19 @@ impl GossipDriver {
     fn handle(&mut self, event: GossipEvent) {
         let (sender, sender_topic) = event.sender();
         if !self.is_neighbour(sender, sender_topic) {
+            #[cfg(feature = "scale-lab")]
+            if let GossipEvent::Graft {
+                from, operation, ..
+            } = event
+            {
+                crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftLost {
+                    device: self.me,
+                    from,
+                    operation,
+                    reason: "non-neighbour",
+                    at: gossip_now(),
+                });
+            }
             return;
         }
         let now = gossip_now();
@@ -2310,18 +2373,17 @@ impl GossipDriver {
                 // An operation the core no longer caches is pushed from the
                 // store, the way a `WantOps` is answered.
                 let stale = operation.filter(|id| !answers(&grafted, from, *id));
-                // The scale lab's graft counter: the answer this device is
-                // about to send, and how many operations it carries.
                 #[cfg(feature = "scale-lab")]
-                let lab_answered = grafted
-                    .iter()
-                    .filter(
-                        |action| matches!(action, RoomGossipAction::Push { to, .. } if *to == from),
-                    )
-                    .count();
+                {
+                    self.lab_answer = Some(LabGraftAnswer {
+                        operation,
+                        peer: Some(from),
+                        topic: Some(topic),
+                        ..Default::default()
+                    });
+                }
                 actions.extend(grafted);
-                #[cfg(feature = "scale-lab")]
-                let mut lab_stale_pushed = false;
+
                 if let Some(id) = stale
                     && let Some(found) = self.readable_operation(from, topic, id)
                 {
@@ -2332,23 +2394,22 @@ impl GossipDriver {
                         round,
                     });
                     in_hand.insert(id, found);
-                    #[cfg(feature = "scale-lab")]
-                    {
-                        lab_stale_pushed = true;
-                    }
                 }
                 #[cfg(feature = "scale-lab")]
+                if let Some(id) = stale
+                    && !in_hand.contains_key(&id)
                 {
-                    let operations = lab_answered + usize::from(lab_stale_pushed);
-                    crate::lab_support::record(
-                        crate::lab_support::LabCounterEvent::GraftAnswered {
-                            device: self.me,
-                            to: from,
-                            topic,
-                            operations: u32::try_from(operations).unwrap_or(u32::MAX),
-                            at: now,
-                        },
-                    );
+                    let scopes = self.readable_scopes(from, topic);
+                    let scope_miss = self.app.upgrade().is_some_and(|app| {
+                        lab_proven_scope_miss(app.store(), self.room_id, &scopes, id)
+                    });
+                    if let Some(answer) = &mut self.lab_answer {
+                        if scope_miss {
+                            answer.skipped_no_scope += 1;
+                        } else {
+                            answer.skipped_lookup_miss += 1;
+                        }
+                    }
                 }
             }
             GossipEvent::Prune { from, topic } => {
@@ -2356,6 +2417,22 @@ impl GossipDriver {
             }
         }
         self.perform(actions, &in_hand, requested);
+        #[cfg(feature = "scale-lab")]
+        if let Some(answer) = self.lab_answer.take() {
+            crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftAnswered {
+                device: self.me,
+                to: sender,
+                topic: sender_topic,
+                operation: answer.operation,
+                operations: answer.operations.len() as u32,
+                frames: answer.frames,
+                skipped_no_scope: answer.skipped_no_scope,
+                skipped_lookup_miss: answer.skipped_lookup_miss,
+                skipped_object: answer.skipped_object,
+                refused: answer.refused,
+                at: answer.accepted_at.unwrap_or(now),
+            });
+        }
     }
 
     /// Makes `peer`'s topics those `visible` spans: it becomes a neighbour of
@@ -2805,7 +2882,20 @@ impl GossipDriver {
                 Some(operation) => operation.clone(),
                 None => match stored_operation(store, &scopes, entry.operation) {
                     Some(operation) => operation,
-                    None => continue,
+                    None => {
+                        #[cfg(feature = "scale-lab")]
+                        if let Some(answer) = self.lab_answer.as_mut().filter(|answer| {
+                            answer.peer == Some(peer) && answer.topic == Some(topic)
+                        }) {
+                            if lab_proven_scope_miss(store, self.room_id, &scopes, entry.operation)
+                            {
+                                answer.skipped_no_scope += 1;
+                            } else {
+                                answer.skipped_lookup_miss += 1;
+                            }
+                        }
+                        continue;
+                    }
                 },
             };
             let object = match entitlement.sends(&app, self.room_id, &operation) {
@@ -2814,6 +2904,14 @@ impl GossipDriver {
                 Err(error) => Err(error.into()),
             };
             let Ok(object) = object else {
+                #[cfg(feature = "scale-lab")]
+                if let Some(answer) = self
+                    .lab_answer
+                    .as_mut()
+                    .filter(|answer| answer.peer == Some(peer) && answer.topic == Some(topic))
+                {
+                    answer.skipped_object += 1;
+                }
                 continue;
             };
             if frame.is_full(object.is_some()) {
@@ -2831,6 +2929,20 @@ impl GossipDriver {
         for frame in frames {
             let queues = self.writers(peer);
             if queues.is_empty() {
+                #[cfg(feature = "scale-lab")]
+                if let Some(answer) = self
+                    .lab_answer
+                    .as_ref()
+                    .filter(|answer| answer.peer == Some(peer) && answer.topic == Some(topic))
+                {
+                    crate::lab_support::record(crate::lab_support::LabCounterEvent::GraftLost {
+                        device: self.me,
+                        from: peer,
+                        operation: answer.operation,
+                        reason: "no-writer",
+                        at: gossip_now(),
+                    });
+                }
                 ended.insert(peer);
                 return;
             }
@@ -2839,9 +2951,18 @@ impl GossipDriver {
                 continue;
             };
             let mut refused = false;
+            #[cfg(feature = "scale-lab")]
+            let enqueue_at = gossip_now();
+            #[cfg(feature = "scale-lab")]
+            let mut accepted = false;
             for queue in queues {
                 match queue.enqueue_push(frame.clone(), requested) {
-                    Ok(true) => {}
+                    Ok(true) => {
+                        #[cfg(feature = "scale-lab")]
+                        {
+                            accepted = true;
+                        }
+                    }
                     Ok(false) => refused = true,
                     Err(error) => {
                         tracing::debug!(
@@ -2851,6 +2972,21 @@ impl GossipDriver {
                             "scoped gossip: a push did not encode"
                         );
                     }
+                }
+            }
+            #[cfg(feature = "scale-lab")]
+            if let Some(answer) = self
+                .lab_answer
+                .as_mut()
+                .filter(|answer| answer.peer == Some(peer) && answer.topic == Some(topic))
+            {
+                answer.refused += u32::from(refused);
+                if accepted {
+                    answer.accepted_at.get_or_insert(enqueue_at);
+                    answer.frames += 1;
+                    answer
+                        .operations
+                        .extend(announcements.iter().map(|entry| entry.operation));
                 }
             }
             // A device of the peer is behind: it hears of them instead, and
@@ -3161,6 +3297,32 @@ fn stored_operation(
             .room_scoped_durable_operation(*scope, operation)
             .ok()
             .flatten()
+    })
+}
+
+/// A peer-cache lookup miss is a scope miss only with positive durable custody
+/// evidence in another known local scope. Missing bytes, failed reads and unknown
+/// scopes remain lookup misses; this diagnostic never controls forwarding.
+#[cfg(feature = "scale-lab")]
+fn lab_proven_scope_miss(
+    store: &Store,
+    room: RoomId,
+    readable: &[RoomScopeId],
+    operation: RoomOperationId,
+) -> bool {
+    let Ok(scopes) = store.room_scoped_known_scopes(room) else {
+        return false;
+    };
+    scopes.into_iter().any(|scope| {
+        let Ok(id) = derive_room_scope_id(&scope) else {
+            return false;
+        };
+        !readable.contains(&id)
+            && store
+                .room_scoped_durable_operation(id, operation)
+                .ok()
+                .flatten()
+                .is_some()
     })
 }
 

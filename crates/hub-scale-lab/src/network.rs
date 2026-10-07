@@ -160,6 +160,10 @@ pub struct LivenessRun {
 /// three sections print them.
 #[derive(Default, Debug)]
 pub struct WindowCounters {
+    /// Diagnostic joins only; enqueue accepted never means socket written.
+    pub tail_verdict: BTreeMap<&'static str, u64>,
+    pub deliveries_near_matched_rotations: u64,
+    pub graft_lost_reasons: BTreeMap<&'static str, u64>,
     /// Grafts naming an operation: sent by this window's askers, answered by
     /// its answerers, and folded by the askers that asked, with the answer
     /// latencies those admissions measured.
@@ -167,6 +171,7 @@ pub struct WindowCounters {
     pub grafts_answered: u64,
     pub graft_answered_operations: u64,
     pub graft_empty_answers: u64,
+    pub graft_lookup_misses: u64,
     pub grafts_admitted: u64,
     pub grafts_dropped: u64,
     pub graft_drop_reasons: BTreeMap<&'static str, u64>,
@@ -373,6 +378,32 @@ Open-channel deliveries by path: {}. One message with its object is {} bytes,   
             }
         );
         let counters = &measured.message_counters;
+        let _ = writeln!(
+            text,
+            "\nTail verdict (enqueue accepted; admission times observed at the lab watcher):\n| Evidence | Count |\n|---|---:|"
+        );
+        for row in TAIL_ROWS {
+            let _ = writeln!(
+                text,
+                "| {row} | {} |",
+                counters.tail_verdict.get(row).copied().unwrap_or(0)
+            );
+        }
+        let _ = writeln!(
+            text,
+            "Deliveries observed within 1.5 s after a matched live rotation: {}",
+            counters.deliveries_near_matched_rotations
+        );
+        let _ = writeln!(
+            text,
+            "Graft silent-drop reasons: {:?}",
+            counters.graft_lost_reasons
+        );
+        let _ = writeln!(
+            text,
+            "Graft lookup misses without proven held scope mismatch: {}",
+            counters.graft_lookup_misses
+        );
         let mut latencies = counters.graft_answer_latencies.clone();
         let _ = writeln!(
             text,
@@ -558,7 +589,12 @@ fn count_window(
                 counters.grafts_sent += 1;
                 grafts.insert((*device, *operation), (true, false));
             }
-            LabCounterEvent::GraftAnswered { operations, .. } => {
+            LabCounterEvent::GraftAnswered {
+                operations,
+                skipped_lookup_miss,
+                ..
+            } => {
+                counters.graft_lookup_misses += u64::from(*skipped_lookup_miss);
                 counters.grafts_answered += u64::from(*operations > 0);
                 counters.graft_answered_operations += u64::from(*operations);
                 counters.graft_empty_answers += u64::from(*operations == 0);
@@ -616,6 +652,10 @@ fn count_window(
                 }
                 *counters.repair_answers.entry(class.name()).or_default() += 1;
             }
+            LabCounterEvent::GraftLost { reason, .. } => {
+                *counters.graft_lost_reasons.entry(reason).or_default() += 1;
+            }
+            LabCounterEvent::ForwardHeldBack { .. } | LabCounterEvent::RepairServed { .. } => {}
             LabCounterEvent::Rotation {
                 side,
                 reason,
@@ -668,6 +708,134 @@ fn count_window(
         *counters.released_waits.entry(class).or_default() += 1;
     }
     counters
+}
+
+const TAIL_ROWS: [&str; 7] = [
+    "H1-scope: pulled, zero accepted frames, scope skip",
+    "H1-lost: graft without answer",
+    "H1-transit: accepted frames without push admission",
+    "H2-chain: missing kind-7 operation itself waited",
+    "H2-heldback: missing operation held back",
+    "H2-answer: held requested operation, zero accepted operations",
+    "H3-rotation: matched closes under live traffic",
+];
+
+/// Joins immutable observations. Each graft attempt and rotation close is matched
+/// at most once; account/peer/operation and time prevent unrelated node joins.
+fn count_tail(
+    counters: &mut WindowCounters,
+    records: &[LabCounterEvent],
+    pulled: &[(AccountId, RoomOperationId)],
+    released: &[(AccountId, Vec<RoomOperationId>)],
+    link_delay: Duration,
+    admissions: &[(AccountId, RoomOperationId, &'static str, std::time::Instant)],
+    chains: &BTreeSet<(AccountId, RoomOperationId)>,
+) {
+    for row in TAIL_ROWS {
+        counters.tail_verdict.insert(row, 0);
+    }
+    let mut used_answers = BTreeSet::new();
+    let mut attempts = BTreeSet::new();
+    for record in records {
+        let LabCounterEvent::GraftSent {
+            device,
+            to,
+            operation,
+            at,
+            ..
+        } = record
+        else {
+            continue;
+        };
+        if !attempts.insert((*device, *to, *operation, *at)) {
+            continue;
+        }
+        let answer = records.iter().enumerate().find(|(index, record)| {
+            !used_answers.contains(index) && matches!(record,
+                LabCounterEvent::GraftAnswered { device: responder, to: asker, operation: Some(id), at: answered, .. }
+                if responder == to && asker == device && id == operation && answered >= at)
+        });
+        if let Some((
+            index,
+            LabCounterEvent::GraftAnswered {
+                frames,
+                skipped_no_scope,
+                at: answered,
+                ..
+            },
+        )) = answer
+        {
+            used_answers.insert(index);
+            if *frames == 0 && *skipped_no_scope > 0 && pulled.contains(&(*device, *operation)) {
+                *counters.tail_verdict.get_mut(TAIL_ROWS[0]).unwrap() += 1;
+            }
+            if *frames > 0 && !records.iter().any(|event| matches!(event,
+                LabCounterEvent::GraftAnswerAdmitted { device: receiver, from, operation: id, admitted, at, .. }
+                if receiver == device && from == to && id == operation && *admitted > 0 && at >= answered)) {
+                *counters.tail_verdict.get_mut(TAIL_ROWS[2]).unwrap() += 1;
+            }
+        } else {
+            *counters.tail_verdict.get_mut(TAIL_ROWS[1]).unwrap() += 1;
+        }
+    }
+    for (device, missing) in released {
+        if missing.iter().any(|id| chains.contains(&(*device, *id))) {
+            *counters.tail_verdict.get_mut(TAIL_ROWS[3]).unwrap() += 1;
+        }
+        if records.iter().any(|event| matches!(event, LabCounterEvent::ForwardHeldBack { operation, .. } if missing.contains(operation))) {
+            *counters.tail_verdict.get_mut(TAIL_ROWS[4]).unwrap() += 1;
+        }
+    }
+    for record in records {
+        if let LabCounterEvent::RepairServed {
+            asked, held, sent, ..
+        } = record
+        {
+            if sent.is_empty() && asked.iter().any(|id| held.contains(id)) {
+                *counters.tail_verdict.get_mut(TAIL_ROWS[5]).unwrap() += 1;
+            }
+        }
+    }
+    let mut used_peers = BTreeSet::new();
+    let mut matched = Vec::new();
+    for record in records {
+        let LabCounterEvent::Rotation {
+            device,
+            peer: Some(peer),
+            room,
+            side: LabRotationSide::Local,
+            reason: LabRotationReason::RotateSessions,
+            carried_live_traffic,
+            at,
+        } = record
+        else {
+            continue;
+        };
+        if let Some((index, _)) = records.iter().enumerate().find(|(index, record)| {
+            !used_peers.contains(index) && matches!(record, LabCounterEvent::Rotation {
+                device: remote, peer: Some(local), room: other_room, side: LabRotationSide::Peer,
+                reason: LabRotationReason::EndedByPeer, at: ended, ..
+            } if remote == peer && local == device && other_room == room && ended >= at && ended.duration_since(*at) <= link_delay.saturating_mul(2))
+        }) {
+            used_peers.insert(index);
+            if *carried_live_traffic {
+                *counters.tail_verdict.get_mut(TAIL_ROWS[6]).unwrap() += 1;
+                matched.push((*device, *peer, *at));
+            }
+        }
+    }
+    let affected: BTreeSet<_> = admissions
+        .iter()
+        .filter(|(device, _, _, observed)| {
+            matched.iter().any(|(local, peer, at)| {
+                (device == local || device == peer)
+                    && observed >= at
+                    && observed.duration_since(*at) <= Duration::from_millis(1500)
+            })
+        })
+        .map(|(device, id, _, _)| (*device, *id))
+        .collect();
+    counters.deliveries_near_matched_rotations = affected.len() as u64;
 }
 
 fn shown(sample: Option<Duration>) -> String {
@@ -724,6 +892,7 @@ async fn liveness_inner(
         ));
     }
     let run = Run {
+        link_delay: spec.link_delay,
         clock: &clock,
         nodes: &nodes,
         spaces: &spaces,
@@ -818,6 +987,7 @@ fn build_space(
 
 /// A started run's parts.
 struct Run<'run> {
+    link_delay: Duration,
     clock: &'run LabClock,
     nodes: &'run [NetNode],
     spaces: &'run [NetSpace],
@@ -954,9 +1124,15 @@ impl Run<'_> {
         let mut window_records = probe_records;
         window_records.extend(drain_counters_for(&counter_devices));
         // In the order of `open_channel`: by message, then by receiving device.
-        let paths: Vec<HashMap<RoomOperationId, &'static str>> = watches
+        let paths: Vec<HashMap<RoomOperationId, (&'static str, std::time::Instant)>> = watches
             .iter_mut()
-            .map(|watch| watch.drain().into_iter().collect())
+            .map(|watch| {
+                watch
+                    .drain()
+                    .into_iter()
+                    .map(|(id, path, at)| (id, (path, at)))
+                    .collect()
+            })
             .collect();
         let mut open_channel_paths = Vec::with_capacity(open_channel.len());
         for (sender, operation_id) in &sent {
@@ -965,10 +1141,10 @@ impl Run<'_> {
                     continue;
                 }
                 let app = self.nodes[node].app()?;
-                let path = match held.get(operation_id).copied() {
+                let path = match held.get(operation_id).map(|(path, _)| *path) {
                     Some("released") => Some(format!(
                         "released ({})",
-                        self.waited_for(app, on_screen, *sender, *operation_id)?
+                        self.waited_for(app, on_screen, *sender, *operation_id, held)?
                     )),
                     path => path.map(str::to_owned),
                 };
@@ -985,7 +1161,7 @@ impl Run<'_> {
                     continue;
                 }
                 let account = self.nodes[node].account_id();
-                match held.get(operation_id).copied() {
+                match held.get(operation_id).map(|(path, _)| *path) {
                     Some("pulled") => pulled.push((account, *operation_id)),
                     Some("released") => {
                         let app = self.nodes[node].app()?;
@@ -998,7 +1174,52 @@ impl Run<'_> {
                 }
             }
         }
-        let message_counters = count_window(window_records, &pulled, &released);
+        let mut message_counters = count_window(window_records.clone(), &pulled, &released);
+        let sent_window = &sent;
+        let observations: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .flat_map(|(node, held)| {
+                let device = self.nodes[node].account_id();
+                held.iter()
+                    .filter(move |(id, _)| {
+                        sent_window
+                            .iter()
+                            .any(|(sender, operation)| *sender != node && operation == *id)
+                    })
+                    .map(move |(id, (path, at))| (device, *id, *path, *at))
+            })
+            .collect();
+        let mut chains = BTreeSet::new();
+        for (device, missing) in &released {
+            let Some(node) = self.nodes.iter().find(|node| node.account_id() == *device) else {
+                continue;
+            };
+            let app = node.app()?;
+            for id in missing {
+                let kind = scope_of(app, on_screen.room_id, *id)
+                    .ok()
+                    .and_then(|scope| {
+                        app.store()
+                            .room_scoped_durable_operation(scope, *id)
+                            .ok()
+                            .flatten()
+                    })
+                    .map(|op| op.unsigned.id_body.operation_kind.code());
+                if kind == Some(7) && LabAdmissionPaths::pending_reason(app, *id).is_some() {
+                    chains.insert((*device, *id));
+                }
+            }
+        }
+        count_tail(
+            &mut message_counters,
+            &window_records,
+            &pulled,
+            &released,
+            self.link_delay,
+            &observations,
+            &chains,
+        );
 
         let mut any_space = Vec::new();
         for (index, space) in self.spaces.iter().enumerate().skip(1) {
@@ -1042,6 +1263,7 @@ impl Run<'_> {
         space: &NetSpace,
         sender: usize,
         operation_id: RoomOperationId,
+        observations: &HashMap<RoomOperationId, (&'static str, std::time::Instant)>,
     ) -> LabResult<String> {
         let Some((reason, missing)) = LabAdmissionPaths::pending_reason(app, operation_id) else {
             return Ok("reason unseen".to_owned());
@@ -1082,7 +1304,21 @@ impl Run<'_> {
             } else {
                 "a reference"
             };
-            parts.push(format!("missing {relation}, {kind}"));
+            let own_pending = LabAdmissionPaths::pending_reason(app, missing_id)
+                .map(|(reason, ids)| format!("{reason}, missing {ids:?}"))
+                .unwrap_or_else(|| "none observed".to_owned());
+            let own_path = observations
+                .get(&missing_id)
+                .map(|(path, at)| {
+                    let relative = observations
+                        .get(&operation_id)
+                        .map(|(_, delivered)| delivered.saturating_duration_since(*at));
+                    format!("{path}, observed {:?} before release", relative)
+                })
+                .unwrap_or_else(|| "admission unobserved".to_owned());
+            parts.push(format!(
+                "missing {relation}, {kind}; own admission {own_path}; own pending {own_pending}"
+            ));
         }
         Ok(parts.join("; "))
     }
@@ -1665,6 +1901,12 @@ mod tests {
             to: peer,
             topic: RoomScopeId::from_bytes([47; 32]),
             operations,
+            operation: None,
+            frames: u32::from(operations > 0),
+            skipped_no_scope: 0,
+            skipped_lookup_miss: 0,
+            skipped_object: 0,
+            refused: 0,
             at: std::time::Instant::now(),
         };
         let counted = count_window(vec![event(0), event(2)], &[], &[]);
@@ -1672,5 +1914,306 @@ mod tests {
         assert_eq!(counted.graft_empty_answers, 1);
         assert_eq!(counted.graft_answered_operations, 2);
         assert_eq!(counted.grafts_admitted + counted.grafts_dropped, 0);
+    }
+}
+
+#[cfg(test)]
+mod tail_counter_tests {
+    use super::*;
+    use hub_app::lab_support::LabRepairAnswer;
+    fn ids() -> (AccountId, AccountId, RoomOperationId, RoomId, RoomScopeId) {
+        (
+            AccountId::from_bytes([211; 32]),
+            AccountId::from_bytes([212; 32]),
+            RoomOperationId::from_bytes([213; 32]),
+            RoomId::from_bytes([214; 32]),
+            RoomScopeId::from_bytes([215; 32]),
+        )
+    }
+    fn sent(at: std::time::Instant) -> LabCounterEvent {
+        let (device, to, operation, _, topic) = ids();
+        LabCounterEvent::GraftSent {
+            device,
+            to,
+            operation,
+            topic,
+            at,
+        }
+    }
+    fn answered(at: std::time::Instant, frames: u32, skipped: u32) -> LabCounterEvent {
+        let (to, device, operation, _, topic) = ids();
+        LabCounterEvent::GraftAnswered {
+            device,
+            to,
+            topic,
+            operation: Some(operation),
+            operations: frames,
+            frames,
+            skipped_no_scope: skipped,
+            skipped_lookup_miss: 0,
+            skipped_object: 0,
+            refused: 0,
+            at,
+        }
+    }
+    fn count(
+        records: Vec<LabCounterEvent>,
+        pulled: bool,
+        missing: bool,
+        chains: bool,
+        observations: Vec<(AccountId, RoomOperationId, &'static str, std::time::Instant)>,
+    ) -> WindowCounters {
+        let (device, _, operation, _, _) = ids();
+        let p = if pulled {
+            vec![(device, operation)]
+        } else {
+            vec![]
+        };
+        let r = if missing {
+            vec![(device, vec![operation])]
+        } else {
+            vec![]
+        };
+        let chain = if chains {
+            BTreeSet::from([(device, operation)])
+        } else {
+            BTreeSet::new()
+        };
+        let mut counters = count_window(records.clone(), &p, &r);
+        count_tail(
+            &mut counters,
+            &records,
+            &p,
+            &r,
+            Duration::from_millis(20),
+            &observations,
+            &chain,
+        );
+        counters
+    }
+    #[test]
+    fn tail_scope_requires_pulled_zero_accepted_frames_and_scope_skip() {
+        let at = std::time::Instant::now();
+        assert_eq!(
+            count(
+                vec![sent(at), answered(at, 0, 1)],
+                true,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[0]],
+            1
+        );
+        for (frames, skip, pulled) in [(1, 1, true), (0, 0, true), (0, 1, false)] {
+            assert_eq!(
+                count(
+                    vec![sent(at), answered(at, frames, skip)],
+                    pulled,
+                    false,
+                    false,
+                    vec![]
+                )
+                .tail_verdict[TAIL_ROWS[0]],
+                0
+            );
+        }
+    }
+    #[test]
+    fn tail_unheld_lookup_miss_is_not_a_proven_scope_skip() {
+        let at = std::time::Instant::now();
+        let mut miss = answered(at, 0, 0);
+        if let LabCounterEvent::GraftAnswered {
+            skipped_lookup_miss,
+            ..
+        } = &mut miss
+        {
+            *skipped_lookup_miss = 1;
+        }
+        let counters = count(vec![sent(at), miss], true, false, false, vec![]);
+        assert_eq!(counters.graft_lookup_misses, 1);
+        assert_eq!(counters.tail_verdict[TAIL_ROWS[0]], 0);
+        assert_eq!(
+            count(
+                vec![sent(at), answered(at, 0, 1)],
+                true,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[0]],
+            1
+        );
+    }
+    #[test]
+    fn tail_lost_distinguishes_missing_answer_and_duplicate_samples() {
+        let at = std::time::Instant::now();
+        let (device, peer, operation, _, _) = ids();
+        for reason in ["inbox-full", "non-neighbour", "no-writer"] {
+            let lost = LabCounterEvent::GraftLost {
+                device: peer,
+                from: device,
+                operation: Some(operation),
+                reason,
+                at,
+            };
+            let c = count(vec![sent(at), sent(at), lost], false, false, false, vec![]);
+            assert_eq!(c.tail_verdict[TAIL_ROWS[1]], 1);
+            assert_eq!(c.graft_lost_reasons[reason], 1);
+        }
+        assert_eq!(
+            count(
+                vec![sent(at), answered(at, 0, 0)],
+                false,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[1]],
+            0
+        );
+    }
+    #[test]
+    fn tail_transit_requires_accepted_frames_without_authenticated_admission_verdict() {
+        let at = std::time::Instant::now();
+        let (device, from, operation, _, _) = ids();
+        assert_eq!(
+            count(
+                vec![sent(at), answered(at, 1, 0)],
+                false,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[2]],
+            1
+        );
+        let admitted = LabCounterEvent::GraftAnswerAdmitted {
+            device,
+            from,
+            operation,
+            latency: Duration::ZERO,
+            admitted: 1,
+            dropped: 0,
+            drop_reason: None,
+            at,
+        };
+        assert_eq!(
+            count(
+                vec![sent(at), answered(at, 1, 0), admitted],
+                false,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[2]],
+            0
+        );
+        assert_eq!(
+            count(
+                vec![sent(at), answered(at, 0, 0)],
+                false,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[2]],
+            0
+        );
+    }
+    #[test]
+    fn tail_chain_and_holdback_join_only_released_missing_operations() {
+        let at = std::time::Instant::now();
+        let (_, device, operation, _, _) = ids();
+        let held = LabCounterEvent::ForwardHeldBack {
+            device,
+            operation,
+            kind: 7,
+            at,
+        };
+        let c = count(vec![held.clone(), held.clone()], false, true, true, vec![]);
+        assert_eq!(c.tail_verdict[TAIL_ROWS[3]], 1);
+        assert_eq!(c.tail_verdict[TAIL_ROWS[4]], 1);
+        let c = count(vec![held], false, false, false, vec![]);
+        assert_eq!(c.tail_verdict[TAIL_ROWS[3]], 0);
+        assert_eq!(c.tail_verdict[TAIL_ROWS[4]], 0);
+    }
+    #[test]
+    fn tail_repair_zero_payload_requires_server_custody_of_an_asked_operation() {
+        let at = std::time::Instant::now();
+        let (asker, device, operation, _, _) = ids();
+        let event = |held: Vec<_>, sent: Vec<_>| LabCounterEvent::RepairServed {
+            device,
+            asker,
+            asked: vec![operation],
+            held,
+            sent,
+            not_held: 1,
+            at,
+        };
+        assert_eq!(
+            count(
+                vec![event(vec![operation], vec![])],
+                false,
+                false,
+                false,
+                vec![]
+            )
+            .tail_verdict[TAIL_ROWS[5]],
+            1
+        );
+        for (held, sent) in [(vec![], vec![]), (vec![operation], vec![operation])] {
+            assert_eq!(
+                count(vec![event(held, sent)], false, false, false, vec![]).tail_verdict
+                    [TAIL_ROWS[5]],
+                0
+            );
+        }
+        // Preserve the existing repair answer class contract alongside serve evidence.
+        assert_eq!(LabRepairAnswer::NotHeldFloor.name(), "not-held-floor");
+    }
+    #[test]
+    fn tail_rotations_match_reverse_pair_once_within_two_link_delays() {
+        let at = std::time::Instant::now();
+        let (device, peer, operation, room, _) = ids();
+        let local = LabCounterEvent::Rotation {
+            device,
+            peer: Some(peer),
+            room,
+            side: LabRotationSide::Local,
+            reason: LabRotationReason::RotateSessions,
+            carried_live_traffic: true,
+            at,
+        };
+        let remote = |delay| LabCounterEvent::Rotation {
+            device: peer,
+            peer: Some(device),
+            room,
+            side: LabRotationSide::Peer,
+            reason: LabRotationReason::EndedByPeer,
+            carried_live_traffic: true,
+            at: at + delay,
+        };
+        let c = count(
+            vec![
+                local.clone(),
+                local.clone(),
+                remote(Duration::from_millis(40)),
+            ],
+            false,
+            false,
+            false,
+            vec![(peer, operation, "pulled", at + Duration::from_millis(500))],
+        );
+        assert_eq!(c.tail_verdict[TAIL_ROWS[6]], 1);
+        assert_eq!(c.deliveries_near_matched_rotations, 1);
+        let c = count(
+            vec![local, remote(Duration::from_millis(41))],
+            false,
+            false,
+            false,
+            vec![],
+        );
+        assert_eq!(c.tail_verdict[TAIL_ROWS[6]], 0);
     }
 }

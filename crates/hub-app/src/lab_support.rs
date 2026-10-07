@@ -53,7 +53,7 @@ impl LabSessionRuntime {
 /// How each operation one room newly admits on one device came to it, as
 /// it is admitted (`crate::scoped_room::lab_admission_paths`): what tells a
 /// delivery's path apart in a run.
-pub struct LabAdmissionPaths(UnboundedReceiver<(RoomOperationId, &'static str)>);
+pub struct LabAdmissionPaths(UnboundedReceiver<(RoomOperationId, &'static str, Instant)>);
 
 impl LabAdmissionPaths {
     /// Starts watching `room_id` on `app`, on the current tokio runtime.
@@ -80,9 +80,9 @@ impl LabAdmissionPaths {
         crate::scoped_room::lab_pending_reason(app, operation_id)
     }
 
-    /// Every admission seen since the last call, in order: each operation
-    /// and `"authored"`, `"pushed"`, `"released"` or `"pulled"`.
-    pub fn drain(&mut self) -> Vec<(RoomOperationId, &'static str)> {
+    /// Every admission seen since the last call, in order: each operation,
+    /// its path and the watcher observation time (not producer admission time).
+    pub fn drain(&mut self) -> Vec<(RoomOperationId, &'static str, Instant)> {
         let mut seen = Vec::new();
         while let Ok(admitted) = self.0.try_recv() {
             seen.push(admitted);
@@ -185,13 +185,43 @@ pub enum LabCounterEvent {
         operation: RoomOperationId,
         at: Instant,
     },
-    /// This device answered `to`'s graft with `operations` operations
-    /// (`gossip`'s `GossipDriver::handle`).
+    /// One graft answer attempt: unique operations and frames accepted by at
+    /// least one writer queue, never a claim that the socket wrote them.
+    /// Zero-action attempts are recorded too.
     GraftAnswered {
         device: AccountId,
         to: AccountId,
         topic: RoomScopeId,
         operations: u32,
+        frames: u32,
+        operation: Option<RoomOperationId>,
+        skipped_no_scope: u32,
+        /// Lookup failed without proof of a locally held operation outside cached scopes.
+        skipped_lookup_miss: u32,
+        skipped_object: u32,
+        refused: u32,
+        at: Instant,
+    },
+    GraftLost {
+        device: AccountId,
+        from: AccountId,
+        operation: Option<RoomOperationId>,
+        reason: &'static str,
+        at: Instant,
+    },
+    ForwardHeldBack {
+        device: AccountId,
+        operation: RoomOperationId,
+        kind: u16,
+        at: Instant,
+    },
+    RepairServed {
+        device: AccountId,
+        asker: AccountId,
+        asked: Vec<RoomOperationId>,
+        held: Vec<RoomOperationId>,
+        sent: Vec<RoomOperationId>,
+        not_held: u32,
         at: Instant,
     },
     /// The asker folded the operation a graft asked for, `latency` after the
@@ -289,7 +319,10 @@ pub fn drain_counters_for(devices: &BTreeSet<AccountId>) -> Vec<LabCounterEvent>
             | LabCounterEvent::GraftAnswerAdmitted { device, .. }
             | LabCounterEvent::RepairAsked { device, .. }
             | LabCounterEvent::RepairAnswered { device, .. }
-            | LabCounterEvent::Rotation { device, .. } => device,
+            | LabCounterEvent::Rotation { device, .. }
+            | LabCounterEvent::GraftLost { device, .. }
+            | LabCounterEvent::ForwardHeldBack { device, .. }
+            | LabCounterEvent::RepairServed { device, .. } => device,
         };
         if devices.contains(device) {
             selected.push(event);

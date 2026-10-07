@@ -4943,6 +4943,8 @@ async fn serve_want_ops(
     // scope that holds them.
     let mut asked: BTreeMap<_, Vec<(index::ContentPlace, RoomOperationId)>> = BTreeMap::new();
     let mut seeds: BTreeMap<RoomScopeId, Vec<SignedRoomScopedOperation>> = BTreeMap::new();
+    #[cfg(feature = "scale-lab")]
+    let mut lab_held = BTreeSet::new();
     let mut seen: BTreeSet<RoomOperationId> = BTreeSet::new();
     for operation_id in operation_ids {
         if !seen.insert(*operation_id) {
@@ -4959,6 +4961,15 @@ async fn serve_want_ops(
                         place.membership,
                     ),
                 );
+                #[cfg(feature = "scale-lab")]
+                if store
+                    .room_scoped_durable_operation(place.lane_scope, *operation_id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    lab_held.insert(*operation_id);
+                }
                 asked
                     .entry(place.chain_key())
                     .or_default()
@@ -4971,6 +4982,8 @@ async fn serve_want_ops(
                 .room_scoped_durable_operation(*scope_id, *operation_id)
                 .map_err(ScopedRoomError::from)?
             {
+                #[cfg(feature = "scale-lab")]
+                lab_held.insert(*operation_id);
                 seeds.entry(*scope_id).or_default().push(operation);
                 break;
             }
@@ -5072,6 +5085,29 @@ async fn serve_want_ops(
     );
     answer.extend(lanes_answer.operations);
 
+    #[cfg(feature = "scale-lab")]
+    let mut lab_not_held = 0_u32;
+    #[cfg(feature = "scale-lab")]
+    let mut lab_sent = BTreeSet::new();
+    #[cfg(feature = "scale-lab")]
+    let lab_record = |sent: &BTreeSet<RoomOperationId>, not_held: u32| {
+        if let Ok(Some(identity)) = store.local_identity() {
+            crate::lab_support::record(crate::lab_support::LabCounterEvent::RepairServed {
+                device: identity.account_id(),
+                asker: peer_account_id,
+                asked: operation_ids
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                held: lab_held.iter().copied().collect(),
+                sent: sent.iter().copied().collect(),
+                not_held,
+                at: tokio::time::Instant::now().into_std(),
+            });
+        }
+    };
     if answer.is_empty() && not_held.is_empty() {
         // SR-A1 (M1): nothing to send is never silence: the heads of what was
         // asked for show the peer where this side stands.
@@ -5083,6 +5119,8 @@ async fn serve_want_ops(
                 unfinished.push(scope);
             }
         }
+        #[cfg(feature = "scale-lab")]
+        lab_record(&lab_sent, lab_not_held);
         return send_heads_for_scopes(store, &unfinished, queue).await;
     }
     let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
@@ -5098,11 +5136,28 @@ async fn serve_want_ops(
             RoomScopedFrameKind::OpsPush { ops, .. } => ops.as_slice().to_vec(),
             _ => Vec::new(),
         };
+        #[cfg(feature = "scale-lab")]
+        let named_not_held = match &frame.kind {
+            RoomScopedFrameKind::OpsPush { ext, .. } => ext
+                .not_held_below
+                .as_ref()
+                .map_or(0, |chains| chains.as_slice().len() as u32),
+            _ => 0,
+        };
         if !queue.enqueue_required(frame)? {
+            #[cfg(feature = "scale-lab")]
+            lab_record(&lab_sent, lab_not_held);
             return Ok(());
+        }
+        #[cfg(feature = "scale-lab")]
+        {
+            lab_sent.extend(sent.iter().map(|op| op.unsigned.operation_id));
+            lab_not_held += named_not_held;
         }
         note_answer_sent(peer, &sent)?;
     }
+    #[cfg(feature = "scale-lab")]
+    lab_record(&lab_sent, lab_not_held);
     // More of these scopes remains: their heads have the peer ask again.
     send_heads_for_scopes(store, &unfinished, queue).await
 }
