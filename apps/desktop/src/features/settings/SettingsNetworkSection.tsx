@@ -373,18 +373,21 @@ export function NetworkSettingsView({
               </div>
             </SettingsGroup>
           )}
-          {applyError?.kind === "refused" && (
-            <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-              {text.refusal(applyError.code)}
-            </SettingsResult>
-          )}
-          {applied && <SettingsResult tone="success">{text.saved}</SettingsResult>}
           <SettingsSaveBar
             dirty={dirty}
             busy={applying}
             label={text.save}
             icon={<Check aria-hidden="true" size={16} />}
             onDiscard={onDiscard}
+            feedback={applyError?.kind === "refused" ? {
+              id: `refused:${applyError.code}`,
+              tone: "error",
+              message: text.refusal(applyError.code),
+            } : applied ? {
+              id: "applied",
+              tone: "success",
+              message: text.saved,
+            } : null}
           />
         </form>
       )}

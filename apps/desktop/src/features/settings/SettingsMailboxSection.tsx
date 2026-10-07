@@ -377,14 +377,6 @@ export function MailboxSettingsView({
               {text.checking}
             </p>
           )}
-          {applyError?.kind === "refused" && (
-            <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-              {text.refusal(applyError.code, graceEnds)}
-            </SettingsResult>
-          )}
-          {applied && settings.fallbackReason !== "waits_for_network" && (
-            <SettingsResult tone="success">{text.applied}</SettingsResult>
-          )}
           <SettingsSaveBar
             dirty={dirty}
             canSave={canSave}
@@ -392,6 +384,15 @@ export function MailboxSettingsView({
             label={text.apply}
             icon={<Check aria-hidden="true" size={16} />}
             onDiscard={onDiscard}
+            feedback={applyError?.kind === "refused" ? {
+              id: `refused:${applyError.code}`,
+              tone: "error",
+              message: text.refusal(applyError.code, graceEnds),
+            } : applied && settings.fallbackReason !== "waits_for_network" ? {
+              id: "applied",
+              tone: "success",
+              message: text.applied,
+            } : null}
           />
         </form>
       )}

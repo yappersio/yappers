@@ -31,8 +31,7 @@ export const settingsMessages = {
   profileTitle: "Profile",
   profileDescription: "Your profile as friends see it.",
   profileBanner: "Banner",
-  profileSaved:
-    "Profile saved locally. This does not prove remote peers have observed it.",
+  profileSaved: "Profile saved on this device.",
   profileRefreshPending:
     "Profile update may have committed. Current account state was refreshed.",
   profileRefreshFailed:

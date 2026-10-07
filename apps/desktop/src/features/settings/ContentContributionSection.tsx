@@ -164,15 +164,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           {messages.common.loading}
         </p>
       )}
-      {errorCode !== null && (
+      {errorCode !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           {text.error(errorCode)}
-        </SettingsResult>
-      )}
-      {noticeCode !== null && (
-        <SettingsResult tone={noticeCode === "saved" ? "success" : "warning"}>
-          {noticeCode === "saved" ? text.contributionSaved : noticeCode === "content_resource_policy_stale"
-            ? text.contributionStale : text.contributionRefreshPending}
         </SettingsResult>
       )}
       {settings !== null && draft !== null && (
@@ -333,6 +327,17 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
             label={messages.common.save}
             icon={<Save aria-hidden="true" size={16} />}
             onDiscard={() => setDraft(toDraft(settings))}
+            feedback={errorCode !== null ? {
+              id: `error:${errorCode}`,
+              tone: "error",
+              message: text.error(errorCode),
+            } : noticeCode !== null ? {
+              id: `notice:${noticeCode}`,
+              tone: noticeCode === "saved" ? "success" : "warning",
+              message: noticeCode === "saved" ? text.contributionSaved :
+                noticeCode === "content_resource_policy_stale" ? text.contributionStale :
+                  text.contributionRefreshPending,
+            } : null}
           />
         </form>
       )}

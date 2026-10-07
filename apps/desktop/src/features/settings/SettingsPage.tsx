@@ -4,10 +4,11 @@
 // (the label column is 40% wide, stacking under 720px of the `hub-stage`
 // container), an action bar, and the save bar for sections that save explicitly.
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { uiSound } from "../../app/sounds/uiSounds";
 import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 
@@ -81,6 +82,7 @@ export function SettingsSaveBar({
   label,
   icon,
   onDiscard,
+  feedback = null,
 }: {
   /** The draft differs from what is saved. */
   dirty: boolean;
@@ -90,8 +92,23 @@ export function SettingsSaveBar({
   label: string;
   icon: ReactNode;
   onDiscard(): void;
+  /** A completed write's transient outcome; its id stays stable across locale changes. */
+  feedback?: { id: string; tone: SettingsResultTone; message: string } | null;
 }) {
   const { messages } = useI18n();
+  const seenFeedback = useRef(feedback?.id ?? null);
+  useEffect(() => {
+    const id = feedback?.id ?? null;
+    if (id === seenFeedback.current) return;
+    seenFeedback.current = id;
+    if (feedback === null) return;
+    toast.show({
+      tone: feedback.tone === "success" ? "positive" :
+        feedback.tone === "error" ? "danger" : "warning",
+      title: feedback.message,
+      owner: "settings-save",
+    });
+  }, [feedback]);
   return (
     <footer data-scope="settings-page" data-part="actions" data-dirty={dirty ? "" : undefined}
       role={dirty ? "region" : undefined}
