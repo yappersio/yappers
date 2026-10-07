@@ -3386,3 +3386,126 @@ async fn a_fixed_device_converges_with_an_unfixed_peer() {
     let _ = fixed_session.stop().await;
     let _ = old_session.stop().await;
 }
+
+/// Cache-only growth cannot send Heads that pull MESSAGE ahead of ANCHORED.
+#[tokio::test(start_paused = true)]
+async fn a_new_lane_anchor_and_message_are_pushed_without_growth_heads_repair() {
+    const LINK: Duration = Duration::from_millis(50);
+    const TWO_RTT: Duration = Duration::from_millis(200);
+    let owner = TestAccount::create("f1-anchor-order-owner").await;
+    let member = TestAccount::create("f1-anchor-order-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1_000);
+    let network = MemoryNetwork::new().with_link_delay(LINK);
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room, (184, 185)).await;
+    let warm = send(&owner, room, channel, "ready");
+    assert!(
+        arrives(
+            &member,
+            derive_room_scope_id(&own_lane(&owner, room, channel)).unwrap(),
+            warm,
+            LIVE_BOUND,
+            &[&member_session, &owner_session]
+        )
+        .await
+    );
+    // Drain the finite initial handshake/head round, unrelated to new-lane growth.
+    tokio::time::sleep(LINK * 4).await;
+    let _ = sync::take_written_frames();
+    let mut live = owner.app.scoped_room_runtime.subscribe_live(room);
+    let began = tokio::time::Instant::now();
+    let message = send(&member, room, channel, "new lane");
+    let scope = own_lane(&member, room, channel);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let signed = authoring::find_scope_operation(member.app.store(), scope, message)
+        .unwrap()
+        .unwrap();
+    let previous = signed.unsigned.id_body.previous_operation_id.unwrap();
+    let anchor = authoring::find_scope_operation(member.app.store(), scope, previous)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hub_core::room_scoped_writer::room_scoped_writer_action_kind(&anchor).unwrap(),
+        hub_core::room_scoped_writer::RoomScopedWriterActionKind::ANCHORED
+    );
+    assert!(
+        arrives(
+            &owner,
+            scope_id,
+            message,
+            TWO_RTT,
+            &[&member_session, &owner_session]
+        )
+        .await
+    );
+    assert!(holds(&owner, scope_id, previous));
+    assert!(began.elapsed() <= TWO_RTT && began.elapsed() < GOSSIP_ANNOUNCED_GRACE);
+    let mut pushed = BTreeSet::new();
+    while let Ok(admission) = live.try_recv() {
+        for operation in admission.operations {
+            if matches!(
+                operation.path,
+                super::registry::ScopedAdmissionPath::Pushed { .. }
+            ) {
+                pushed.insert(operation.operation.unsigned.operation_id);
+            }
+        }
+    }
+    assert!(
+        pushed.contains(&previous) && pushed.contains(&message),
+        "both causal entries use actual GossipPush admission"
+    );
+    let written = sync::take_written_frames();
+    assert_eq!(
+        written.heads, 0,
+        "cache freshness must not advertise store's later message heads"
+    );
+    assert_eq!(written.wants, 0);
+    assert_eq!(written.ops_pushes, 0);
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Cross-peer first repair: a requester lacks the author's new chain. The
+/// responder already holds its initial ANCHORED and message, so the first real
+/// WantOps answer must be directly admissible before the slower gossip copy.
+#[tokio::test(start_paused = true)]
+async fn first_wantops_for_a_message_carries_its_held_initial_anchor() {
+    let relay = TestAccount::create("first-anchor-relay").await;
+    let author = TestAccount::create("first-anchor-author").await;
+    let requester = TestAccount::create("first-anchor-requester").await;
+    let (room, channel) = join_space_with_members(&relay, &[&author,&requester],1_000);
+    // Populate only pre-existing prerequisites; neither observer has the author's new lane.
+    for observer in [&author,&requester] {
+        for scope in [authoring::space_scope(room),authoring::channel_scope(room,channel),own_lane(&relay,room,channel)] {
+            let report = observer.app.scoped_rooms().import_operations(room,authoring::fetch_scope_operations(relay.app.store(),scope).unwrap(),Vec::new()).unwrap();
+            assert!(report.rejected.is_empty()); assert!(report.pending.is_empty());
+        }
+    }
+    let (message, objects) = authored(&author,room,channel,"cross-peer initial reply",2_500);
+    let message_id = message.unsigned.operation_id;
+    let previous = message.unsigned.id_body.previous_operation_id.unwrap();
+    let scope = own_lane(&author,room,channel); let scope_id = derive_room_scope_id(&scope).unwrap();
+    let anchor = authoring::find_scope_operation(author.app.store(),scope,previous).unwrap().unwrap();
+    assert!(anchor.unsigned.id_body.previous_operation_id.is_none());
+    assert_eq!(hub_core::room_scoped_writer::room_scoped_writer_action_kind(&anchor).unwrap(),hub_core::room_scoped_writer::RoomScopedWriterActionKind::ANCHORED);
+    let stored_objects = objects.into_iter().map(|object| RoomScopedAdmissionObject {commitment:object.commitment,ciphertext:object.ciphertext.into_inner()}).collect();
+    let report = relay.app.scoped_rooms().import_operations(room,vec![anchor,message],stored_objects).unwrap();
+    assert!(report.rejected.is_empty()); assert!(report.pending.is_empty());
+    assert!(!holds(&requester,scope_id,previous)); assert!(!holds(&requester,scope_id,message_id));
+    let network = MemoryNetwork::new().with_link_delay(Duration::from_millis(50));
+    let mut peer = ManualPeer::connect(&network,&requester,&relay,room,(186,187)).await;
+    let began = tokio::time::Instant::now();
+    peer.write(RoomScopedFrameKind::WantOps {operation_ids:RoomScopedWantOpsList::new(vec![message_id]).unwrap()}).await;
+    let (ops, objects) = peer.next_frame(GOSSIP_ANNOUNCED_GRACE,|kind| match kind {
+        RoomScopedFrameKind::OpsPush {ops,objects,..} if ops.as_slice().iter().any(|op|op.unsigned.operation_id==message_id) => Some((ops.as_slice().to_vec(),objects.as_slice().to_vec())),
+        _=>None,
+    }).await.expect("first authenticated WantOps reply");
+    assert_eq!(ops.iter().map(|op|op.unsigned.operation_id).collect::<Vec<_>>(),vec![previous,message_id]);
+    let objects = objects.into_iter().map(|object|RoomScopedAdmissionObject {commitment:object.commitment,ciphertext:object.ciphertext.into_inner()}).collect();
+    let report = requester.app.scoped_rooms().import_operations(room,ops,objects).unwrap();
+    assert!(report.rejected.is_empty()); assert!(report.pending.is_empty(),"first answer must not wait for another peer's anchor");
+    assert!(holds(&requester,scope_id,previous)); assert!(holds(&requester,scope_id,message_id));
+    assert!(began.elapsed() < GOSSIP_ANNOUNCED_GRACE);
+    peer.stop().await;
+}

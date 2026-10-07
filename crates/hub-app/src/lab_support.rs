@@ -522,3 +522,30 @@ pub fn record_operation_ingress<'a>(
         });
     }
 }
+
+/// Controlled old-build responder in one fixture room only; no synthetic counters.
+pub fn configure_old_cache_repair_probe(
+    app: &Arc<HubApp>,
+    room: RoomId,
+) -> Result<(), crate::ScopedRoomError> {
+    app.scoped_rooms().lab_configure_old_cache_probe(room)
+}
+/// Send an actual authenticated GossipPrune before the old responder authors.
+pub fn request_prune_probe(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    topic: RoomScopeId,
+    peer: AccountId,
+) -> Result<bool, crate::ScopedRoomError> {
+    app.scoped_rooms()
+        .lab_request_prune_probe(room, topic, peer)
+}
+pub fn repair_probe_received_prune(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    topic: RoomScopeId,
+    peer: AccountId,
+) -> Result<bool, crate::ScopedRoomError> {
+    app.scoped_rooms()
+        .lab_probe_received_prune(room, topic, peer)
+}

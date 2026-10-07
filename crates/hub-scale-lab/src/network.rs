@@ -382,6 +382,12 @@ Open-channel deliveries by path: {}. One message with its object is {} bytes,   
         for trace in &measured.released_frame_traces {
             let _ = writeln!(text, "Released dependency frame trace: {trace}");
         }
+        if self.label.contains("counters") {
+            let _ = writeln!(
+                text,
+                "Counter probe includes a separate two-device old-cache room after measured deliveries, with real GossipPrune/graft/grace/WantOps repair."
+            );
+        }
         let counters = &measured.message_counters;
         let _ = writeln!(
             text,
@@ -1131,6 +1137,10 @@ impl Run<'_> {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
+        if graft_probe {
+            self.controlled_repair_probe(&mut probe_records, &counter_devices)
+                .await?;
+        }
         let mut window_records = probe_records;
         window_records.extend(drain_counters_for(&counter_devices));
         // In the order of `open_channel`: by message, then by receiving device.
@@ -1285,6 +1295,112 @@ impl Run<'_> {
             message_session_events,
             message_counters,
         })
+    }
+
+    /// A two-device old-cache control fixture after measured deliveries. Frames
+    /// and repair admissions are real; only this room emulates a pre-F1 build.
+    async fn controlled_repair_probe(
+        &self,
+        records: &mut Vec<LabCounterEvent>,
+        devices: &BTreeSet<AccountId>,
+    ) -> LabResult<()> {
+        let receiver = &self.nodes[0];
+        let responder = &self.nodes[1];
+        let (room, mut authorities) =
+            space::create_space(self.clock, &receiver.device, "Controlled repair probe")?;
+        space::join_device(
+            self.clock,
+            &receiver.device,
+            &responder.device,
+            room,
+            &mut authorities,
+        )?;
+        let channels = space::author_channels(self.clock, &receiver.device, room, 1, 1)?;
+        let channel = channels[0];
+        responder.device.register(&authorities)?;
+        space::import(
+            responder.app()?,
+            room,
+            space::missing(receiver.app()?, responder.app()?, room)?,
+        )?;
+        let topic = derive_room_scope_id(&hub_core::room_scope::RoomScopeIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            kind: hub_core::room_scope::RoomScopeKind::CHANNEL_AUTHORITY,
+            room_id: room,
+            channel_id: Some(channel),
+            subject_account_id: None,
+            authority_grant_id: None,
+        })
+        .lab("repair probe topic")?;
+        let until = Instant::now() + DELIVERY_BOUND;
+        loop {
+            if hub_app::lab_support::graft_probe_peers(receiver.app()?, room, topic)
+                .lab("probe receiver routes")?
+                .contains(&responder.account_id())
+                && hub_app::lab_support::graft_probe_peers(responder.app()?, room, topic)
+                    .lab("probe responder routes")?
+                    .contains(&receiver.account_id())
+            {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err(LabError::new("controlled repair sessions did not register"));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        hub_app::lab_support::configure_old_cache_repair_probe(responder.app()?, room)
+            .lab("configure controlled old cache")?;
+        if !hub_app::lab_support::request_prune_probe(
+            receiver.app()?,
+            room,
+            topic,
+            responder.account_id(),
+        )
+        .lab("send real probe prune")?
+        {
+            return Err(LabError::new("controlled prune queue full"));
+        }
+        while !hub_app::lab_support::repair_probe_received_prune(
+            responder.app()?,
+            room,
+            topic,
+            receiver.account_id(),
+        )
+        .lab("observe actual remote prune")?
+        {
+            if Instant::now() >= until {
+                return Err(LabError::new("controlled peer never received prune"));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let message = responder
+            .app()?
+            .scoped_rooms()
+            .send_text(
+                responder.device.signing(),
+                room,
+                channel,
+                "controlled missing-operation repair",
+                self.clock.now(),
+            )
+            .lab("author actual repair probe")?
+            .operation_id;
+        let scope = scope_of(responder.app()?, room, message)?;
+        loop {
+            records.extend(drain_counters_for(devices));
+            let asked = records.iter().any(|event| matches!(event,LabCounterEvent::RepairAsked {device,room: asked_room,operation,..} if *device == receiver.account_id() && *asked_room == room && *operation == message));
+            let answered = records.iter().any(|event| matches!(event,LabCounterEvent::RepairAnswered {device,room: answered_room,class: hub_app::lab_support::LabRepairAnswer::IdsReturned,..} if *device == receiver.account_id() && *answered_room == room));
+            if asked && answered && holds(receiver.app()?, scope, message)? {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err(LabError::new(
+                    "controlled missing-operation repair did not finish",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
     }
 
     /// What `operation_id`, which `sender` sent in `space`, waited for on
@@ -1696,6 +1812,17 @@ fn record_operation_frame_traces(
         });
     }
 }
+fn short_id(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+fn short_operation(id: Option<RoomOperationId>) -> String {
+    id.map(|id| short_id(id.as_bytes()))
+        .unwrap_or_else(|| "none".to_owned())
+}
 fn dependency_frame_trace(
     traces: &[OperationFrameTrace],
     reader: IrohEndpointId,
@@ -1720,7 +1847,19 @@ fn dependency_frame_trace(
             .unwrap_or_else(|| "invalid observation order".to_owned())
     };
     let show = |trace: Option<&OperationFrameTrace>| {
-        trace.map(|trace| format!("{} {:?}->{:?}, subtype {}, previous {:?}, write_complete_to_release_observed {}", trace.frame, trace.writer, trace.reader, trace.subtype, trace.previous, interval(trace))).unwrap_or_else(|| "frame not observed".to_owned())
+        trace
+            .map(|trace| {
+                format!(
+                    "{} {}->{}, subtype {}, previous {}, write_complete_to_release_observed {}",
+                    trace.frame,
+                    short_id(trace.writer.as_bytes()),
+                    short_id(trace.reader.as_bytes()),
+                    trace.subtype,
+                    short_operation(trace.previous),
+                    interval(trace)
+                )
+            })
+            .unwrap_or_else(|| "frame not observed".to_owned())
     };
     let relative = match (message, predecessor) {
         (Some(message), Some(predecessor)) => {
@@ -1745,9 +1884,9 @@ fn dependency_frame_trace(
         _ => "write order unobserved".to_owned(),
     };
     format!(
-        "op {:?}, predecessor {:?}; message [{}]; predecessor [{}]; {}; {}",
-        operation,
-        previous,
+        "op {}, predecessor {}; message [{}]; predecessor [{}]; {}; {}",
+        short_id(operation.as_bytes()),
+        short_operation(previous),
         show(message),
         show(predecessor),
         relative,
@@ -1842,8 +1981,12 @@ fn verified_dependency_trace(
         value
             .map(|(_, from, subtype, previous, held, frame)| {
                 format!(
-                    "from {:?}, {}, {}, previous {:?}, previous_held {:?}",
-                    from, frame, subtype, previous, held
+                    "from {}, {}, {}, previous {}, previous_held {:?}",
+                    short_id(from.as_bytes()),
+                    frame,
+                    subtype,
+                    short_operation(previous),
+                    held
                 )
             })
             .unwrap_or_else(|| "unobserved".to_owned())
@@ -1866,7 +2009,11 @@ fn verified_dependency_trace(
         ),
         prior_committed.map(|value| value.1),
         released.map(|value| value.1),
-        pending.map(|value| value.1)
+        pending.map(|value| value
+            .1
+            .iter()
+            .map(|id| short_id(id.as_bytes()))
+            .collect::<Vec<_>>())
     )
 }
 
@@ -2626,5 +2773,19 @@ mod dependency_frame_trace_tests {
         );
         assert!(other.contains("pending_to_verified_commit unobserved"));
         assert!(!other.contains("0 ms"));
+    }
+}
+
+#[cfg(test)]
+mod compact_dependency_metadata_tests {
+    use super::*;
+    #[test]
+    fn metadata_ids_are_eight_hex_characters() {
+        assert_eq!(short_id(&[0x01, 0x23, 0x45, 0x67, 0x89]), "01234567");
+        assert_eq!(
+            short_operation(Some(RoomOperationId::from_bytes([0xab; 32]))),
+            "abababab"
+        );
+        assert_eq!(short_operation(None), "none");
     }
 }
