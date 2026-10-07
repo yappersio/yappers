@@ -44,6 +44,7 @@
 //! ([`ScopedViewing::cover_dials`]).
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -116,6 +117,23 @@ struct ViewingBook {
     /// The accounts a session peer told this device view the channel on
     /// screen, with when it told.
     known: BTreeMap<AccountId, u64>,
+    known_recent: BTreeSet<(Reverse<u64>, AccountId)>,
+}
+
+impl ViewingBook {
+    fn note_viewer(&mut self, peer: AccountId, now: u64) -> bool {
+        let old = self.known.insert(peer, now);
+        if let Some(old) = old {
+            self.known_recent.remove(&(Reverse(old), peer));
+        }
+        self.known_recent.insert((Reverse(now), peer));
+        while self.known.len() > 4096 {
+            if let Some((_, peer)) = self.known_recent.pop_last() {
+                self.known.remove(&peer);
+            }
+        }
+        old.is_none_or(|old| now >= old.saturating_add(VIEWING_EXPIRY_MS))
+    }
 }
 
 /// One session as the viewing book holds it.
@@ -160,6 +178,11 @@ impl ScopedViewing {
     }
 
     /// Follows every change of what is on screen: the value moves at each.
+    pub(super) fn planning_state(&self) -> (bool, Option<RoomId>) {
+        let book = self.state();
+        (book.told, book.on_screen.map(|shown| shown.room_id))
+    }
+
     pub(super) fn subscribe_on_screen(&self) -> watch::Receiver<u64> {
         self.on_screen_changes.subscribe()
     }
@@ -255,6 +278,26 @@ impl ScopedViewing {
             .collect()
     }
 
+    /// Direct candidates from the latest viewer hints; examined before expiry filters.
+    pub(super) fn candidate_viewers(&self, room_id: RoomId, budget: usize) -> Vec<AccountId> {
+        let Some(now) = presence_now_ms() else {
+            return Vec::new();
+        };
+        let book = self.state();
+        if !book
+            .on_screen
+            .is_some_and(|screen| screen.room_id == room_id && screen.channel_id.is_some())
+        {
+            return Vec::new();
+        }
+        book.known_recent
+            .iter()
+            .take(budget)
+            .filter(|(at, _)| now < at.0.saturating_add(VIEWING_EXPIRY_MS))
+            .map(|(_, peer)| *peer)
+            .collect()
+    }
+
     /// Sets what is on screen to `on_screen` at `now_ms`; returns the
     /// notices and questions it sends once the lock is released: `None` to
     /// every session of the Space no longer shown, the open channel to every
@@ -272,6 +315,7 @@ impl ScopedViewing {
         book.told = true;
         let before = std::mem::replace(&mut book.on_screen, on_screen);
         book.known.clear();
+        book.known_recent.clear();
         let mut frames = Vec::new();
         if let Some(before) = before
             .filter(|before| on_screen.is_none_or(|on_screen| on_screen.room_id != before.room_id))
@@ -460,13 +504,22 @@ impl SessionViewing {
         };
         let viewing = self.app.scoped_room_runtime.viewing();
         let mut book = viewing.state();
+        let mut changed = false;
         if let Some(session) = book
             .sessions
             .get_mut(&self.room_id)
             .and_then(|sessions| sessions.get_mut(&self.number))
         {
+            changed = session.views(now_ms) != channel_id;
             session.viewing =
                 channel_id.map(|channel_id| (channel_id, now_ms.saturating_add(VIEWING_EXPIRY_MS)));
+        }
+        drop(book);
+        if changed {
+            self.app
+                .scoped_room_runtime
+                .runtime_events()
+                .publish(super::registry::ScopedRuntimeEvent::Room(self.room_id));
         }
     }
 
@@ -540,10 +593,18 @@ impl SessionViewing {
         if room_id != self.room_id || !on_topic {
             return;
         }
+        let mut changed = false;
         for viewer in viewers {
             if Some(viewer) != local {
-                book.known.insert(viewer, now_ms);
+                changed |= book.note_viewer(viewer, now_ms);
             }
+        }
+        drop(book);
+        if changed {
+            self.app
+                .scoped_room_runtime
+                .runtime_events()
+                .publish(super::registry::ScopedRuntimeEvent::Room(self.room_id));
         }
     }
 }
@@ -566,11 +627,19 @@ impl ScopedRoomUseCases {
             room_id,
             channel_id,
         });
+        let (told, before) = self.app.scoped_room_runtime.viewing().planning_state();
         let frames = self
             .app
             .scoped_room_runtime
             .viewing()
             .set_on_screen(on_screen, now_ms);
+        self.app.scoped_room_runtime.runtime_events().publish(
+            super::registry::ScopedRuntimeEvent::Viewing {
+                before,
+                after: room_id,
+                first_told: !told,
+            },
+        );
         for (queue, frame) in frames {
             if let Some(queue) = queue.upgrade()
                 && let Err(error) = queue.enqueue_live(frame)
@@ -603,5 +672,29 @@ fn viewing_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
     RoomScopedFrame {
         version: WireVersion::new(),
         kind,
+    }
+}
+
+#[cfg(test)]
+mod bounded_viewer_tests {
+    use super::*;
+    fn peer(index: u16) -> AccountId {
+        let mut bytes = [0; 32];
+        bytes[..2].copy_from_slice(&index.to_be_bytes());
+        AccountId::from_bytes(bytes)
+    }
+    #[test]
+    fn recent_viewer_index_is_bounded_and_updates_without_stale_entries() {
+        let mut book = ViewingBook::default();
+        for index in 0..5000 {
+            book.note_viewer(peer(index), index as u64);
+        }
+        assert_eq!(book.known.len(), 4096);
+        assert_eq!(book.known_recent.len(), 4096);
+        for now in 5000..5100 {
+            book.note_viewer(peer(4999), now);
+        }
+        assert_eq!(book.known_recent.len(), 4096);
+        assert_eq!(book.known_recent.first().unwrap().1, peer(4999));
     }
 }

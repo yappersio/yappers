@@ -360,6 +360,35 @@ impl ScopedMembershipChanges {
     }
 }
 
+/// Local scheduling hints, not protocol state. Lag is recovered by bounded audit.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ScopedRuntimeEvent {
+    Room(RoomId),
+    Viewing {
+        before: Option<RoomId>,
+        after: Option<RoomId>,
+        first_told: bool,
+    },
+    SessionFinished {
+        room_id: RoomId,
+        task_id: tokio::task::Id,
+    },
+}
+pub(super) struct ScopedRuntimeEvents(tokio::sync::broadcast::Sender<ScopedRuntimeEvent>);
+impl Default for ScopedRuntimeEvents {
+    fn default() -> Self {
+        Self(tokio::sync::broadcast::channel(512).0)
+    }
+}
+impl ScopedRuntimeEvents {
+    pub(super) fn publish(&self, event: ScopedRuntimeEvent) {
+        let _ = self.0.send(event);
+    }
+    pub(super) fn subscribe(&self) -> tokio::sync::broadcast::Receiver<ScopedRuntimeEvent> {
+        self.0.subscribe()
+    }
+}
+
 /// How one live-admitted operation reached this device (ADR 0055 plan slice
 /// M11c), which decides what the room's gossip driver (`super::gossip`) does
 /// with it.
@@ -434,6 +463,7 @@ struct CompleteChannelKeys {
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    runtime_events: ScopedRuntimeEvents,
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
@@ -1376,6 +1406,16 @@ impl ScopedRoomRuntime {
         if admission.operations.is_empty() {
             return;
         }
+        if admission.operations.iter().any(|live| {
+            matches!(
+                live.operation.unsigned.id_body.scope.kind,
+                hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE
+                    | hub_core::room_scope::RoomScopeKind::CHANNEL_AUTHORITY
+            )
+        }) {
+            self.runtime_events
+                .publish(ScopedRuntimeEvent::Room(room_id));
+        }
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let sender = live
             .entry(room_id)
@@ -1566,6 +1606,10 @@ impl ScopedRoomRuntime {
 
     /// ADR 0055 plan slices S37c and S37d: the local account's membership
     /// counter the session runtimes watch ([`ScopedMembershipChanges`]).
+    pub(super) const fn runtime_events(&self) -> &ScopedRuntimeEvents {
+        &self.runtime_events
+    }
+
     pub(super) const fn membership_changes(&self) -> &ScopedMembershipChanges {
         &self.membership_changes
     }

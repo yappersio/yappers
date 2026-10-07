@@ -12,15 +12,15 @@
 //! account currently shares a Space with, driven by a single reconciliation
 //! loop:
 //!
-//! - **On start**, and again every [`RECONCILE_TICK`], it lists every Space
-//!   this store knows about ([`hub_store::Store::room_scoped_known_rooms`])
-//!   that the local account is a current member of, and every *other*
-//!   current member of each (`hub_room::GovernanceState::members`, so an
-//!   account a kick, ban or leave removed is never dialed -- ADR 0055 plan
-//!   slice S31b). A room authored or joined after this runtime
-//!   already started is picked up on the very next tick, with no separate
-//!   "new room" event needed; the same is true of a peer whose endpoint
-//!   only just became resolvable.
+//! - **On start**, it records the store's known Spaces and the account's
+//!   directory once. Governance, membership, viewing, dial completion and
+//!   session-end events mark the affected rooms dirty. Retry deadlines wake
+//!   their rooms from an update-key timer queue. Event passes reconcile only
+//!   dirty rooms; a separate one-second audit visits at most eight known rooms
+//!   in round-robin order. Each room seeks a random AccountId and examines at
+//!   most 128 members, wrapping once, before eligibility filters. Private
+//!   reader candidates come directly from a cover cached by the committed
+//!   governance revision, so a rare reader can enter beyond that sample.
 //! - Under a bound (ADR 0055 plan slice S27, owner decision 24; see
 //!   [`ScopedSessionFanout`]'s own `Default` impl), this device does
 //!   **not** dial every other current member -- see [`reconcile_targets`]'s
@@ -88,18 +88,15 @@
 //!   pending accepts are bounded to two per transport endpoint and 32 per
 //!   node. Unknown endpoints share eight places and must open their first
 //!   stream within five seconds; known members keep the usual deadline.
-//! - A session whose handle reports finished (checked once per reconcile
-//!   pass -- cheap, and bounds "notice a dead session" to one
-//!   [`RECONCILE_TICK`], never tighter than the poll cadence this whole
-//!   loop already runs at) is removed, how it ended is logged at info
-//!   level, and its pair's retry clock starts. Every session this runtime
-//!   ends or refuses itself is logged at info level too, naming its reason,
-//!   so a device's log tells why its sessions came and went.
+//! - A completed sync task publishes its room and unique task id. Its next
+//!   dirty pass removes the matching handle, logs the end and starts its retry
+//!   clock. Completion hints arriving before installation remain bounded
+//!   tombstones; an old hint never closes a replacement task. Selected-room
+//!   audits also check `is_finished`, recovering a missed completion hint.
 //! - A session whose peer this device's own state says a kick, ban or leave
 //!   removed from the Space is stopped on the same pass, with no retry
 //!   (ADR 0055 plan slice S31b; see [`stop_removed_member_sessions`]), so a
-//!   denied member stops receiving anything within one [`RECONCILE_TICK`]
-//!   of this device admitting its denial.
+//!   denied member stops receiving as that room is reconciled after the denial.
 //!
 //! ## Endpoint resolution
 //!
@@ -323,6 +320,10 @@ use hub_net::{
     EndpointHintError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError, ScopedListener,
     endpoint_addr_from_device_route,
 };
+mod reconcile_book;
+use reconcile_book::{RetryBook, RetryStore, RoomWork};
+const CANDIDATE_EXAMINED_BUDGET: usize = 128;
+
 use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
 use hub_viewbase::SpaceDirectoryReduction;
@@ -1033,8 +1034,27 @@ pub enum ScopedJoinLinkRedemptionError {
 /// "Invite redemption" insists this command runs inside the loop, not
 /// beside it.
 // Commands move admitted protocol values through the existing queue without per-value boxing.
+#[cfg(test)]
+#[derive(Clone)]
+struct OutboundInstallPause {
+    created: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
 #[allow(clippy::large_enum_variant)]
 enum RuntimeCommand {
+    #[cfg(test)]
+    PauseOutboundInstall { pause: OutboundInstallPause },
+    #[cfg(test)]
+    InstalledSessionCount {
+        room: RoomId,
+        reply: oneshot::Sender<usize>,
+    },
+    #[cfg(any(test, feature = "scale-lab"))]
+    ReconcileWork {
+        reset: bool,
+        reply: oneshot::Sender<(u64, u64)>,
+    },
     RedeemInvite {
         ticket: ScopedInviteTicket,
         reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
@@ -1181,6 +1201,47 @@ impl ScopedRoomSessionRuntime {
         listener: Arc<dyn ScopedListener>,
         fanout: ScopedSessionFanout,
     ) -> Self {
+        Self::spawn_configured(
+            app,
+            identity,
+            device,
+            dialer,
+            listener,
+            fanout,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_with_candidate_start_for_test(
+        app: Arc<HubApp>,
+        identity: LocalIdentity,
+        device: Arc<DeviceKeyBundle>,
+        dialer: Arc<dyn ScopedDialer>,
+        listener: Arc<dyn ScopedListener>,
+        start: AccountId,
+    ) -> Self {
+        Self::spawn_configured(
+            app,
+            identity,
+            device,
+            dialer,
+            listener,
+            ScopedSessionFanout::default(),
+            Some(start),
+        )
+    }
+
+    fn spawn_configured(
+        app: Arc<HubApp>,
+        identity: LocalIdentity,
+        device: Arc<DeviceKeyBundle>,
+        dialer: Arc<dyn ScopedDialer>,
+        listener: Arc<dyn ScopedListener>,
+        fanout: ScopedSessionFanout,
+        #[cfg(test)] initial_candidate_start: Option<AccountId>,
+    ) -> Self {
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
@@ -1194,6 +1255,8 @@ impl ScopedRoomSessionRuntime {
             fanout,
             task_cancel,
             commands_rx,
+            #[cfg(test)]
+            initial_candidate_start,
         ));
         Self {
             cancel,
@@ -1466,6 +1529,43 @@ impl ScopedRoomSessionClient {
     /// [`Self::connected_peers`] already answers "who", not "which
     /// direction", for every real caller.
     #[cfg(test)]
+    pub(crate) async fn pause_next_outbound_install(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let pause = OutboundInstallPause {
+            created: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        };
+        let result = (Arc::clone(&pause.created), Arc::clone(&pause.release));
+        self.commands
+            .send(RuntimeCommand::PauseOutboundInstall { pause })
+            .await
+            .expect("runtime alive");
+        result
+    }
+    #[cfg(test)]
+    pub(crate) async fn installed_session_count(&self, room: RoomId) -> usize {
+        let (reply, receive) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::InstalledSessionCount { room, reply })
+            .await
+            .expect("runtime alive");
+        receive.await.expect("runtime replies")
+    }
+
+    #[cfg(any(test, feature = "scale-lab"))]
+    pub(crate) async fn reconcile_work(&self, reset: bool) -> (u64, u64) {
+        let (reply, receive) = oneshot::channel();
+        if self
+            .commands
+            .send(RuntimeCommand::ReconcileWork { reset, reply })
+            .await
+            .is_err()
+        {
+            return (0, 0);
+        }
+        receive.await.unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub(crate) async fn outbound_session_count(&self, room_id: RoomId) -> usize {
         let (reply, reply_rx) = oneshot::channel();
         if self
@@ -1717,9 +1817,11 @@ fn live_session(
     sessions: &BTreeMap<SessionSlot, SessionEntry>,
     key: SessionKey,
 ) -> Option<&SessionEntry> {
+    let first = (key.0, key.1, DeviceId::from_bytes([0; 32]));
+    let last = (key.0, key.1, DeviceId::from_bytes([255; 32]));
     sessions
-        .iter()
-        .find(|(slot, entry)| slot_key(slot) == key && !entry.handle.is_finished())
+        .range(first..=last)
+        .find(|(_, entry)| !entry.handle.is_finished())
         .map(|(_, entry)| entry)
 }
 
@@ -1779,7 +1881,7 @@ const MAX_MEMBER_DEVICE_SESSIONS: usize = 2;
 pub(super) struct RoomSessionSlots {
     /// Per room, per peer: live tracked sessions (either direction) plus
     /// outbound attempts in flight, replaced wholesale by
-    /// [`refresh_session_slots`].
+    /// [`refresh_session_slots_for_rooms`].
     tracked: BTreeMap<RoomId, BTreeMap<SessionPeer, usize>>,
     /// Per room, per peer: member sessions a [`run_inbound_accept`] task
     /// admitted that `run` has not yet installed or discarded, one per live
@@ -1966,6 +2068,7 @@ async fn run(
     fanout: ScopedSessionFanout,
     cancel: CancellationToken,
     mut commands: mpsc::Receiver<RuntimeCommand>,
+    #[cfg(test)] initial_candidate_start: Option<AccountId>,
 ) {
     let local_account_id = identity.account_id();
     // Plan slice S44e: a device that went offline announces itself again
@@ -1981,7 +2084,7 @@ async fn run(
     // learns how many sessions each room already holds, to enforce
     // `fanout.inbound_limit_per_room` (see [`run_inbound_accept`]). Its
     // `tracked` half is refreshed from `sessions` and `in_flight` right after
-    // every change to either below ([`refresh_session_slots`]); its
+    // every change to either below ([`refresh_session_slots_for_rooms`]); its
     // `admitting` half is kept by the accept tasks themselves
     // ([`InboundSlot`]).
     let session_slots: Arc<Mutex<RoomSessionSlots>> =
@@ -2032,7 +2135,19 @@ async fn run(
     // when it completes, with whether the pair then has a live session.
     let mut ensure_session_replies: HashMap<tokio::task::Id, Vec<oneshot::Sender<bool>>> =
         HashMap::new();
-    let mut retries: BTreeMap<SessionKey, RetryState> = BTreeMap::new();
+    let mut retries = RetryBook::default();
+    let mut room_work = RoomWork::default();
+    let mut covers = CoverCache::default();
+    let mut outbound_counts = BTreeMap::new();
+    let mut completed_tasks = BTreeSet::new();
+    let mut runtime_events = app.scoped_room_runtime.runtime_events().subscribe();
+    let mut runtime_events_closed = false;
+    let mut blocked_snapshot = blocks::blocked_accounts(&app);
+    let mut audit_due = false;
+    #[cfg(any(test, feature = "scale-lab"))]
+    let mut reconcile_work = (0u64, 0u64);
+    let mut deferred_rooms = BTreeSet::new();
+    let mut deferred_at: Option<Instant> = None;
     // SYNC-ROBUST: the reconcile passes' dial budget (see the module doc's
     // "Reconnect discipline").
     let mut dial_budget = DialBudget::new(fanout.outbound_target_per_room, Instant::now());
@@ -2040,6 +2155,10 @@ async fn run(
     // ([`holding_dials`]).
     let mut dial_started: HashMap<tokio::task::Id, Instant> = HashMap::new();
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
+    #[cfg(test)]
+    let mut outbound_install_pause: Option<OutboundInstallPause> = None;
+    #[cfg(test)]
+    let candidate_start = initial_candidate_start;
     let mut inbound_accepts: JoinSet<Option<InboundEstablished>> = JoinSet::new();
     let inbound_pool = InboundAcceptPool::default();
     let mut inbound_endpoints = KnownInboundEndpoints::default();
@@ -2087,6 +2206,7 @@ async fn run(
     // every account, after the broadcast lagged.
     let mut changed_authorities: Option<BTreeSet<AccountId>> = Some(BTreeSet::new());
     let mut directory_due = true;
+    let mut directory_authorship_due = true;
     let mut directory_authored: BTreeSet<DirectoryRecordKey> = BTreeSet::new();
     let directory: SharedDirectory = Arc::new(Mutex::new(None));
     let mut local_stamp: Option<RoomAccountAuthorityStamp> = None;
@@ -2114,13 +2234,64 @@ async fn run(
             reconcile_needed = false;
             if directory_due {
                 directory_due = false;
+                let previous_directory = directory
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
                 inbound_endpoints.invalidate();
+                if std::mem::take(&mut directory_authorship_due) {
+                    reconcile_directory(
+                        &app,
+                        &device,
+                        local_account_id,
+                        &recent,
+                        &mut directory_authored,
+                        None,
+                    );
+                }
+                refresh_directory(&app, local_account_id, &directory);
+                let next_directory = directory
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let changed = match (&previous_directory, &next_directory) {
+                    (Some(before), Some(after)) => !Arc::ptr_eq(before, after),
+                    (None, None) => false,
+                    _ => true,
+                };
+                if room_work.initialized() && changed {
+                    let mut previous: BTreeMap<RoomId, Vec<_>> = BTreeMap::new();
+                    let mut next: BTreeMap<RoomId, Vec<_>> = BTreeMap::new();
+                    for entry in previous_directory
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(|value| value.entries())
+                    {
+                        previous.entry(entry.room_id).or_default().push(entry);
+                    }
+                    for entry in next_directory
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(|value| value.entries())
+                    {
+                        next.entry(entry.room_id).or_default().push(entry);
+                    }
+                    for room in previous.keys().chain(next.keys()) {
+                        if previous.get(room) != next.get(room) {
+                            room_work.mark(*room);
+                        }
+                    }
+                }
+            }
+            if room_work.initialized() && !room_work.dirty_rooms().is_empty() {
+                let rooms = room_work.dirty_rooms().clone();
                 reconcile_directory(
                     &app,
                     &device,
                     local_account_id,
                     &recent,
                     &mut directory_authored,
+                    Some(&rooms),
                 );
                 refresh_directory(&app, local_account_id, &directory);
             }
@@ -2128,6 +2299,39 @@ async fn run(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
+            if room_work_is_initial(&room_work) {
+                let mut known = app.store().room_scoped_known_rooms().unwrap_or_default();
+                known.extend(
+                    current_directory
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(|directory| {
+                            directory.entries().iter().map(|entry| entry.room_id)
+                        }),
+                );
+                room_work.replace_known(known);
+            }
+            let requested = introductions.take(local_account_id);
+            for introduction in &requested {
+                room_work.mark(introduction.room_id);
+            }
+            let rotation_room = if rotation_due {
+                room_work.next_rotation()
+            } else {
+                None
+            };
+            if let Some(room) = rotation_room {
+                room_work.mark(room);
+            }
+            let dirty_count = room_work.dirty_len();
+            let (selected, audited) = room_work.take_pass(std::mem::take(&mut audit_due));
+            #[cfg(any(test, feature = "scale-lab"))]
+            {
+                super::metrics::record_reconcile_work(dirty_count, audited);
+                reconcile_work.0 += dirty_count as u64;
+                reconcile_work.1 += audited as u64;
+            }
+            let mut active_sessions = take_selected_sessions(&mut sessions, &selected);
             let local_changed =
                 note_local_authority_change(&app, local_account_id, &mut local_stamp);
             if local_changed {
@@ -2136,29 +2340,36 @@ async fn run(
             reap_finished_sessions(
                 local_account_id,
                 device.device_id(),
-                &mut sessions,
+                &mut active_sessions,
                 &mut retries,
                 &mut recent,
+                &mut completed_tasks,
             )
             .await;
-            stop_removed_member_sessions(&app, local_account_id, &mut sessions).await;
+            stop_removed_member_sessions(&app, local_account_id, &mut active_sessions).await;
             // Plan slice S40: no device of a blocked account keeps a
             // session, and none is dialed below.
             let blocked = blocks::blocked_accounts(&app);
-            stop_blocked_member_sessions(local_account_id, &blocked, &mut sessions, &mut recent)
-                .await;
+            stop_blocked_member_sessions(
+                local_account_id,
+                &blocked,
+                &mut active_sessions,
+                &mut recent,
+            )
+            .await;
             stop_hidden_space_sessions(
                 &app,
                 local_account_id,
                 current_directory.as_deref(),
-                &mut sessions,
+                &mut active_sessions,
             )
             .await;
             stop_off_screen_excess_sessions(
                 &app,
                 local_account_id,
                 fanout.outbound_target_per_room,
-                &mut sessions,
+                &mut active_sessions,
+                &mut covers,
             )
             .await;
             // ADR 0055 plan slice S37d: a device a changed authority holds
@@ -2169,14 +2380,14 @@ async fn run(
                 local_account_id,
                 local_changed,
                 changed.as_ref(),
-                &mut sessions,
+                &mut active_sessions,
             )
             .await;
             stop_unproductive_sibling_sessions(
                 &app,
                 local_account_id,
                 current_directory.as_deref(),
-                &mut sessions,
+                &mut active_sessions,
                 &mut retries,
                 Instant::now(),
             )
@@ -2194,22 +2405,24 @@ async fn run(
                     &app,
                     local_account_id,
                     &blocked,
-                    &mut sessions,
+                    &mut active_sessions,
                     &mut recent,
                     &in_flight_keys,
                     &retries,
                     fanout.outbound_target_per_room,
                     Instant::now(),
+                    &mut covers,
+                    rotation_room,
                 )
                 .await
             } else {
                 Vec::new()
             };
             in_flight_keys.extend(targets.iter().copied());
-            let session_keys: BTreeSet<SessionKey> = sessions.keys().map(slot_key).collect();
+            let session_keys: BTreeSet<SessionKey> = active_sessions.keys().map(slot_key).collect();
             // ADR 0055 plan slice S34f: then the introductions this
             // account's own operations asked for, counted as in flight too.
-            let requested = introductions.take(local_account_id);
+
             #[cfg(test)]
             introductions.note_introduced(&requested, local_account_id, &session_keys);
             let introduced = introduction_dials(
@@ -2222,11 +2435,12 @@ async fn run(
             in_flight_keys.extend(introduced.iter().copied());
             let introduced_keys: BTreeSet<SessionKey> = introduced.iter().copied().collect();
             targets.extend(introduced);
-            let outbound_session_keys: BTreeSet<SessionKey> = sessions
+            let outbound_session_keys: BTreeSet<SessionKey> = active_sessions
                 .iter()
                 .filter(|(_, entry)| entry.outbound)
                 .map(|(slot, _)| slot_key(slot))
                 .collect();
+            update_outbound_counts(&active_sessions, &selected, &mut outbound_counts);
             let plan = reconcile_targets(
                 &app,
                 local_account_id,
@@ -2240,12 +2454,22 @@ async fn run(
                 &recent,
                 fanout.outbound_target_per_room,
                 Instant::now(),
+                &selected,
+                &outbound_counts,
+                &mut covers,
+                #[cfg(test)]
+                candidate_start,
             );
             targets.extend(plan.targets.iter().copied());
             // ADR 0055 plan slice M11d: a dial takes a slot under the
             // room's session cap before it starts, counted from the reap
             // just done, exactly as an inbound member's admission does.
-            refresh_session_slots(&sessions, &in_flight, &session_slots);
+            refresh_session_slots_for_rooms(
+                &active_sessions,
+                &in_flight,
+                &session_slots,
+                &selected,
+            );
             let targets = session_slots
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -2254,13 +2478,11 @@ async fn run(
             // budget, sized to every room it dials in; what it has no token
             // for waits for a later pass. An introduction, asked for once,
             // skips it as a targeted dial does.
-            let rooms: BTreeSet<RoomId> = session_keys
-                .iter()
-                .chain(&in_flight_keys)
-                .chain(&targets)
-                .map(|key| key.0)
-                .collect();
-            dial_budget.fit(fanout.outbound_target_per_room.saturating_mul(rooms.len()));
+            dial_budget.fit(
+                fanout
+                    .outbound_target_per_room
+                    .saturating_mul(room_work.known_len()),
+            );
             for key in targets {
                 let budgeted = !introduced_keys.contains(&key);
                 let now = Instant::now();
@@ -2270,6 +2492,8 @@ async fn run(
                     super::metrics::record_session_event(
                         super::metrics::SessionEvent::DialDeferred,
                     );
+                    deferred_rooms.insert(key.0);
+                    deferred_at = Some(Instant::now() + RECONCILE_TICK);
                     continue;
                 }
                 let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
@@ -2279,17 +2503,24 @@ async fn run(
                     local_account_id,
                     key,
                     plan.hints.get(&key).copied(),
+                    #[cfg(test)]
+                    outbound_install_pause.take(),
                 ));
                 in_flight.insert(abort_handle.id(), key);
                 dial_started.insert(abort_handle.id(), now);
                 #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::Dialed);
             }
-            refresh_session_slots(&sessions, &in_flight, &session_slots);
+            refresh_session_slots_for_rooms(
+                &active_sessions,
+                &in_flight,
+                &session_slots,
+                &selected,
+            );
             // ADR 0055 plan slice S37c: nothing is swept in a hidden Space.
             sweeps.unwatch(plan.hidden.iter().copied());
             decrypt_workers.unwatch(plan.hidden.iter().copied());
-            let rooms = sessions
+            let rooms = active_sessions
                 .keys()
                 .map(|slot| slot.0)
                 .chain(in_flight.values().map(|key| key.0));
@@ -2298,8 +2529,17 @@ async fn run(
                 .collect();
             sweeps.watch(&app, &device, watched.iter().copied());
             decrypt_workers.watch(&app, &device, watched);
-            bootstrapping = plan.bootstrapping;
-            bootstrap_failures.retain(|room_id, _| bootstrapping.contains(room_id));
+            for room in &selected {
+                bootstrapping.remove(room);
+            }
+            bootstrapping.extend(plan.bootstrapping);
+            update_outbound_counts(&active_sessions, &selected, &mut outbound_counts);
+            sessions.append(&mut active_sessions);
+            for room in &selected {
+                if !bootstrapping.contains(room) {
+                    bootstrap_failures.remove(room);
+                }
+            }
             report_bootstraps(
                 &app,
                 local_account_id,
@@ -2308,6 +2548,7 @@ async fn run(
                 &sessions,
                 &in_flight,
                 &mut bootstraps,
+                &selected,
             );
         }
 
@@ -2359,6 +2600,9 @@ async fn run(
                 while let Some(next) = received.take() {
                     match next {
                         Ok(event) => {
+                            let account_view_changed = event.account_id == local_account_id && event.scopes.as_slice().iter().any(|scope| matches!(scope,StateInvalidationScope::SpaceList|StateInvalidationScope::AccountProjection));
+                            directory_due |= account_view_changed;
+                            reconcile_needed |= account_view_changed;
                             let relevant = blocks::changes_blocks(&event, local_account_id);
                             directory_due |= relevant;
                             blocks_changed |= relevant;
@@ -2376,6 +2620,9 @@ async fn run(
                                     // Contact/bootstrap refreshes announce root-authority changes
                                     // through the account routes as well as the room broadcast.
                                     inbound_endpoints.invalidate_all();
+                                    // Accepted route updates wake only previously failed rooms.
+                                    // Successful and unrelated rooms keep the separate audit cadence.
+                                    for room in retries.route_changed_rooms(){room_work.mark(room);}
                                 } else {
                                     inbound_endpoints.invalidate();
                                 }
@@ -2387,6 +2634,7 @@ async fn run(
                         Err(RecvError::Lagged(_)) => {
                             directory_due = true;
                             blocks_changed = true;
+                            room_work.audit_after_lag();
                             inbound_endpoints.invalidate_all();
                             reconcile_needed = true;
                         }
@@ -2404,6 +2652,9 @@ async fn run(
                 }
                 if blocks_changed {
                     let blocked = blocks::blocked_accounts(&app);
+                    if *blocked==*blocked_snapshot {continue;}
+                    blocked_snapshot=Arc::clone(&blocked);
+                    let affected:BTreeSet<_>=sessions.keys().map(|slot|slot.0).collect();
                     stop_blocked_member_sessions(
                         local_account_id,
                         &blocked,
@@ -2411,7 +2662,10 @@ async fn run(
                         &mut recent,
                     )
                     .await;
-                    refresh_session_slots(&sessions, &in_flight, &session_slots);
+                    refresh_session_slots_for_rooms(&sessions, &in_flight, &session_slots,&affected);
+                    update_outbound_counts(&sessions,&affected,&mut outbound_counts);
+                    for room in affected {room_work.mark(room);}
+                    room_work.audit_after_lag();
                 }
             }
             // ADR 0055 plan slice S37d: an account's authority changed; the
@@ -2422,12 +2676,22 @@ async fn run(
                     Ok(account_id) => {
                         inbound_endpoints.invalidate_authority(account_id);
                         reconcile_needed = true;
-                        if let Some(accounts) = changed_authorities.as_mut() {
-                            accounts.insert(account_id);
-                        }
+                        let affected: BTreeSet<_> = sessions.iter().filter(|(slot,_)| account_id == local_account_id || slot.1.member() == Some(account_id)).map(|(slot,_)|slot.0).collect();
+                        let changed = BTreeSet::from([account_id]);
+                        stop_inactive_device_sessions(&app,local_account_id,account_id == local_account_id,Some(&changed),&mut sessions).await;
+                        refresh_session_slots_for_rooms(&sessions,&in_flight,&session_slots,&affected);
+                        update_outbound_counts(&sessions,&affected,&mut outbound_counts);
+                        for room in affected {room_work.mark(room);}
+                        if account_id == local_account_id { covers.clear(); room_work.audit_after_lag(); }
+                        if let Some(accounts) = changed_authorities.as_mut() { accounts.insert(account_id); }
                     }
                     Err(RecvError::Lagged(_)) => {
                         changed_authorities = None;
+                        let affected: BTreeSet<_> = sessions.keys().map(|slot|slot.0).collect();
+                        stop_inactive_device_sessions(&app,local_account_id,true,None,&mut sessions).await;
+                        refresh_session_slots_for_rooms(&sessions,&in_flight,&session_slots,&affected);
+                        update_outbound_counts(&sessions,&affected,&mut outbound_counts);
+                        room_work.audit_after_lag(); covers.clear();
                         inbound_endpoints.invalidate_all();
                         reconcile_needed = true;
                     }
@@ -2445,6 +2709,7 @@ async fn run(
                     let peer =
                         SessionPeer::of(peer_account_id, handle.peer_device_id(), local_account_id);
                     let key = (room_id, peer);
+                    room_work.mark(room_id);reconcile_needed=true;
                     install_session(
                         &mut sessions,
                         &mut recent,
@@ -2455,11 +2720,13 @@ async fn run(
                         false,
                     )
                     .await;
+                    retries.note_connected(key);
                     bootstrap_failures.remove(&room_id);
                     // `tracked` counts the session from this refresh on, so
                     // only now may its admission slot go: releasing it first
                     // would leave a moment where neither counts it.
-                    refresh_session_slots(&sessions, &in_flight, &session_slots);
+                    refresh_session_slots_for_rooms(&sessions, &in_flight, &session_slots, &BTreeSet::from([room_id]));
+                    update_outbound_counts(&sessions, &BTreeSet::from([room_id]), &mut outbound_counts);
                     drop(slot);
                 }
             }
@@ -2469,6 +2736,7 @@ async fn run(
                         Ok((task_id, attempt)) => (task_id, Some(attempt)),
                         Err(join_error) => (join_error.id(), None),
                     };
+                    let mut completed_room = in_flight.get(&task_id).map(|key| key.0);
                     dial_started.remove(&task_id);
                     let hidden_directory = directory
                         .lock()
@@ -2484,6 +2752,8 @@ async fn run(
                         match attempt {
                             Some(OutboundAttemptOutcome::JoinLinkRedemption(Ok(outcome))) => {
                                 let room_id = outcome.room_id;
+                                completed_room = Some(room_id);
+                                room_work.mark(room_id); reconcile_needed = true;
                                 let resolved = match outcome.handle {
                                     Some(handle) => {
                                         let peer = SessionPeer::of(
@@ -2502,6 +2772,7 @@ async fn run(
                                             true,
                                         )
                                         .await;
+                                        retries.note_connected(key);
                                         ScopedJoinLinkRedemption::Joined(room_id)
                                     }
                                     None => ScopedJoinLinkRedemption::RequestPending(room_id),
@@ -2528,6 +2799,7 @@ async fn run(
                             Some(_) | None => {}
                         }
                     } else if let Some(key) = in_flight.remove(&task_id) {
+                        room_work.mark(key.0);reconcile_needed=true;
                         // Present only for a redemption's own task id (see
                         // `redemption_replies`' own doc); taken unconditionally
                         // so every arm below -- including a panic, which
@@ -2570,6 +2842,7 @@ async fn run(
                                         true,
                                     )
                                     .await;
+                                    retries.note_connected(key);
                                     bootstrap_failures.remove(&room_id);
                                 }
                             }
@@ -2601,6 +2874,7 @@ async fn run(
                                     true,
                                 )
                                 .await;
+                                retries.note_connected(installed);
                                 if let Some(redemption_reply) = redemption_reply {
                                     let _ = redemption_reply.send(Ok(key.0));
                                 }
@@ -2643,14 +2917,35 @@ async fn run(
                             }
                         }
                     }
-                    refresh_session_slots(&sessions, &in_flight, &session_slots);
+                    if let Some(room) = completed_room {
+                        let rooms = BTreeSet::from([room]);
+                        refresh_session_slots_for_rooms(&sessions, &in_flight, &session_slots, &rooms);
+                        update_outbound_counts(&sessions, &rooms, &mut outbound_counts);
+                    }
                 }
             }
-            _ = tick.tick() => {
-                reconcile_needed = true;
+            _ = tick.tick() => { audit_due=true; reconcile_needed=true; }
+            received=runtime_events.recv(),if !runtime_events_closed=>{
+                match received {
+                    Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{room_work.mark(room);reconcile_needed=true;}
+                    Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
+                    Ok(super::registry::ScopedRuntimeEvent::SessionFinished{room_id,task_id})=>{if completed_tasks.len()>=512{completed_tasks.pop_first();}completed_tasks.insert(task_id);room_work.mark(room_id);reconcile_needed=true;}
+                    Err(RecvError::Lagged(_))=>{room_work.audit_after_lag();covers.clear();reconcile_needed=true;}
+                    Err(RecvError::Closed)=>runtime_events_closed=true,
+                }
             }
+            ()=retry_due(retries.next_due())=>{let(rooms,overflow)=retries.take_due(Instant::now());for room in rooms{room_work.mark(room);}if overflow{room_work.audit_after_lag();}reconcile_needed=true;}
+            ()=retry_due(deferred_at)=>{deferred_at=None;for room in std::mem::take(&mut deferred_rooms){room_work.mark(room);}reconcile_needed=true;}
             maybe_command = commands.recv(), if !commands_closed => {
                 match maybe_command {
+                    #[cfg(test)]
+                    Some(RuntimeCommand::PauseOutboundInstall{pause})=>outbound_install_pause=Some(pause),
+                    #[cfg(test)]
+                    Some(RuntimeCommand::InstalledSessionCount{room,reply})=>{let(first,last)=room_session_bounds(room);let _=reply.send(sessions.range(first..=last).count());}
+                    #[cfg(any(test,feature="scale-lab"))]
+                    Some(RuntimeCommand::ReconcileWork {reset,reply}) => {
+                        let _=reply.send(reconcile_work);if reset {reconcile_work=(0,0);}
+                    }
                     Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
                         let issuer = invite_issuer_account_id(&ticket);
                         // Plan slice S40: a blocked issuer is never dialed.
@@ -2668,7 +2963,7 @@ async fn run(
                         in_flight.insert(abort_handle.id(), key);
                         dial_started.insert(abort_handle.id(), Instant::now());
                         redemption_replies.insert(abort_handle.id(), reply);
-                        refresh_session_slots(&sessions, &in_flight, &session_slots);
+                        refresh_session_slots_for_rooms(&sessions, &in_flight, &session_slots, &BTreeSet::from([key.0]));
                         #[cfg(any(test, feature = "scale-lab"))]
                         super::metrics::record_session_event(
                             super::metrics::SessionEvent::Dialed,
@@ -2777,11 +3072,13 @@ async fn run(
                                 local_account_id,
                                 key,
                                 None,
+                                #[cfg(test)]
+                                outbound_install_pause.take(),
                             ));
                             in_flight.insert(abort_handle.id(), key);
                             dial_started.insert(abort_handle.id(), Instant::now());
                             ensure_session_replies.insert(abort_handle.id(), vec![reply]);
-                            refresh_session_slots(&sessions, &in_flight, &session_slots);
+                            refresh_session_slots_for_rooms(&sessions, &in_flight, &session_slots, &BTreeSet::from([key.0]));
                             #[cfg(any(test, feature = "scale-lab"))]
                             super::metrics::record_session_event(
                                 super::metrics::SessionEvent::Dialed,
@@ -2871,6 +3168,7 @@ async fn run(
             }
             () = tokio::time::sleep_until(rotate_at) => {
                 rotation_due = true;
+                if let Some(room)=room_work.next_rotation(){room_work.mark(room);}
                 reconcile_needed = true;
                 rotate_at = Instant::now() + rotation_delay();
             }
@@ -2912,6 +3210,203 @@ async fn run(
         .set_bootstrap_states(BTreeMap::new());
 }
 
+fn room_directory_entries(
+    directory: &SpaceDirectoryReduction,
+    room: RoomId,
+) -> &[hub_core::view::SpaceDirectoryView] {
+    let entries = directory.entries();
+    let first = entries.partition_point(|entry| entry.room_id < room);
+    let last = entries.partition_point(|entry| entry.room_id <= room);
+    &entries[first..last]
+}
+fn room_needs_sync(
+    directory: &SpaceDirectoryReduction,
+    room: RoomId,
+    state: Option<&GovernanceState>,
+) -> bool {
+    room_directory_entries(directory, room)
+        .iter()
+        .any(|entry| !state.is_some_and(|state| state.is_admitted(entry.membership_operation_id)))
+}
+fn room_hidden(
+    directory: &SpaceDirectoryReduction,
+    state: &GovernanceState,
+    local: AccountId,
+) -> bool {
+    state
+        .membership(local)
+        .is_some_and(|incarnation| directory.has_left(state.room_id(), incarnation))
+        && !room_needs_sync(directory, state.room_id(), Some(state))
+}
+fn room_work_is_initial(book: &RoomWork) -> bool {
+    !book.initialized()
+}
+fn room_session_bounds(room: RoomId) -> (SessionSlot, SessionSlot) {
+    (
+        (
+            room,
+            SessionPeer::Member(AccountId::from_bytes([0; 32])),
+            DeviceId::from_bytes([0; 32]),
+        ),
+        (
+            room,
+            SessionPeer::Sibling(DeviceId::from_bytes([255; 32])),
+            DeviceId::from_bytes([255; 32]),
+        ),
+    )
+}
+fn take_selected_sessions(
+    sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+    rooms: &BTreeSet<RoomId>,
+) -> BTreeMap<SessionSlot, SessionEntry> {
+    let mut selected = BTreeMap::new();
+    for room in rooms {
+        let (first, last) = room_session_bounds(*room);
+        let keys: Vec<_> = sessions
+            .range(first..=last)
+            .map(|(slot, _)| *slot)
+            .collect();
+        for slot in keys {
+            if let Some(entry) = sessions.remove(&slot) {
+                selected.insert(slot, entry);
+            }
+        }
+    }
+    selected
+}
+fn update_outbound_counts(
+    sessions: &BTreeMap<SessionSlot, SessionEntry>,
+    rooms: &BTreeSet<RoomId>,
+    counts: &mut BTreeMap<RoomId, usize>,
+) {
+    for room in rooms {
+        let (first, last) = room_session_bounds(*room);
+        let count = sessions
+            .range(first..=last)
+            .filter(|(slot, entry)| {
+                entry.outbound && !slot.1.is_sibling() && !entry.handle.is_finished()
+            })
+            .count();
+        if count == 0 {
+            counts.remove(room);
+        } else {
+            counts.insert(*room, count);
+        }
+    }
+}
+fn refresh_session_slots_for_rooms(
+    sessions: &BTreeMap<SessionSlot, SessionEntry>,
+    in_flight: &HashMap<tokio::task::Id, SessionKey>,
+    slots: &Mutex<RoomSessionSlots>,
+    rooms: &BTreeSet<RoomId>,
+) {
+    let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+    for room in rooms {
+        let (first, last) = room_session_bounds(*room);
+        let mut tracked = BTreeMap::new();
+        for (_, peer) in sessions
+            .range(first..=last)
+            .filter(|(_, entry)| !entry.handle.is_finished())
+            .map(|(slot, _)| slot_key(slot))
+            .chain(in_flight.values().copied().filter(|key| key.0 == *room))
+        {
+            *tracked.entry(peer).or_insert(0usize) += 1;
+        }
+        if tracked.is_empty() {
+            slots.tracked.remove(room);
+        } else {
+            slots.tracked.insert(*room, tracked);
+        }
+    }
+}
+async fn retry_due(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+fn random_account_key() -> AccountId {
+    let mut bytes = [0; 32];
+    let mut entropy = OsEntropy;
+    let _ = entropy.fill(&mut bytes);
+    AccountId::from_bytes(bytes)
+}
+#[derive(Default)]
+struct CoverCache {
+    entries: BTreeMap<RoomId, (Arc<GovernanceState>, Arc<PrivateChannelCover>)>,
+    channel_cursors: BTreeMap<RoomId, usize>,
+}
+impl CoverCache {
+    fn get(
+        &mut self,
+        app: &HubApp,
+        room: RoomId,
+        local: AccountId,
+        state: &Arc<GovernanceState>,
+    ) -> Result<Arc<PrivateChannelCover>, ScopedRoomError> {
+        if let Some((revision, cover)) = self.entries.get(&room) {
+            if Arc::ptr_eq(revision, state) {
+                return Ok(Arc::clone(cover));
+            }
+        }
+        let cover = Arc::new(PrivateChannelCover::load(app, room, local, state)?);
+        if self.entries.len() >= reconcile_book::ROOM_BOOK_CAP {
+            if let Some((room, _)) = self.entries.pop_first() {
+                self.channel_cursors.remove(&room);
+            }
+        }
+        self.entries
+            .insert(room, (Arc::clone(state), Arc::clone(&cover)));
+        Ok(cover)
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.channel_cursors.clear();
+    }
+    fn sample_readers(&mut self, room: RoomId, cover: &PrivateChannelCover) -> Vec<AccountId> {
+        let cursor = self.channel_cursors.entry(room).or_default();
+        let peers = cover.sample_readers(random_account_key(), CANDIDATE_EXAMINED_BUDGET, *cursor);
+        *cursor = cursor.wrapping_add(CANDIDATE_EXAMINED_BUDGET);
+        peers
+    }
+}
+impl PrivateChannelCover {
+    fn sample_readers(
+        &self,
+        start: AccountId,
+        budget: usize,
+        channel_start: usize,
+    ) -> Vec<AccountId> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        if self.channels.is_empty() {
+            return Vec::new();
+        }
+        let quota = (budget / self.channels.len()).max(1);
+        let mut examined = 0;
+        let mut sampled = BTreeSet::new();
+        for readers in self
+            .channels
+            .iter()
+            .cycle()
+            .skip(channel_start % self.channels.len())
+            .take(self.channels.len().min(budget))
+        {
+            for peer in readers
+                .range((Included(start), Unbounded))
+                .chain(readers.range((Unbounded, Excluded(start))))
+                .take(quota)
+            {
+                if examined == budget {
+                    return sampled.into_iter().collect();
+                }
+                examined += 1;
+                sampled.insert(*peer);
+            }
+        }
+        sampled.into_iter().collect()
+    }
+}
+
 /// ADR 0055 plan slice S37c: keeps the local account's Space directory as
 /// `device` (`ScopedRoomUseCases::reconcile_space_directory`), the members
 /// each Space's `recent` sessions were with preferred for its hints. A
@@ -2922,23 +3417,38 @@ fn reconcile_directory(
     local_account_id: AccountId,
     recent: &BTreeMap<SessionKey, Instant>,
     authored: &mut BTreeSet<DirectoryRecordKey>,
+    rooms: Option<&BTreeSet<RoomId>>,
 ) {
     let Some(now_ms) = current_time_ms() else {
         return;
     };
     let recent_peers = |room_id: RoomId| {
+        let first = (room_id, SessionPeer::Member(AccountId::from_bytes([0; 32])));
+        let last = (
+            room_id,
+            SessionPeer::Sibling(DeviceId::from_bytes([255; 32])),
+        );
         let mut peers: Vec<(Instant, AccountId)> = recent
-            .iter()
-            .filter(|((session_room_id, _), _)| *session_room_id == room_id)
+            .range(first..=last)
             .filter_map(|((_, peer), at)| Some((*at, peer.member()?)))
             .collect();
         peers.sort_by_key(|(at, _)| Reverse(*at));
         peers.into_iter().map(|(_, peer)| peer).collect()
     };
-    match app
-        .scoped_rooms()
-        .reconcile_space_directory(device, now_ms, recent_peers, authored)
-    {
+    let result = match rooms {
+        Some(rooms) => app.scoped_rooms().reconcile_space_directory_for_rooms(
+            device,
+            now_ms,
+            recent_peers,
+            authored,
+            rooms.iter().copied(),
+        ),
+        None => {
+            app.scoped_rooms()
+                .reconcile_space_directory(device, now_ms, recent_peers, authored)
+        }
+    };
+    match result {
         Ok(0) => {}
         Ok(recorded) => tracing::debug!(
             account = ?local_account_id,
@@ -3053,6 +3563,7 @@ async fn stop_off_screen_excess_sessions(
     local_account_id: AccountId,
     full_target: usize,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+    covers: &mut CoverCache,
 ) {
     let viewing = app.scoped_room_runtime.viewing();
     let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
@@ -3072,8 +3583,42 @@ async fn stop_off_screen_excess_sessions(
             continue;
         }
         outbound.sort_by_key(|(established, _)| Reverse(*established));
-        let excess = outbound.len() - target;
-        for (_, slot) in outbound.into_iter().take(excess) {
+        let state = match governance::state(app, room_id) {
+            Ok(state) => state,
+            Err(_) => continue,
+        };
+        let cover = match covers.get(app, room_id, local_account_id, &state) {
+            Ok(cover) => cover,
+            Err(_) => continue,
+        };
+        let mut counts: BTreeMap<AccountId, usize> = BTreeMap::new();
+        let (first, last) = room_session_bounds(room_id);
+        for (slot, entry) in sessions.range(first..=last) {
+            if !entry.handle.is_finished() {
+                if let Some(peer) = slot.1.member() {
+                    *counts.entry(peer).or_default() += 1;
+                }
+            }
+        }
+        let mut connected: BTreeSet<_> = counts.keys().copied().collect();
+        let mut excess = outbound.len() - target;
+        for (_, slot) in outbound {
+            if excess == 0 {
+                break;
+            }
+            let Some(peer) = slot.1.member() else {
+                continue;
+            };
+            if counts.get(&peer).copied().unwrap_or(0) <= 1 && cover.needs(&connected, peer) {
+                continue;
+            }
+            excess -= 1;
+            if let Some(count) = counts.get_mut(&peer) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    connected.remove(&peer);
+                }
+            }
             if let Some(entry) = sessions.remove(&slot) {
                 tracing::info!(
                     account = ?local_account_id,
@@ -3110,7 +3655,7 @@ fn space_hidden_here(
     directory: &SpaceDirectoryReduction,
 ) -> bool {
     governance::state(app, room_id)
-        .is_ok_and(|state| space_directory::space_hidden(directory, &state, local_account_id))
+        .is_ok_and(|state| room_hidden(directory, &state, local_account_id))
 }
 
 /// ADR 0055 plan slices S37d and S37e: ends every session whose peer device
@@ -3189,7 +3734,7 @@ async fn stop_unproductive_sibling_sessions(
     local_account_id: AccountId,
     directory: Option<&SpaceDirectoryReduction>,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
-    retries: &mut BTreeMap<SessionKey, RetryState>,
+    retries: &mut impl RetryStore,
     now: Instant,
 ) {
     let Some(directory) = directory else {
@@ -3204,7 +3749,7 @@ async fn stop_unproductive_sibling_sessions(
         }
         let room_id = key.0;
         let state = governance::state(app, room_id).ok();
-        if space_directory::space_needs_sync(directory, room_id, state.as_deref()) {
+        if room_needs_sync(directory, room_id, state.as_deref()) {
             unproductive.push(*key);
         }
     }
@@ -3250,18 +3795,18 @@ fn report_bootstraps(
     sessions: &BTreeMap<SessionSlot, SessionEntry>,
     in_flight: &HashMap<tokio::task::Id, SessionKey>,
     reported: &mut BTreeMap<RoomId, ScopedSyncingState>,
+    selected: &BTreeSet<RoomId>,
 ) {
-    let states: BTreeMap<RoomId, ScopedSyncingState> = bootstrapping
-        .iter()
-        .map(|room_id| {
-            let live = sessions.iter().any(|((session_room_id, _, _), entry)| {
-                session_room_id == room_id && !entry.handle.is_finished()
-            });
-            let dialing = in_flight
-                .values()
-                .any(|(dial_room_id, _)| dial_room_id == room_id);
+    let mut changed = false;
+    for room_id in selected {
+        let next = if bootstrapping.contains(room_id) {
+            let (first, last) = room_session_bounds(*room_id);
+            let live = sessions
+                .range(first..=last)
+                .any(|(_, entry)| !entry.handle.is_finished());
+            let dialing = in_flight.values().any(|key| key.0 == *room_id);
             let failed = failures.get(room_id).copied().unwrap_or(0);
-            let state = if live {
+            Some(if live {
                 ScopedSyncingState::Connecting
             } else if failed >= BOOTSTRAP_UNREACHABLE_FAILURES {
                 ScopedSyncingState::NoPeerReachable
@@ -3269,15 +3814,27 @@ fn report_bootstraps(
                 ScopedSyncingState::Connecting
             } else {
                 ScopedSyncingState::NoPeerReachable
-            };
-            (*room_id, state)
-        })
-        .collect();
-    if states == *reported {
+            })
+        } else {
+            None
+        };
+        if reported.get(room_id).copied() != next {
+            changed = true;
+            match next {
+                Some(state) => {
+                    reported.insert(*room_id, state);
+                }
+                None => {
+                    reported.remove(room_id);
+                }
+            }
+        }
+    }
+    if !changed {
         return;
     }
-    reported.clone_from(&states);
-    app.scoped_room_runtime.set_bootstrap_states(states);
+    app.scoped_room_runtime
+        .set_bootstrap_states(reported.clone());
     let _ = app.publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
 }
 
@@ -3380,7 +3937,7 @@ async fn install_session(
     // `redeem_invite`/`redeem_join_link` success installs exactly the same
     // way an ordinary outbound or inbound session does (see this function's
     // own doc), and every one of those should count equally. The caller
-    // refreshes the inbound cap's own count ([`refresh_session_slots`]).
+    // refreshes the inbound cap's own count ([`refresh_session_slots_for_rooms`]).
     recent.insert(key, Instant::now());
 }
 
@@ -3405,28 +3962,6 @@ fn dials_first(local_account_id: AccountId, local_device_id: DeviceId, peer: Ses
 /// installed, the shared count still holds it as that attempt or that
 /// admission ([`InboundSlot`]), so no session this loop holds is ever
 /// missing from it.
-fn refresh_session_slots(
-    sessions: &BTreeMap<SessionSlot, SessionEntry>,
-    in_flight: &HashMap<tokio::task::Id, SessionKey>,
-    session_slots: &Mutex<RoomSessionSlots>,
-) {
-    let mut tracked: BTreeMap<RoomId, BTreeMap<SessionPeer, usize>> = BTreeMap::new();
-    let live = sessions
-        .iter()
-        .filter(|(_, entry)| !entry.handle.is_finished())
-        .map(|(slot, _)| slot_key(slot));
-    for (room_id, peer) in live.chain(in_flight.values().copied()) {
-        *tracked
-            .entry(room_id)
-            .or_default()
-            .entry(peer)
-            .or_insert(0_usize) += 1;
-    }
-    session_slots
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .tracked = tracked;
-}
 
 /// The scale lab: one session close, as the liveness-tail rotation counter
 /// reads it (`crate::lab_support`): which side ended it, why, and whether the
@@ -3467,17 +4002,21 @@ async fn reap_finished_sessions(
     local_account_id: AccountId,
     local_device_id: DeviceId,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
-    retries: &mut BTreeMap<SessionKey, RetryState>,
+    retries: &mut impl RetryStore,
     recent: &mut BTreeMap<SessionKey, Instant>,
+    completed: &mut BTreeSet<tokio::task::Id>,
 ) {
     let ended: Vec<SessionSlot> = sessions
         .iter()
-        .filter(|(_, entry)| entry.handle.is_finished())
+        .filter(|(_, entry)| {
+            entry.handle.is_finished() || completed.contains(&entry.handle.task_id())
+        })
         .map(|(slot, _)| *slot)
         .collect();
     for slot in ended {
         let key = slot_key(&slot);
         if let Some(entry) = sessions.remove(&slot) {
+            completed.remove(&entry.handle.task_id());
             let result = entry.handle.stop().await;
             let end = SessionEnd::of(&result);
             #[cfg(any(test, feature = "scale-lab"))]
@@ -3705,24 +4244,18 @@ fn reconcile_targets(
     sessions: &BTreeSet<SessionKey>,
     outbound_sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
-    retries: &BTreeMap<SessionKey, RetryState>,
+    retries: &impl RetryStore,
     recent: &BTreeMap<SessionKey, Instant>,
     outbound_target_per_room: usize,
     now: Instant,
+    selected: &BTreeSet<RoomId>,
+    outbound_counts: &BTreeMap<RoomId, usize>,
+    covers: &mut CoverCache,
+    #[cfg(test)] candidate_start: Option<AccountId>,
 ) -> PassPlan {
     let mut plan = PassPlan::default();
-    let store = app.store();
-    let room_ids = match store.room_scoped_known_rooms() {
-        Ok(room_ids) => room_ids,
-        Err(error) => {
-            tracing::warn!(
-                account = ?local_account_id,
-                ?error,
-                "scoped session runtime: listing known scoped rooms failed; dialing nothing this pass"
-            );
-            return plan;
-        }
-    };
+
+    let room_ids = selected.iter().copied();
     let idle = |key: &SessionKey| {
         !sessions.contains(key)
             && !in_flight.contains(key)
@@ -3731,9 +4264,8 @@ fn reconcile_targets(
                 .is_none_or(|retry| retry.next_attempt_at <= now)
     };
     let mut ring: Option<Vec<DeviceId>> = None;
-    let mut known = BTreeSet::new();
+
     for room_id in room_ids {
-        known.insert(room_id);
         let state = match governance::state(app, room_id) {
             Ok(state) => state,
             Err(error) => {
@@ -3743,15 +4275,35 @@ fn reconcile_targets(
                     ?error,
                     "scoped session runtime: reading space state failed; skipping this room"
                 );
+                if directory.is_some_and(|directory| room_needs_sync(directory, room_id, None)) {
+                    let siblings = sibling_ring(app, room_id, local_device, &mut ring);
+                    plan.targets.extend(sibling_dial(
+                        room_id,
+                        siblings,
+                        sessions,
+                        outbound_sessions,
+                        in_flight,
+                        retries,
+                        &idle,
+                    ));
+                    bootstrap_hint_dials(
+                        room_id,
+                        directory,
+                        local_account_id,
+                        blocked,
+                        sessions,
+                        in_flight,
+                        &idle,
+                        &mut plan,
+                    );
+                }
                 continue;
             }
         };
-        let needs_sync = directory.is_some_and(|directory| {
-            space_directory::space_needs_sync(directory, room_id, Some(&state))
-        });
-        let hidden = directory.is_some_and(|directory| {
-            space_directory::space_hidden(directory, &state, local_account_id)
-        });
+        let needs_sync =
+            directory.is_some_and(|directory| room_needs_sync(directory, room_id, Some(&state)));
+        let hidden =
+            directory.is_some_and(|directory| room_hidden(directory, &state, local_account_id));
         if hidden {
             plan.hidden.insert(room_id);
             continue;
@@ -3788,7 +4340,10 @@ fn reconcile_targets(
         // Current members only (ADR 0055 plan slice S31b): an account a
         // kick, ban or leave removed is never dialed again, and neither is
         // a blocked one (plan slice S40).
-        for (peer_account_id, _) in state.members() {
+        let start = random_account_key();
+        #[cfg(test)]
+        let start = candidate_start.unwrap_or(start);
+        for (peer_account_id, _) in state.members_from_wrapping(start, CANDIDATE_EXAMINED_BUDGET) {
             if peer_account_id == local_account_id || blocked.contains(&peer_account_id) {
                 continue;
             }
@@ -3797,12 +4352,9 @@ fn reconcile_targets(
                 candidates.push(key);
             }
         }
-        if candidates.is_empty() {
-            continue;
-        }
         // ADR 0055 plan slice M11f: the private-channel cover dials first,
         // past the outbound target if it must.
-        let cover = match PrivateChannelCover::load(app, room_id, local_account_id, &state) {
+        let cover = match covers.get(app, room_id, local_account_id, &state) {
             Ok(cover) => cover,
             Err(error) => {
                 tracing::warn!(
@@ -3812,9 +4364,34 @@ fn reconcile_targets(
                     "scoped session runtime: reading the room's private channels failed; \
                      covering none this pass"
                 );
-                PrivateChannelCover::default()
+                Arc::new(PrivateChannelCover::default())
             }
         };
+        for peer in covers.sample_readers(room_id, &cover) {
+            let key = (room_id, SessionPeer::Member(peer));
+            if peer != local_account_id
+                && !blocked.contains(&peer)
+                && idle(&key)
+                && !candidates.contains(&key)
+            {
+                candidates.push(key);
+            }
+        }
+        for peer in app
+            .scoped_room_runtime
+            .viewing()
+            .candidate_viewers(room_id, CANDIDATE_EXAMINED_BUDGET)
+        {
+            let key = (room_id, SessionPeer::Member(peer));
+            if peer != local_account_id
+                && state.is_member(peer)
+                && !blocked.contains(&peer)
+                && idle(&key)
+                && !candidates.contains(&key)
+            {
+                candidates.push(key);
+            }
+        }
         let connected: BTreeSet<AccountId> = sessions
             .iter()
             .chain(in_flight)
@@ -3844,7 +4421,7 @@ fn reconcile_targets(
                 .map(|peer| (room_id, SessionPeer::Member(*peer))),
         );
         let is_member_in_room = |key: &&SessionKey| key.0 == room_id && !key.1.is_sibling();
-        let held_for_room = outbound_sessions.iter().filter(is_member_in_room).count()
+        let held_for_room = outbound_counts.get(&room_id).copied().unwrap_or(0)
             + in_flight.iter().filter(is_member_in_room).count()
             + cover_dials.len();
         let target = app
@@ -3863,36 +4440,6 @@ fn reconcile_targets(
         recent_first.extend(rest);
         plan.targets
             .extend(recent_first.into_iter().take(remaining));
-    }
-    // ADR 0055 plan slice S37d: the Spaces known only from the directory.
-    for entry in directory
-        .map(SpaceDirectoryReduction::entries)
-        .unwrap_or_default()
-    {
-        let room_id = entry.room_id;
-        if known.contains(&room_id) || plan.bootstrapping.contains(&room_id) {
-            continue;
-        }
-        let siblings = sibling_ring(app, room_id, local_device, &mut ring);
-        plan.targets.extend(sibling_dial(
-            room_id,
-            siblings,
-            sessions,
-            outbound_sessions,
-            in_flight,
-            retries,
-            &idle,
-        ));
-        bootstrap_hint_dials(
-            room_id,
-            directory,
-            local_account_id,
-            blocked,
-            sessions,
-            in_flight,
-            &idle,
-            &mut plan,
-        );
     }
     plan
 }
@@ -3938,7 +4485,7 @@ fn sibling_dial(
     sessions: &BTreeSet<SessionKey>,
     outbound_sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
-    retries: &BTreeMap<SessionKey, RetryState>,
+    retries: &impl RetryStore,
     idle: &impl Fn(&SessionKey) -> bool,
 ) -> Option<SessionKey> {
     let in_room = |(key_room_id, peer): &SessionKey| *key_room_id == room_id && peer.is_sibling();
@@ -3949,7 +4496,7 @@ fn sibling_dial(
     siblings
         .iter()
         .map(|device_id| (room_id, SessionPeer::Sibling(*device_id)))
-        .find(|key| idle(key) && !(joined && retries.contains_key(key)))
+        .find(|key| idle(key) && !(joined && retries.get(key).is_some()))
 }
 
 /// ADR 0055 plan slice S37d: marks `room_id`, a Space that needs sync, as
@@ -3984,11 +4531,7 @@ fn bootstrap_hint_dials(
     if busy {
         return;
     }
-    for entry in directory
-        .entries()
-        .iter()
-        .filter(|entry| entry.room_id == room_id)
-    {
+    for entry in room_directory_entries(directory, room_id) {
         for (account_id, endpoint_id) in entry.bootstrap.as_slice() {
             let key = (room_id, SessionPeer::Member(*account_id));
             if *account_id == local_account_id
@@ -4069,13 +4612,14 @@ async fn rotate_sessions(
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
     in_flight: &BTreeSet<SessionKey>,
-    retries: &BTreeMap<SessionKey, RetryState>,
+    retries: &impl RetryStore,
     outbound_target: usize,
     now: Instant,
+    covers: &mut CoverCache,
+    rotation_room: Option<RoomId>,
 ) -> Vec<SessionKey> {
-    let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
     let mut dials = Vec::new();
-    for room_id in rooms {
+    for room_id in rotation_room.into_iter() {
         let room_sessions: Vec<RoomSession> = sessions
             .iter()
             .filter(|((session_room_id, _, _), entry)| {
@@ -4125,7 +4669,7 @@ async fn rotate_sessions(
             continue;
         }
         let mut newcomers: Vec<AccountId> = state
-            .members()
+            .members_from_wrapping(random_account_key(), CANDIDATE_EXAMINED_BUDGET)
             .map(|(peer_account_id, _)| peer_account_id)
             .filter(|peer_account_id| {
                 let key = (room_id, SessionPeer::Member(*peer_account_id));
@@ -4142,7 +4686,7 @@ async fn rotate_sessions(
         let Some(&newcomer) = newcomers.first() else {
             continue;
         };
-        let cover = match PrivateChannelCover::load(app, room_id, local_account_id, &state) {
+        let cover = match covers.get(app, room_id, local_account_id, &state) {
             Ok(cover) => cover,
             Err(error) => {
                 tracing::warn!(
@@ -4291,7 +4835,7 @@ fn shuffle_randomly<T>(items: &mut [T]) {
 /// -- is a floor on the delay: the next attempt waits for whichever of it
 /// and the drawn delay is longer.
 fn schedule_retry(
-    retries: &mut BTreeMap<SessionKey, RetryState>,
+    retries: &mut impl RetryStore,
     key: SessionKey,
     now: Instant,
     floor: Option<Duration>,
@@ -4578,10 +5122,15 @@ async fn ordinary_attempt_outcome(
     local_account_id: AccountId,
     key: SessionKey,
     hint: Option<IrohEndpointId>,
+    #[cfg(test)] pause: Option<OutboundInstallPause>,
 ) -> OutboundAttemptOutcome {
-    OutboundAttemptOutcome::Ordinary(
-        run_outbound_attempt(app, dialer, device, local_account_id, key, hint).await,
-    )
+    let handle = run_outbound_attempt(app, dialer, device, local_account_id, key, hint).await;
+    #[cfg(test)]
+    if let Some(pause) = pause.filter(|_| handle.is_some()) {
+        pause.created.notify_one();
+        pause.release.notified().await;
+    }
+    OutboundAttemptOutcome::Ordinary(handle)
 }
 
 /// Runs [`run_redemption_attempt`] and folds its result into the same
@@ -5030,4 +5579,42 @@ pub(super) fn current_time_ms() -> Option<u64> {
         .ok()
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .filter(|now_ms| *now_ms != 0)
+}
+
+#[cfg(test)]
+mod bounded_cover_tests {
+    use super::*;
+    fn peer(index: u16) -> AccountId {
+        let mut bytes = [0; 32];
+        bytes[..2].copy_from_slice(&index.to_be_bytes());
+        AccountId::from_bytes(bytes)
+    }
+    #[test]
+    fn directed_private_cover_finds_a_reader_outside_the_member_sample() {
+        let rare = peer(5000);
+        let cover = PrivateChannelCover::new(vec![BTreeSet::from([rare])], BTreeSet::new());
+        let mut candidates: Vec<_> = (0..128).map(peer).collect();
+        assert!(!candidates.contains(&rare));
+        candidates.extend(cover.sample_readers(peer(3000), 128, 0));
+        assert_eq!(
+            cover.dials(&BTreeSet::new(), &candidates, |_| None),
+            vec![rare]
+        );
+    }
+    #[test]
+    fn private_cover_sampling_rotates_past_the_first_128_channels() {
+        let cover = PrivateChannelCover::new(
+            (0..300)
+                .map(|index| BTreeSet::from([peer(index)]))
+                .collect(),
+            BTreeSet::new(),
+        );
+        let mut seen = BTreeSet::new();
+        for cursor in [0, 128, 256] {
+            let sampled = cover.sample_readers(peer(0), 128, cursor);
+            assert!(sampled.len() <= 128);
+            seen.extend(sampled);
+        }
+        assert_eq!(seen.len(), 300);
+    }
 }

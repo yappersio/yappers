@@ -1068,6 +1068,33 @@ async fn send_attachment_permit_request(
     }
 }
 
+struct ScopedCompletion {
+    app: std::sync::Weak<HubApp>,
+    room_id: RoomId,
+    task_id: tokio::task::Id,
+}
+impl ScopedCompletion {
+    fn new(app: &Arc<HubApp>, room_id: RoomId) -> Self {
+        Self {
+            app: Arc::downgrade(app),
+            room_id,
+            task_id: tokio::task::id(),
+        }
+    }
+}
+impl Drop for ScopedCompletion {
+    fn drop(&mut self) {
+        if let Some(app) = self.app.upgrade() {
+            app.scoped_room_runtime.runtime_events().publish(
+                super::registry::ScopedRuntimeEvent::SessionFinished {
+                    room_id: self.room_id,
+                    task_id: self.task_id,
+                },
+            );
+        }
+    }
+}
+
 /// A running sync session's handle (see the module doc's "Session
 /// shutdown"). Dropping this without calling [`Self::stop`] leaves the
 /// session running detached; callers that need a clean shutdown call
@@ -1097,6 +1124,9 @@ pub struct ScopedSyncHandle {
 }
 
 impl ScopedSyncHandle {
+    pub(super) fn task_id(&self) -> tokio::task::Id {
+        self.task.id()
+    }
     /// Signals the loop to stop, waits (bounded by [`SCOPED_SYNC_STOP_TIMEOUT`])
     /// for it to write its clean close and return, and surfaces the loop's
     /// own result. A session that had already ended (for any reason) before
@@ -1214,6 +1244,7 @@ pub fn spawn_scoped_sync(
     let queue = WriterQueue::new();
     let writer = queue.cut_handle();
     let task = tokio::spawn(async move {
+        let _completion = ScopedCompletion::new(&app, session.room_id);
         establish_and_drive(app, link, session, queue, task_cancel, device, permit_rx).await
     });
     ScopedSyncHandle {
@@ -1300,6 +1331,7 @@ pub(super) fn spawn_from_established_stream(
     let queue = WriterQueue::new();
     let writer = queue.cut_handle();
     let task = tokio::spawn(async move {
+        let _completion = ScopedCompletion::new(&app, room_id);
         run_scoped_sync_loop(
             &app,
             room_id,

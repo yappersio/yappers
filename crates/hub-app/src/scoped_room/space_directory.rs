@@ -320,16 +320,37 @@ impl ScopedRoomUseCases {
         recent_peers: impl Fn(RoomId) -> Vec<AccountId>,
         authored: &mut BTreeSet<DirectoryRecordKey>,
     ) -> Result<usize, SpaceDirectoryError> {
+        let _ = self.local_account_id()?;
+        let directory = self.space_directory()?;
+        let mut rooms = self
+            .app
+            .store()
+            .room_scoped_known_rooms()
+            .map_err(ScopedRoomError::from)?;
+        rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
+        self.reconcile_space_directory_for_rooms(device, now_ms, recent_peers, authored, rooms)
+    }
+
+    /// Reconciles only the supplied rooms after an event; startup retains the full scan.
+    pub(super) fn reconcile_space_directory_for_rooms(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+        recent_peers: impl Fn(RoomId) -> Vec<AccountId>,
+        authored: &mut BTreeSet<DirectoryRecordKey>,
+        rooms: impl IntoIterator<Item = RoomId>,
+    ) -> Result<usize, SpaceDirectoryError> {
         let local_account_id = self.local_account_id()?;
         let directory = self.space_directory()?;
-        let store = self.app.store();
-        let live: BTreeSet<(RoomId, RoomOperationId)> = directory
-            .entries()
-            .iter()
-            .map(|entry| (entry.room_id, entry.membership_operation_id))
-            .collect();
+        let rooms: BTreeSet<_> = rooms.into_iter().collect();
+        let entries_for = |room: RoomId| {
+            let entries = directory.entries();
+            let first = entries.partition_point(|entry| entry.room_id < room);
+            let last = entries.partition_point(|entry| entry.room_id <= room);
+            &entries[first..last]
+        };
         let mut lefts = Vec::new();
-        for entry in directory.entries() {
+        for entry in rooms.iter().flat_map(|room| entries_for(*room)) {
             let room_id = entry.room_id;
             let incarnation = entry.membership_operation_id;
             let state = match self.space_state(room_id) {
@@ -372,10 +393,7 @@ impl ScopedRoomUseCases {
             }));
         }
         let mut joins = Vec::new();
-        for room_id in store
-            .room_scoped_known_rooms()
-            .map_err(ScopedRoomError::from)?
-        {
+        for room_id in rooms {
             let Some(state) = self.space_state(room_id) else {
                 continue;
             };
@@ -385,7 +403,9 @@ impl ScopedRoomUseCases {
             // A record names it already -- live, dropped past the
             // directory's bound, or ended -- or it is the owner's deleted
             // Space.
-            if live.contains(&(room_id, incarnation))
+            if entries_for(room_id)
+                .iter()
+                .any(|entry| entry.membership_operation_id == incarnation)
                 || directory.is_dropped(room_id, incarnation)
                 || directory.has_left(room_id, incarnation)
                 || owns_deleted_space(&state, local_account_id)

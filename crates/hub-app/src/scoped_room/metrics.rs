@@ -632,3 +632,16 @@ pub(super) fn session_events() -> SessionEventsSnapshot {
 pub(super) fn session_event(event: SessionEvent) -> u64 {
     SESSION_EVENTS[event.index()].load(Ordering::Relaxed)
 }
+
+/// B1: event and audit work are distinct; overlap is counted in each phase,
+/// never subtracted from a union. Atomic aggregates do not affect scheduling.
+#[cfg(any(test, feature = "scale-lab"))]
+static RECONCILE_EVENT_ROOMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(any(test, feature = "scale-lab"))]
+static RECONCILE_AUDIT_ROOMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(any(test, feature = "scale-lab"))]
+pub(super) fn record_reconcile_work(event: usize, audit: usize) {
+    use std::sync::atomic::Ordering;
+    RECONCILE_EVENT_ROOMS.fetch_add(event as u64, Ordering::Relaxed);
+    RECONCILE_AUDIT_ROOMS.fetch_add(audit as u64, Ordering::Relaxed);
+}

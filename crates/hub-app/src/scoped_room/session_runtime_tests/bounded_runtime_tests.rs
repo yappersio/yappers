@@ -1,0 +1,657 @@
+use super::*;
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_pass_touches_no_room() {
+    let owner = TestAccount::create("b1-idle").await;
+    let network = MemoryNetwork::new();
+    let runtime = start_inbound_runtime(&owner, &network);
+    settle().await;
+    runtime.reconcile_work(true).await;
+    for _ in 0..10 {
+        assert!(
+            runtime
+                .connected_peers(RoomId::from_bytes([9; 32]))
+                .await
+                .is_empty()
+        );
+    }
+    settle().await;
+    assert_eq!(
+        runtime.reconcile_work(false).await,
+        (0, 0),
+        "idle command/event work never reconciles a room"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconcile_pass_stays_flat_from_10_to_200_spaces() {
+    for count in [10, 200] {
+        let owner = TestAccount::create(&format!("b1-flat-{count}")).await;
+        for index in 0..count {
+            owner
+                .app
+                .scoped_rooms()
+                .create_space(
+                    &owner.device,
+                    &format!("Space {index}"),
+                    test_now_ms() + index,
+                )
+                .unwrap();
+        }
+        let network = MemoryNetwork::new();
+        let runtime = start_inbound_runtime(&owner, &network);
+        settle().await;
+        let initial = runtime.reconcile_work(true).await;
+        assert_eq!(initial.0, count, "startup reconciles the actual rooms once");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(
+            runtime.reconcile_work(true).await,
+            (0, 8),
+            "the real runtime audits exactly eight rooms at {count} Spaces"
+        );
+        settle().await;
+        assert_eq!(runtime.reconcile_work(false).await, (0, 0));
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_session_is_redialed_on_the_next_pass() {
+    let owner = TestAccount::create("b1-drop-owner").await;
+    let member = TestAccount::create("b1-drop-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dials),
+    );
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    wait_for(|| dials.load(Ordering::SeqCst) >= 1).await;
+    settle().await;
+    assert_eq!(runtime.installed_session_count(room).await, 1);
+    runtime.reconcile_work(true).await;
+    network.partition(owner.endpoint_id(), member.endpoint_id());
+    settle().await;
+    let work = runtime.reconcile_work(true).await;
+    assert!(
+        work.0 >= 1,
+        "actual task completion marks its room immediately"
+    );
+    assert_eq!(
+        work.1, 0,
+        "no audit timer was advanced to find the dropped session"
+    );
+    assert_eq!(runtime.installed_session_count(room).await, 0);
+    network.heal(owner.endpoint_id(), member.endpoint_id());
+    wait_for(|| dials.load(Ordering::SeqCst) >= 2).await;
+    settle().await;
+    assert_eq!(
+        runtime.connected_peers(room).await,
+        vec![member.account_id()]
+    );
+    runtime.shutdown().await.unwrap();
+    acceptor.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn completion_before_install_is_reaped_without_closing_the_next_session() {
+    let owner = TestAccount::create("b1-early-owner").await;
+    let member = TestAccount::create("b1-early-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        session_runtime::ScopedSessionFanout {
+            outbound_target_per_room: 1,
+            inbound_limit_per_room: 15,
+        },
+    );
+    settle().await;
+    let acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dials),
+    );
+    let (created, release) = runtime.pause_next_outbound_install().await;
+    let client = runtime.clone();
+    let peer = member.account_id();
+    let attempt = tokio::spawn(async move { client.ensure_session_with(room, peer).await });
+    created.notified().await;
+    assert_eq!(
+        runtime.installed_session_count(room).await,
+        0,
+        "the real sync handle exists inside the paused outbound attempt"
+    );
+    runtime.reconcile_work(true).await;
+    network.partition(owner.endpoint_id(), member.endpoint_id());
+    network.heal(owner.endpoint_id(), member.endpoint_id());
+    settle().await;
+    let work = runtime.reconcile_work(true).await;
+    assert!(
+        work.0 >= 1,
+        "the actual sync completion is processed before installation"
+    );
+    assert_eq!(work.1, 0);
+    assert_eq!(runtime.installed_session_count(room).await, 0);
+    release.notify_one();
+    assert!(!attempt.await.unwrap());
+    settle().await;
+    assert_eq!(
+        runtime.installed_session_count(room).await,
+        0,
+        "the pre-install tombstone reaps the completed handle"
+    );
+    assert!(runtime.ensure_session_with(room, member.account_id()).await);
+    settle().await;
+    assert_eq!(dials.load(Ordering::SeqCst), 2);
+    assert_eq!(runtime.installed_session_count(room).await, 1);
+    assert_eq!(
+        runtime.connected_peers(room).await,
+        vec![member.account_id()]
+    );
+    runtime.shutdown().await.unwrap();
+    acceptor.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn off_screen_private_reader_cover_does_not_churn_above_the_random_target() {
+    let owner = TestAccount::create("b1-cover-owner").await;
+    let mut members = Vec::new();
+    for index in 0..3 {
+        members.push(TestAccount::create(&format!("b1-cover-reader-{index}")).await);
+    }
+    let refs: Vec<_> = members.iter().collect();
+    let (room, _) = join_space_with_members(&owner, &refs, test_now_ms());
+    for (index, member) in members.iter().enumerate() {
+        let incarnation = governance::state(&owner.app, room)
+            .unwrap()
+            .membership(member.account_id())
+            .unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .create_channel_with_access(
+                &owner.device,
+                room,
+                &format!("private {index}"),
+                &[(
+                    RoomChannelAccessGrantee::Member {
+                        account_id: member.account_id(),
+                        membership_operation_id: incarnation,
+                    },
+                    RoomChannelAccessMode::READ_WRITE,
+                )],
+                test_now_ms() + 100 + index as u64,
+            )
+            .unwrap();
+    }
+    let shown = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Shown elsewhere", test_now_ms() + 200)
+        .unwrap()
+        .room_id;
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let mut acceptors = Vec::new();
+    for member in &members {
+        acceptors.push(spawn_manual_acceptor(
+            Arc::clone(&member.app),
+            Arc::clone(&member.device),
+            network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                as Arc<dyn ScopedListener>,
+            Arc::clone(&dials),
+        ));
+    }
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    wait_for(|| dials.load(Ordering::SeqCst) == 3).await;
+    settle().await;
+    assert_eq!(runtime.outbound_session_count(room).await, 3);
+    owner
+        .app
+        .scoped_rooms()
+        .set_on_screen(Some(shown), None)
+        .unwrap();
+    settle().await;
+    for _ in 0..10 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(
+            runtime.connected_peers(room).await.len(),
+            3,
+            "each private channel still holds its sole fellow reader"
+        );
+    }
+    assert_eq!(
+        dials.load(Ordering::SeqCst),
+        3,
+        "off-screen trimming and audits never replace protected reader sessions"
+    );
+    runtime.shutdown().await.unwrap();
+    for acceptor in acceptors {
+        acceptor.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_membership_reconciles_and_authors_only_its_changed_room() {
+    let owner = TestAccount::create("b1-new-member-room").await;
+    let network = MemoryNetwork::new();
+    for index in 0..10 {
+        owner
+            .app
+            .scoped_rooms()
+            .create_space(
+                &owner.device,
+                &format!("Existing {index}"),
+                test_now_ms() + index,
+            )
+            .unwrap();
+    }
+    let runtime = start_inbound_runtime(&owner, &network);
+    settle().await;
+    runtime.reconcile_work(true).await;
+    let before = tokio::time::Instant::now();
+    let created = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "New membership", test_now_ms() + 20)
+        .unwrap();
+    settle().await;
+    let work = runtime.reconcile_work(false).await;
+    assert!(
+        work.0 >= 1 && work.0 <= 2,
+        "only the new room and its directory delta run: {work:?}"
+    );
+    assert_eq!(
+        tokio::time::Instant::now(),
+        before,
+        "membership fixture and event passes do not advance the audit clock"
+    );
+    assert_eq!(work.1, 0);
+    let directory = owner.app.scoped_rooms().space_directory().unwrap();
+    assert!(
+        directory
+            .entries()
+            .iter()
+            .any(|entry| entry.room_id == created.room_id)
+    );
+    assert_eq!(directory.entries().len(), 11);
+    runtime.shutdown().await.unwrap();
+}
+
+struct ViewerRecordingDialer {
+    inner: Arc<dyn ScopedDialer>,
+    attempts: Arc<Mutex<Vec<IrohEndpointAddr>>>,
+}
+impl ScopedDialer for ViewerRecordingDialer {
+    fn dial<'a>(
+        &'a self,
+        remote: IrohEndpointAddr,
+        alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        self.attempts.lock().unwrap().push(remote.clone());
+        self.inner.dial(remote, alpn)
+    }
+}
+
+// Genuine generated members follow hub-scale-lab's PoolMember pattern. Only
+// peers participating in the wire exchange need an App, vault and room store.
+struct GeneratedViewerMember {
+    account: AccountId,
+    device: DeviceKeyBundle,
+    manifest: hub_core::ids::ManifestId,
+    commitment: hub_core::manifest_authority::ManifestAuthorityCommitment,
+    envelopes: Vec<hub_core::governance::RootGovernanceEnvelope>,
+}
+impl GeneratedViewerMember {
+    fn generate() -> Self {
+        let root = hub_crypto::AccountMnemonic::generate(&mut OsEntropy)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let endpoint = IrohEndpointSecret::generate(&mut OsEntropy)
+            .unwrap()
+            .endpoint_id();
+        let authorization = root
+            .authorize_device(
+                &device,
+                endpoint,
+                MailboxInboxId::from_bytes([0x71; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let envelopes = vec![authorization];
+        let governance =
+            hub_viewbase::validate_complete_governance(root.account_id(), &envelopes).unwrap();
+        let manifest = governance.authority_snapshot().unwrap().manifest().clone();
+        let commitment =
+            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &manifest, &envelopes,
+            )
+            .unwrap();
+        Self {
+            account: root.account_id(),
+            device,
+            manifest: manifest.manifest_id,
+            commitment,
+            envelopes,
+        }
+    }
+    fn authority(&self, room: RoomId) -> Arc<AcceptedRoomAccountAuthority> {
+        Arc::new(
+            AcceptedRoomAccountAuthority::new(
+                room,
+                self.account,
+                self.commitment.clone(),
+                self.envelopes.clone(),
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+    }
+    fn accept(
+        &self,
+        ticket: &ScopedInviteTicket,
+        now: u64,
+    ) -> hub_core::room_scoped_operation::SignedRoomScopedOperation {
+        use hub_core::{
+            bounded::{BoundedBytes, BoundedVec},
+            room_operation::RoomOperationKind,
+            room_scoped_control::{RoomScopedControlAction, RoomTargetInviteAcceptanceAction},
+            room_scoped_governance::GovernanceRecord,
+            room_scoped_operation::{
+                RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
+                derive_room_scoped_operation_id,
+            },
+            room_target_join::RoomTargetJoinRequestUnsigned,
+        };
+        let invite_id = ticket.invite_operation.unsigned.operation_id;
+        let request = self
+            .device
+            .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                version: WireVersion::new(),
+                room_id: ticket.room_id,
+                invite_operation_id: invite_id,
+                requester_account_id: self.account,
+                requester_device_id: self.device.device_id(),
+                requester_device_generation: self.device.generation(),
+                requester_manifest_id: self.manifest,
+                request_nonce: [0x72; 32],
+                requested_at_ms: now,
+            })
+            .unwrap();
+        let control =
+            RoomScopedControlAction::target_invite_accepted(&RoomTargetInviteAcceptanceAction {
+                version: WireVersion::new(),
+                invite_operation_id: invite_id,
+                target_account_id: self.account,
+                request,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let invite =
+            hub_room::GovernanceInput::from_operation(Arc::new(ticket.invite_operation.clone()))
+                .unwrap();
+        let decoded = control.decode().unwrap();
+        let scope = authoring::space_scope(ticket.room_id);
+        let header = hub_room::acceptance_header(
+            invite_id,
+            &invite.operation.unsigned.id_body,
+            &invite.header,
+            &hub_room::GovernanceDraft {
+                scope,
+                author_account_id: self.account,
+                author_device_id: self.device.device_id(),
+                author_device_generation: self.device.generation(),
+                author_seq: 1,
+                action: &decoded,
+            },
+        )
+        .unwrap();
+        let body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope,
+            author_account_id: self.account,
+            author_device_id: self.device.device_id(),
+            author_device_generation: self.device.generation(),
+            author_manifest_id: self.manifest,
+            author_seq: 1,
+            previous_operation_id: None,
+            causal_parents: BoundedVec::new(vec![invite_id]).unwrap(),
+            authority: authoring::space_authority(ticket.room_id).unwrap(),
+            created_at_ms: now,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(
+                encode_canonical_body(&GovernanceRecord {
+                    header,
+                    action: control,
+                })
+                .unwrap(),
+            )
+            .unwrap(),
+        };
+        self.device
+            .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+                id_body: body,
+            })
+            .unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked_and_nonmembers() {
+    let setup_started = std::time::Instant::now();
+    let owner = TestAccount::create("b1-view-owner").await;
+    let informer = TestAccount::create("b1-view-informer").await;
+    let rare = TestAccount::create("b1-view-rare").await;
+    let blocked = TestAccount::create("b1-view-blocked").await;
+    let outsider = TestAccount::create("b1-view-outsider").await;
+    let (room, channel) =
+        join_space_with_members(&owner, &[&informer, &rare, &blocked], test_now_ms());
+    let base = test_now_ms();
+    for index in 0..127 {
+        let member = GeneratedViewerMember::generate();
+        owner
+            .app
+            .scoped_rooms()
+            .register_account_authority(member.authority(room));
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room, member.account, base + 1000 + index * 2)
+            .unwrap();
+        let accepted = member.accept(&ticket, base + 1001 + index * 2);
+        let id = accepted.unsigned.operation_id;
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room, vec![accepted], Vec::new())
+            .unwrap();
+        assert!(report.admitted.contains(&id));
+    }
+    let state = governance::state(&owner.app, room).unwrap();
+    let ordered: Vec<_> = state.members().map(|(account, _)| account).collect();
+    assert_eq!(
+        ordered.len(),
+        131,
+        "all generated and live members have admitted real governance"
+    );
+    eprintln!(
+        "B1 viewer fixture: 131 genuine members prepared in {:?}",
+        setup_started.elapsed()
+    );
+    let index = ordered
+        .iter()
+        .position(|peer| *peer == rare.account_id())
+        .unwrap();
+    let start = ordered[(index + 1) % ordered.len()];
+    let sampled: Vec<_> = state
+        .members_from_wrapping(start, 128)
+        .map(|(peer, _)| peer)
+        .collect();
+    assert_eq!(sampled.len(), 128);
+    assert!(!sampled.contains(&rare.account_id()));
+    owner.app.scoped_rooms().register_account_authority(
+        outsider
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .unwrap(),
+    );
+    blocks::set_blocked_for_test(&owner.app, &[blocked.account_id()]);
+    owner
+        .app
+        .scoped_rooms()
+        .set_on_screen(Some(room), Some(channel))
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let runtime = ScopedRoomSessionRuntime::spawn_with_candidate_start_for_test(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        Arc::new(ViewerRecordingDialer {
+            inner: network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+            attempts: Arc::clone(&attempts),
+        }),
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        start,
+    );
+    settle().await;
+    assert!(
+        attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|remote| remote.id.as_bytes() != rare.endpoint_id().as_bytes()),
+        "the genuine 128-member sample never dials the excluded viewer"
+    );
+    let rare_dials = Arc::new(AtomicUsize::new(0));
+    let rare_acceptor = spawn_manual_acceptor(
+        Arc::clone(&rare.app),
+        Arc::clone(&rare.device),
+        network.listen(rare.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&rare_dials),
+    );
+    let informer_listener =
+        network.listen(informer.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>;
+    let info_app = Arc::clone(&informer.app);
+    let info_device = Arc::clone(&informer.device);
+    let (topic, viewers) = (
+        derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap(),
+        hub_core::room_scoped_session::RoomScopedViewers::new(
+            BTreeSet::from([
+                blocked.account_id(),
+                outsider.account_id(),
+                rare.account_id(),
+            ])
+            .into_iter()
+            .collect(),
+        )
+        .unwrap(),
+    );
+    let (send_hint, hint) = tokio::sync::oneshot::channel();
+    let (written, hint_written) = tokio::sync::oneshot::channel();
+    let informer_task = tokio::spawn(async move {
+        let link = informer_listener.accept().await.unwrap();
+        scoped_session_accept(&info_app, Arc::clone(&link), &info_device, test_now_ms())
+            .await
+            .unwrap();
+        let (mut send, mut recv) = link.accept_bi().await.unwrap();
+        hint.await.unwrap();
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Viewers { topic, viewers },
+        };
+        let body = encode_canonical_body(&frame).unwrap();
+        write_frame_generic(
+            &mut send,
+            MessageType::RoomScoped,
+            &body,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        written.send(()).expect("viewer test waits for the frame");
+        let _ = tokio::io::copy(&mut recv, &mut tokio::io::sink()).await;
+    });
+    assert!(
+        runtime
+            .ensure_session_with(room, informer.account_id())
+            .await
+    );
+    settle().await;
+    runtime.reconcile_work(true).await;
+    let before = tokio::time::Instant::now();
+    send_hint.send(()).unwrap();
+    hint_written
+        .await
+        .expect("informer must encode and write a valid viewer frame");
+    settle().await;
+    let work = runtime.reconcile_work(true).await;
+    assert!(
+        work.0 >= 1,
+        "a genuine Viewers wire answer marks its room immediately"
+    );
+    assert_eq!(
+        work.1, 0,
+        "the viewer hint is processed before any audit timer"
+    );
+    assert_eq!(tokio::time::Instant::now(), before);
+    while !runtime
+        .connected_peers(room)
+        .await
+        .contains(&rare.account_id())
+    {
+        assert!(
+            tokio::time::Instant::now().duration_since(before) < Duration::from_secs(2),
+            "direct viewer cover waited for a distant audit or random sample"
+        );
+        tokio::time::advance(Duration::from_millis(50)).await;
+        settle().await;
+    }
+    assert_eq!(rare_dials.load(Ordering::SeqCst), 1);
+    let dials = attempts.lock().unwrap().clone();
+    assert!(
+        dials
+            .iter()
+            .all(|remote| remote.id.as_bytes() != blocked.endpoint_id().as_bytes())
+    );
+    assert!(
+        dials
+            .iter()
+            .all(|remote| remote.id.as_bytes() != outsider.endpoint_id().as_bytes()),
+        "a routable nonmember named in the viewer answer is never dialed"
+    );
+    runtime.shutdown().await.unwrap();
+    rare_acceptor.abort();
+    informer_task.abort();
+}
