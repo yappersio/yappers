@@ -18,7 +18,8 @@ export default defineConfig({
   server: {
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**"],
+      ignored: ["**/src-tauri/**", "**/.ui-local/**", "**/e2e/preview/out/**",
+        "**/e2e/perf/out/**"],
     },
   },
 });
