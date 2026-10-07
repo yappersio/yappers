@@ -1626,6 +1626,30 @@
   row-gap: 32px;
 }
 
+/* Four lenses keep balanced rows when the compact stage cannot fit the full line. */
+@container hub-stage (max-width: 859.98px) {
+  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-tiles:has(
+    > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
+  ) {
+    display: grid;
+    grid-template-columns: repeat(2, var(--voice-pitch));
+    max-inline-size: calc(2 * var(--voice-pitch) + var(--voice-gap));
+    row-gap: var(--hub-space-2);
+  }
+
+  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-scroll:has(
+    > .hub-part-tiles > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
+  ) {
+    padding-block: var(--hub-space-2);
+  }
+
+  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-tiles:has(
+    > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
+  ) > .hub-scope-voice-tile.hub-part-root {
+    gap: var(--hub-space-4);
+  }
+}
+
 .hub-exp-lens .hub-scope-voice-tile.hub-part-root {
   gap: 20px;
   padding: 0;
