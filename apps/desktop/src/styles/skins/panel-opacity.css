@@ -24,12 +24,13 @@
   background: var(--hub-surface-reading);
 }
 
-/* Activity, Devices and Settings read on the world in Sky and Night, where no skin plate sits
- * under them (Lens's sheet, Pixel's and Relay's layout and Horizon's stage pane already do). */
+/* Activity, Devices, Settings and Space edge states need one reading plate in Sky and Night.
+ * Lens's sheet, Pixel's/Relay's layout and Horizon's stage pane already provide theirs. */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark)
   .hub-scope-shell.hub-part-root
-  .hub-scope-shell.hub-part-stage-content:has(> :is(.activity-route, .devices-route,
-    .settings-route)) {
+  .hub-scope-shell.hub-part-stage-content:has(
+    > :is(.activity-route, .devices-route, .settings-route),
+    > .hub-scope-spaces-route > .hub-scope-space-edge.hub-part-root) {
   background: var(--hub-surface-reading);
 }
 
