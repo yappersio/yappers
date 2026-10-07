@@ -45,6 +45,10 @@ export async function runQuality(browser, options) {
     options.experiences.includes(look.split('-')[0])) : [options.look];
   if (selected.some((look) => !QUALITY_LOOKS.includes(look))) throw new Error('Unknown quality look');
   const out = path.join(here, 'out', options.out);
+  const reference = options.mode === 'reference' ? await Promise.all([
+    import('./reference-page.mjs'), import('./reference-rules.mjs'),
+  ]) : null;
+  const referenceDir = path.resolve(here, '../../../../docs/design/references/ui-2026-10-07');
   await mkdir(out, { recursive: true });
   const rows = [];
   const jobs = [];
@@ -71,13 +75,23 @@ export async function runQuality(browser, options) {
         await page.goto(url.href);
         await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
         await page.evaluate(() => window.__HUB_PREVIEW__.ready);
-        await page.waitForTimeout(1000);
-        await page.evaluate(() => window.__HUB_PREVIEW__.freeze());
+        await page.waitForTimeout(reference ? 2500 : 1000);
+        if (reference) {
+          await page.evaluate(reference[0].normalizeReferenceFrame);
+          await page.waitForTimeout(100);
+        } else {
+          await page.evaluate(() => window.__HUB_PREVIEW__.freeze());
+        }
         row.metrics = await page.evaluate(probeQuality, { state, look });
         if (state === 'settings') {
           await checkSaveFeedback(page, row.metrics);
         }
         row.issues = assessQuality(row.metrics);
+        if (reference) {
+          row.reference = await page.evaluate(reference[0].probeReference, { state, look });
+          const expected = await reference[1].readReference(referenceDir, look, state);
+          row.issues.push(...reference[1].compareReference(row.reference, expected));
+        }
       } catch (error) {
         row.issues.push({ rule: 'RUNTIME', target: state, detail: error.message });
       } finally {
@@ -97,14 +111,16 @@ export async function runQuality(browser, options) {
   }
   await Promise.all([worker(), worker()]);
   rows.sort((first, second) => first.name.localeCompare(second.name));
-  const report = { mode: 'quality', gateVersion: 1, pass: rows.every((row) => row.pass),
+  const report = { mode: options.mode, gateVersion: 1, pass: rows.every((row) => row.pass),
     states: rows.length, passed: rows.filter((row) => row.pass).length,
     coverage: { looks: selected, locales: options.locales, viewports: options.viewports }, rows };
   await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
-  const lines = ['# Current UI quality', '', `**${report.passed}/${report.states} PASS**`, '',
+  const lines = [reference ? '# Approved current UI references' : '# Current UI quality', '',
+    `**${report.passed}/${report.states} PASS**`, '',
     'Checks: visible surfaces, one stage column, viewport/hit targets, type sizes, backed reading text,',
     'computed text contrast, physical panel paint, rounded clipping, save outcome and anchor stability.',
-    'No historical coordinates, feature count, pixel threshold or self-baseline is used.', '',
+    reference ? 'Versioned approved geometry/type/paint reference; validation never creates a baseline.' :
+      'No historical coordinates, feature count, pixel threshold or self-baseline is used.', '',
     '| Case | Result | Issues |', '| --- | --- | --- |'];
   for (const row of rows) lines.push(`| ${row.name} | ${row.pass ? 'PASS' : 'FAIL'} | ` +
     row.issues.map((issue) => `${issue.rule}: ${issue.target} (${issue.detail})`.replaceAll('|', '\\|')).join('<br>') + ' |');

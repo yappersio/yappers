@@ -199,9 +199,20 @@ function parseArgs(argv) {
   for (const experience of options.experiences) {
     if (!EXPERIENCES.includes(experience)) throw new Error(`unknown experience ${experience}`);
   }
-  if (!["quality", "concept"].includes(options.mode)) throw new Error("--mode is quality or concept");
-  if (options.states.includes("all")) options.states = options.mode === "quality" ? QUALITY_STATES : STATES;
-  const states = options.mode === "quality" ? QUALITY_STATES : STATES;
+  if (!["quality", "concept", "reference"].includes(options.mode)) {
+    throw new Error("--mode is quality, reference or concept");
+  }
+  const states = options.mode === "concept" ? STATES :
+    options.mode === "reference" ? ["chat", "voice"] : QUALITY_STATES;
+  if (options.states.includes("all")) options.states = states;
+  if (options.mode === "reference") {
+    if (!argv.includes("--locale")) options.locales = ["en"];
+    if (!argv.includes("--viewport")) options.viewports = [VIEWPORT];
+    if (options.locales.some((locale) => locale !== "en") ||
+      options.viewports.some((view) => view.width !== 1440 || view.height !== 900) || options.scale !== 1) {
+      throw new Error("Approved reference contexts are EN, 1440x900, scale 1; use quality for other contexts");
+    }
+  }
   for (const state of options.states) {
     if (!states.includes(state)) throw new Error(`unknown ${options.mode} state ${state}`);
   }
@@ -1077,7 +1088,7 @@ function portalPoints(experience, mapping, requested) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  if (options.mode === "quality") {
+  if (options.mode !== "concept") {
     await waitForMotionLockFree();
     const server = await startServer(options.port);
     let browser = null;

@@ -450,6 +450,24 @@ requires rejection, then a clean pass after restoration. It does not edit applic
 
 ## Historical concept diagnostics
 
+The owner explicitly requested a reference refresh on 2026-10-07, after allowing the current
+feature set to grow beyond the original concepts. Reviewed current references live in
+`docs/design/references/ui-2026-10-07/`: nine looks × chat/voice, EN, 1440x900, scale 1.
+Each reference has a PNG and static geometry/type/paint JSON; its manifest records source,
+review and repeat proof. Speaking state, clock values and world pixels are outside this static
+comparison. Dynamic voice tile height is excluded; tile position/width and avatar/name anatomy
+remain measured. Validation also runs the quality checks and never creates missing references.
+
+```powershell
+node e2e/preview/fidelity.mjs --mode reference --experience all --look all --state all --port 5174
+```
+
+Reference mode checks geometry within 1px and exact computed type, colour, border and radius.
+It defaults to the canonical reference context; use quality mode for EN/TR and compact checks.
+Refreshing references is a separate explicit command, `refresh-reference.mjs --refresh`;
+capture alone cannot mark them reviewed. The original HTML mockups, mappings and pixel
+thresholds remain unchanged in the historical mode below.
+
 ```powershell
 node e2e/preview/fidelity.mjs --mode concept --experience sky --state chat --port 1430
 ```
