@@ -116,6 +116,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       title: text.resetAppearanceConfirmTitle,
       description: text.resetAppearanceConfirmBody,
       confirmLabel: text.resetAppearanceConfirmAction,
+      tone: "danger",
     });
     if (result.status === "confirmed") appearanceStore.getState().reset();
   }
