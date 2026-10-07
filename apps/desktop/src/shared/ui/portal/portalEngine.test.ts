@@ -140,6 +140,7 @@ function fakeDirector(clock: Clock, log: LogEntry[], name: string, options: Dire
 }
 
 interface Harness {
+  host: PortalEngineHost;
   clock: Clock;
   log: LogEntry[];
   engine: ReturnType<typeof createPortalEngine>;
@@ -250,6 +251,7 @@ function harness(options: HarnessOptions = {}): Harness {
     report: (error) => errors.push(error),
   };
   return {
+    host,
     clock,
     log,
     engine: createPortalEngine(host),
@@ -604,5 +606,80 @@ describe("Horizon sampled cohort invalidation", () => {
     const h=harness(); void h.engine.travel(request(h.log,h.clock,"tokyo")); await h.clock.advance(50);
     h.resize(); await h.clock.advance(5); expect(portalStore.getState().phase).toBe("cover");
     expect(at(h.log,"navigate:tokyo")).toBeUndefined(); await h.clock.advance(800);
+  });
+});
+
+describe("unused preparation ownership", () => {
+  it("retains the same-look warm preparation while its root and chrome still match", async () => {
+    const h = harness();
+    h.engine.prepare(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(20);
+    h.engine.prepare(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(20);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(1);
+    void h.engine.travel(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(800);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(1);
+  });
+
+  it("drops an unused slot immediately and disposes a late preparation exactly once", async () => {
+    const h = harness({ full: { prepareMs: 150 } });
+    h.engine.prepare(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(20);
+    h.engine.discardPrepared();
+    h.engine.discardPrepared();
+    expect(h.root.children.every((child) => child.removed)).toBe(true);
+    await h.clock.advance(200);
+    expect(h.log.filter(([event]) => event === "full:dispose")).toHaveLength(1);
+    void h.engine.travel(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(1000);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(2);
+  });
+
+  it("does not refill an old-host preparation while a look switch is active", async () => {
+    const h = harness();
+    h.host.switchIdle = () => false;
+    h.engine.prepare(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(20);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(0);
+    expect(h.root.children).toHaveLength(0);
+  });
+
+  for (const owner of ["root", "chrome"] as const) {
+    it(`replaces an unused same-look preparation after its ${owner} changes`, async () => {
+      const h = harness();
+      h.engine.prepare(request(h.log, h.clock, "tokyo"));
+      await h.clock.advance(20);
+      const original = h.host.context;
+      const replacement = node("replacement") as unknown as HTMLElement;
+      h.host.context = (settings) => {
+        const ctx = original(settings)!;
+        return owner === "root" ? { ...ctx, root: replacement } :
+          { ...ctx, regions: { ...ctx.regions, chrome: replacement } };
+      };
+      h.engine.prepare(request(h.log, h.clock, "tokyo"));
+      await h.clock.advance(20);
+      expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(2);
+      expect(h.log.filter(([event]) => event === "full:dispose")).toHaveLength(1);
+      void h.engine.travel(request(h.log, h.clock, "tokyo"));
+      await h.clock.advance(800);
+      expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(2);
+    });
+  }
+
+  it("rejects a cached old chrome at consumption without requiring a new pointer intent", async () => {
+    const h = harness();
+    h.engine.prepare(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(20);
+    const original = h.host.context;
+    const replacement = node("replacement") as unknown as HTMLElement;
+    h.host.context = (settings) => {
+      const ctx = original(settings)!;
+      return { ...ctx, regions: { ...ctx.regions, chrome: replacement } };
+    };
+    void h.engine.travel(request(h.log, h.clock, "tokyo"));
+    await h.clock.advance(1600);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(2);
+    expect(h.log.filter(([event]) => event === "full:dispose")).toHaveLength(2);
   });
 });

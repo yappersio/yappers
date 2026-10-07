@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 
 import { installPortalDevHooks } from "../motion/frameLogger";
 import { useLayerRoot } from "../overlay/useLayerRoot";
-import { installPortalRuntime } from "./portalEngine";
+import { installPortalRuntime, portalEngine } from "./portalEngine";
 import { setPortalHost } from "./portalStore";
 
 export function PortalHost() {
@@ -27,7 +27,10 @@ export function PortalHost() {
     installPortalDevHooks();
     if (shield.current === null || root.current === null) return undefined;
     setPortalHost({ shield: shield.current, root: root.current });
-    return () => setPortalHost(null);
+    return () => {
+      portalEngine.discardPrepared();
+      setPortalHost(null);
+    };
   }, []);
 
   const parts = (
