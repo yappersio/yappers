@@ -5,8 +5,8 @@ use hub_core::{
     device_catalog::{
         CatalogHubCardRef, CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
         MAX_CATALOG_ENTRY_BYTES, MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS,
-        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
-        derive_catalog_hub_card_ref,
+        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES,
+        MAX_DEVICE_CATALOG_WIRE_BODY_BYTES, derive_catalog_hub_card_ref,
     },
     frame::FRAME_HEADER_LEN,
     ids::{CatalogId, DocumentId},
@@ -26,13 +26,27 @@ use crate::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_CATALOG_PAGES: usize =
-    1 + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS;
 const MAX_CATALOG_PAGE_OVERHEAD_BYTES: usize = 16 * 1024;
+// A summary has at most 112 non-target bytes: v1 + peer32 + Some(manifest)33
+// + ref-count1 (at most 32) + evidence hash32 + record-count3 (at most 100000)
+// + canonical-byte-count10 (u64). Targets are bounded across the whole catalog.
+const MAX_CATALOG_SUMMARY_FIXED_BYTES: usize = 112;
+// Summary-only CatalogPage: unsigned273 + outer97 =370; catalog envelope7
+// (three v1 codes, payload length at most3, absent authority1) + frame header16.
+// The page index is at most 3327 (two varint bytes), and the summary count at
+// most 1024 (two). Each summary page consumes at least one unique bounded peer.
+const MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES: usize = 393;
+const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS
+    * MAX_CATALOG_SUMMARY_FIXED_BYTES
+    + hub_core::device_catalog::MAX_PEER_GOVERNANCE_TARGETS
+        * hub_core::ids::GovernanceOpId::BYTE_LEN;
 pub const MAX_DEVICE_CATALOG_RESPONSE_BYTES: usize = MAX_CATALOG_ENTRIES * MAX_CATALOG_ENTRY_BYTES
     + MAX_CATALOG_MANIFEST_BYTES
     + MAX_CATALOG_HUB_CARD_BYTES
-    + MAX_CATALOG_PAGES * (FRAME_HEADER_LEN + MAX_CATALOG_PAGE_OVERHEAD_BYTES);
+    + (MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS)
+        * (FRAME_HEADER_LEN + MAX_CATALOG_PAGE_OVERHEAD_BYTES)
+    + MAX_CATALOG_SUMMARY_PAYLOAD_BYTES
+    + hub_core::limits::MAX_RELATIONSHIP_PEERS * MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES;
 const MAX_DEVICE_CATALOG_REQUEST_BYTES: u64 = FRAME_HEADER_LEN as u64
     + MAX_DEVICE_CATALOG_WIRE_BODY_BYTES as u64
     + AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
@@ -294,6 +308,7 @@ async fn exchange_catalog(
     )?;
     let mut response_budget = AuthorityExchangeFrameBudget::new(response_frame_limit);
     let mut pages = Vec::new();
+    let mut sequence = CatalogSequenceState::default();
     loop {
         if pages.len() == MAX_CATALOG_PAGES {
             return Err(DeviceCatalogClientError::InvalidPagination);
@@ -320,8 +335,10 @@ async fn exchange_catalog(
         .decode::<DeviceCatalogBody>()?
         .decode_page()?;
         let complete = page.unsigned.complete;
+        sequence
+            .consume(request, &page)
+            .map_err(|_| DeviceCatalogClientError::InvalidPagination)?;
         pages.push(page);
-        validate_page_prefix(request, &pages)?;
         if complete {
             break;
         }
@@ -523,74 +540,123 @@ fn validate_pages(
     Ok(())
 }
 
-fn validate_page_prefix(
-    request: &CatalogRequest,
-    pages: &[CatalogPage],
-) -> Result<(), DeviceCatalogClientError> {
-    validate_page_sequence(request, pages).map_err(|_| DeviceCatalogClientError::InvalidPagination)
+/// Exchange-local state: each received page is consumed once, without cloning or
+/// revalidating the already accepted prefix.
+#[derive(Default)]
+struct CatalogSequenceState {
+    catalog_id: Option<CatalogId>,
+    prior_cursor: Option<DocumentId>,
+    prior_manifest_cursor: Option<hub_core::device_catalog::CatalogManifestRef>,
+    prior_hub_card_cursor: Option<CatalogHubCardRef>,
+    total_entries: usize,
+    total_manifests: usize,
+    total_hub_cards: usize,
+    total_manifest_bytes: usize,
+    total_hub_card_bytes: usize,
+    entries_started: bool,
+    hub_cards_started: bool,
+    data_started: bool,
+    last_peer: Option<hub_core::ids::AccountId>,
+    total_summaries: usize,
+    total_targets: usize,
+    page_count: usize,
+    complete: bool,
+    #[cfg(test)]
+    pages_examined: usize,
+    #[cfg(test)]
+    summaries_examined: usize,
 }
 
-fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Result<(), ()> {
-    let mut catalog_id: Option<CatalogId> = None;
-    let mut prior_cursor: Option<DocumentId> = None;
-    let mut prior_manifest_cursor: Option<hub_core::device_catalog::CatalogManifestRef> = None;
-    let mut prior_hub_card_cursor: Option<CatalogHubCardRef> = None;
-    let mut total_entries = 0_usize;
-    let mut total_manifests = 0_usize;
-    let mut total_hub_cards = 0_usize;
-    let mut total_manifest_bytes = 0_usize;
-    let mut total_hub_card_bytes = 0_usize;
-    let mut entries_started = false;
-    let mut hub_cards_started = false;
-    for (index, page) in pages.iter().enumerate() {
+impl CatalogSequenceState {
+    fn consume(&mut self, request: &CatalogRequest, page: &CatalogPage) -> Result<(), ()> {
+        #[cfg(test)]
+        {
+            self.pages_examined += 1;
+        }
         let unsigned = &page.unsigned;
+        unsigned.validate_shape().map_err(|_| ())?;
+        if self.complete || self.page_count == MAX_CATALOG_PAGES {
+            return Err(());
+        }
+        if self.data_started && !unsigned.peer_governance_summaries.is_empty() {
+            return Err(());
+        }
+        for summary in unsigned.peer_governance_summaries.as_slice() {
+            #[cfg(test)]
+            {
+                self.summaries_examined += 1;
+            }
+            if self
+                .last_peer
+                .is_some_and(|last| last >= summary.peer_account)
+            {
+                return Err(());
+            }
+            self.total_summaries = self
+                .total_summaries
+                .checked_add(1)
+                .filter(|count| *count <= hub_core::limits::MAX_RELATIONSHIP_PEERS)
+                .ok_or(())?;
+            self.total_targets = self
+                .total_targets
+                .checked_add(summary.target_governance_op_ids.len())
+                .filter(|count| *count <= hub_core::device_catalog::MAX_PEER_GOVERNANCE_TARGETS)
+                .ok_or(())?;
+            self.last_peer = Some(summary.peer_account);
+        }
         if unsigned.request_id != request.request_id
             || unsigned.request_nonce != request.unsigned.request_nonce
             || unsigned.account_id != request.unsigned.account_id
             || unsigned.initiator_endpoint_id != request.unsigned.initiator_endpoint_id
             || unsigned.responder_endpoint_id != request.unsigned.responder_endpoint_id
-            || unsigned.page_index != index as u32
-            || catalog_id.is_some_and(|expected| expected != unsigned.catalog_id)
-            || (index + 1 < pages.len() && unsigned.complete)
+            || unsigned.page_index != self.page_count as u32
+            || self
+                .catalog_id
+                .is_some_and(|expected| expected != unsigned.catalog_id)
         {
             return Err(());
         }
         if unsigned.entries.len() > usize::from(request.unsigned.limit)
             || unsigned.manifests.len() > usize::from(request.unsigned.limit)
             || unsigned.hub_cards.len() > usize::from(request.unsigned.limit)
-            || ((hub_cards_started || entries_started) && !unsigned.manifests.is_empty())
-            || (entries_started && !unsigned.hub_cards.is_empty())
+            || ((self.hub_cards_started || self.entries_started) && !unsigned.manifests.is_empty())
+            || (self.entries_started && !unsigned.hub_cards.is_empty())
         {
             return Err(());
         }
-        hub_cards_started |= !unsigned.hub_cards.is_empty();
-        entries_started |= !unsigned.entries.is_empty();
-        total_entries = total_entries
+        self.hub_cards_started |= !unsigned.hub_cards.is_empty();
+        self.entries_started |= !unsigned.entries.is_empty();
+        self.total_entries = self
+            .total_entries
             .checked_add(unsigned.entries.len())
             .filter(|count| *count <= MAX_CATALOG_ENTRIES)
             .ok_or(())?;
-        total_manifests = total_manifests
+        self.total_manifests = self
+            .total_manifests
             .checked_add(unsigned.manifests.len())
             .filter(|count| *count <= MAX_CATALOG_MANIFESTS)
             .ok_or(())?;
-        total_hub_cards = total_hub_cards
+        self.total_hub_cards = self
+            .total_hub_cards
             .checked_add(unsigned.hub_cards.len())
             .filter(|count| *count <= MAX_CATALOG_HUB_CARDS)
             .ok_or(())?;
         for manifest in unsigned.manifests.as_slice() {
-            total_manifest_bytes = total_manifest_bytes
+            self.total_manifest_bytes = self
+                .total_manifest_bytes
                 .checked_add(encode_canonical_body(manifest).map_err(|_| ())?.len())
                 .filter(|bytes| *bytes <= MAX_CATALOG_MANIFEST_BYTES)
                 .ok_or(())?;
         }
         for card in unsigned.hub_cards.as_slice() {
-            total_hub_card_bytes = total_hub_card_bytes
+            self.total_hub_card_bytes = self
+                .total_hub_card_bytes
                 .checked_add(encode_canonical_body(card).map_err(|_| ())?.len())
                 .filter(|bytes| *bytes <= MAX_CATALOG_HUB_CARD_BYTES)
                 .ok_or(())?;
         }
         if let (Some(cursor), Some(first)) = (
-            prior_cursor,
+            self.prior_cursor,
             unsigned
                 .entries
                 .as_slice()
@@ -601,7 +667,7 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
             return Err(());
         }
         if let (Some(cursor), Some(first)) = (
-            prior_hub_card_cursor,
+            self.prior_hub_card_cursor,
             unsigned
                 .hub_cards
                 .as_slice()
@@ -614,7 +680,7 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
             return Err(());
         }
         if let (Some(cursor), Some(first)) = (
-            prior_manifest_cursor,
+            self.prior_manifest_cursor,
             unsigned.manifests.as_slice().first().map(|manifest| {
                 hub_core::device_catalog::CatalogManifestRef {
                     account_id: manifest.id_body.account_id,
@@ -625,14 +691,27 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
         {
             return Err(());
         }
-        catalog_id = Some(unsigned.catalog_id);
-        prior_cursor = unsigned.next_cursor;
-        prior_manifest_cursor = unsigned.next_manifest_cursor;
-        prior_hub_card_cursor = unsigned.next_hub_card_cursor;
+        self.catalog_id = Some(unsigned.catalog_id);
+        self.prior_cursor = unsigned.next_cursor;
+        self.prior_manifest_cursor = unsigned.next_manifest_cursor;
+        self.prior_hub_card_cursor = unsigned.next_hub_card_cursor;
+
+        self.data_started |= !unsigned.entries.is_empty()
+            || !unsigned.manifests.is_empty()
+            || !unsigned.hub_cards.is_empty();
+        self.page_count += 1;
+        self.complete = unsigned.complete;
+        Ok(())
+    }
+}
+
+fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Result<(), ()> {
+    let mut sequence = CatalogSequenceState::default();
+    for page in pages {
+        sequence.consume(request, page)?;
     }
     Ok(())
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceCatalogServiceError {
     #[error("device catalog application rejected the request")]
@@ -680,6 +759,197 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn maximal_summary_frame_has_the_derived_fixed_overhead() {
+        use hub_core::device_catalog::{PeerGovernanceSummary, derive_catalog_page_id};
+        let summaries: Vec<_> = (0_u16..1024)
+            .map(|index| {
+                let mut peer = [0x80; 32];
+                peer[..2].copy_from_slice(&index.to_be_bytes());
+                PeerGovernanceSummary {
+                    version: WireVersion::new(),
+                    peer_account: AccountId::from_bytes(peer),
+                    target_manifest_id: Some(ManifestId::from_bytes([2; 32])),
+                    target_governance_op_ids: hub_core::governance::GovernanceRefs::new(
+                        (1..=4)
+                            .map(|marker| hub_core::ids::GovernanceOpId::from_bytes([marker; 32]))
+                            .collect(),
+                    )
+                    .unwrap(),
+                    evidence_set_hash: hub_core::ids::PeerGovernanceEvidenceSetHash::from_bytes(
+                        [3; 32],
+                    ),
+                    record_count: hub_core::peer_governance::MAX_PEER_GOVERNANCE_RECORDS as u64,
+                    canonical_bytes: u64::MAX,
+                }
+            })
+            .collect();
+        let payload_bytes = summaries
+            .iter()
+            .map(|summary| encode_canonical_body(summary).unwrap().len())
+            .sum::<usize>();
+        assert_eq!(payload_bytes, MAX_CATALOG_SUMMARY_PAYLOAD_BYTES);
+        let mut unsigned = CatalogPageUnsigned {
+            version: WireVersion::new(),
+            request_id: CatalogRequestId::from_bytes([4; 32]),
+            request_nonce: CatalogRequestNonce::from_bytes([5; 32]),
+            account_id: AccountId::from_bytes([1; 32]),
+            responder_device_id: DeviceId::from_bytes([6; 32]),
+            responder_device_generation: u32::MAX,
+            responder_manifest_id: ManifestId::from_bytes([7; 32]),
+            initiator_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([9; 32]),
+            catalog_id: CatalogId::from_bytes([10; 32]),
+            page_index: 0,
+            entries: BoundedVec::new(vec![]).unwrap(),
+            manifests: BoundedVec::new(vec![]).unwrap(),
+            hub_cards: BoundedVec::new(vec![]).unwrap(),
+            peer_governance_summaries: BoundedVec::new(summaries).unwrap(),
+            next_cursor: None,
+            next_manifest_cursor: None,
+            next_hub_card_cursor: None,
+            complete: true,
+        };
+        for index in [0, (MAX_CATALOG_PAGES - 1) as u32] {
+            // Independently maximize the signed page fields, including its
+            // two-byte index. Sequence validation still enforces the global prefix.
+            unsigned.page_index = index;
+            let page = CatalogPage {
+                version: WireVersion::new(),
+                page_id: derive_catalog_page_id(&unsigned).unwrap(),
+                unsigned: unsigned.clone(),
+                responder_signature: Ed25519Signature::from_bytes([11; 64]),
+            };
+            let frame =
+                hub_core::codec::encode_wire_frame(&DeviceCatalogBody::from_page(&page).unwrap())
+                    .unwrap();
+            assert!(
+                frame.len() - payload_bytes <= MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES,
+                "actual signed catalog envelope/frame overhead: {}",
+                frame.len() - payload_bytes
+            );
+        }
+        let old_response = MAX_CATALOG_ENTRIES * MAX_CATALOG_ENTRY_BYTES
+            + MAX_CATALOG_MANIFEST_BYTES
+            + MAX_CATALOG_HUB_CARD_BYTES
+            + (1 + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS)
+                * (FRAME_HEADER_LEN + MAX_CATALOG_PAGE_OVERHEAD_BYTES);
+        assert!(
+            MAX_DEVICE_CATALOG_RESPONSE_BYTES >= old_response,
+            "every formerly admitted aggregate response remains within the byte cap"
+        );
+        assert_eq!(MAX_DEVICE_CATALOG_RESPONSE_BYTES, 104_776_704);
+    }
+
+    #[test]
+    fn leading_summary_prefix_is_checked_before_accepting_more_pages() {
+        use hub_core::device_catalog::{PeerGovernanceSummary, derive_catalog_page_id};
+        let account = AccountId::from_bytes([1; 32]);
+        let request = CatalogRequest {
+            version: WireVersion::new(),
+            request_id: CatalogRequestId::from_bytes([2; 32]),
+            unsigned: CatalogRequestUnsigned {
+                version: WireVersion::new(),
+                account_id: account,
+                requester_device_id: DeviceId::from_bytes([3; 32]),
+                requester_device_generation: 1,
+                requester_manifest_id: ManifestId::from_bytes([4; 32]),
+                initiator_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
+                request_nonce: CatalogRequestNonce::from_bytes([7; 32]),
+                peer_governance_summaries: BoundedVec::new(vec![]).unwrap(),
+                limit: 256,
+            },
+            device_signature: Ed25519Signature::from_bytes([8; 64]),
+        };
+        let mut pages = Vec::new();
+        for index in 0..2 {
+            let summary = PeerGovernanceSummary {
+                version: WireVersion::new(),
+                peer_account: AccountId::from_bytes([10 + index; 32]),
+                target_manifest_id: None,
+                target_governance_op_ids: hub_core::governance::GovernanceRefs::new(vec![])
+                    .unwrap(),
+                evidence_set_hash: hub_core::ids::PeerGovernanceEvidenceSetHash::from_bytes(
+                    [9; 32],
+                ),
+                record_count: 0,
+                canonical_bytes: 0,
+            };
+            let unsigned = CatalogPageUnsigned {
+                version: WireVersion::new(),
+                request_id: request.request_id,
+                request_nonce: request.unsigned.request_nonce,
+                account_id: account,
+                responder_device_id: DeviceId::from_bytes([12; 32]),
+                responder_device_generation: 1,
+                responder_manifest_id: ManifestId::from_bytes([4; 32]),
+                initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                catalog_id: CatalogId::from_bytes([9; 32]),
+                page_index: index as u32,
+                entries: BoundedVec::new(vec![]).unwrap(),
+                manifests: BoundedVec::new(vec![]).unwrap(),
+                hub_cards: BoundedVec::new(vec![]).unwrap(),
+                peer_governance_summaries: BoundedVec::new(vec![summary]).unwrap(),
+                next_cursor: None,
+                next_manifest_cursor: None,
+                next_hub_card_cursor: None,
+                complete: index == 1,
+            };
+            pages.push(CatalogPage {
+                version: WireVersion::new(),
+                page_id: derive_catalog_page_id(&unsigned).unwrap(),
+                unsigned,
+                responder_signature: Ed25519Signature::from_bytes([13; 64]),
+            });
+        }
+        assert_eq!(validate_page_sequence(&request, &pages[..1]), Ok(()));
+        assert_eq!(validate_page_sequence(&request, &pages), Ok(()));
+        for count in [128, 512] {
+            let mut state = CatalogSequenceState::default();
+            for index in 0..count {
+                let mut frame = pages[0].clone();
+                let mut key = [0x80; 32];
+                key[..2].copy_from_slice(&(index as u16).to_be_bytes());
+                let mut summary = frame.unsigned.peer_governance_summaries.as_slice()[0].clone();
+                summary.peer_account = AccountId::from_bytes(key);
+                frame.unsigned.peer_governance_summaries = BoundedVec::new(vec![summary]).unwrap();
+                frame.unsigned.page_index = index as u32;
+                frame.unsigned.complete = index + 1 == count;
+                frame.page_id = derive_catalog_page_id(&frame.unsigned).unwrap();
+                state.consume(&request, &frame).unwrap();
+                assert_eq!(
+                    state.pages_examined,
+                    index + 1,
+                    "receiving one more frame must examine only that page"
+                );
+                assert_eq!(
+                    state.summaries_examined,
+                    index + 1,
+                    "one-peer pages must never rescan or clone prior summaries"
+                );
+            }
+            assert_eq!(state.page_count, count);
+            assert_eq!(state.total_summaries, count);
+            assert!(state.complete);
+            assert!(
+                state.consume(&request, &pages[0]).is_err(),
+                "a completed response cannot accept another page"
+            );
+        }
+        let mut duplicate = pages.clone();
+        duplicate[1].unsigned.peer_governance_summaries =
+            duplicate[0].unsigned.peer_governance_summaries.clone();
+        assert!(validate_page_sequence(&request, &duplicate).is_err());
+        let mut empty = pages.clone();
+        empty[0].unsigned.peer_governance_summaries = BoundedVec::new(vec![]).unwrap();
+        assert!(validate_page_sequence(&request, &empty).is_err());
+        let mut cursor = pages.clone();
+        cursor[0].unsigned.next_cursor = Some(DocumentId::from_bytes([9; 32]));
+        assert!(validate_page_sequence(&request, &cursor).is_err());
+    }
 
     #[test]
     fn catalog_response_cap_and_preflight_fail_closed() {

@@ -9,7 +9,8 @@ use hub_core::{
     device_catalog::{
         CatalogHubCardRef, CatalogIdBody, CatalogManifestRef, CatalogPage, CatalogRequest,
         MAX_CATALOG_ENTRIES, MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS,
-        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, PeerGovernanceSummary,
+        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES,
+        PeerGovernanceSummary, assemble_catalog_peer_governance_summaries,
         derive_catalog_hub_card_ref, derive_catalog_id,
     },
     document::RelationshipDocumentIdBody,
@@ -191,8 +192,7 @@ fn validate_evidence(
 ) -> Result<PreparedEvidence, PairingCatchUpStoreError> {
     if evidence.version != WireVersion::new()
         || evidence.pages.is_empty()
-        || evidence.pages.len()
-            > 1 + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS
+        || evidence.pages.len() > MAX_CATALOG_PAGES
         || !evidence
             .pages
             .last()
@@ -202,6 +202,9 @@ fn validate_evidence(
     }
     let request = &evidence.request;
     let unsigned = &request.unsigned;
+    let summaries =
+        assemble_catalog_peer_governance_summaries(unsigned.account_id, &evidence.pages)
+            .map_err(|_| PairingCatchUpStoreError::InvalidPagination)?;
     let target = target_device(bootstrap)?;
     let account_id = bootstrap.bundle.manifest.id_body.account_id;
     if unsigned.account_id != account_id
@@ -382,7 +385,7 @@ fn validate_evidence(
                 .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         )
         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
-        peer_governance_summaries: first.peer_governance_summaries.clone(),
+        peer_governance_summaries: summaries,
     };
     if derive_catalog_id(&catalog).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?
         != catalog_id

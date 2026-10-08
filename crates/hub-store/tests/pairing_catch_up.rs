@@ -392,6 +392,112 @@ fn signed_complete_catalog_survives_restart_and_replay() {
 }
 
 #[test]
+fn signed_summary_prefix_catalog_survives_restart_and_rejects_interleaving() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let mut evidence = fixture.evidence();
+    let template = evidence.pages[0].unsigned.clone();
+    let summaries: Vec<_> = [0x90, 0x91]
+        .into_iter()
+        .map(|marker| hub_core::device_catalog::PeerGovernanceSummary {
+            version: WireVersion::new(),
+            peer_account: AccountId::from_bytes([marker; 32]),
+            target_manifest_id: None,
+            target_governance_op_ids: hub_core::governance::GovernanceRefs::new(vec![]).unwrap(),
+            evidence_set_hash: hub_core::ids::PeerGovernanceEvidenceSetHash::from_bytes(
+                [marker; 32],
+            ),
+            record_count: 0,
+            canonical_bytes: 0,
+        })
+        .collect();
+    let catalog_id = derive_catalog_id(&CatalogIdBody {
+        version: WireVersion::new(),
+        account_id: fixture.account_id(),
+        entries: BoundedVec::new(template.entries.as_slice().to_vec()).unwrap(),
+        manifest_refs: BoundedVec::new(vec![]).unwrap(),
+        hub_card_refs: BoundedVec::new(vec![]).unwrap(),
+        peer_governance_summaries: BoundedVec::new(summaries.clone()).unwrap(),
+    })
+    .unwrap();
+    let mut pages = Vec::new();
+    for (index, summary) in summaries.into_iter().enumerate() {
+        let mut unsigned = template.clone();
+        unsigned.catalog_id = catalog_id;
+        unsigned.page_index = index as u32;
+        unsigned.entries = BoundedVec::new(vec![]).unwrap();
+        unsigned.peer_governance_summaries = BoundedVec::new(vec![summary]).unwrap();
+        unsigned.complete = false;
+        unsigned.next_cursor = None;
+        pages.push(fixture.first.sign_catalog_page(unsigned).unwrap());
+    }
+    let mut last = template;
+    last.catalog_id = catalog_id;
+    last.page_index = 2;
+    pages.push(fixture.first.sign_catalog_page(last).unwrap());
+    evidence.pages = pages;
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
+    assert_eq!(
+        store.pairing_catch_up().get(fixture.account_id()).unwrap(),
+        Some(evidence.clone())
+    );
+    let mut duplicate = evidence.clone();
+    let mut unsigned = duplicate.pages[1].unsigned.clone();
+    unsigned.peer_governance_summaries = duplicate.pages[0]
+        .unsigned
+        .peer_governance_summaries
+        .clone();
+    duplicate.pages[1] = fixture.first.sign_catalog_page(unsigned).unwrap();
+    assert!(
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &duplicate)
+            .is_err()
+    );
+    let mut interleaved = evidence.clone();
+    interleaved.pages.swap(0, 2);
+    for (index, page) in interleaved.pages.iter_mut().enumerate() {
+        let mut unsigned = page.unsigned.clone();
+        unsigned.page_index = index as u32;
+        unsigned.complete = index == 2;
+        unsigned.next_cursor = if index == 0 {
+            unsigned
+                .entries
+                .as_slice()
+                .last()
+                .map(|entry| entry.document_id)
+        } else {
+            None
+        };
+        *page = fixture.first.sign_catalog_page(unsigned).unwrap();
+    }
+    assert!(
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &interleaved)
+            .is_err()
+    );
+    assert_eq!(
+        store.pairing_catch_up().get(fixture.account_id()).unwrap(),
+        Some(evidence.clone())
+    );
+    drop(store);
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap(),
+        Some(evidence)
+    );
+}
+
+#[test]
 fn relationship_catalog_reservation_is_atomic_idempotent_and_survives_restart() {
     let fixture = Fixture::new();
     let descriptor = RelationshipDocumentIdBody {

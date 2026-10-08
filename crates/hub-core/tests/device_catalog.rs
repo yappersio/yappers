@@ -6,8 +6,8 @@ use hub_core::{
         CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned, DeviceCatalogBody,
         MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS, MAX_CATALOG_PAGE_HUB_CARDS,
         MAX_CATALOG_SELECTED_BODY_BYTES, MAX_DEVICE_CATALOG_WIRE_BODY_BYTES, PeerGovernanceSummary,
-        derive_catalog_hub_card_ref, derive_catalog_id, derive_catalog_page_id,
-        derive_catalog_request_id,
+        assemble_catalog_peer_governance_summaries, derive_catalog_hub_card_ref, derive_catalog_id,
+        derive_catalog_page_id, derive_catalog_request_id,
     },
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
@@ -231,6 +231,93 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         unsigned,
         responder_signature: Ed25519Signature::from_bytes([12; 64]),
     }
+}
+
+#[test]
+fn leading_summary_pages_are_globally_ordered_bounded_and_cursor_free() {
+    fn value(index: u16, targets: usize) -> PeerGovernanceSummary {
+        let mut value = summary();
+        let mut peer = [0x80; 32];
+        peer[..2].copy_from_slice(&index.to_be_bytes());
+        value.peer_account = AccountId::from_bytes(peer);
+        value.target_governance_op_ids = GovernanceRefs::new(
+            (1..=targets)
+                .map(|id| hub_core::ids::GovernanceOpId::from_bytes([id as u8; 32]))
+                .collect(),
+        )
+        .unwrap();
+        value
+    }
+    fn sequence(chunks: Vec<Vec<PeerGovernanceSummary>>) -> (CatalogRequest, Vec<CatalogPage>) {
+        let request = request();
+        let count = chunks.len();
+        let pages = chunks
+            .into_iter()
+            .enumerate()
+            .map(|(index, chunk)| {
+                let mut result = page(&request, true);
+                result.unsigned.entries = BoundedVec::new(vec![]).unwrap();
+                result.unsigned.peer_governance_summaries = BoundedVec::new(chunk).unwrap();
+                result.unsigned.page_index = index as u32;
+                result.unsigned.complete = index + 1 == count;
+                result.unsigned.next_cursor = None;
+                result.page_id = derive_catalog_page_id(&result.unsigned).unwrap();
+                result
+            })
+            .collect();
+        (request, pages)
+    }
+    let (request, pages) = sequence(vec![vec![value(1, 1)], vec![value(2, 1)]]);
+    let result =
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &pages).unwrap();
+    assert_eq!(result.len(), 2);
+    for page in &pages {
+        let bytes = encode_canonical_body(page).unwrap();
+        assert_eq!(decode_canonical_body::<CatalogPage>(&bytes).unwrap(), *page);
+    }
+    for duplicate_or_reversed in [value(1, 1), value(0, 1)] {
+        let mut damaged = pages.clone();
+        damaged[1].unsigned.peer_governance_summaries =
+            BoundedVec::new(vec![duplicate_or_reversed]).unwrap();
+        assert!(
+            assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &damaged)
+                .is_err()
+        );
+    }
+    let mut interleaved = pages.clone();
+    let data = page(&request, false);
+    interleaved[0].unsigned.entries = data.unsigned.entries;
+    interleaved[0].unsigned.next_cursor = data.unsigned.next_cursor;
+    assert!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &interleaved)
+            .is_err()
+    );
+    let mut empty = pages.clone();
+    empty[0].unsigned.peer_governance_summaries = BoundedVec::new(vec![]).unwrap();
+    assert!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &empty).is_err()
+    );
+    let mut cursor = pages.clone();
+    cursor[0].unsigned.next_cursor = Some(hub_core::ids::DocumentId::from_bytes([9; 32]));
+    assert!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &cursor).is_err()
+    );
+    let (_, excess_peers) = sequence(vec![
+        (0..512).map(|index| value(index, 1)).collect(),
+        (512..1025).map(|index| value(index, 1)).collect(),
+    ]);
+    assert!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &excess_peers)
+            .is_err()
+    );
+    let (_, excess_targets) = sequence(vec![
+        (0..64).map(|index| value(index, 32)).collect(),
+        (64..129).map(|index| value(index, 32)).collect(),
+    ]);
+    assert!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &excess_targets)
+            .is_err()
+    );
 }
 
 fn authority(request: &CatalogRequest) -> ManifestAuthorityCarrier {

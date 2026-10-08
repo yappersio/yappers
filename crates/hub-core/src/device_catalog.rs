@@ -26,6 +26,10 @@ use crate::{
 
 pub const MAX_CATALOG_ENTRIES: usize = ACCOUNT_DOCUMENT_FRONTIERS_;
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
+/// Every nonempty summary/data page consumes at least one globally unique
+/// bounded catalog element. The one-page empty catalog also fits this bound.
+pub const MAX_CATALOG_PAGES: usize =
+    MAX_RELATIONSHIP_PEERS + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS;
 /// A catalog carries some of the account's own trusted manifests and none of a peer's: a sibling
 /// derives each relationship peer's history from the peer governance it refreshes. These bounds,
 /// with the hub-card ones, keep one catalog exchange within the authority exchange byte limit
@@ -233,13 +237,14 @@ impl CatalogPageUnsigned {
         validate_manifests(self.account_id, self.manifests.as_slice())?;
         validate_hub_cards(self.account_id, self.hub_cards.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())?;
-        if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
-            return Err(DeviceCatalogShapeError::InvalidPage);
-        }
         let populated_page_kinds = usize::from(!self.entries.is_empty())
             + usize::from(!self.manifests.is_empty())
             + usize::from(!self.hub_cards.is_empty());
-        if populated_page_kinds > 1 {
+        if populated_page_kinds > 1
+            || (self.page_index > 0
+                && populated_page_kinds > 0
+                && !self.peer_governance_summaries.is_empty())
+        {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
         let last_entry = self
@@ -265,7 +270,9 @@ impl CatalogPageUnsigned {
             if self.next_cursor.is_some()
                 || self.next_manifest_cursor.is_some()
                 || self.next_hub_card_cursor.is_some()
-                || (populated_page_kinds == 0 && self.page_index != 0)
+                || (populated_page_kinds == 0
+                    && self.page_index != 0
+                    && self.peer_governance_summaries.is_empty())
             {
                 return Err(DeviceCatalogShapeError::InvalidCursor);
             }
@@ -284,12 +291,56 @@ impl CatalogPageUnsigned {
                         && self.next_cursor.is_none()
                         && self.next_manifest_cursor.is_none() => {}
                 (None, None, None)
-                    if self.page_index == 0 && !self.peer_governance_summaries.is_empty() => {}
+                    if !self.peer_governance_summaries.is_empty()
+                        && self.next_cursor.is_none()
+                        && self.next_manifest_cursor.is_none()
+                        && self.next_hub_card_cursor.is_none() => {}
                 _ => return Err(DeviceCatalogShapeError::InvalidCursor),
             }
         }
         Ok(())
     }
+}
+
+/// Collect leading summary pages under the catalog's unchanged global bounds.
+/// A historical page zero may also carry data; that closes the summary prefix.
+/// Prefix validation is allowed while a transport is still receiving pages.
+pub fn assemble_catalog_peer_governance_summaries(
+    account_id: AccountId,
+    pages: &[CatalogPage],
+) -> Result<PeerGovernanceSummaries, DeviceCatalogShapeError> {
+    let mut summaries = Vec::new();
+    let mut target_count = 0_usize;
+    let mut data_started = false;
+    let mut last_peer = None;
+    for (index, page) in pages.iter().enumerate() {
+        let body = &page.unsigned;
+        body.validate_shape()?;
+        if body.account_id != account_id
+            || body.page_index != index as u32
+            || (index + 1 < pages.len() && body.complete)
+            || (data_started && !body.peer_governance_summaries.is_empty())
+        {
+            return Err(DeviceCatalogShapeError::InvalidPage);
+        }
+        for summary in body.peer_governance_summaries.as_slice() {
+            if last_peer.is_some_and(|peer| peer >= summary.peer_account) {
+                return Err(DeviceCatalogShapeError::SummariesNotSortedUnique);
+            }
+            if summaries.len() == MAX_RELATIONSHIP_PEERS {
+                return Err(DeviceCatalogShapeError::InvalidCatalog);
+            }
+            target_count = target_count
+                .checked_add(summary.target_governance_op_ids.len())
+                .filter(|count| *count <= MAX_PEER_GOVERNANCE_TARGETS)
+                .ok_or(DeviceCatalogShapeError::PeerGovernanceTargetsExceeded)?;
+            last_peer = Some(summary.peer_account);
+            summaries.push(summary.clone());
+        }
+        data_started |=
+            !body.entries.is_empty() || !body.manifests.is_empty() || !body.hub_cards.is_empty();
+    }
+    PeerGovernanceSummaries::new(summaries).map_err(|_| DeviceCatalogShapeError::InvalidCatalog)
 }
 
 impl CatalogPage {

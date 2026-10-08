@@ -5,7 +5,8 @@ use hub_core::{
     codec::encode_canonical_body,
     device_catalog::{
         CatalogEntry, CatalogIdBody, CatalogManifestRef, CatalogPage, CatalogPageUnsigned,
-        CatalogRequest, CatalogRequestUnsigned, PeerGovernanceSummaries, PeerGovernanceSummary,
+        CatalogRequest, CatalogRequestUnsigned, MAX_CATALOG_SELECTED_BODY_BYTES,
+        PeerGovernanceSummaries, PeerGovernanceSummary, assemble_catalog_peer_governance_summaries,
         derive_catalog_hub_card_ref, derive_catalog_id,
     },
     device_sync::SyncHeads,
@@ -423,18 +424,22 @@ impl<'app> DeviceCatalogUseCases<'app> {
         }
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
-        let request = local_device.sign_catalog_request(CatalogRequestUnsigned {
-            version: WireVersion::new(),
-            account_id: current_manifest.id_body.account_id,
-            requester_device_id: local_device.device_id(),
-            requester_device_generation: local_device.generation(),
-            requester_manifest_id: current_manifest.manifest_id,
-            initiator_endpoint_id: requester.iroh_endpoint_id,
-            responder_endpoint_id: destination_id,
-            request_nonce: CatalogRequestNonce::from_bytes(nonce),
-            peer_governance_summaries: summaries,
-            limit: 256,
-        })?;
+        let request = sign_catalog_request_with_summary_budget(
+            local_device,
+            CatalogRequestUnsigned {
+                version: WireVersion::new(),
+                account_id: current_manifest.id_body.account_id,
+                requester_device_id: local_device.device_id(),
+                requester_device_generation: local_device.generation(),
+                requester_manifest_id: current_manifest.manifest_id,
+                initiator_endpoint_id: requester.iroh_endpoint_id,
+                responder_endpoint_id: destination_id,
+                request_nonce: CatalogRequestNonce::from_bytes(nonce),
+                peer_governance_summaries: summaries.clone(),
+                limit: 256,
+            },
+            MAX_CATALOG_SELECTED_BODY_BYTES,
+        )?;
         let authority = local_authority.for_catalog_request(local_device, request.request_id)?;
         let pages = self
             .client
@@ -449,7 +454,11 @@ impl<'app> DeviceCatalogUseCases<'app> {
         let mut entries = Vec::new();
         let mut manifests = Vec::new();
         let mut hub_cards = Vec::new();
-        let mut response_summaries = None;
+        if !pages.last().is_some_and(|page| page.unsigned.complete) {
+            return Err(DeviceCatalogError::InvalidPagination);
+        }
+        let response_summaries = assemble_catalog_peer_governance_summaries(account_id, &pages)
+            .map_err(|_| DeviceCatalogError::InvalidPagination)?;
         for page in &pages {
             if page.unsigned.responder_device_id != responder_device_id
                 || page.unsigned.responder_device_generation != responder_device_generation
@@ -458,19 +467,12 @@ impl<'app> DeviceCatalogUseCases<'app> {
                 return Err(DeviceCatalogError::Unauthorized);
             }
             verify_catalog_page_signature(responder.signing_public_key, page)?;
-            if page.unsigned.page_index == 0 {
-                response_summaries = Some(page.unsigned.peer_governance_summaries.clone());
-            }
             entries.extend(page.unsigned.entries.as_slice().iter().cloned());
             manifests.extend(page.unsigned.manifests.as_slice().iter().cloned());
             hub_cards.extend(page.unsigned.hub_cards.as_slice().iter().cloned());
         }
-        let response_summaries = response_summaries.ok_or(DeviceCatalogError::InvalidPagination)?;
         let refresh_requirements = retain_remote_ahead(
-            plan_refreshes(
-                request.unsigned.peer_governance_summaries.as_slice(),
-                response_summaries.as_slice(),
-            ),
+            plan_refreshes(summaries.as_slice(), response_summaries.as_slice()),
             |peer_account, targets| {
                 Ok(local_holds_peer_target(
                     self.app,
@@ -670,7 +672,63 @@ fn build_catalog_pages(
     manifest_id: hub_core::ids::ManifestId,
     local_device: &DeviceKeyBundle,
 ) -> Result<Vec<CatalogPage>, DeviceCatalogError> {
-    if entries.is_empty() && manifests.is_empty() && hub_cards.is_empty() {
+    build_catalog_pages_with_budget(
+        request,
+        entries,
+        manifests,
+        hub_cards,
+        summaries,
+        catalog_id,
+        manifest_id,
+        local_device,
+        MAX_CATALOG_SELECTED_BODY_BYTES,
+    )
+}
+
+fn sign_catalog_request_with_summary_budget(
+    device: &DeviceKeyBundle,
+    mut unsigned: CatalogRequestUnsigned,
+    byte_budget: usize,
+) -> Result<CatalogRequest, DeviceCatalogError> {
+    if byte_budget > MAX_CATALOG_SELECTED_BODY_BYTES {
+        return Err(DeviceCatalogError::InvalidPagination);
+    }
+    // CatalogRequest adds its v1 version (1 byte), fixed request id (32), and
+    // signature (64) to the unsigned encoding. Size before signing so a future
+    // oversized list cannot fail at the canonical signing boundary.
+    let bytes = postcard::experimental::serialized_size(&unsigned)
+        .map_err(|_| DeviceCatalogError::InvalidPagination)?;
+    if bytes
+        .checked_add(1 + 32 + 64)
+        .is_none_or(|size| size > byte_budget)
+    {
+        unsigned.peer_governance_summaries = BoundedVec::new(Vec::new())?;
+    }
+    let request = device.sign_catalog_request(unsigned)?;
+    if encode_canonical_body(&request)?.len() > byte_budget {
+        return Err(DeviceCatalogError::InvalidPagination);
+    }
+    Ok(request)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_catalog_pages_with_budget(
+    request: &CatalogRequest,
+    entries: &[CatalogEntry],
+    manifests: &[hub_core::manifest::DeviceManifest],
+    hub_cards: &[HubCard],
+    summaries: &PeerGovernanceSummaries,
+    catalog_id: hub_core::ids::CatalogId,
+    manifest_id: hub_core::ids::ManifestId,
+    local_device: &DeviceKeyBundle,
+    byte_budget: usize,
+) -> Result<Vec<CatalogPage>, DeviceCatalogError> {
+    if byte_budget > MAX_CATALOG_SELECTED_BODY_BYTES {
+        return Err(DeviceCatalogError::InvalidPagination);
+    }
+    let data_empty = entries.is_empty() && manifests.is_empty() && hub_cards.is_empty();
+    let empty_summaries = BoundedVec::new(Vec::new())?;
+    if data_empty && summaries.is_empty() {
         return make_catalog_page(
             request,
             entries,
@@ -682,6 +740,7 @@ fn build_catalog_pages(
             local_device,
             0,
             true,
+            byte_budget,
         )
         .ok_or(DeviceCatalogError::InvalidPagination)
         .map(|page| vec![page]);
@@ -689,22 +748,36 @@ fn build_catalog_pages(
 
     let limit = usize::from(request.unsigned.limit);
     let mut pages = Vec::new();
-    if !summaries.is_empty() {
-        pages.push(
-            make_catalog_page(
+    let mut summary_start = 0;
+    while summary_start < summaries.len() {
+        let mut low = summary_start + 1;
+        let mut high = summaries.len();
+        let mut best = None;
+        while low <= high {
+            let end = low + (high - low) / 2;
+            let chunk = BoundedVec::new(summaries.as_slice()[summary_start..end].to_vec())?;
+            if let Some(page) = make_catalog_page(
                 request,
                 &[],
                 &[],
                 &[],
-                summaries,
+                &chunk,
                 catalog_id,
                 manifest_id,
                 local_device,
-                0,
-                false,
-            )
-            .ok_or(DeviceCatalogError::InvalidPagination)?,
-        );
+                pages.len(),
+                data_empty && end == summaries.len(),
+                byte_budget,
+            ) {
+                best = Some((end, page));
+                low = end + 1;
+            } else {
+                high = end - 1;
+            }
+        }
+        let (end, page) = best.ok_or(DeviceCatalogError::InvalidPagination)?;
+        pages.push(page);
+        summary_start = end;
     }
     let mut start = 0;
     while start < manifests.len() {
@@ -719,12 +792,13 @@ fn build_catalog_pages(
                 &[],
                 &manifests[start..end],
                 &[],
-                summaries,
+                &empty_summaries,
                 catalog_id,
                 manifest_id,
                 local_device,
                 pages.len(),
                 end == manifests.len() && hub_cards.is_empty() && entries.is_empty(),
+                byte_budget,
             );
             if let Some(page) = page {
                 best = Some((end, page));
@@ -751,12 +825,13 @@ fn build_catalog_pages(
                 &[],
                 &[],
                 &hub_cards[start..end],
-                summaries,
+                &empty_summaries,
                 catalog_id,
                 manifest_id,
                 local_device,
                 pages.len(),
                 end == hub_cards.len() && entries.is_empty(),
+                byte_budget,
             );
             if let Some(page) = page {
                 best = Some((end, page));
@@ -783,12 +858,13 @@ fn build_catalog_pages(
                 &entries[start..end],
                 &[],
                 &[],
-                summaries,
+                &empty_summaries,
                 catalog_id,
                 manifest_id,
                 local_device,
                 pages.len(),
                 end == entries.len(),
+                byte_budget,
             );
             if let Some(page) = page {
                 best = Some((end, page));
@@ -816,6 +892,7 @@ fn make_catalog_page(
     local_device: &DeviceKeyBundle,
     page_index: usize,
     complete: bool,
+    byte_budget: usize,
 ) -> Option<CatalogPage> {
     let unsigned = CatalogPageUnsigned {
         version: WireVersion::new(),
@@ -832,11 +909,7 @@ fn make_catalog_page(
         entries: BoundedVec::new(entries.to_vec()).ok()?,
         manifests: BoundedVec::new(manifests.to_vec()).ok()?,
         hub_cards: BoundedVec::new(hub_cards.to_vec()).ok()?,
-        peer_governance_summaries: if page_index == 0 {
-            summaries.clone()
-        } else {
-            BoundedVec::new(Vec::new()).ok()?
-        },
+        peer_governance_summaries: summaries.clone(),
         next_cursor: (!complete)
             .then(|| entries.last().map(|entry| entry.document_id))
             .flatten(),
@@ -856,7 +929,9 @@ fn make_catalog_page(
         complete,
     };
     let page = local_device.sign_catalog_page(unsigned).ok()?;
-    encode_canonical_body(&page).ok()?;
+    if encode_canonical_body(&page).ok()?.len() > byte_budget {
+        return None;
+    }
     Some(page)
 }
 
@@ -1360,6 +1435,129 @@ mod tests {
             record_count: 1,
             canonical_bytes: 100,
         }
+    }
+
+    #[test]
+    fn summary_pages_split_by_bytes_and_request_fallback_keeps_local_planning() {
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let account = AccountId::from_bytes([11; 32]);
+        let manifest = ManifestId::from_bytes([12; 32]);
+        let summaries =
+            BoundedVec::new((20..36).map(|peer| summary(peer, peer)).collect()).unwrap();
+        let unsigned = CatalogRequestUnsigned {
+            version: WireVersion::new(),
+            account_id: account,
+            requester_device_id: device.device_id(),
+            requester_device_generation: 1,
+            requester_manifest_id: manifest,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
+            request_nonce: CatalogRequestNonce::from_bytes([15; 32]),
+            peer_governance_summaries: summaries.clone(),
+            limit: 256,
+        };
+        let legacy_request = device.sign_catalog_request(unsigned.clone()).unwrap();
+        let default_request = sign_catalog_request_with_summary_budget(
+            &device,
+            unsigned.clone(),
+            MAX_CATALOG_SELECTED_BODY_BYTES,
+        )
+        .unwrap();
+        assert_eq!(
+            encode_canonical_body(&legacy_request).unwrap(),
+            encode_canonical_body(&default_request).unwrap()
+        );
+        let request = sign_catalog_request_with_summary_budget(&device, unsigned, 1500).unwrap();
+        assert!(request.unsigned.peer_governance_summaries.is_empty());
+        assert!(encode_canonical_body(&request).unwrap().len() <= 1500);
+        let catalog_id = derive_catalog_id(&CatalogIdBody {
+            version: WireVersion::new(),
+            account_id: account,
+            entries: BoundedVec::new(vec![]).unwrap(),
+            manifest_refs: BoundedVec::new(vec![]).unwrap(),
+            hub_card_refs: BoundedVec::new(vec![]).unwrap(),
+            peer_governance_summaries: summaries.clone(),
+        })
+        .unwrap();
+        let pages = build_catalog_pages_with_budget(
+            &request,
+            &[],
+            &[],
+            &[],
+            &summaries,
+            catalog_id,
+            manifest,
+            &device,
+            1500,
+        )
+        .unwrap();
+        assert!(pages.len() > 1);
+        for (index, page) in pages.iter().enumerate() {
+            assert_eq!(page.unsigned.page_index, index as u32);
+            assert_eq!(page.unsigned.complete, index + 1 == pages.len());
+            assert!(!page.unsigned.peer_governance_summaries.is_empty());
+            assert!(encode_canonical_body(page).unwrap().len() <= 1500);
+            verify_catalog_page_signature(device.signing_key().public_key(), page).unwrap();
+        }
+        let assembled = assemble_catalog_peer_governance_summaries(account, &pages).unwrap();
+        assert_eq!(assembled, summaries);
+        assert!(
+            plan_refreshes(summaries.as_slice(), assembled.as_slice()).is_empty(),
+            "identical remote targets need no refresh when the full local list is retained"
+        );
+        assert_eq!(
+            plan_refreshes(
+                request.unsigned.peer_governance_summaries.as_slice(),
+                assembled.as_slice()
+            )
+            .len(),
+            16,
+            "using the truncated wire list as local evidence would refresh every target"
+        );
+        let default = build_catalog_pages(
+            &request,
+            &[],
+            &[],
+            &[],
+            &summaries,
+            catalog_id,
+            manifest,
+            &device,
+        )
+        .unwrap();
+        let legacy_page = make_catalog_page(
+            &request,
+            &[],
+            &[],
+            &[],
+            &summaries,
+            catalog_id,
+            manifest,
+            &device,
+            0,
+            true,
+            MAX_CATALOG_SELECTED_BODY_BYTES,
+        )
+        .unwrap();
+        assert_eq!(default.len(), 1);
+        assert_eq!(
+            encode_canonical_body(&default[0]).unwrap(),
+            encode_canonical_body(&legacy_page).unwrap()
+        );
+        assert!(
+            build_catalog_pages_with_budget(
+                &request,
+                &[],
+                &[],
+                &[],
+                &summaries,
+                catalog_id,
+                manifest,
+                &device,
+                MAX_CATALOG_SELECTED_BODY_BYTES + 1
+            )
+            .is_err()
+        );
     }
 
     fn test_manifest(mnemonic: &str, value: u8) -> hub_core::manifest::DeviceManifest {
