@@ -892,12 +892,14 @@ async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_
                 let name = governance::state(&member.app, *room)
                     .map(|state| state.name().map(|name| name.as_str().to_owned()));
                 if !matches!(&name, Ok(Some(name)) if name=="After opening") {
-                    missing.push((
-                        *room,
-                        name,
-                        runtime.session_budget_snapshot(Some(*room)).await,
-                        runtime.opening_diagnostics(*room).await,
-                    ));
+                    let details = tokio::time::timeout(Duration::from_millis(100), async {
+                        (
+                            runtime.session_budget_snapshot(Some(*room)).await,
+                            runtime.opening_diagnostics(*room).await,
+                        )
+                    })
+                    .await;
+                    missing.push((*room, name, details));
                 }
             }
             eprintln!("30-room missing delivery details: {missing:?}");
