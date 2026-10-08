@@ -185,7 +185,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             {!headerSearch?.open && (homeOpen ? <HubIconButton label={messages.shell.routes.settings} icon={<Settings size={22} />} data-mobile-action="settings" onClick={() => go(productRoutePaths.settings)} />
               : messagesList ? <HubIconButton label={messages.people.title} icon={<Users size={24} />} data-mobile-action="people" onClick={() => go(productRoutePaths.people)} />
               : spacesList ? <HubIconButton label={copy.spaceActions} icon={<Plus size={24} />} data-mobile-action="space-actions" onClick={() => { setSpaceActionChosen(false); setSpaceActionsOpen(true); }} />
-              : !page && contextLabel !== null && !suspended ? <HubIconButton label={dmOpen ? copy.more : copy.members} icon={dmOpen ? <MoreHorizontal size={24} /> : <Users size={24} />}
+              : !page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
+              icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>

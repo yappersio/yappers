@@ -3,6 +3,7 @@ import { Ban, Clock3, EyeOff, Plus, QrCode, RefreshCw, UsersRound } from "lucide
 import { NavSlot } from "../../app/shell/RegionSlots";
 import type { ProfileSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -135,7 +136,7 @@ export function PeopleNav({
             );
           })}
         </ul>
-        <FriendCodeCard accountId={accountId} compact />
+        {!isMobileRuntime() && <FriendCodeCard accountId={accountId} compact />}
         <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}
           className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite"
         >
