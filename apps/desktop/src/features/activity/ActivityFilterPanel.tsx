@@ -1,4 +1,8 @@
 import { NavSlot } from "../../app/shell/RegionSlots";
+import { useState } from "react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import "../../mobile/MobileActivity.css";
 import type { ActivityItemSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -39,6 +43,7 @@ export function ActivityFilterPanel({
 }) {
   const { messages } = useI18n();
   const text = messages.activity;
+  const [open, setOpen] = useState(false);
   const directionOptions: SelectOption[] = [
     { value: "all", label: text.filterAll },
     { value: "incoming", label: text.filterIncoming },
@@ -59,8 +64,7 @@ export function ActivityFilterPanel({
     filters.state === initialActivityFilters.state &&
     filters.needsAttention === initialActivityFilters.needsAttention;
 
-  return (
-    <NavSlot label={text.filters}>
+  const content = (
       <div data-scope="activity-filters" data-part="root" aria-labelledby="activity-filters-title"
         className="hub-has-scope hub-scope-activity-filters hub-has-part hub-part-root"
       >
@@ -117,6 +121,8 @@ export function ActivityFilterPanel({
           />
         </div>
       </div>
-    </NavSlot>
   );
+  return isMobileRuntime()
+    ? <div className="mobile-activity-filters"><HubDisclosure open={open} onOpenChange={setOpen} trigger={text.filters}>{content}</HubDisclosure></div>
+    : <NavSlot label={text.filters}>{content}</NavSlot>;
 }
