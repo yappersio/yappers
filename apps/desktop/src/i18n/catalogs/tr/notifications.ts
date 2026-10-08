@@ -4,6 +4,13 @@ import type { MessageCatalog } from "../../types";
 export const notificationsMessages: MessageCatalog["notifications"] = {
   section: "Bildirimler",
   title: "Bildirimler",
+  mobileDescription: "Hub açıkken ses ve dikkat tercihleri. Yalnızca bu cihazda saklanır.",
+  mobileSystemTitle: "Sistem bildirimleri",
+  mobileSystemUnavailable: "Sistem bildirimleri mobil uygulamada henüz kullanılamıyor. Aşağıdaki ses tercihleri Hub açıkken geçerlidir.",
+  mobileDoNotDisturbDescription: "Hub açıkken bildirim seslerini susturur. Arayüz sesleri ve dokunma geri bildirimi açık kalır.",
+  hapticsGroup: "Dokunma geri bildirimi",
+  haptics: "Titreşim geri bildirimi",
+  hapticsDescription: "Uzun basma, mesaj gönderme ve kontrol seçimlerinde hafif geri bildirim. Varsayılan olarak açık; cihazının sistem ayarını dikkate alır.",
   description:
     "Hub'ın bu cihazda seni nasıl bilgilendireceği: sistem bildirimleri, sesler ve Rahatsız Etme. Yalnızca bu cihazda saklanır.",
   desktopGroup: "Masaüstü bildirimleri",

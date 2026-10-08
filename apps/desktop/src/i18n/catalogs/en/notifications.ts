@@ -7,6 +7,13 @@ import type { NotificationLevel } from "../../../app/notifications/notificationL
 export const notificationsMessages = {
   section: "Notifications",
   title: "Notifications",
+  mobileDescription: "Sound and attention preferences while Hub is open. Kept on this device only.",
+  mobileSystemTitle: "System notifications",
+  mobileSystemUnavailable: "System notifications are not available in the mobile app yet. The sound preferences below apply while Hub is open.",
+  mobileDoNotDisturbDescription: "Silences notification sounds while Hub is open. Interface sounds and touch feedback stay on.",
+  hapticsGroup: "Touch feedback",
+  haptics: "Haptic feedback",
+  hapticsDescription: "Light feedback for long presses, sending messages and choosing controls. On by default; respects your device's system setting.",
   description:
     "How Hub gets your attention on this device: system notifications, sounds and Do Not Disturb. Kept on this device only.",
   desktopGroup: "Desktop notifications",
