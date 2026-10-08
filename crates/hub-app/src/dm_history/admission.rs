@@ -23,6 +23,14 @@ pub(super) async fn apply(
         Err(CanonicalWireError::Unknown(_)) => return Ok(false),
         Err(error) => return Err(error.into()),
     };
+    // R1 knows the wire shape but has no reaction archive yet. Never silently
+    // consume a known record: the session fails before recording its cursor.
+    if let DecodedDmHistoryEntry::Reaction(reaction) = &decoded {
+        if reaction.reactor != identity.account_id() && reaction.reactor != entry.peer {
+            return Err(DmHistoryError::InvalidPage);
+        }
+        return Err(DmHistoryError::ReactionArchiveUnavailable);
+    }
     let archive = app.store().message_archive();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -31,6 +39,9 @@ pub(super) async fn apply(
     let now = u64::try_from(now).map_err(|_| DmHistoryError::Identity)?;
     let mut entropy = OsEntropy;
     let changed = match decoded {
+        DecodedDmHistoryEntry::Reaction(_) => {
+            return Err(DmHistoryError::ReactionArchiveUnavailable);
+        }
         DecodedDmHistoryEntry::Message(message) => {
             let direction = match message.direction {
                 ActivityDirection::SENT => LocalMessageDirection::Outgoing,

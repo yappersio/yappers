@@ -210,6 +210,19 @@ fn every_entry() -> Vec<DmHistoryEntry> {
             }),
         ),
         read(6),
+        entry(
+            7,
+            DecodedDmHistoryEntry::Reaction(DmHistoryReaction {
+                target: DeliveryId::from_bytes([0x33; 16]),
+                reaction_delivery_id: DeliveryId::from_bytes([0x55; 16]),
+                reactor: peer(),
+                emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned())
+                    .unwrap(),
+                present: true,
+                reacted_at_ms: 1000,
+                ext: Default::default(),
+            }),
+        ),
     ]
 }
 
@@ -316,7 +329,7 @@ fn every_body_and_entry_kind_round_trips() {
     for value in [
         page(Vec::new(), 0, 0),
         page(Vec::new(), 7, 9),
-        page(every_entry(), 6, 6),
+        page(every_entry(), 7, 7),
         page(every_entry(), 8, 12),
     ] {
         let encoded = encode_canonical_body(&value).unwrap();
@@ -329,6 +342,50 @@ fn every_body_and_entry_kind_round_trips() {
         let seq = entry.seq;
         assert_eq!(entry.peer, peer());
         let record = entry.decode().unwrap();
+        if let DecodedDmHistoryEntry::Reaction(reaction) = &record {
+            let golden = hex(&format!(
+                "{}{}{}04f09f918d01e807",
+                "33".repeat(16),
+                "55".repeat(16),
+                "22".repeat(32)
+            ));
+            assert_eq!(encode_canonical_body(reaction).unwrap(), golden);
+            assert_eq!(entry.kind.code(), 6);
+            assert!(entry.kind.is_known());
+            assert_eq!(
+                postcard::to_allocvec(&entry).unwrap(),
+                hex(&format!(
+                    "07{}0648{}{}{}04f09f918d01e807",
+                    "22".repeat(32),
+                    "33".repeat(16),
+                    "55".repeat(16),
+                    "22".repeat(32)
+                ))
+            );
+            let mut even = golden.clone();
+            even.extend([2, 2, 0]);
+            let preserved = decode_canonical_body::<DmHistoryReaction>(&even).unwrap();
+            assert_eq!(encode_canonical_body(&preserved).unwrap(), even);
+            let mut invalid = reaction.clone();
+            invalid.target = DeliveryId::from_bytes([0; 16]);
+            assert!(encode_canonical_body(&invalid).is_err());
+            invalid = reaction.clone();
+            invalid.emoji =
+                hub_core::channel_reaction::ChannelReactionEmoji::new("👍👍".to_owned()).unwrap();
+            assert!(encode_canonical_body(&invalid).is_err());
+            invalid = reaction.clone();
+            invalid.reactor = AccountId::from_bytes([0; 32]);
+            assert!(encode_canonical_body(&invalid).is_err());
+            invalid = reaction.clone();
+            invalid.reacted_at_ms = 0;
+            assert!(encode_canonical_body(&invalid).is_err());
+            let mut critical = golden;
+            critical.extend([2, 3, 0]);
+            assert!(matches!(
+                decode_canonical_body::<DmHistoryReaction>(&critical),
+                Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+            ));
+        }
         assert_eq!(DmHistoryEntry::encode(seq, peer(), &record).unwrap(), entry);
         let value = page(vec![entry], seq, seq);
         let encoded = encode_canonical_body(&value).unwrap();
@@ -464,7 +521,7 @@ fn frames_refuse_wrong_versions_and_trailing_or_truncated_bytes() {
     let encodings = [
         encode_canonical_body(&hello(5)).unwrap(),
         encode_canonical_body(&want(3, 64)).unwrap(),
-        encode_canonical_body(&page(every_entry(), 6, 6)).unwrap(),
+        encode_canonical_body(&page(every_entry(), 7, 7)).unwrap(),
     ];
     let decoders: [fn(&[u8]) -> bool; 3] = [
         |bytes| decode_canonical_body::<DmHistoryHello>(bytes).is_ok(),

@@ -261,6 +261,16 @@ pub(super) async fn run(
                         return Err(DmHistoryError::InvalidPage);
                     }
                     match entry.decode() {
+                        Ok(DecodedDmHistoryEntry::Reaction(reaction)) => {
+                            if reaction.reactor != identity.account_id()
+                                && reaction.reactor != entry.peer
+                            {
+                                return Err(DmHistoryError::InvalidPage);
+                            }
+                            // Known but not yet supported by the archive. Reject
+                            // the full page before effects/cursor advancement.
+                            return Err(DmHistoryError::ReactionArchiveUnavailable);
+                        }
                         Ok(_) | Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {}
                         Err(error) => return Err(error.into()),
                     }

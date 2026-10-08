@@ -450,6 +450,76 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             .unwrap()
             .is_none()
     );
+    // R1 knows the reaction wire but cannot yet archive it. The authenticated
+    // sibling path must fail explicitly and retain its current durable cursor.
+    let context = fixture.apps[0]
+        .authorize_sync_peer(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        )
+        .unwrap();
+    let cursor = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    let reaction = hub_core::dm_history::DmHistoryEntry::encode(
+        cursor + 1,
+        fixture.peer,
+        &hub_core::dm_history::DecodedDmHistoryEntry::Reaction(
+            hub_core::dm_history::DmHistoryReaction {
+                target: first,
+                reaction_delivery_id: DeliveryId::from_bytes([119; 16]),
+                reactor: fixture.peer,
+                emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned())
+                    .unwrap(),
+                present: true,
+                reacted_at_ms: 4000,
+                ext: Default::default(),
+            },
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        admission::apply(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &context,
+            &reaction,
+            None
+        )
+        .await,
+        Err(DmHistoryError::ReactionArchiveUnavailable)
+    ));
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        cursor
+    );
+    assert!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, first)
+            .unwrap()
+            .is_some()
+    );
     fixture.router.shutdown().await.unwrap();
 }
 

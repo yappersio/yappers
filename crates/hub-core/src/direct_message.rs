@@ -282,6 +282,49 @@ pub const DIRECT_MESSAGE_EDIT_CONTENT_TYPE: &str = "application/vnd.hub.direct-m
 
 /// The friend-packet content type of a delete-for-everyone of an earlier DM.
 pub const DIRECT_MESSAGE_DELETE_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-delete.v1";
+/// Hyphenated deliberately: older readers park this type without a DM placeholder.
+pub const DIRECT_MESSAGE_REACTION_CONTENT_TYPE: &str =
+    "application/vnd.hub.direct-message-reaction.v1";
+pub const DIRECT_MESSAGE_REACTION_BYTES: usize =
+    1 + DeliveryId::BYTE_LEN + 1 + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES + 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageReaction {
+    pub version: WireVersion,
+    pub target: DeliveryId,
+    pub emoji: crate::channel_reaction::ChannelReactionEmoji,
+    pub present: bool,
+    pub ext: OpaqueExtensions,
+}
+impl DirectMessageReaction {
+    pub fn validate_shape(&self) -> Result<(), DirectMessageReactionError> {
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessageReactionError::InvalidTarget);
+        }
+        crate::channel_reaction::validate_reaction_emoji(self.emoji.as_str())
+            .map_err(|_| DirectMessageReactionError::InvalidEmoji)
+    }
+}
+impl private::Sealed for DirectMessageReaction {}
+impl CanonicalBody for DirectMessageReaction {
+    const BODY_NAME: &'static str = "direct-message-reaction-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REACTION_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message reaction"))
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessageReactionError {
+    #[error("direct message reaction names no delivery")]
+    InvalidTarget,
+    #[error("direct message reaction emoji is invalid")]
+    InvalidEmoji,
+}
 
 /// One encoded [`DirectMessageEdit`]'s exact worst case, laid out as a
 /// reply's: `version` (1) + `target` (16) + the text's length varint (3) + the

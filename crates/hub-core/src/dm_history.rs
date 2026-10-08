@@ -83,6 +83,13 @@ const DM_HISTORY_EDIT_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
 /// One encoded [`DmHistoryDelete`]'s bound: target (16) + time (10) + the
 /// extension region.
 const DM_HISTORY_DELETE_ENTRY_BYTES: usize = DeliveryId::BYTE_LEN + 10 + SMALL_EXTENSION_BYTES;
+pub const DM_HISTORY_REACTION_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
+    + AccountId::BYTE_LEN
+    + 1
+    + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES
+    + 1
+    + 10
+    + SMALL_EXTENSION_BYTES;
 
 /// One encoded [`DmHistoryClear`]'s or [`DmHistoryRead`]'s bound: the time
 /// (10) + the extension region.
@@ -97,6 +104,7 @@ const _: () = assert!(
     ContentType::MAX_BYTES < 128
         && DM_HISTORY_MESSAGE_BODY_BYTES < 1 << 21
         && DM_HISTORY_EDIT_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && DM_HISTORY_REACTION_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
 );
 
 /// A history log's random id; a changed id tells a sibling to restart its
@@ -190,6 +198,7 @@ impl DmHistoryEntryKind {
     pub const DELETE: Self = Self(3);
     pub const CLEAR: Self = Self(4);
     pub const READ: Self = Self(5);
+    pub const REACTION: Self = Self(6);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -199,7 +208,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=5)
+        matches!(self.0, 1..=6)
     }
 }
 
@@ -249,6 +258,9 @@ impl DmHistoryEntry {
             DecodedDmHistoryEntry::Read(body) => {
                 (DmHistoryEntryKind::READ, encode_canonical_body(body)?)
             }
+            DecodedDmHistoryEntry::Reaction(body) => {
+                (DmHistoryEntryKind::REACTION, encode_canonical_body(body)?)
+            }
         };
         let actual = payload.len();
         Ok(Self {
@@ -283,6 +295,9 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::READ => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Read)
             }
+            DmHistoryEntryKind::REACTION => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Reaction)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -308,6 +323,34 @@ pub enum DecodedDmHistoryEntry {
     Delete(DmHistoryDelete),
     Clear(DmHistoryClear),
     Read(DmHistoryRead),
+    Reaction(DmHistoryReaction),
+}
+
+/// One account's add/removal of one emoji. Conversation/actor authority,
+/// target tombstone/pending state and time clamping are archive admission rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryReaction {
+    pub target: DeliveryId,
+    pub reaction_delivery_id: DeliveryId,
+    pub reactor: AccountId,
+    pub emoji: crate::channel_reaction::ChannelReactionEmoji,
+    pub present: bool,
+    pub reacted_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+impl DmHistoryReaction {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes())
+            || all_zero(self.reaction_delivery_id.as_bytes())
+            || all_zero(self.reactor.as_bytes())
+            || self.target == self.reaction_delivery_id
+            || self.reacted_at_ms == 0
+            || crate::channel_reaction::validate_reaction_emoji(self.emoji.as_str()).is_err()
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
 }
 
 /// A DM the serving device holds, under the delivery and packet ids both
@@ -503,6 +546,12 @@ canonical!(
     DmHistoryRead,
     "dm-history-read-v1",
     DM_HISTORY_THROUGH_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+canonical!(
+    DmHistoryReaction,
+    "dm-history-reaction-v1",
+    DM_HISTORY_REACTION_ENTRY_BYTES,
     SMALL_EXTENSION_BYTES
 );
 

@@ -131,6 +131,8 @@ impl HubProtocolHandler for DmHistoryHandler {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DmHistoryError {
+    #[error("DM reaction history awaits the reaction archive upgrade; cursor is unchanged")]
+    ReactionArchiveUnavailable,
     #[error("invalid DM history session config")]
     InvalidConfig,
     #[error("DM history actor or peer identity is unavailable")]

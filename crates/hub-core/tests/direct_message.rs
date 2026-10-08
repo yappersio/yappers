@@ -257,6 +257,62 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
         decode_canonical_body::<DirectMessageDelete>(&encoded).unwrap(),
         delete(5)
     );
+    let reaction = DirectMessageReaction {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([5; 16]),
+        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    assert_eq!(
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-reaction.v1"
+    );
+    let encoded = encode_canonical_body(&reaction).unwrap();
+    assert_eq!(hex(&encoded), format!("01{}04f09f918d01", "05".repeat(16)));
+    assert_eq!(
+        decode_canonical_body::<DirectMessageReaction>(&encoded).unwrap(),
+        reaction
+    );
+    let mut removed = reaction.clone();
+    removed.present = false;
+    assert_eq!(
+        hex(&encode_canonical_body(&removed).unwrap()),
+        format!("01{}04f09f918d00", "05".repeat(16))
+    );
+    let mut even = encoded.clone();
+    even.extend([3, 2, 1, 0xaa]);
+    let preserved = decode_canonical_body::<DirectMessageReaction>(&even).unwrap();
+    assert_eq!(encode_canonical_body(&preserved).unwrap(), even);
+    let mut critical = encoded;
+    critical.extend([2, 3, 0]);
+    assert!(matches!(
+        decode_canonical_body::<DirectMessageReaction>(&critical),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(3)
+        ))
+    ));
+    let mut zero = reaction.clone();
+    zero.target = DeliveryId::from_bytes([0; 16]);
+    assert!(encode_canonical_body(&zero).is_err());
+    for emoji in ["", " ", "👍👍", "\n"] {
+        let mut invalid = reaction.clone();
+        invalid.emoji =
+            hub_core::channel_reaction::ChannelReactionEmoji::new(emoji.to_owned()).unwrap();
+        assert!(encode_canonical_body(&invalid).is_err());
+    }
+    assert!(hub_core::channel_reaction::ChannelReactionEmoji::new("x".repeat(65)).is_err());
+    let mut maximum = reaction;
+    maximum.emoji = hub_core::channel_reaction::ChannelReactionEmoji::new(format!(
+        "a{}",
+        "\u{20dd}".repeat(21)
+    ))
+    .unwrap();
+    assert_eq!(maximum.emoji.as_str().len(), 64);
+    assert_eq!(
+        encode_canonical_body(&maximum).unwrap().len(),
+        DIRECT_MESSAGE_REACTION_BYTES
+    );
 }
 
 #[test]
@@ -284,10 +340,19 @@ fn edit_and_delete_reject_unknown_version_and_trailing_or_truncated_bytes() {
     let encodings = [
         encode_canonical_body(&edit(5, "fixed")).unwrap(),
         encode_canonical_body(&delete(5)).unwrap(),
+        encode_canonical_body(&DirectMessageReaction {
+            version: WireVersion::new(),
+            target: DeliveryId::from_bytes([5; 16]),
+            emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+            present: true,
+            ext: Default::default(),
+        })
+        .unwrap(),
     ];
-    let decoders: [fn(&[u8]) -> bool; 2] = [
+    let decoders: [fn(&[u8]) -> bool; 3] = [
         |bytes| decode_canonical_body::<DirectMessageEdit>(bytes).is_ok(),
         |bytes| decode_canonical_body::<DirectMessageDelete>(bytes).is_ok(),
+        |bytes| decode_canonical_body::<DirectMessageReaction>(bytes).is_ok(),
     ];
     for (raw, decodes) in encodings.iter().zip(decoders) {
         assert!(decodes(raw));

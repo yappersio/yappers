@@ -164,6 +164,7 @@ fn failure_code(error: &DmHistoryError) -> &'static str {
         DmHistoryError::Timeout => "history_timeout",
         DmHistoryError::Budget => "history_session_budget",
         DmHistoryError::Store(_) => "history_store_error",
+        DmHistoryError::ReactionArchiveUnavailable => "reaction_archive_unavailable",
         DmHistoryError::InvalidConfig => "history_config_error",
         _ => "history_session_failed",
     }
