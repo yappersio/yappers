@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 hub-core = { path = "../crates/hub-core" }
+hub-app = { path = "../crates/hub-app" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
@@ -21,3 +22,40 @@ bench = false
 
 [workspace]
 members = ["."]
+
+[[bin]]
+name = "checkpoint_pages"
+path = "fuzz_targets/checkpoint_pages.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "key_bundle"
+path = "fuzz_targets/key_bundle.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "scoped_ops_push"
+path = "fuzz_targets/scoped_ops_push.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "joins"
+path = "fuzz_targets/joins.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "dm_history_reactions"
+path = "fuzz_targets/dm_history_reactions.rs"
+test = false
+doc = false
+bench = false
+[[bin]]
+name = "recovery_pages"
+path = "fuzz_targets/recovery_pages.rs"
+test = false
+doc = false
+bench = false
