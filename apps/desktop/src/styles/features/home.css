@@ -99,7 +99,7 @@
   gap: var(--hub-gap-group);
 }
 
-.hub-scope-home.hub-part-panels > [data-panel="devices"] {
+.hub-scope-home.hub-part-panels > :is([data-panel="attention"], [data-panel="devices"]) {
   grid-column: 1 / -1;
 }
 
