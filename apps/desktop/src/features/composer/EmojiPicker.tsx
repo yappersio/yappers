@@ -20,6 +20,8 @@ import { emojiName, getEmojiVariants, pushRecentEmoji, readRecentEmoji, recentEm
 import { emojiToneStore, useEmojiTone, type EmojiTone } from "./emojiToneStore";
 import { EmojiVirtualGrid, type EmojiGridItem } from "./EmojiVirtualGrid";
 import { emojiPickerReturnKey } from "./emojiPickerFocus";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileEmojiPicker } from "../../mobile/MobileEmojiSheet";
 
 type Category = "all" | "recent" | number;
 
@@ -61,6 +63,8 @@ export function EmojiPicker({ onPick, disabled = false, onOpenChange, portal = t
   defaultOpen = false }: EmojiPickerProps) {
   const { messages } = useI18n();
   const text = messages.composer;
+  if (isMobileRuntime() && portal) return <MobileEmojiPicker onPick={onPick} disabled={disabled}
+    onOpenChange={onOpenChange} defaultOpen={defaultOpen} />;
   return <HubPopover label={text.emojiPickerLabel} size="lg" disabled={disabled} portal={portal}
     defaultOpen={defaultOpen} onOpenChange={onOpenChange} trigger={{ render: (props) => (
       <button {...anatomyProps("button", {

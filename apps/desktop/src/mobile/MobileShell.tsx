@@ -19,9 +19,11 @@ import { useMobileCopy } from "./mobileCopy";
 import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
+import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceContext } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
+import { MobileNavigation, type MobileDestination } from "./MobileNavigation";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
@@ -186,12 +188,9 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div>
           </main>
           {!channelOpen && <div className="mobile-call-bar"><VoiceChip accountId={accountId} spaces={spaces} /><DmCallChip /></div>}
-          {!channelOpen && !page && <nav className="mobile-tabs" aria-label={messages.shell.regions.sysnav}>
-            {controls.map(({ id, path: destination, label, Icon }) => <button key={id} type="button" data-mobile-tab={id}
-              aria-current={(id === "home" ? homeOpen || path.startsWith(productRoutePaths.spaces) : path.startsWith(destination)) ? "page" : undefined} onClick={() => go(destination)}>
-              <Icon size={23} aria-hidden="true" /><span>{label}</span>
-            </button>)}
-          </nav>}
+          {!channelOpen && !page && <MobileNavigation label={messages.shell.regions.sysnav} onNavigate={go}
+            items={controls.map(({ id, path: destination, label }) => ({ id: id as MobileDestination, destination, label,
+              active: id === "home" ? homeOpen || path.startsWith(productRoutePaths.spaces) : id === "messages" ? path.startsWith("/messages") : path.startsWith(destination) }))} />}
         </div>
         <div ref={drawer.scrimRef} className="mobile-drawer-scrim" aria-hidden="true" onClick={() => drawer.setSide(null)} />
         <div ref={drawer.leftRef} className="mobile-drawer mobile-drawer-left" data-side="left" inert={drawer.side !== "left" || undefined}

@@ -30,6 +30,6 @@ export function subscribeMobileHaptics(listener: () => void): () => void {
 }
 
 /** Optional native feedback follows the system setting and never delays the feature action. */
-export function mobileHaptic(kind: "longPress" | "send" | "toggle"): void {
+export function mobileHaptic(kind: "longPress" | "send" | "toggle" | "error"): void {
   if (isAndroidRuntime() && mobileHapticsEnabled()) void requestAndroidNative("haptics.perform", { kind }).catch(() => undefined);
 }

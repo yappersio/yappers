@@ -3,6 +3,7 @@ import { Check, ChevronsUpDown, TriangleAlert } from "lucide-react";
 import type { HubSelectProps } from "../shared/ui/overlay/HubSelect";
 import { closedSelectKey, openSelectKey, EMPTY_TYPEAHEAD } from "../shared/ui/overlay/selectModel";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
+import { mobileHaptic } from "./mobileHaptic";
 
 export function MobileSelect({ label, labelVisibility, value, onValueChange, options, placeholder, size = "md", stale,
   disabled, readOnly, invalid, loading, loadingLabel, emptyLabel, describedBy, id, onOpenChange, defaultOpen = false }: HubSelectProps) {
@@ -23,6 +24,7 @@ export function MobileSelect({ label, labelVisibility, value, onValueChange, opt
   function commit(index: number) {
     const option = options[index];
     if (!option || option.disabled || loading) return;
+    mobileHaptic("toggle");
     if (option.value !== value) onValueChange(option.value);
     setOpen(false);
   }

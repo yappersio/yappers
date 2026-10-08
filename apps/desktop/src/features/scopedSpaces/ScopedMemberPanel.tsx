@@ -14,6 +14,7 @@ import {
   type ScopedSpaceMember,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { ExperienceId } from "../../shared/theme/experiences";
@@ -60,6 +61,8 @@ import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
+// The role line contains 48px touch controls; the virtualized row geometry must reserve it.
+const MOBILE_MEMBER_METRICS = { row: 80, head: 40, gap: 8, avatar: 32 } as const;
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
 /** Skeleton rows while the member list loads. */
 const SKELETON_ROWS = 6;
@@ -132,7 +135,7 @@ export function ScopedMemberPanel({
   const effective = useStore(appliedAppearanceStore, (state) => state.effective);
   const experience = effective.experience;
   const dialect = MEMBER_DIALECTS[experience];
-  const metrics = MEMBER_METRICS[experience];
+  const metrics = isMobileRuntime() ? MOBILE_MEMBER_METRICS : MEMBER_METRICS[experience];
   const accountId = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId

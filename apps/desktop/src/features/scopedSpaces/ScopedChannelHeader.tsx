@@ -2,6 +2,7 @@ import { Hash, Images, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "luc
 import type { Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 import { MobileChannelIdentity } from "../../mobile/MobileChannelIdentity";
+import { MobileChannelTool } from "../../mobile/MobileChannelTool";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
@@ -11,7 +12,6 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 
@@ -175,9 +175,8 @@ export function ScopedChannelHeader({
         </span>
         {(channel.pinnedCount > 0 || pinsOpen) && (
           <span data-scope="channel-header" data-part="tool" data-tool="pins" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
-            <HubIconButton
+            <MobileChannelTool
               label={text.pinnedMessages}
-              size="md"
               pressed={pinsOpen}
               icon={<Pin aria-hidden="true" />}
               onClick={onTogglePins}
@@ -185,9 +184,8 @@ export function ScopedChannelHeader({
           </span>
         )}
         <span data-scope="channel-header" data-part="tool" data-tool="shared" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
-          <HubIconButton
+          <MobileChannelTool
             label={messages.sharedContent.open}
-            size="md"
             pressed={sharedOpen}
             shortcut={{ keys: [messages.shell.keys.ctrl, messages.shell.keys.shift, messages.shell.keys.names.f] }}
             icon={<Images aria-hidden="true" />}
@@ -195,9 +193,8 @@ export function ScopedChannelHeader({
           />
         </span>
         <span data-scope="channel-header" data-part="tool" data-tool="members" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
-          <HubIconButton
+          <MobileChannelTool
             label={text.members}
-            size="md"
             pressed={membersOpen}
             icon={<UsersRound aria-hidden="true" />}
             onClick={onToggleMembers}

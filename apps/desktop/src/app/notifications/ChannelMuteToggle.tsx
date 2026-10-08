@@ -5,7 +5,7 @@
 import { Bell, BellOff } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { MobileChannelTool } from "../../mobile/MobileChannelTool";
 import {
   isChannelMuted,
   notificationPreferencesStore,
@@ -16,9 +16,8 @@ import {
 export function ChannelMuteButton({ muted, onToggle }: { muted: boolean; onToggle(): void }) {
   const { messages } = useI18n();
   return (
-    <HubIconButton
+    <MobileChannelTool
       label={messages.notifications.muteChannel}
-      size="md"
       pressed={muted}
       icon={<Bell aria-hidden="true" />}
       iconAlt={<BellOff aria-hidden="true" />}

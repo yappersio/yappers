@@ -24,9 +24,11 @@
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-art { position: relative; inset: auto; inline-size: 100%; height: 56px; block-size: 56px; min-height: 0; aspect-ratio: auto; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-content { --hub-text-primary: var(--mobile-home-text); --hub-text-body: var(--mobile-home-text); --hub-text-secondary: var(--mobile-home-secondary); position: relative; inset: auto; box-sizing: border-box; display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; grid-template-areas: "avatar identity actions"; align-items: center; inline-size: 100%; max-inline-size: 100%; gap: var(--hub-space-2); padding: var(--hub-space-3); color: var(--mobile-home-text); }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-content > .hub-scope-avatar { inline-size: 48px; block-size: 48px; }
-  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting { margin: 0; white-space: normal; overflow-wrap: anywhere; color: var(--mobile-home-text); font-size: 20px; line-height: 28px; }
-  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-lead { color: var(--mobile-home-text); }
-  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-status { margin: 0; color: var(--mobile-home-secondary); }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-identity { min-inline-size: 0; overflow: hidden; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting { display: flex; flex-direction: column; min-inline-size: 0; margin: 0; gap: 2px; white-space: nowrap; overflow: hidden; color: var(--mobile-home-text); }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-lead { display: block; min-inline-size: 0; max-inline-size: 100%; color: var(--mobile-home-secondary); font: var(--mobile-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-name { display: block; min-inline-size: 0; max-inline-size: 100%; font: var(--mobile-title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-status { min-inline-size: 0; margin: 2px 0 0; color: var(--mobile-home-secondary); font: var(--mobile-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-actions { inline-size: 48px; }
   .mobile-shell .hub-scope-home-attention.hub-part-item a { display: inline-flex; align-items: center; min-inline-size: 48px; min-block-size: 48px; }
   .mobile-you { display: flex; flex-direction: column; align-self: flex-start; flex: none; inline-size: 100%; min-inline-size: 0; padding-block-end: var(--hub-space-3); }

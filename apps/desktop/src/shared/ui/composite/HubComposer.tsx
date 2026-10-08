@@ -1,6 +1,7 @@
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { MobileAttachmentButton } from "../../../mobile/MobileAttachmentButton";
 import { mobileHaptic } from "../../../mobile/mobileHaptic";
+import "../../../mobile/MobileComposer.css";
 // Composer (design-system 6.50, 8.2 B and C): a form with a multi-line input
 // that grows from one to eight rows, a fixed square send box that morphs
 // through its phases, a context strip for editing a message, a feedback
@@ -234,12 +235,48 @@ export function HubComposer({
     },
     [inputRef],
   );
-  useLayoutEffect(() => {
+  const resizeInput = useCallback(() => {
     const element = input.current;
-    if (FEATURES.fieldSizing || element === null) return;
+    if (element === null) return;
+    if (isMobileRuntime()) {
+      const style = getComputedStyle(element);
+      const line = Number.parseFloat(style.lineHeight) || 24;
+      const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+      const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+      const visible = Number.parseFloat(document.documentElement.style.getPropertyValue("--hub-mobile-viewport-height"));
+      const viewport = Math.min(window.visualViewport?.height ?? window.innerHeight, Number.isFinite(visible) && visible > 0 ? visible : Number.POSITIVE_INFINITY);
+      const maximum = Math.max(48, Math.min(5 * line + padding + border, viewport * .28));
+      // Measure from zero, including padding once. Never let the textarea's previous
+      // intrinsic/min height feed its next measurement when the Android IME resizes.
+      element.style.minBlockSize = "0px";
+      element.style.maxBlockSize = "none";
+      element.style.blockSize = "0px";
+      const measured = element.scrollHeight + border;
+      element.style.minBlockSize = "48px";
+      element.style.maxBlockSize = `${maximum}px`;
+      element.style.blockSize = `${Math.max(48, Math.min(maximum, measured))}px`;
+      element.style.overflowY = measured > maximum ? "auto" : "hidden";
+      return;
+    }
+    if (FEATURES.fieldSizing) return;
     element.style.blockSize = "auto";
     element.style.blockSize = `${element.scrollHeight}px`;
-  }, [value]);
+  }, []);
+  useLayoutEffect(() => resizeInput(), [value, resizeInput]);
+  useLayoutEffect(() => {
+    if (!isMobileRuntime()) return;
+    let frame = 0, width = -1;
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; resizeInput(); }); };
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width !== width) { width = entry.contentRect.width; schedule(); }
+    });
+    const element = input.current;
+    if (element?.parentElement) observer.observe(element.parentElement);
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.addEventListener("hub:mobile-viewport", schedule);
+    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame);
+      window.visualViewport?.removeEventListener("resize", schedule); window.removeEventListener("hub:mobile-viewport", schedule); };
+  }, [resizeInput]);
 
   // Opening an edit loads the message text with the caret at its end (8.2 C).
   useLayoutEffect(() => {

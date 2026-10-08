@@ -3,6 +3,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { foldForMatch, matchRange, type HubComboboxProps } from "../shared/ui/primitive/HubCombobox";
 import { anatomyClass } from "../shared/ui/anatomy";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
+import { mobileHaptic } from "./mobileHaptic";
 
 export const MobileCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(function MobileCombobox({ options, triggerLabel, value, defaultValue, suggestedLabel, customLabel,
   clearValueLabel, useCustomLabel, optionCountLabel, onDraftChange, onValueChange, disabled, readOnly, defaultOpen = false, portal: _portal,
@@ -22,7 +23,7 @@ export const MobileCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(fun
   function update(next: string, reason: "input" | "restore" | "select") { setDraft(next); onDraftChange?.(next, reason); }
   function close() { update(committed, "restore"); setOpen(false); }
   function show() { if (!disabled && !readOnly) { setDraft(committed); setActive(0); setOpen(true); } }
-  function select(next: string) { if (value === undefined) setLocalValue(next); update(next, "select"); onValueChange?.(next); setOpen(false); }
+  function select(next: string) { mobileHaptic("toggle"); if (value === undefined) setLocalValue(next); update(next, "select"); onValueChange?.(next); setOpen(false); }
   const query = draft.trim();
   const entries = options.filter((option) => query === "" || matchRange(option, query) !== null).map((option) => ({ value: option, label: option, group: "suggested" }));
   if (query && !options.some((option) => foldForMatch(option).folded === foldForMatch(query).folded)) entries.push({ value: query, label: useCustomLabel?.(query) ?? query, group: "custom" });

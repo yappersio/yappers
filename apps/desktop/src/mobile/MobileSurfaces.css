@@ -1,4 +1,27 @@
 @layer hub.a11y {
+  /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { inset-block-start: var(--hub-space-2); inset-inline-end: calc(48px + 2 * var(--hub-space-2)); }
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav :is(.hub-scope-space-header.hub-part-top, .hub-scope-space-nav.hub-part-actions) .hub-scope-icon-button.hub-part-root { inline-size: 48px; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-root { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 0 var(--hub-space-1); padding: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-profile { grid-column: 1; grid-row: 1; gap: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; margin: 0; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar { flex: none; inline-size: 32px; block-size: 32px; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-text { flex: 1; min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip:is(.hub-part-name, .hub-part-secondary) { margin: 0; padding: 0; max-inline-size: 100%; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-actions { grid-column: 2; grid-row: 1; inline-size: auto; margin: 0; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-friend-code { grid-column: 1; grid-row: 2; inline-size: 100%; min-inline-size: 0; min-block-size: 48px; margin: 0; display: flex; align-items: center; white-space: normal; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control { grid-column: 2; grid-row: 2; position: static; inset: auto; display: flex; align-items: center; justify-content: flex-end; gap: var(--hub-space-1); inline-size: auto; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; padding: 0; margin: 0; background: transparent; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control .hub-part-presence { position: static; inset: auto; flex: none; inline-size: 10px; block-size: 10px; margin: 0; }
+  :root[data-mobile-runtime] .mobile-identity-status-label { font: var(--hub-type-caption); white-space: normal; text-align: end; }
+  :root[data-mobile-runtime] .mobile-context-body .hub-scope-space-members.hub-part-root { min-inline-size: 0; inline-size: 100%; }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-row { align-items: center; gap: var(--hub-space-2); padding-inline: var(--hub-space-3); }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-text { position: static; transform: none; min-inline-size: 0; flex: 1; }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-name { min-inline-size: 0; margin: 0; font: 600 16px/24px var(--hub-font-ui); }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-sub { margin: 0; font: var(--hub-type-caption); }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-link { display: none; }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-you-tag { display: inline; font: var(--hub-type-caption); }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-tools { position: static; inset: auto; flex: none; opacity: 1; pointer-events: auto; }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-alone { margin-block: var(--hub-space-3); padding-inline: var(--hub-space-3); }
   :root[data-mobile-runtime] {
     overscroll-behavior-x: none;
     --hub-hit-min: 48px;

@@ -147,7 +147,7 @@ export function ScopedChannelSearchPanel({
       <header data-scope="space-search" data-part="header"
         className="hub-has-scope hub-scope-space-search hub-has-part hub-part-header"
       >
-        <h2 id={`space-search-title-${channelId}`} data-scope="space-search" data-part="title" data-type="panel-title"
+        <h2 tabIndex={-1} id={`space-search-title-${channelId}`} data-scope="space-search" data-part="title" data-type="panel-title"
           className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title"
         >
           {text.searchResultsTitle(channelName)}

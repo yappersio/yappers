@@ -11,6 +11,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../primitive/HubButton";
 import { HubDialog, type HubDialogProps } from "./HubDialog";
 import { useConfirm } from "./useConfirm";
+import { mobileHaptic } from "../../../mobile/mobileHaptic";
 
 export type FormSubmitResult = void | { ok: true } | { ok: false; message: string };
 
@@ -88,7 +89,7 @@ export function HubFormDialog({
     try {
       const result = await onSubmit();
       if (generation.current !== current) return;
-      if (result !== undefined && !result.ok) setFailure(result.message);
+      if (result !== undefined && !result.ok) { mobileHaptic("error"); setFailure(result.message); }
     } finally {
       if (generation.current === current) setSubmitting(false);
     }

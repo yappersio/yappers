@@ -60,7 +60,10 @@ export function useMobileDrawer(enabled = true) {
   useLayoutEffect(() => {
     for (const which of ["left", "right"] as const) settle(which, which === side, release.current?.side === which ? release.current.velocity : 0);
     release.current = null;
-    if (side) element(side)?.querySelector<HTMLElement>('button,a[href],[tabindex="0"]')?.focus({ preventScroll: true });
+    if (side) {
+      const searchTitle = side === "right" ? element(side)?.querySelector<HTMLElement>('[data-scope="space-search"][data-part="title"]') : null;
+      (searchTitle ?? element(side)?.querySelector<HTMLElement>('button,a[href],[tabindex="0"]'))?.focus({ preventScroll: true });
+    }
   }, [side]);
   useEffect(() => () => {
     if (frame.current) cancelAnimationFrame(frame.current);

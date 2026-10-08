@@ -14,7 +14,7 @@ export function MobileProfileHeader({ accountId, name, banner, label, about, sta
       <HubAvatar seed={accountId} name={name} size="2xl" standalone={false} />
       <div className="mobile-profile-photo-actions">{children}</div>
     </div>
-    <strong className="mobile-profile-name" lang={userTextLang(name)}>{name}</strong>
+    <strong className="mobile-profile-name" lang={userTextLang(name)} title={name}>{name}</strong>
     {status.trim() && <p className="mobile-profile-status" dir="auto">{status}</p>}
     {about.trim() && <dl className="mobile-profile-about"><dt>{aboutLabel}</dt><dd dir="auto">{about}</dd></dl>}
   </section>;

@@ -73,6 +73,8 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
     const rootRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const focusOnOpen = useRef(false);
+    const revealFrame = useRef(0);
+    useEffect(() => () => { if (revealFrame.current) cancelAnimationFrame(revealFrame.current); }, [spaceId, channelId]);
     const fieldId = useId();
     const messageId = useId();
     const fieldRef = useRef<HTMLDivElement>(null);
@@ -132,7 +134,9 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
       onSubmitted();
       if (isMobileRuntime()) {
         inputOf(rootRef.current)?.blur();
-        contextColumn.reveal();
+        // Complete the IME Enter dispatch before moving focus into a modal drawer.
+        if (revealFrame.current) cancelAnimationFrame(revealFrame.current);
+        revealFrame.current = requestAnimationFrame(() => { revealFrame.current = 0; contextColumn.reveal(); });
       }
       void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, raw);
     }
@@ -146,7 +150,12 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
 
     function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
       if (event.nativeEvent.isComposing) return;
-      if (isMobileRuntime() && event.key === "Enter") event.preventDefault();
+      if (isMobileRuntime() && event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        submit(value);
+        return;
+      }
       if (event.key === "Escape" && value.length === 0) {
         event.preventDefault();
         event.stopPropagation();
