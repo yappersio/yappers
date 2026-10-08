@@ -9,7 +9,7 @@ use hub_store::VaultKey;
 pub(crate) mod friends;
 mod legacy;
 mod runtime;
-pub use runtime::{AccountRestoreError, AccountRestoreRuntime};
+pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
 use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicBool, AtomicU64, Ordering},

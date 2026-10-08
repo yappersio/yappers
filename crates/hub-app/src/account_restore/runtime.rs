@@ -27,7 +27,32 @@ pub enum AccountRestoreError {
     Password(#[from] crate::AppPasswordError),
 }
 
+/// A verified local activation handoff produced only after the restore task joins.
+/// It carries no exposed credential session and deliberately cannot be cloned.
+/// Mailbox recovery still needs its separately owned retry child and native
+/// session/network/lock guards; this capability never claims journal Ready.
+pub struct AccountRestoreLocalHandoff {
+    app: std::sync::Weak<crate::HubApp>,
+    owner_generation: u64,
+    nonce: [u8; 32],
+    status: AccountRestoreStatus,
+    witness: hub_store::AccountRestoreActivationWitness,
+}
+
+impl AccountRestoreLocalHandoff {
+    #[must_use]
+    pub fn status(&self) -> &AccountRestoreStatus {
+        &self.status
+    }
+
+    #[must_use]
+    pub const fn owner_generation(&self) -> u64 {
+        self.owner_generation
+    }
+}
+
 pub struct AccountRestoreRuntime {
+    app: Option<std::sync::Weak<crate::HubApp>>,
     cancel: CancellationToken,
     task: Option<JoinHandle<()>>,
     status: watch::Receiver<AccountRestoreStatus>,
@@ -93,6 +118,7 @@ impl AccountRestoreRuntime {
             status,
             owner_generation,
             legacy: true,
+            app: None,
             #[cfg(test)]
             transport: None,
         }
@@ -168,6 +194,7 @@ impl AccountRestoreRuntime {
         };
         let (sender, status) = watch::channel(initial.clone().into());
         let transport = Arc::new(Mutex::new(None::<IrohEndpoint>));
+        let handoff_app = Arc::downgrade(&app);
         let task = tokio::spawn(run(
             app,
             keys,
@@ -185,6 +212,7 @@ impl AccountRestoreRuntime {
             status,
             owner_generation,
             legacy: false,
+            app: Some(handoff_app),
             #[cfg(test)]
             transport: Some(transport),
         })
@@ -228,6 +256,54 @@ impl AccountRestoreRuntime {
             .map(IrohEndpoint::addr)
     }
 
+    /// Stops and joins the temporary transport before preparing local activation.
+    /// The normal online Ready path and ordinary shutdown retain their behavior.
+    /// A lock or another restore owner invalidates the handoff before preparation.
+    pub async fn shutdown_into_local_handoff(
+        mut self,
+    ) -> Result<AccountRestoreLocalHandoff, AccountRestoreError> {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            task.await.map_err(|_| AccountRestoreError::OwnerStopped)?;
+        }
+        let app_ref = self.app.as_ref().ok_or(AccountRestoreError::Unavailable)?;
+        let app = app_ref.upgrade().ok_or(AccountRestoreError::OwnerStopped)?;
+        let slot = app
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // run() keeps pending credentials while removing its joined owner slot.
+        // Ready scrubs them, and lock_pending_account_restore changes this epoch.
+        if app.account_restore.owner.load(Ordering::Acquire) != self.owner_generation
+            || slot.is_some()
+        {
+            return Err(AccountRestoreError::OwnerStopped);
+        }
+        let pending = app
+            .store()
+            .pending_restore_material()?
+            .ok_or(AccountRestoreError::Unavailable)?;
+        let keys = app
+            .account_restore
+            .credentials(pending.nonce())
+            .ok_or(AccountRestoreError::CredentialsLocked)?;
+        let binding = keys
+            .device
+            .opened_binding()
+            .ok_or(AccountRestoreError::CredentialsLocked)?;
+        let witness = app
+            .store()
+            .prepare_account_restore_activation(pending.status().attempt_generation, binding)?;
+        Ok(AccountRestoreLocalHandoff {
+            app: app_ref.clone(),
+            owner_generation: self.owner_generation,
+            nonce: pending.nonce(),
+            status: pending.status().clone().into(),
+            witness,
+        })
+    }
+
     pub async fn shutdown(mut self) -> Result<(), AccountRestoreError> {
         self.cancel.cancel();
         if let Some(task) = self.task.take() {
@@ -236,6 +312,65 @@ impl AccountRestoreRuntime {
         Ok(())
     }
 }
+impl crate::HubApp {
+    /// Consumes a joined local handoff under the current App owner/lock epoch.
+    /// No endpoint is opened here: the normal account runtime owns that binding.
+    /// The caller must additionally guard its current native session/network
+    /// generation, then preserve normal startup's fresh current-device checks.
+    pub fn consume_account_restore_local_handoff(
+        &self,
+        handoff: AccountRestoreLocalHandoff,
+    ) -> Result<hub_store::FinalizedAccountRestore, AccountRestoreError> {
+        let app = handoff
+            .app
+            .upgrade()
+            .ok_or(AccountRestoreError::OwnerStopped)?;
+        if !std::ptr::eq(app.as_ref(), self) {
+            return Err(AccountRestoreError::OwnerStopped);
+        }
+        let slot = self
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.account_restore.owner.load(Ordering::Acquire) != handoff.owner_generation
+            || slot.is_some()
+        {
+            return Err(AccountRestoreError::OwnerStopped);
+        }
+        let pending = self
+            .store()
+            .pending_restore_material()?
+            .ok_or(AccountRestoreError::Unavailable)?;
+        if pending.nonce() != handoff.nonce {
+            return Err(AccountRestoreError::OwnerStopped);
+        }
+        let keys = self
+            .account_restore
+            .credentials(handoff.nonce)
+            .ok_or(AccountRestoreError::CredentialsLocked)?;
+        let binding = keys
+            .device
+            .opened_binding()
+            .ok_or(AccountRestoreError::CredentialsLocked)?;
+        let activated = self
+            .store()
+            .consume_account_restore_activation(handoff.witness, binding)?;
+        if pending.device_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id {
+            let vault = keys
+                .device
+                .duplicate()
+                .map_err(crate::AppPasswordError::Vault)?;
+            let unlocked = crate::local_device::validate_unlocked(activated.identity, vault)
+                .map_err(crate::AppPasswordError::Unlock)?;
+            self.replace_app_password_open(Some(unlocked));
+        }
+        // Pending root/device cache remains private for eventual union repair.
+        // Without the future mailbox child there is deliberately no live retry.
+        Ok(activated)
+    }
+}
+
 impl Drop for AccountRestoreRuntime {
     fn drop(&mut self) {
         self.cancel.cancel();

@@ -178,8 +178,8 @@ pub use account_projection::{
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
-    AccountRestoreError, AccountRestoreOutcome, AccountRestorePhase, AccountRestoreReason,
-    AccountRestoreRuntime, AccountRestoreStatus,
+    AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreOutcome, AccountRestorePhase,
+    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError};

@@ -463,3 +463,376 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
     );
     assert!(holder_addr.ip_addrs().next().is_some());
 }
+
+#[cfg(windows)]
+struct JoinedFriendRestoreFixture {
+    _dirs: [tempfile::TempDir; 3],
+    restored: std::sync::Arc<HubApp>,
+    runtime: crate::AccountRestoreRuntime,
+    holder_node: crate::local_device::LocalDeviceNode,
+    holder_router: hub_net::HubRouter,
+    holder_identity: hub_store::LocalIdentity,
+    holder_addr: hub_net::IrohEndpointAddr,
+    mailbox: crate::DefaultMailboxRoute,
+    nonce: [u8; 32],
+    old_governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+}
+
+#[cfg(windows)]
+async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
+    use hub_core::{restore_locator::RecoveryHolderHint, wire::WireVersion};
+    use hub_net::{EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, write_wire_body};
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let owner_dir = tempfile::tempdir().unwrap();
+    let holder_dir = tempfile::tempdir().unwrap();
+    let restore_dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
+    owner
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let old_identity = owner.store().local_identity().unwrap().unwrap();
+    let owner_node = owner
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let unreachable =
+        hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public());
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
+    let card = owner_node
+        .prepare_local_hub_card(&owner, &mailbox, now())
+        .unwrap()
+        .card()
+        .clone();
+    let old_governance = crate::pairing_authorization::load_current_governance(
+        owner.store(),
+        old_identity.account_id(),
+    )
+    .unwrap()
+    .operations()
+    .to_vec();
+    owner_node.shutdown().await;
+    let holder = Arc::new(HubApp::open(Some(holder_dir.path())).unwrap());
+    holder
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let holder_identity = holder.store().local_identity().unwrap().unwrap();
+    holder.import_hub_card(&card).unwrap();
+    assert!(
+        holder
+            .store()
+            .peer_governance()
+            .snapshot(holder_identity.account_id(), old_identity.account_id())
+            .unwrap()
+            .is_some()
+    );
+    let holder_node = holder
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let holder_router = HubRouterBuilder::new(holder_node.endpoint().clone())
+        .accept_handler(
+            HubProtocol::FriendRecovery,
+            crate::account_restore::friends::history_handler(
+                Arc::clone(&holder),
+                holder_identity.account_id(),
+                holder_identity.iroh_endpoint_id(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let password = VaultPassword::new("joined-local-handoff");
+    let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
+    let staged = restored
+        .import_account_platform_user(WORDS, Some(&password))
+        .await
+        .unwrap()
+        .pending()
+        .unwrap()
+        .clone();
+    let nonce = restored
+        .store()
+        .pending_restore_material()
+        .unwrap()
+        .unwrap()
+        .nonce();
+    let runtime = crate::AccountRestoreRuntime::start(
+        Arc::clone(&restored),
+        EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    let holder_addr = holder_node.endpoint().addr();
+    let (direct_addresses, relay_urls) =
+        crate::account_restore::friends::route_hints(holder_node.endpoint());
+    // An observed holder dial-back reaches the actual pending transport; its hint
+    // grants no history authority. The following root-read must verify the closure.
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if restored.store().local_identity().unwrap().is_some() {
+                break;
+            }
+            if let Some(destination) = runtime.active_endpoint_addr() {
+                if let Ok(connection) = HubDialer::new(HubProtocol::RestoreRendezvous)
+                    .connect(holder_node.endpoint(), destination)
+                    .await
+                {
+                    if let Ok(mut stream) = connection.open_bi().await {
+                        let hint = RecoveryHolderHint {
+                            version: WireVersion::new(),
+                            recovered_account_id: staged.account_id,
+                            restore_nonce: nonce,
+                            holder_endpoint_id: holder_identity.iroh_endpoint_id(),
+                            expires_at_ms: now() + 60_000,
+                            direct_addresses: direct_addresses.clone(),
+                            relay_urls: relay_urls.clone(),
+                        };
+                        if write_wire_body(
+                            stream.send_mut(),
+                            &hint,
+                            hub_net::ProtocolLimits::for_protocol(HubProtocol::RestoreRendezvous)
+                                .frame_write_timeout,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            // Keep the authenticated connection alive until the
+                            // receiver has consumed the complete hint and queued
+                            // its candidate, exactly as the production dial-back.
+                            if stream.finish_request().is_ok() {
+                                let _ = stream
+                                    .require_response_end(
+                                        hub_net::ProtocolLimits::for_protocol(
+                                            HubProtocol::RestoreRendezvous,
+                                        )
+                                        .frame_read_timeout,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "friend-held authority did not install: {error}; status={:?}",
+            runtime.status()
+        )
+    });
+    let mut progress = runtime.subscribe();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if progress.borrow().phase == AccountRestorePhase::Incomplete
+                && progress.borrow().reason == Some(crate::AccountRestoreReason::MailboxUnavailable)
+            {
+                break;
+            }
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    JoinedFriendRestoreFixture {
+        _dirs: [owner_dir, holder_dir, restore_dir],
+        restored,
+        runtime,
+        holder_node,
+        holder_router,
+        holder_identity,
+        holder_addr,
+        mailbox,
+        nonce,
+        old_governance,
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn joined_friend_restore_handoff_starts_normal_p2p_without_claiming_mailbox_ready() {
+    use hub_core::{
+        ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned, wire::WireVersion,
+    };
+    use hub_net::{EndpointMode, MailboxClient};
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = joined_friend_restore_fixture().await;
+        let identity = fixture.restored.store().local_identity().unwrap().unwrap();
+        assert!(
+            fixture
+                .restored
+                .app_password_open_device(identity)
+                .unwrap()
+                .is_none()
+        );
+        let mut progress = fixture.runtime.subscribe();
+        let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+        assert!(!handoff.status().retrying);
+        assert_ne!(handoff.status().phase, AccountRestorePhase::Ready);
+        progress.borrow_and_update();
+        assert!(
+            progress.changed().await.is_err(),
+            "the temporary driver must have joined"
+        );
+        assert!(
+            fixture
+                .restored
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+
+        let activated = fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        assert_eq!(activated.identity, identity);
+        assert!(
+            fixture
+                .restored
+                .app_password_open_device(identity)
+                .unwrap()
+                .is_some()
+        );
+        let network = crate::AccountNetworkRuntime::start(
+            Arc::clone(&fixture.restored),
+            EndpointMode::LocalOnly,
+            &fixture.mailbox,
+        )
+        .await
+        .unwrap();
+        assert_eq!(network.identity(), identity);
+        assert_eq!(
+            network.endpoint().id().as_bytes(),
+            identity.iroh_endpoint_id().as_bytes()
+        );
+        // Exercise the new normal endpoint over real P2P transport while the
+        // hosted mailbox remains unavailable. This is the existing root-proven
+        // friend-history exchange, not a claimed DM/Space restoration test.
+        let root = AccountMnemonic::import(WORDS)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let request = root
+            .sign_recovery_read(RecoveryReadUnsigned {
+                version: WireVersion::new(),
+                request_id: MailboxRequestId::from_bytes([186; 16]),
+                account_id: identity.account_id(),
+                service_endpoint_id: fixture.holder_identity.iroh_endpoint_id(),
+                claimant_endpoint_id: identity.iroh_endpoint_id(),
+                nonce: fixture.nonce,
+                expected: None,
+                after: None,
+                limit: 512,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let history = MailboxClient::new_friend_recovery()
+            .fetch_recovery_closure(network.endpoint(), fixture.holder_addr.clone(), &request)
+            .await
+            .unwrap();
+        assert_eq!(history.snapshot().account_id, identity.account_id());
+        assert_eq!(history.governance(), fixture.old_governance.as_slice());
+        let status = fixture.restored.account_restore_status().unwrap().unwrap();
+        assert_ne!(status.phase, AccountRestorePhase::Ready);
+        assert_eq!(
+            status.reason,
+            Some(crate::AccountRestoreReason::MailboxUnavailable)
+        );
+        assert!(
+            !status.retrying,
+            "this slice has not installed the mailbox retry child"
+        );
+        assert!(
+            fixture
+                .restored
+                .store()
+                .pending_restore_material()
+                .unwrap()
+                .is_some()
+        );
+        network.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+    })
+    .await
+    .expect("joined verified history must start normal P2P while mailbox recovery is incomplete");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn joined_local_handoff_is_rejected_after_lock_or_a_new_restore_owner() {
+    use hub_net::EndpointMode;
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(360), async {
+        for lock in [true, false] {
+            let fixture = joined_friend_restore_fixture().await;
+            let identity = fixture.restored.store().local_identity().unwrap().unwrap();
+            let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+            let successor = if lock {
+                fixture.restored.lock_pending_account_restore();
+                None
+            } else {
+                Some(
+                    crate::AccountRestoreRuntime::start(
+                        Arc::clone(&fixture.restored),
+                        EndpointMode::LocalOnly,
+                        &fixture.mailbox,
+                    )
+                    .await
+                    .unwrap(),
+                )
+            };
+            assert!(matches!(
+                fixture
+                    .restored
+                    .consume_account_restore_local_handoff(handoff),
+                Err(crate::AccountRestoreError::OwnerStopped),
+            ));
+            assert!(
+                fixture
+                    .restored
+                    .app_password_open_device(identity)
+                    .unwrap()
+                    .is_none()
+            );
+            if let Some(successor) = successor {
+                successor.shutdown().await.unwrap();
+            }
+            assert_ne!(
+                fixture
+                    .restored
+                    .account_restore_status()
+                    .unwrap()
+                    .unwrap()
+                    .phase,
+                AccountRestorePhase::Ready
+            );
+            fixture.holder_router.shutdown().await.unwrap();
+            fixture.holder_node.shutdown().await;
+        }
+    })
+    .await
+    .expect("a joined local handoff must not cross a lock or owner replacement");
+}
