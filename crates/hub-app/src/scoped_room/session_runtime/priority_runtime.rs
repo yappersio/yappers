@@ -649,7 +649,7 @@ impl PriorityRuntime {
                         .channel_muted(room, channel)
                 }),
             unread_mention: notification != NotificationPriority::Nothing && unread,
-            mirrored: signal.mirrored,
+            mirrored: app.scoped_rooms().is_mirrored(room) || signal.mirrored,
             notification,
             last_activity: signal.activity,
         };

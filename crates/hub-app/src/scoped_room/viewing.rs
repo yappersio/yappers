@@ -74,6 +74,8 @@ use super::{
 /// links are connected with high probability, so every joined Space stays
 /// live.
 pub(super) const OFF_SCREEN_OUTBOUND_TARGET: usize = 2;
+pub(super) const MIRROR_OUTBOUND_TARGET: usize = 8;
+const MAX_MIRRORED_SPACES: usize = 256;
 
 /// P-PRESENCE-SCALE D2: how many live sessions with other viewers of the
 /// channel it views a device keeps -- or all of its other viewers, when it
@@ -109,6 +111,7 @@ impl Default for ScopedViewing {
 
 #[derive(Default)]
 struct ViewingBook {
+    mirrored: BTreeSet<RoomId>,
     /// Whether the desktop ever said what it shows.
     told: bool,
     on_screen: Option<OnScreen>,
@@ -167,6 +170,9 @@ impl ScopedViewing {
     /// what it shows; else at most [`OFF_SCREEN_OUTBOUND_TARGET`].
     pub(super) fn outbound_target(&self, room_id: RoomId, full: usize) -> usize {
         let book = self.state();
+        if book.mirrored.contains(&room_id) {
+            return MIRROR_OUTBOUND_TARGET;
+        }
         let shown = book
             .on_screen
             .is_some_and(|on_screen| on_screen.room_id == room_id);
@@ -610,6 +616,47 @@ impl SessionViewing {
 }
 
 impl ScopedRoomUseCases {
+    /// Device-local hints only: neither membership, key access nor governance reads this set.
+    /// Native preferences bound this to 256; invalid/extra entries fail closed here too.
+    pub fn set_mirrored_spaces(&self, rooms: BTreeSet<RoomId>) {
+        let rooms: BTreeSet<_> = rooms
+            .into_iter()
+            .filter(|room| *room.as_bytes() != [0; 32])
+            .take(MAX_MIRRORED_SPACES)
+            .collect();
+        let changed = {
+            let mut book = self.app.scoped_room_runtime.viewing().state();
+            let changed: Vec<_> = book
+                .mirrored
+                .symmetric_difference(&rooms)
+                .copied()
+                .collect();
+            book.mirrored = rooms;
+            changed
+        };
+        for room in changed {
+            self.app
+                .scoped_room_runtime
+                .runtime_events()
+                .publish(super::registry::ScopedRuntimeEvent::Priority(room));
+        }
+    }
+    pub fn is_mirrored(&self, room: RoomId) -> bool {
+        self.app
+            .scoped_room_runtime
+            .viewing()
+            .state()
+            .mirrored
+            .contains(&room)
+    }
+    pub fn mirrored_spaces(&self) -> BTreeSet<RoomId> {
+        self.app
+            .scoped_room_runtime
+            .viewing()
+            .state()
+            .mirrored
+            .clone()
+    }
     /// P-PRESENCE-SCALE section 5 and D2: what the desktop shows now -- the
     /// Space `room_id` with `channel_id` open, or nothing (see `viewing`'s
     /// module doc). The Space on screen keeps five outbound sessions and

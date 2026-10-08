@@ -54,6 +54,7 @@ import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { spaceNotificationsMenuEntry } from "../notifications/spaceNotificationsMenu";
+import { mirrorMenuEntry, useMirrorControls } from "../../features/scopedSpaces/ScopedMirrorControl";
 import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
 import { spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
@@ -198,6 +199,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const travel = useSpaceTravel();
   const prepareSpace = usePrepareSpace();
   const confirm = useConfirm();
+  const mirrors = useMirrorControls(accountId);
   const openModal = useUtilityStore((state) => state.openModal);
   const folders = useUiLayoutStore((state) => state.document?.dock.folders ?? null);
   const [menu, setMenu] = useState<MenuSession | null>(null);
@@ -336,6 +338,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         onSelect: () => setBuildingTarget({ accountId, spaceId: item.spaceId, name: item.name }) });
     }
     entries.push(spaceNotificationsMenuEntry(item.spaceId, messages.notifications));
+    entries.push(mirrorMenuEntry(mirrors(item.spaceId), messages.scopedSpaces.mirrorOnDevice));
     if (!item.owner) {
       entries.push(
         { kind: "separator", id: "separator" },

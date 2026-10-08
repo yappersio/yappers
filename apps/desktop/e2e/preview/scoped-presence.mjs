@@ -18,6 +18,11 @@ import { channelModeFor, spacePresenceMember } from "./scoped-state.mjs";
 
 export const TYPING_CHANGED_EVENT = "scoped-typing-changed";
 
+function mirrorBinding(context) {
+  return { accountId: context.localAccountId(), localDeviceId: context.localDeviceId(),
+    localDeviceGeneration: context.world.snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1" };
+}
+
 /**
  * Every mockup world with its own scripted typist, by `context.world.scenario`
  * (batch A round item 4: night's already shipped, lens/horizon/relay added
@@ -82,6 +87,20 @@ export function presenceHandlers(context) {
   }
 
   return {
+    scoped_mirror_spaces() {
+      return { binding: mirrorBinding(context), spaceIds: [...state.mirroredSpaces].sort(), saved: true };
+    },
+    scoped_set_mirror_space(args) {
+      const request = args.request;
+      const binding = mirrorBinding(context);
+      if (request === null || typeof request !== "object" || typeof request.enabled !== "boolean" ||
+        request.binding === null || typeof request.binding !== "object" || Object.keys(request.binding).length !== 5 ||
+        Object.entries(binding).some(([key, value]) => request.binding[key] !== value)) refuse("scoped_invalid_input");
+      if (request.enabled) context.memberSpace(request.spaceId);
+      if (request.enabled && state.mirroredSpaces.size >= 256 && !state.mirroredSpaces.has(request.spaceId)) refuse("scoped_invalid_input");
+      if (request.enabled) state.mirroredSpaces.add(request.spaceId); else state.mirroredSpaces.delete(request.spaceId);
+      return { binding: mirrorBinding(context), spaceIds: [...state.mirroredSpaces].sort(), saved: true };
+    },
     // Exact contactPresenceBridge DTO, with no chosen-status or physical-link fallback.
     contact_presence() {
       const reader = presenceReader();

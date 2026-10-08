@@ -128,7 +128,9 @@ mod dm_calls;
 mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
+pub(crate) mod mirror_spaces;
 mod presence_settings;
+use mirror_spaces::DesktopMirrorSpaces;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
@@ -299,6 +301,7 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    mirror_spaces: DesktopMirrorSpaces,
     /// What this machine knows of the account's devices beyond the account's own records (see
     /// `state/device_book.rs`).
     device_book: DeviceBook,
@@ -1256,6 +1259,7 @@ impl DesktopState {
         );
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let device_book = DeviceBook::open(
             app.store().data_dir(),
             app.store().local_identity().ok().flatten().map(|identity| {
@@ -1344,12 +1348,14 @@ impl DesktopState {
             relay_settings,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            mirror_spaces,
             device_book,
             app_lock,
             deadhand: DesktopDeadhand::new(false),
             screen_share,
         };
         state.apply_presence_settings();
+        state.apply_mirror_spaces();
         Ok(state)
     }
 

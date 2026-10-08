@@ -29,6 +29,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { mirrorMenuEntry, useMirrorControl } from "./ScopedMirrorControl";
 import { useNavigate } from "react-router";
 
 import {
@@ -270,6 +271,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const SpaceHeader = useDecor("SpaceHeader");
   const place = useSpaceArt(spaceId);
   const facts = useSpaceHeaderFacts(accountId, spaceId);
+  const mirror = useMirrorControl(spaceId, accountId);
 
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
   const channels = useMemo(() => (channelsEntry?.kind === "channels" ? channelsEntry.channels : []), [channelsEntry]);
@@ -636,6 +638,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     icon: <ImageIcon aria-hidden="true" />,
     onSelect: () => setBackdropOpen(true),
   });
+  menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
 
   const status =
     channelsEntry === null || channelsPhase === "loading"

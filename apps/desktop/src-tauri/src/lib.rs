@@ -144,6 +144,8 @@ pub fn run() {
             startup_recovery::move_data_aside_and_restart,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
+            state::mirror_spaces::scoped_mirror_spaces,
+            state::mirror_spaces::scoped_set_mirror_space,
             commands::get_account_sync_diagnostic,
             commands::get_dm_history_sync_status,
             commands::get_network_diagnostic,

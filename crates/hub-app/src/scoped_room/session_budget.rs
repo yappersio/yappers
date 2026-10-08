@@ -12,7 +12,7 @@ use tokio::time::Instant;
 const MAX_ROOMS: usize = 4_096;
 const ORDINARY_BUDGET: usize = 24;
 pub(super) const PROTECTED_SESSION_CEILING: usize = 48;
-const MIRROR_TARGET: usize = 8;
+const MIRROR_TARGET: usize = super::viewing::MIRROR_OUTBOUND_TARGET;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotificationPriority {
@@ -292,7 +292,7 @@ impl SessionPriorityBook {
                 .get(&room)
                 .is_some_and(|(input, _)| input.mirrored)
             {
-                MIRROR_TARGET.max(context.full_outbound_target)
+                MIRROR_TARGET
             } else {
                 context.full_outbound_target
             };
@@ -322,7 +322,15 @@ impl SessionPriorityBook {
         self.rooms.get(&room)?;
         if plan.headless {
             return Some(RoomAllocation {
-                outbound_target: context.full_outbound_target,
+                outbound_target: if self
+                    .rooms
+                    .get(&room)
+                    .is_some_and(|(input, _)| input.mirrored)
+                {
+                    MIRROR_TARGET
+                } else {
+                    context.full_outbound_target
+                },
                 total_persistent_limit: usize::MAX,
                 priority_rank: usize::MAX,
                 visit_only: false,

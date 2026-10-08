@@ -17,6 +17,7 @@ import type {
   ScopedSpaceAvatarSummary,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { ScopedMirrorControl } from "./ScopedMirrorControl";
 import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
@@ -147,6 +148,7 @@ export function ScopedSpaceSettingsSections({
       >
         {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
+        <ScopedMirrorControl spaceId={spaceId} />
         <div data-scope="space-settings" data-part="setting"
           className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
         >

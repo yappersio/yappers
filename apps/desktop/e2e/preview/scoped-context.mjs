@@ -58,6 +58,7 @@ export function createScopedContext(world, host) {
     // next to `voice`/`mailbox` rather than inside a `space` record.
     syncing: structuredClone(world.syncingSpaces ?? []),
     presence: { shareStatus: true, typingIndicators: true },
+    mirroredSpaces: new Set(),
   };
 
   const context = {

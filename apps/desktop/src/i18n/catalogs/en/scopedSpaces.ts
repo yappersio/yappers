@@ -378,6 +378,10 @@ export const scopedSpacesMessages = {
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
   spaceSettings: "Space settings",
+  mirrorOnDevice: "Mirror on this device",
+  mirrorEnable: "Enable mirror",
+  mirrorHelp: "Keeps this Space's full history and files on this device and shares them with members. Yappers must stay running; closing the window keeps it in the tray.",
+  mirrorNotSaved: "The mirror setting isn't saved. It may reset after restarting. Please try again.",
   settingsPanelTitle: "Space settings",
   updateToManage: "Update to manage this Space",
   joinPolicyHeading: "Who can join",
