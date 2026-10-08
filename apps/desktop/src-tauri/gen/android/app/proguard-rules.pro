@@ -25,3 +25,6 @@
 -keep class computer.iroh.hub.VaultAliasArgs { *; }
 -keep class computer.iroh.hub.VaultWrapArgs { *; }
 -keep class computer.iroh.hub.VaultUnwrapArgs { *; }
+
+# Instrumentation runner references this existing transitive class in the target APK.
+-keep class androidx.tracing.Trace { *; }
