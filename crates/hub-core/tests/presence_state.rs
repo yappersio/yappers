@@ -97,6 +97,16 @@ fn presence_state_matches_independent_vectors() {
         ("state", unsigned()),
         ("hidden", hidden()),
         ("slow", slow()),
+        (
+            "mirror",
+            PresenceStateUnsigned {
+                ext: PresenceStateExt {
+                    mirror: Some(()),
+                    ..PresenceStateExt::default()
+                },
+                ..unsigned()
+            },
+        ),
     ] {
         let encoded = encode_canonical_body(&expected).unwrap();
         assert_eq!(encoded, vector(&format!("{name}.unsigned")), "{name}");
@@ -115,6 +125,13 @@ fn presence_state_matches_independent_vectors() {
             "{name}"
         );
         assert_eq!(encode_canonical_body(&decoded).unwrap(), signed_bytes);
+        assert_eq!(decoded.unsigned.mirror(), name == "mirror");
+        if name == "mirror" {
+            assert_eq!(
+                signature_preimage(SignatureDomain::PresenceState, &encoded).unwrap(),
+                vector("mirror.preimage")
+            );
+        }
     }
     assert_eq!(
         signature_preimage(

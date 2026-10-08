@@ -153,6 +153,9 @@ extensions! {
         /// [`PRESENCE_RENEWAL_MIN_MS`] to [`PRESENCE_RENEWAL_MAX_MS`]; absent means the
         /// shortest renewal.
         2 => renewal_ms: u64,
+        /// Optional local mirror hint. It grants no authority, membership,
+        /// history entitlement or key role; all ordinary validation remains.
+        4 => mirror: (),
     }
 }
 
@@ -175,6 +178,11 @@ pub struct PresenceStateUnsigned {
 }
 
 impl PresenceStateUnsigned {
+    /// A signed preference hint only, independent of every authority check.
+    #[must_use]
+    pub fn mirror(&self) -> bool {
+        self.ext.mirror.is_some()
+    }
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
         if self.version.code() != WireVersion::new().code() {
             return Err(PresenceStateShapeError::VersionMismatch);
@@ -371,4 +379,33 @@ pub enum PresenceStateShapeError {
     ExtensionTooLarge,
     #[error("presence state device signature must not be zero")]
     ZeroSignature,
+}
+
+#[cfg(test)]
+mod mirror_forward_compat {
+    crate::codec::extensions! {pub struct RenewalOnlyExt {2 => renewal_ms:u64}}
+
+    #[test]
+    fn mirror_even_hint_round_trips_through_the_renewal_only_reader() {
+        use super::PresenceStateExt;
+        use crate::codec::ExtensionRegion;
+        // Independently assembled field2 renewal600000, then field4 unit.
+        let bytes = [7, 2, 3, 0xc0, 0xcf, 0x24, 4, 0];
+        let old: RenewalOnlyExt = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.renewal_ms, Some(600000));
+        assert_eq!(
+            old.unknown.iter().collect::<Vec<_>>(),
+            vec![(4, [].as_slice())]
+        );
+        assert_eq!(old.unknown_critical(), None);
+        assert_eq!(postcard::to_allocvec(&old).unwrap(), bytes);
+        let new: PresenceStateExt =
+            postcard::from_bytes(&postcard::to_allocvec(&old).unwrap()).unwrap();
+        assert_eq!(new.mirror, Some(()));
+        assert_eq!(new.renewal_ms, old.renewal_ms);
+        assert_eq!(new.encoded_len(), 8);
+        // Unit has exactly zero value bytes; nonempty field4 is malformed,
+        // rather than silently ignored by a reader that now knows it.
+        assert!(postcard::from_bytes::<PresenceStateExt>(&[3, 4, 1, 0]).is_err());
+    }
 }

@@ -37,7 +37,7 @@ fn presence_state_matches_independent_openssl_vectors() {
     let author = DeviceKeyBundle::generate(1, &mut FixedEntropy(5)).unwrap();
     assert_eq!(author.signing_key().public_key(), public_key);
 
-    for name in ["state", "hidden", "slow"] {
+    for name in ["state", "hidden", "slow", "mirror"] {
         let signed_bytes = vector(&format!("{name}.signed"));
         let state: SignedPresenceState = decode_canonical_body(&signed_bytes).unwrap();
         verify_presence_state_signature(public_key, &state).unwrap();
@@ -50,6 +50,17 @@ fn presence_state_matches_independent_openssl_vectors() {
             "{name}"
         );
 
+        if name == "mirror" {
+            let mut stripped = state.clone();
+            stripped.unsigned.ext.mirror = None;
+            assert!(
+                matches!(
+                    verify_presence_state_signature(public_key, &stripped),
+                    Err(CryptoError::InvalidSignature)
+                ),
+                "mirror hint is signed data, never unsigned authority"
+            );
+        }
         let mut replayed = state;
         replayed.unsigned.sequence += 1;
         assert!(matches!(
