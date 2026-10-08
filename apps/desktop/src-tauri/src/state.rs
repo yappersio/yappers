@@ -986,6 +986,26 @@ pub(super) struct NetworkOperationContext {
     identity: LocalIdentity,
 }
 
+/// An invalidation request belongs to the session/device/network generation
+/// that queued it, including recovery states without a Ready operation context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NetworkRefreshBinding {
+    account_id: AccountId,
+    session_id: u64,
+    network_generation: u64,
+    identity: Option<LocalIdentity>,
+}
+
+impl NetworkRefreshBinding {
+    pub(crate) fn account_id(self) -> AccountId {
+        self.account_id
+    }
+
+    pub(crate) fn session_id(self) -> u64 {
+        self.session_id
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(super) struct NetworkOperationTestGate {
@@ -2324,16 +2344,20 @@ impl DesktopState {
         revision
     }
 
-    async fn refresh_network_for_invalidation(&self) {
+    async fn refresh_network_for_invalidation(&self, binding: NetworkRefreshBinding) {
         let mut network = self.network.lock().await;
+        if !self.network_refresh_binding_is_current(binding) {
+            return;
+        }
         if !network.is_configured() {
-            self.store_network_condition_if_active(NetworkCondition::healthy(
-                NetworkStatus::Unconfigured,
-            ));
+            self.set_network_condition_for_generation(
+                binding.network_generation,
+                NetworkCondition::healthy(NetworkStatus::Unconfigured),
+            );
             return;
         }
         if let Some(progress) = NetworkCondition::while_refreshing(&network) {
-            self.store_network_condition_if_active(progress);
+            self.set_network_condition_for_generation(binding.network_generation, progress);
         }
         let condition = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
             Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
@@ -2342,7 +2366,9 @@ impl DesktopState {
                 NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class()))
             }
         };
-        self.store_network_condition_if_active(condition);
+        if self.network_refresh_binding_is_current(binding) {
+            self.set_network_condition_for_generation(binding.network_generation, condition);
+        }
     }
 
     pub async fn ignore_contact(
@@ -2662,7 +2688,7 @@ impl DesktopState {
     /// holds `self.operations`, so waiting put each event behind every
     /// query the last one woke. The revision still only grows. The network
     /// refresh a batch may ask for runs apart
-    /// ([`Self::refresh_network_after_invalidation`]).
+    /// ([`Self::refresh_network_after_invalidation_for_binding`]).
     pub async fn apply_state_invalidation(
         &self,
         invalidated_account_id: AccountId,
@@ -2687,11 +2713,56 @@ impl DesktopState {
     /// `network_owner_transition`, as before. `None` once the account is no
     /// longer this state's own or the state shuts down; otherwise the
     /// revision the refreshed condition is told with.
+    #[cfg(test)]
     pub async fn refresh_network_after_invalidation(
         &self,
         invalidated_account_id: AccountId,
     ) -> Option<u64> {
-        if !self.invalidation_is_current(invalidated_account_id) {
+        let binding = self.network_refresh_binding(invalidated_account_id)?;
+        self.refresh_network_after_invalidation_for_binding(binding)
+            .await
+    }
+
+    pub(crate) fn network_refresh_binding(
+        &self,
+        account_id: AccountId,
+    ) -> Option<NetworkRefreshBinding> {
+        let binding = NetworkRefreshBinding {
+            account_id,
+            session_id: self.session_id,
+            network_generation: self.network_generation_value.load(Ordering::Acquire),
+            identity: self.network_refresh_identity()?,
+        };
+        self.network_refresh_binding_is_current(binding)
+            .then_some(binding)
+    }
+
+    fn network_refresh_identity(&self) -> Option<Option<LocalIdentity>> {
+        self.account.lock().ok().map(|account| match *account {
+            StartupAccount::Ready(identity) | StartupAccount::Recovering(identity) => {
+                Some(identity)
+            }
+            StartupAccount::RecoveryRequired(identity) => identity,
+            StartupAccount::Uninitialized => None,
+        })
+    }
+
+    pub(crate) fn network_refresh_binding_is_current(
+        &self,
+        binding: NetworkRefreshBinding,
+    ) -> bool {
+        self.invalidation_is_current(binding.account_id)
+            && self.session_id == binding.session_id
+            && self.network_generation_is_current(binding.network_generation)
+            && self.network_refresh_identity() == Some(binding.identity)
+    }
+
+    pub(crate) async fn refresh_network_after_invalidation_for_binding(
+        &self,
+        binding: NetworkRefreshBinding,
+    ) -> Option<u64> {
+        let invalidated_account_id = binding.account_id;
+        if !self.network_refresh_binding_is_current(binding) {
             return None;
         }
         let context = match self
@@ -2705,22 +2776,24 @@ impl DesktopState {
                 // must still retain their existing refresh/recovery behavior.
                 {
                     let _operation = self.operations.lock().await;
-                    if !self.invalidation_is_current(invalidated_account_id) {
+                    if !self.network_refresh_binding_is_current(binding) {
                         return None;
                     }
                 }
                 let _transition = self.network_owner_transition.lock().await;
-                if !self.invalidation_is_current(invalidated_account_id) {
+                if !self.network_refresh_binding_is_current(binding) {
                     return None;
                 }
-                self.refresh_network_for_invalidation().await;
-                if !self.invalidation_is_current(invalidated_account_id) {
+                self.refresh_network_for_invalidation(binding).await;
+                if !self.network_refresh_binding_is_current(binding) {
                     return None;
                 }
                 return Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1);
             }
         };
-        if context.identity.account_id() != invalidated_account_id {
+        if context.identity.account_id() != invalidated_account_id
+            || !self.network_refresh_binding_is_current(binding)
+        {
             return None;
         }
         {
@@ -2732,7 +2805,7 @@ impl DesktopState {
                 .device_revocation_at(context)
                 .is_ok_and(|status| status.revoked);
             if !revoked {
-                self.refresh_network_for_invalidation().await;
+                self.refresh_network_for_invalidation(binding).await;
             }
             if !self.network_operation_is_current(context) {
                 return None;
@@ -2770,7 +2843,9 @@ impl DesktopState {
                 }
             }
         }
-        if !self.network_operation_is_current(context) {
+        if !self.network_operation_is_current(context)
+            || !self.network_refresh_binding_is_current(binding)
+        {
             return None;
         }
         self.publish_device_revocation(context);
@@ -3144,14 +3219,6 @@ impl DesktopState {
         }
         *current = next;
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
-    }
-
-    fn store_network_condition_if_active(&self, next: NetworkCondition) {
-        if let Ok(mut current) = self.network_condition.lock()
-            && !self.shutting_down.load(Ordering::Acquire)
-        {
-            *current = next;
-        }
     }
 
     fn set_content_storage_degraded(&self, degraded: bool) -> Option<u64> {
@@ -3591,3 +3658,113 @@ mod recovery_test_support;
 mod recovery_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod route_refresh_binding_tests {
+    use super::*;
+    use std::{future::Future, task::Poll};
+
+    async fn ready() -> (tempfile::TempDir, DesktopState, NetworkRefreshBinding) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let binding = state
+            .network_refresh_binding(state.event_account_id().unwrap())
+            .unwrap();
+        (directory, state, binding)
+    }
+
+    #[tokio::test]
+    async fn queued_route_refresh_never_rebinds_same_account_to_new_generation() {
+        let (_directory, state, binding) = ready().await;
+        state.begin_network_generation();
+        let before = state.revision();
+        assert_eq!(
+            state
+                .refresh_network_after_invalidation_for_binding(binding)
+                .await,
+            None
+        );
+        assert_eq!(state.revision(), before);
+        let current = state.network_refresh_binding(binding.account_id()).unwrap();
+        assert_ne!(binding.network_generation, current.network_generation);
+        assert!(
+            state
+                .refresh_network_after_invalidation_for_binding(current)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn delayed_route_refresh_cannot_overwrite_new_generation_condition() {
+        let (_directory, state, binding) = ready().await;
+        let network = state.network.lock().await;
+        let mut pending =
+            std::pin::pin!(state.refresh_network_after_invalidation_for_binding(binding));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await
+        );
+        let newer = state.begin_network_generation();
+        state.set_network_condition_for_generation(
+            newer,
+            NetworkCondition::healthy(NetworkStatus::Stopped),
+        );
+        let before = state.revision();
+        drop(network);
+        assert_eq!(pending.await, None);
+        assert_eq!(state.revision(), before);
+        assert_eq!(state.network_condition().status, NetworkStatus::Stopped);
+        assert_eq!(
+            state.set_network_condition_for_generation(
+                binding.network_generation,
+                NetworkCondition::healthy(NetworkStatus::Ready)
+            ),
+            None
+        );
+        assert_eq!(state.network_condition().status, NetworkStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn stopped_route_refresh_cannot_publish_after_waiting_for_network() {
+        let (_directory, state, binding) = ready().await;
+        let network = state.network.lock().await;
+        let mut pending =
+            std::pin::pin!(state.refresh_network_after_invalidation_for_binding(binding));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await
+        );
+        state.shutting_down.store(true, Ordering::Release);
+        let before = state.revision();
+        drop(network);
+        assert_eq!(pending.await, None);
+        assert_eq!(state.revision(), before);
+    }
+
+    #[tokio::test]
+    async fn queued_route_refresh_rejects_same_account_other_device_identity() {
+        const SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let local_dir = tempfile::tempdir().unwrap();
+        let sibling_dir = tempfile::tempdir().unwrap();
+        let local = DesktopState::open(Some(local_dir.path())).unwrap();
+        let sibling = DesktopState::open(Some(sibling_dir.path())).unwrap();
+        local.import_account(SEED.into()).await.unwrap();
+        sibling.import_account(SEED.into()).await.unwrap();
+        let identity = local.app.store().local_identity().unwrap().unwrap();
+        let sibling_identity = sibling.app.store().local_identity().unwrap().unwrap();
+        assert_eq!(identity.account_id(), sibling_identity.account_id());
+        assert_ne!(identity.device_id(), sibling_identity.device_id());
+        let binding = local
+            .network_refresh_binding(identity.account_id())
+            .unwrap();
+        *local.account.lock().unwrap() = StartupAccount::Ready(sibling_identity);
+        let before = local.revision();
+        assert_eq!(
+            local
+                .refresh_network_after_invalidation_for_binding(binding)
+                .await,
+            None
+        );
+        assert_eq!(local.revision(), before);
+    }
+}

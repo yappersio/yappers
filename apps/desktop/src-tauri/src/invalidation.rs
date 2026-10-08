@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::latency_trace;
-use crate::state::{DesktopState, encode_id};
+use crate::state::{DesktopState, NetworkRefreshBinding, encode_id};
 
 pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
 const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
@@ -108,8 +108,12 @@ pub(crate) fn spawn(app: AppHandle) {
                 continue;
             };
             // MC3 F1-b: a refresh runs apart, and this batch goes out now.
-            if prepared.refresh_network {
-                network_refresh.send_replace(Some(account_id));
+            if prepared.refresh_network
+                && let Some(binding) = app
+                    .state::<DesktopState>()
+                    .network_refresh_binding(account_id)
+            {
+                network_refresh.send_replace(Some(binding));
             }
             let applying = trace.as_ref().map(|_| Instant::now());
             let Some(revision) = app
@@ -139,53 +143,64 @@ pub(crate) fn spawn(app: AppHandle) {
 /// MC3 F1-b: runs the network refresh a batch asks for -- one naming the
 /// account's routes, or a lost one -- apart from the invalidation loop,
 /// which never waits for it. Requests coalesce: however many arrive while a
-/// refresh runs, one more refresh follows it, for the newest account asked.
+/// refresh runs, one more refresh follows it, for the newest immutable
+/// session/device/network-generation binding asked.
 /// A refresh that ran for the account still in place is told to the
 /// frontend as that account's own scope, so it reads the refreshed network
 /// condition. The task ends with the loop, which owns the returned sender.
-fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<AccountId>> {
-    let (sender, receiver) = watch::channel(None);
+fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshBinding>> {
+    let (sender, receiver) = watch::channel::<Option<NetworkRefreshBinding>>(None);
     tauri::async_runtime::spawn(async move {
-        let mut requests = NetworkRefreshRequests(receiver);
-        while let Some(account_id) = requests.next().await {
-            let started = latency_trace::enabled().then(Instant::now);
-            let Some(revision) = app
-                .state::<DesktopState>()
-                .refresh_network_after_invalidation(account_id)
-                .await
-            else {
-                continue;
-            };
-            if let Some(started) = started {
-                tracing::info!(
-                    target: "hub_latency",
-                    revision,
-                    refresh_us = latency_trace::micros(started, Instant::now()),
-                    "inval.netrefresh"
+        run_network_refresh(receiver, |binding| {
+            let app = app.clone();
+            async move {
+                let account_id = binding.account_id();
+                let started = latency_trace::enabled().then(Instant::now);
+                let Some(revision) = app
+                    .state::<DesktopState>()
+                    .refresh_network_after_invalidation_for_binding(binding)
+                    .await
+                else {
+                    return;
+                };
+                if !app
+                    .state::<DesktopState>()
+                    .network_refresh_binding_is_current(binding)
+                {
+                    return;
+                }
+                if let Some(started) = started {
+                    tracing::info!(
+                        target: "hub_latency",
+                        revision,
+                        refresh_us = latency_trace::micros(started, Instant::now()),
+                        "inval.netrefresh"
+                    );
+                }
+                emit(
+                    &app,
+                    AppInvalidatedEvent {
+                        revision,
+                        account_id: Some(encode_id(account_id.as_bytes())),
+                        session_id: binding.session_id(),
+                        full: false,
+                        scopes: vec![InvalidationScope::Account],
+                    },
                 );
             }
-            emit(
-                &app,
-                AppInvalidatedEvent {
-                    revision,
-                    account_id: Some(encode_id(account_id.as_bytes())),
-                    session_id: app.state::<DesktopState>().event_session_id(),
-                    full: false,
-                    scopes: vec![InvalidationScope::Account],
-                },
-            );
-        }
+        })
+        .await;
     });
     sender
 }
 
 /// The receiving end of [`spawn_network_refresh`]'s requests.
-struct NetworkRefreshRequests(watch::Receiver<Option<AccountId>>);
+struct NetworkRefreshRequests<T>(watch::Receiver<Option<T>>);
 
-impl NetworkRefreshRequests {
-    /// The account the newest request names, once per run of requests;
+impl<T: Copy> NetworkRefreshRequests<T> {
+    /// The newest request binding, once per run of requests;
     /// `None` once the sender is gone.
-    async fn next(&mut self) -> Option<AccountId> {
+    async fn next(&mut self) -> Option<T> {
         loop {
             self.0.changed().await.ok()?;
             let requested = *self.0.borrow_and_update();
@@ -193,6 +208,20 @@ impl NetworkRefreshRequests {
                 return requested;
             }
         }
+    }
+}
+
+/// The production watch actor awaits the active refresh before taking the
+/// newest trailing request. Failure never manufactures another request; the
+/// runtime's bounded retry wake follows the same path as any new dirty hint.
+async fn run_network_refresh<T: Copy, F, Fut>(receiver: watch::Receiver<Option<T>>, mut refresh: F)
+where
+    F: FnMut(T) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut requests = NetworkRefreshRequests(receiver);
+    while let Some(binding) = requests.next().await {
+        refresh(binding).await;
     }
 }
 
@@ -628,6 +657,102 @@ mod tests {
         assert_eq!(requests.next().await, Some(account(12)));
         drop(sender);
         assert_eq!(requests.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn route_refresh_actor_runs_one_active_and_latest_generation_trailing() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let (sender, receiver) = watch::channel(None);
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let releases = Arc::new(tokio::sync::Semaphore::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let worker = tokio::spawn({
+            let releases = Arc::clone(&releases);
+            let active = Arc::clone(&active);
+            let maximum = Arc::clone(&maximum);
+            async move {
+                run_network_refresh(receiver, move |binding: (AccountId, u64)| {
+                    let releases = Arc::clone(&releases);
+                    let active = Arc::clone(&active);
+                    let maximum = Arc::clone(&maximum);
+                    let started = started.clone();
+                    async move {
+                        let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        maximum.fetch_max(count, Ordering::SeqCst);
+                        started.send(binding).unwrap();
+                        releases.acquire().await.unwrap().forget();
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    }
+                })
+                .await;
+            }
+        });
+        sender.send_replace(Some((account(1), 1)));
+        assert_eq!(starts.recv().await, Some((account(1), 1)));
+        for generation in 2..=64 {
+            sender.send_replace(Some((account(2), generation)));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), starts.recv())
+                .await
+                .is_err()
+        );
+        assert_eq!(active.load(Ordering::SeqCst), 1);
+        releases.add_permits(1);
+        assert_eq!(starts.recv().await, Some((account(2), 64)));
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+        // A change during the trailing execution itself must not be lost.
+        sender.send_replace(Some((account(2), 65)));
+        releases.add_permits(1);
+        assert_eq!(starts.recv().await, Some((account(2), 65)));
+        drop(sender);
+        releases.add_permits(1);
+        worker.await.unwrap();
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn unsuccessful_route_refresh_actor_waits_for_a_new_bounded_retry_wake() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        state.create_account().await.unwrap();
+        let current = state.event_account_id().unwrap();
+        let (sender, receiver) = watch::channel(None);
+        let (attempted, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let worker = tokio::spawn(async move {
+            run_network_refresh(receiver, move |account_id| {
+                let state = std::sync::Arc::clone(&state);
+                let attempted = attempted.clone();
+                async move {
+                    let result = state.refresh_network_after_invalidation(account_id).await;
+                    attempted.send((account_id, result.is_some())).unwrap();
+                }
+            })
+            .await;
+        });
+        sender.send_replace(Some(account(222)));
+        assert_eq!(attempts.recv().await, Some((account(222), false)));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), attempts.recv())
+                .await
+                .is_err()
+        );
+        sender.send_replace(Some(account(223)));
+        sender.send_replace(Some(current));
+        assert_eq!(attempts.recv().await, Some((current, true)));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), attempts.recv())
+                .await
+                .is_err()
+        );
+        drop(sender);
+        worker.await.unwrap();
     }
 
     #[test]
