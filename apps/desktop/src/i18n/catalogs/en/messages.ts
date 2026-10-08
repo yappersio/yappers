@@ -1,8 +1,10 @@
 import { platformVaultErrorMessage } from "./feedback";
 
 export const messagesMessages = {
-  mobileUnreadAtLeast: (count: number) => `At least ${count} unread messages in loaded history`,
+  mobileUnreadAtLeast: (count: number) => `At least ${count} unread messages`,
   mobileNameUnavailable: "Name unavailable",
+  mobilePin: "Pin",
+  mobileUnpin: "Unpin",
   // Navigation (design-system 10.9: "Direct messages" and "Canvases").
   navLabel: "Messages",
   directMessages: "Direct messages",

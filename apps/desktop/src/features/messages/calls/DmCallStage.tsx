@@ -42,6 +42,9 @@ import {
 import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
 import { useDmCallSpeakers } from "./useDmCallSpeakers";
+import { isMobileRuntime } from "../../../shared/platform/mobileRuntime";
+import { MobileDmCallView } from "../../../mobile/MobileDmCallView";
+import { StreamStage } from "../../screenShare/StreamStage";
 
 /**
  * The stage notice slot of the conversation with `peerAccountId` while a call with them is
@@ -55,7 +58,7 @@ export function DmCallStageSlot({
   accountId: string;
   peerAccountId: string;
 }) {
-  const call = useDmCallStore((state) => dmCallWith(state.state, peerAccountId));
+  const call = useDmCallStore((state) => state.accountId === accountId ? dmCallWith(state.state, peerAccountId) : null);
   const held = call === null ? null : dmCallHeldStage(call);
   useStageNotices(held !== null);
   if (call === null || held === null) return null;
@@ -82,11 +85,17 @@ function ConnectedDmCallStage({
       ? (state.loadState.snapshot.account.profile?.displayName ?? null)
       : null,
   );
-  const { muted, deafened, mediaError } = useDmCallStore((state) => state.state);
+  const { muted, deafened, mediaError, mediaActive } = useDmCallStore((state) => state.state);
   const pending = useDmCallStore((state) => state.pending);
   const sharer = useAnnouncedSharer(call.peerAccountId);
   const speakers = useDmCallSpeakers(call.callId);
   const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
+  if (isMobileRuntime()) return <MobileDmCallView key={call.callId} callId={call.callId} stage={stage} display={dmCallDisplay(stage, mediaError)}
+    self={{ accountId, name: own }} peer={{ accountId: call.peerAccountId, name: peerName }} mediaActive={mediaActive}
+    speakers={speakers} muted={muted} deafened={deafened} mediaError={mediaError} pending={pending} sharer={sharer}
+    renderStream={name => <StreamStage name={name} />}
+    onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")} onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
+    onHangUp={() => void hangUpDmCall(dmCallStore)} onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)} />;
   return (
     <DmCallStage
       stage={stage}

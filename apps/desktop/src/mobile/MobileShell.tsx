@@ -25,6 +25,7 @@ import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./Mobil
 import { MobileNavigation, type MobileDestination } from "./MobileNavigation";
 import { MobileRouteDeck } from "./MobileRouteDeck";
 import { useSwitcherPrefetch } from "../app/shell/switcherPrefetch";
+import { MobileHeaderBackContext } from "./MobileHeaderBack";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
@@ -45,6 +46,11 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const navigate = useNavigate();
   const [hosts] = useState(createHosts);
   const [headerSearch, setHeaderSearch] = useState<MobileHeaderSearchState | null>(null);
+  const [headerBack, setHeaderBack] = useState<(() => void) | null>(null);
+  const backControl = useMemo(() => ({ register(action: () => void) {
+    setHeaderBack(() => action);
+    return () => setHeaderBack(current => current === action ? null : current);
+  } }), []);
   const searchControl = useMemo(() => ({ register(state: MobileHeaderSearchState) {
     setHeaderSearch(state);
     return () => setHeaderSearch((current) => current === state ? null : current);
@@ -62,6 +68,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const navHeader = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const listScroll = useRef(0);
   const placement = useMemo(() => ({ stage, navHeader, nav }), []);
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
@@ -73,6 +80,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
   const spacesList = path === productRoutePaths.spaces;
+  const topLevel = homeOpen || messagesList || spacesList || path === productRoutePaths.activity;
   const settingsIndex = path === productRoutePaths.settings;
   const page = path.startsWith("/settings") || path.startsWith("/devices") || path.startsWith("/people");
   const featureTitleVisible = channelOpen || page || (path.startsWith("/messages/") && !messagesList);
@@ -105,7 +113,10 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     return () => observer.disconnect();
   }, [hosts]);
   useLayoutEffect(() => {
-    if (messagesList && list.current) list.current.append(hosts.navHeader, hosts.nav);
+    if (messagesList && list.current) {
+      list.current.append(hosts.navHeader, hosts.nav);
+      list.current.scrollTop = listScroll.current;
+    }
     else {
       navHeader.current?.append(hosts.navHeader);
       nav.current?.append(hosts.nav);
@@ -166,6 +177,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <ContextColumnContext.Provider value={context}>
     <RegionHostsContext.Provider value={hosts}>
     <MobileHeaderSearchContext.Provider value={searchControl}>
+    <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
     <MobileVoiceContext.Provider value={voiceOwner}>
       <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"}
@@ -175,8 +187,9 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         <div className="mobile-main" inert={drawer.side !== null || undefined}>
           <header className="mobile-header" data-search={headerSearch?.open ? "open" : "closed"}>
             <MobileThemeChrome />
-            <HubIconButton label={page || dmOpen || headerSearch?.open ? copy.back : copy.menu} icon={page || dmOpen || headerSearch?.open ? <ArrowLeft size={24} /> : <Menu size={24} />}
-              data-mobile-action={page || dmOpen || headerSearch?.open ? "back" : "left"} onClick={headerSearch?.open ? headerSearch.close : dmOpen ? () => go(buildMessagesClassicRoute(null)) : page ? back : () => drawer.setSide("left")} />
+            {topLevel && !headerSearch?.open && headerBack === null ? <span className="mobile-header-leading-space" aria-hidden="true" /> :
+              <HubIconButton label={page || dmOpen || headerBack || headerSearch?.open ? copy.back : copy.menu} icon={page || dmOpen || headerBack || headerSearch?.open ? <ArrowLeft size={24} /> : <Menu size={24} />}
+                data-mobile-action={page || dmOpen || headerBack || headerSearch?.open ? "back" : "left"} onClick={headerSearch?.open ? headerSearch.close : headerBack ?? (dmOpen ? () => go(buildMessagesClassicRoute(null)) : page ? back : () => drawer.setSide("left"))} />}
             <div className="mobile-header-title hub-scope-shell hub-part-stage-header">
               <div ref={mountHost(hosts.stageHeader)} className="mobile-route-header" hidden />
               <div ref={mountHost(hosts.mobilePrimary ?? null)} className="mobile-header-primary" hidden={!primaryVisible} />
@@ -191,10 +204,11 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>
-          <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
+          {headerBack === null && <div className="mobile-global-call-strip"><MobileVoiceBar /></div>}
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
-            {messagesList && <div ref={list} className="mobile-main-list" />}
+            <div ref={list} className="mobile-main-list" hidden={!messagesList} inert={!messagesList || undefined}
+              onScroll={event => { if (messagesList) listScroll.current = event.currentTarget.scrollTop; }} />
             <div ref={stage} data-scope="shell" data-part="stage-content" className="product-view hub-scope-shell hub-part-stage-content mobile-stage-content">
               <MobileRouteDeck accountId={accountId} />
             </div>
@@ -239,6 +253,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       </HubDialog>
     </MobileVoiceContext.Provider>
     </ScenePlacementContext.Provider>
+    </MobileHeaderBackContext.Provider>
     </MobileHeaderSearchContext.Provider>
     </RegionHostsContext.Provider>
     </ContextColumnContext.Provider>

@@ -3,8 +3,10 @@ import type { MessageCatalog } from "../../types";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const messagesMessages: MessageCatalog["messages"] = {
-  mobileUnreadAtLeast: (count: number) => `Yüklenen geçmişte en az ${count} okunmamış mesaj`,
+  mobileUnreadAtLeast: (count: number) => `En az ${count} okunmamış mesaj`,
   mobileNameUnavailable: "İsim bilinmiyor",
+  mobilePin: "Sabitle",
+  mobileUnpin: "Çıkar",
   // Navigation (design-system 10.9: "Direct messages" and "Canvases").
   navLabel: "Mesajlar",
   directMessages: "Doğrudan mesajlar",

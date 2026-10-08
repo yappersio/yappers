@@ -33,6 +33,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
   const scrolls = useRef(new Map<string, number>());
   const pop = useRef(false);
   const animation = useRef<Animation | null>(null);
+  useLayoutEffect(() => { scrolls.current.clear(); previous.current = null; animation.current?.cancel(); }, [accountId]);
   useLayoutEffect(() => {
     const markPop = () => { pop.current = true; };
     window.addEventListener("hub:mobile-pop", markPop);

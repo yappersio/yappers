@@ -1,7 +1,16 @@
 @layer hub.a11y {
+  :root[data-mobile-runtime] .mobile-header-leading-space { display: none; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header:has(.mobile-header-leading-space) { padding-inline-start: 16px; }
+  :root[data-mobile-runtime] .mobile-main-list[hidden] { display: none; }
   :root[data-mobile-runtime] .mobile-global-call-strip { flex: none; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-global-call-strip:not(:has(.mobile-native-voice-bar)) { display: none; }
   :root[data-mobile-runtime] [data-mobile-retained-region] { min-inline-size: 0; inline-size: 100%; }
+  :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-header {
+    flex-basis: 72px; block-size: 72px; min-block-size: 72px; max-block-size: 72px;
+  }
+  :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-header-title { max-block-size: 64px; }
+  :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] :is(.mobile-header-primary,.mobile-header-primary > [data-mobile-host],.mobile-channel-identity,.mobile-message-person) { block-size: 64px; min-block-size: 64px; }
+  :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-voice-header { min-block-size: 64px; }
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-title-fallback {
     font: var(--mobile-title); letter-spacing: 0; text-transform: none;
   }

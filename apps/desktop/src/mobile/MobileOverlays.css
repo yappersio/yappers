@@ -24,6 +24,12 @@
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
     inset: 0; max-block-size: var(--hub-mobile-viewport-height, 100dvh);
   }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.mobile-person-card) {
+    position: fixed; inset: 0; inline-size: 100%; max-inline-size: none; block-size: var(--hub-mobile-viewport-height, 100dvh);
+    max-block-size: var(--hub-mobile-viewport-height, 100dvh); margin: 0; border: 0; border-radius: 0;
+    padding-block: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.mobile-person-card) > .hub-part-body { padding: 0; }
   :root[data-mobile-runtime] .mobile-menu-overlay { inset: 0 0 auto; block-size: var(--hub-mobile-viewport-height, 100dvh); }
   :root[data-mobile-runtime] .mobile-settings-group { padding-block: 16px; border-block-end: 1px solid var(--hub-border-quiet); }
   :root[data-mobile-runtime] .mobile-settings-group h3 { font: var(--mobile-section); margin: 0 0 8px; }
