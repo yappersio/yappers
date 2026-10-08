@@ -1410,7 +1410,7 @@ impl ScopedRoomSessionClient {
             .upgrade()
             .ok_or(ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
         let reservation =
-            app.reserve_space_action(join_link.room_id)
+            app.reserve_space_action(join_link.room_id())
                 .map_err(|error| match error {
                     ScopedRoomError::SpaceLimitReached { limit } => {
                         ScopedJoinLinkRedemptionError::SpaceLimitReached { limit }

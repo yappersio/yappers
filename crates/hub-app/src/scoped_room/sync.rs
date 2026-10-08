@@ -1167,6 +1167,7 @@ impl ScopedSyncHandle {
         }
         let snapshot = self.opening.local_snapshot();
         let current = visible_scopes_for_peer(app, room, self.opening_peer)
+            .map_err(ScopedSyncError::from)
             .and_then(|scopes| scope_topics(&scopes));
         let valid = current.is_ok_and(|topics| {
             topics.len() == snapshot.len()
@@ -2464,6 +2465,7 @@ async fn handle_inbound_frame(
                 room_id,
                 peer_account_id,
                 device,
+                queue,
                 repair,
                 peer,
                 topic,
@@ -4268,6 +4270,7 @@ fn handle_topic_pull_end(
     room_id: RoomId,
     peer_account_id: AccountId,
     device: &DeviceKeyBundle,
+    queue: &WriterQueue,
     repair: &RepairSession,
     peer: &mut PeerKnowledge,
     topic: RoomScopeId,
@@ -5956,6 +5959,7 @@ pub(super) fn serve_topic_pulls_for_test(
 /// registered with its room's repairs as a session over that queue (SR-A1).
 #[cfg(test)]
 pub(super) struct PullProbe {
+    queue: WeakWriterQueue,
     peer: PeerKnowledge,
     repair: RepairSession,
 }
@@ -5969,6 +5973,7 @@ impl PullProbe {
             .local_account_id()
             .expect("the probe's app holds an account");
         Self {
+            queue: queue.downgrade(),
             peer: PeerKnowledge::default(),
             repair: app
                 .scoped_room_runtime
@@ -6009,6 +6014,10 @@ impl PullProbe {
             room_id,
             peer_account_id,
             device,
+            &self
+                .queue
+                .upgrade()
+                .expect("the probe's writer queue is alive"),
             &self.repair,
             &mut self.peer,
             topic,
