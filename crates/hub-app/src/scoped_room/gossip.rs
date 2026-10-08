@@ -3585,6 +3585,7 @@ fn lab_rejection_reason(reason: &ScopedAdmissionRejectReason) -> &'static str {
         ScopedAdmissionRejectReason::StaleAuthorityExpired { .. } => "stale-authority-expired",
         ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. } => "revoked-device-uncut",
         ScopedAdmissionRejectReason::PendingBufferFull => "pending-buffer-full",
+        ScopedAdmissionRejectReason::HostileChainCapacity => "hostile-chain-capacity",
         ScopedAdmissionRejectReason::DependencyDropped { .. } => "dependency-dropped",
         ScopedAdmissionRejectReason::RefusedAboveCut => "above-cut",
         ScopedAdmissionRejectReason::GovernanceThrottled => "governance-throttled",

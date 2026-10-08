@@ -946,6 +946,7 @@ impl From<ShortCodeRegistryError> for ShortCodeUseError {
             ShortCodeRegistryError::TooLarge => Self::TooLarge,
             ShortCodeRegistryError::Corrupt => Self::Unreadable,
             ShortCodeRegistryError::Unreachable => Self::Unreachable,
+            ShortCodeRegistryError::Expired => Self::Expired,
         }
     }
 }

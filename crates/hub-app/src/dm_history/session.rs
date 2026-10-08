@@ -3,7 +3,7 @@ use std::sync::Arc;
 use hub_core::{
     bounded::BoundedVec,
     codec::{WireBody, encode_canonical_body},
-    dm_history::{DmHistoryHello, DmHistoryPage, DmHistoryWant},
+    dm_history::{DecodedDmHistoryEntry, DmHistoryHello, DmHistoryPage, DmHistoryWant},
     ids::{DeviceId, IrohEndpointId},
     limits::{DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES},
     message::MessageType,
