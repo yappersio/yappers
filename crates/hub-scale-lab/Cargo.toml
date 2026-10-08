@@ -25,5 +25,6 @@ tempfile = "=3.20.0"
 tokio.workspace = true
 
 [dev-dependencies]
+hub-mailbox = { path = "../../apps/hub-mailbox" }
 # The liveness tests run on a paused clock.
 tokio = { workspace = true, features = ["test-util"] }
