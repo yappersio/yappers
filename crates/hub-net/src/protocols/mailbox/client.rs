@@ -92,8 +92,8 @@ impl MailboxClient {
             if record.operation!=MailboxOperation::RECOVERY_READ || record.request_id!=request.unsigned.request_id {return Err(Error::InvalidHistory);}
             let snapshot=match record.decode_payload().map_err(|_|Error::InvalidHistory)? {
                 DecodedMailboxRecord::RecoveryReadSnapshot(snapshot)=>snapshot,
-                DecodedMailboxRecord::OutcomeResponse(response) if response.outcome==hub_core::wire::MailboxOutcome::NOT_FOUND=>return Err(Error::HistoryNotFound),
-                DecodedMailboxRecord::OutcomeResponse(_)=>return Err(Error::Unavailable),
+                DecodedMailboxRecord::RecoveryReadOutcomeResponse(response) if response.outcome==hub_core::wire::MailboxOutcome::NOT_FOUND=>return Err(Error::HistoryNotFound),
+                DecodedMailboxRecord::RecoveryReadOutcomeResponse(_)=>return Err(Error::Unavailable),
                 _=>return Err(Error::Incomplete),
             };
             if snapshot.request_id!=request.unsigned.request_id || snapshot.account_id!=request.unsigned.account_id || snapshot.nonce!=request.unsigned.nonce

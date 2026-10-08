@@ -72,6 +72,71 @@ fn recovery_unsigned_binding_has_additive_exact_wire_bytes_and_rejects_unsafe_cu
     invalid = value;
     invalid.limit = 513;
     assert!(encode_canonical_body(&invalid).is_err());
+
+    // Absence is an operation15 response, not a generic command acknowledgement.
+    // These bytes are independently specified as version01 + outcome code.
+    use hub_core::{
+        mailbox::{DecodedMailboxRecord, MailboxOutcomeResponse, MailboxRecord},
+        mailbox_recovery::RecoveryReadOutcomeResponse,
+        wire::{MailboxOperation, MailboxOutcome, MailboxRecordRole},
+    };
+    for (outcome, code) in [
+        (MailboxOutcome::NOT_FOUND, 3),
+        (MailboxOutcome::RETRY_LATER, 4),
+        (MailboxOutcome::REJECTED, 5),
+    ] {
+        let response = RecoveryReadOutcomeResponse {
+            version: WireVersion::new(),
+            outcome,
+        };
+        let bytes = encode_canonical_body(&response).unwrap();
+        assert_eq!(bytes, [1, code]);
+        assert_eq!(
+            decode_canonical_body::<RecoveryReadOutcomeResponse>(&bytes).unwrap(),
+            response
+        );
+        let record = MailboxRecord::from_selected(
+            MailboxRecordRole::RESPONSE,
+            MailboxOperation::RECOVERY_READ,
+            invalid.request_id,
+            &response,
+        )
+        .unwrap();
+        let carrier = hub_core::control::MailboxCommand::from_record(&record).unwrap();
+        assert!(
+            matches!(carrier.decode_record().unwrap().decode_payload().unwrap(),
+            DecodedMailboxRecord::RecoveryReadOutcomeResponse(value) if value == response)
+        );
+    }
+    let absent = RecoveryReadOutcomeResponse {
+        version: WireVersion::new(),
+        outcome: MailboxOutcome::NOT_FOUND,
+    };
+    assert!(
+        MailboxRecord::from_selected(
+            MailboxRecordRole::RESPONSE,
+            MailboxOperation::BLOCK,
+            invalid.request_id,
+            &absent
+        )
+        .is_err()
+    );
+    assert!(
+        encode_canonical_body(&MailboxOutcomeResponse {
+            version: WireVersion::new(),
+            outcome: MailboxOutcome::NOT_FOUND
+        })
+        .is_err()
+    );
+    for outcome in [MailboxOutcome::ACCEPTED, MailboxOutcome::FOUND] {
+        assert!(
+            encode_canonical_body(&RecoveryReadOutcomeResponse {
+                version: WireVersion::new(),
+                outcome
+            })
+            .is_err()
+        );
+    }
 }
 
 #[test]

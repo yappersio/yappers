@@ -897,6 +897,27 @@ async fn read_mailbox_session_body<T: WireBody>(
     .decode()
 }
 
+/// Byte preflight and the writer select the same operation-specific body.
+fn outcome_response_record(
+    operation: MailboxOperation,
+    request_id: MailboxRequestId,
+    response: &MailboxOutcomeResponse,
+) -> Result<MailboxRecord, hub_core::mailbox::MailboxError> {
+    if operation == MailboxOperation::RECOVERY_READ {
+        MailboxRecord::from_selected(
+            MailboxRecordRole::RESPONSE,
+            operation,
+            request_id,
+            &hub_core::mailbox_recovery::RecoveryReadOutcomeResponse {
+                version: response.version,
+                outcome: response.outcome,
+            },
+        )
+    } else {
+        MailboxRecord::from_selected(MailboxRecordRole::RESPONSE, operation, request_id, response)
+    }
+}
+
 fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameIoError> {
     let bytes = match response {
         MailboxProtocolResponse::RecoveryRead {
@@ -954,17 +975,12 @@ fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameI
             request_id,
             response,
         } => {
-            let record = MailboxRecord::from_selected(
-                MailboxRecordRole::RESPONSE,
-                *operation,
-                *request_id,
-                response,
-            )
-            .map_err(|_| {
-                FrameIoError::from(
-                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
-                )
-            })?;
+            let record =
+                outcome_response_record(*operation, *request_id, response).map_err(|_| {
+                    FrameIoError::from(
+                        crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                    )
+                })?;
             framed_mailbox_body_bytes(&MailboxCommand::from_record(&record).map_err(|_| {
                 FrameIoError::from(
                     crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
@@ -1440,13 +1456,8 @@ async fn write_response(
         } => {
             write_record(
                 stream,
-                &MailboxRecord::from_selected(
-                    MailboxRecordRole::RESPONSE,
-                    *operation,
-                    *request_id,
-                    response,
-                )
-                .map_err(AcceptError::from_err)?,
+                &outcome_response_record(*operation, *request_id, response)
+                    .map_err(AcceptError::from_err)?,
                 limits,
             )
             .await?;
@@ -1603,9 +1614,13 @@ fn validate_response(
             ResponseExpectation::RecoveryRead(_),
             MailboxProtocolResponse::Outcome {
                 operation: MailboxOperation::RECOVERY_READ,
-                ..
+                request_id,
+                response,
             },
-        ) => {}
+        ) => {
+            outcome_response_record(MailboxOperation::RECOVERY_READ, *request_id, response)
+                .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+        }
         (
             ResponseExpectation::Resolve(_, request),
             MailboxProtocolResponse::Resolve {
