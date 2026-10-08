@@ -2720,13 +2720,14 @@ async fn a_range_asked_again_is_answered_again() {
 const SESSION_OVERHEAD_BYTES: u64 = 64 * 1024;
 
 /// SR-A1: a device that missed a stretch of a chain while away catches up
-/// over one session with little more than it missed -- the head its peer's
-/// heads name, then the chain's range from its own tip, a page at a time.
-/// Every operation it pulls is one it missed, and only once -- no page
-/// brings the tip it resumes from again -- bar the lane's head: lying far
-/// past the tip, it is asked for by id, then left to the range, which brings
-/// it again. The frames carrying operations and channel objects take at
-/// most 1.2 times the bytes of what it missed as it travels -- each
+/// over one session with little more than it missed. The required opening
+/// catalog precedes its digests and queues an ALL topic pull from the
+/// device's actual held tip, a page at a time. Its heads wait behind that
+/// pull, so the lane head is not fetched separately by id and repeated.
+/// Every operation it pulls is one it missed, and only once; no page brings
+/// the unforked tip it resumes from again. The frames carrying operations
+/// and channel objects take at most 1.2 times the bytes of what it missed
+/// as it travels -- each
 /// operation, each object's commitment and ciphertext -- and the rest of the
 /// sync stream, every byte the peer wrote it, at most
 /// [`SESSION_OVERHEAD_BYTES`] more.
@@ -2819,11 +2820,11 @@ async fn a_returning_peer_catches_up_with_little_more_than_it_missed() {
         stats.carrying_frame_bytes,
         stats.other_frame_bytes,
     );
-    // What it missed -- all of it on the owner's lane, the channel scope
-    // missing nothing -- and the lane's head a second time.
+    // What it missed, all on the owner's lane. The opening-catalog ALL
+    // pull makes the old digest-first lane-head replay unnecessary.
     let lane_id = derive_room_scope_id(&lane).expect("a scope id");
     assert!(missed.iter().all(|(scope_id, _)| *scope_id == lane_id));
-    let exact = u64::try_from(missed.len() + 1).expect("a count");
+    let exact = u64::try_from(missed.len()).expect("a count");
     assert_eq!(
         stats.pulled_operations,
         exact,
