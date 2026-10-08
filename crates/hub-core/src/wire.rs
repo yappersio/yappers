@@ -696,17 +696,6 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Private account policy and denial-only overflow registry.
-    PrivateRelationshipPolicyCode {
-        IGNORE = 1,
-        BLOCK = 2,
-        UNBLOCK = 3,
-        EXPIRE = 4,
-        LANE_OVERFLOW = 5,
-        SELECTOR_OVERFLOW = 6,
-    }
-);
-closed_u16_registry!(
     /// Device source-chain operation registry.
     DeviceOperationKind {
         DOMAIN_OPERATION = 1,
@@ -760,6 +749,19 @@ macro_rules! open_u16_registry {
         }
     };
 }
+
+open_u16_registry!(
+    /// Private account policy registry. Unknown kinds remain source-chain links.
+    PrivateRelationshipPolicyCode {
+        IGNORE = 1,
+        BLOCK = 2,
+        UNBLOCK = 3,
+        EXPIRE = 4,
+        LANE_OVERFLOW = 5,
+        SELECTOR_OVERFLOW = 6,
+        RETIRE = 7,
+    }
+);
 
 open_u16_registry!(
     /// Account-domain operation registry. Codes 10-11, the retired signed

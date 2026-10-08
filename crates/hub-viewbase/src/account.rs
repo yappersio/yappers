@@ -20,18 +20,26 @@ use crate::{
         RelationshipContactProjectionError, RelationshipContactProjectionInput,
         project_relationship_contact,
     },
+    relationship_retirement::retirement_verdict,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltAccountView {
     snapshot: AccountViewSnapshot,
     evidence_token: [u8; 32],
+    retirements: BTreeMap<AccountId, OperationId>,
 }
 
 impl BuiltAccountView {
     #[must_use]
     pub fn snapshot(&self) -> &AccountViewSnapshot {
         &self.snapshot
+    }
+
+    /// In-memory retirement evidence; the canonical snapshot layout is unchanged.
+    #[must_use]
+    pub fn retirements(&self) -> &BTreeMap<AccountId, OperationId> {
+        &self.retirements
     }
 }
 
@@ -40,6 +48,7 @@ pub struct ValidatedAccountViewCheckpoint {
     checkpoint: AccountViewCheckpoint,
     evidence_token: [u8; 32],
     blocks: BTreeMap<AccountId, OperationId>,
+    retirements: BTreeMap<AccountId, OperationId>,
 }
 
 impl ValidatedAccountViewCheckpoint {
@@ -60,6 +69,11 @@ impl ValidatedAccountViewCheckpoint {
     pub fn blocks(&self) -> &BTreeMap<AccountId, OperationId> {
         &self.blocks
     }
+
+    #[must_use]
+    pub fn retirements(&self) -> &BTreeMap<AccountId, OperationId> {
+        &self.retirements
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +82,7 @@ pub struct AccountRelationshipView {
     peer_account: AccountId,
     relationship_heads: Vec<TrustedRelationshipLaneHead>,
     contact: Option<ContactView>,
+    retired: Option<OperationId>,
 }
 
 impl AccountRelationshipView {
@@ -75,6 +90,11 @@ impl AccountRelationshipView {
     #[must_use]
     pub fn contact(&self) -> Option<&ContactView> {
         self.contact.as_ref()
+    }
+
+    #[must_use]
+    pub fn retired(&self) -> Option<OperationId> {
+        self.retired
     }
 }
 
@@ -86,11 +106,13 @@ pub fn project_account_relationship(
         public_pair,
         private_policies,
     })?;
+    let retirement = retirement_verdict(public_pair, projection.contact(), private_policies)?;
     Ok(AccountRelationshipView {
         local_account: public_pair.local_account(),
         peer_account: public_pair.peer_account(),
         relationship_heads: public_pair.relationship_heads().to_vec(),
         contact: projection.contact().cloned(),
+        retired: retirement.retired(),
     })
 }
 
@@ -106,6 +128,7 @@ pub fn build_account_view(
     let mut peers = BTreeSet::new();
     let mut relationship_heads = Vec::new();
     let mut contacts = Vec::new();
+    let mut retirements = BTreeMap::new();
     if relationships.len() > MAX_RELATIONSHIP_PEERS {
         return Err(AccountViewBuildError::RelationshipPeerLimit {
             actual: relationships.len(),
@@ -118,6 +141,9 @@ pub fn build_account_view(
         }
         if !peers.insert(relationship.peer_account) {
             return Err(AccountViewBuildError::DuplicatePeer);
+        }
+        if let Some(retired) = relationship.retired {
+            retirements.insert(relationship.peer_account, retired);
         }
         let next_head_count = relationship_heads
             .len()
@@ -191,6 +217,7 @@ pub fn build_account_view(
     Ok(BuiltAccountView {
         snapshot,
         evidence_token,
+        retirements,
     })
 }
 
@@ -230,6 +257,7 @@ pub fn prepare_account_view_checkpoint(
         checkpoint,
         evidence_token: built.evidence_token,
         blocks,
+        retirements: built.retirements.clone(),
     })
 }
 

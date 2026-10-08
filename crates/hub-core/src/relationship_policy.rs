@@ -5,14 +5,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, decode_canonical_body, encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        UnknownPart, decode_canonical_body, encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     limits::{
         PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, RELATIONSHIP_CAUSAL_PARENTS,
         RELATIONSHIP_LANE_OVERFLOW_EVENTS, RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
     },
     wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -113,6 +114,24 @@ pub struct RelationshipSelectorOverflowed {
     pub witness_hash: RelationshipSelectorOverflowWitnessHash,
 }
 
+/// Retirement names the current heads of both directions in the enclosing
+/// policy's relationship parents. The body carries no second head vector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipRetired {
+    pub version: WireVersion,
+    pub peer_account: AccountId,
+    pub ext: OpaqueExtensions,
+}
+
+impl RelationshipRetired {
+    pub fn validate_shape(&self) -> Result<(), RelationshipPolicyError> {
+        if self.peer_account.as_bytes() == &[0; 32] {
+            return Err(RelationshipPolicyError::ZeroPeerAccount);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RelationshipLaneAuthorSelector {
     pub device_id: DeviceId,
@@ -169,10 +188,26 @@ impl PrivateRelationshipPolicyPayload {
             decode_canonical_body::<RelationshipLaneOverflowed>(bytes)
                 .map(|_| ())
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)
-        } else {
+        } else if self.policy_kind == PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW {
             decode_canonical_body::<RelationshipSelectorOverflowed>(bytes)
                 .map(|_| ())
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)
+        } else if self.policy_kind == PrivateRelationshipPolicyCode::RETIRE {
+            if !self.operation_parents.is_empty() || self.relationship_parents.is_empty() {
+                return Err(RelationshipPolicyError::InvalidRetirementParents);
+            }
+            decode_canonical_body::<RelationshipRetired>(bytes)
+                .map(|_| ())
+                .map_err(|error| match error {
+                    CanonicalWireError::Unknown(part) => {
+                        RelationshipPolicyError::UnknownSelectedBody(part)
+                    }
+                    _ => RelationshipPolicyError::InvalidSelectedBody,
+                })
+        } else {
+            Err(RelationshipPolicyError::UnknownPolicyKind(
+                self.policy_kind.code(),
+            ))
         }
     }
 }
@@ -387,6 +422,14 @@ fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelationshipPolicyError {
+    #[error("private relationship policy kind {0} is unknown")]
+    UnknownPolicyKind(u16),
+    #[error("private relationship policy selected body is unknown: {0:?}")]
+    UnknownSelectedBody(UnknownPart),
+    #[error("retirement requires no operation parents and one to 32 relationship parents")]
+    InvalidRetirementParents,
+    #[error("retirement peer account must be nonzero")]
+    ZeroPeerAccount,
     #[error("private relationship parents must be strictly sorted and unique")]
     ParentsNotSortedUnique,
     #[error("private relationship policy body does not match its kind")]
@@ -424,12 +467,37 @@ macro_rules! canonical {
     };
 }
 
-canonical!(
-    PrivateRelationshipPolicyPayload,
-    "private-relationship-policy-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    PrivateRelationshipPolicyPayload::validate_shape
-);
+impl private::Sealed for PrivateRelationshipPolicyPayload {}
+impl CanonicalBody for PrivateRelationshipPolicyPayload {
+    const BODY_NAME: &'static str = "private-relationship-policy-v1";
+    const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        PrivateRelationshipPolicyPayload::validate_shape(self).map_err(|error| match error {
+            RelationshipPolicyError::UnknownPolicyKind(code) => CanonicalShapeError::unknown(code),
+            RelationshipPolicyError::UnknownSelectedBody(part) => {
+                CanonicalShapeError::from_unknown(part)
+            }
+            _ => CanonicalShapeError::new("invalid private-relationship-policy-v1"),
+        })
+    }
+}
+
+impl private::Sealed for RelationshipRetired {}
+impl CanonicalBody for RelationshipRetired {
+    const BODY_NAME: &'static str = "relationship-retired-v1";
+    const MAX_BODY_BYTES: usize = PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RelationshipRetired::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("retirement peer account must be nonzero"))
+    }
+}
 canonical!(
     RequestIgnored,
     "request-ignored-v1",

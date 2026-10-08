@@ -19,6 +19,7 @@ pub mod relationship_lane;
 pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
+pub mod relationship_retirement;
 pub mod sender_authority;
 pub mod served_devices;
 pub mod source;
@@ -117,14 +118,18 @@ pub use relationship_private::{
     PrivateRelationshipOverflowPolicy, PrivateRelationshipPolicyBufferReason,
     PrivateRelationshipPolicyInput, PrivateRelationshipPolicyKind,
     PrivateRelationshipPolicyReduceError, PrivateRelationshipPolicyReduction,
-    PrivateRelationshipPolicyRejectionReason, RejectedPrivateRelationshipPolicy,
-    blocked_policy_peers, reduce_private_relationship_policies,
+    PrivateRelationshipPolicyRejectionReason, PrivateRelationshipRetirement,
+    RejectedPrivateRelationshipPolicy, blocked_policy_peers, reduce_private_relationship_policies,
 };
 pub use relationship_projection::{
     DeniedRelationshipDirection, DeniedRelationshipLane,
     MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS, RelationshipContactProjection,
     RelationshipContactProjectionError, RelationshipContactProjectionInput,
     project_relationship_contact,
+};
+pub use relationship_retirement::{
+    JudgedRelationshipRetirement, RelationshipRetirementReduction, RelationshipRetirementVerdict,
+    retirement_verdict,
 };
 pub use sender_authority::{
     ArtifactAuthorityEvaluationError, PacketCarriagePolicy, PreparedArtifactAuthorityEvaluation,

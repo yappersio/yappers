@@ -156,14 +156,6 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         SparseMerkleSiblingKind::VALUE => 1,
         SparseMerkleSiblingKind::MERGE_WITH_ZERO => 2,
     ]);
-    assert_registry!(PrivateRelationshipPolicyCode, [
-        PrivateRelationshipPolicyCode::IGNORE => 1,
-        PrivateRelationshipPolicyCode::BLOCK => 2,
-        PrivateRelationshipPolicyCode::UNBLOCK => 3,
-        PrivateRelationshipPolicyCode::EXPIRE => 4,
-        PrivateRelationshipPolicyCode::LANE_OVERFLOW => 5,
-        PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW => 6,
-    ]);
     assert_registry!(ContactState, [
         ContactState::PENDING => 1,
         ContactState::IGNORED => 2,
@@ -283,6 +275,35 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         MailboxBlockAction::UNBLOCK => 2,
     ]);
     assert_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
+}
+
+#[test]
+fn private_relationship_policy_registry_is_open_and_preserves_existing_codes() {
+    // CF1 opens this registry so a future policy stays a readable source-chain link.
+    for (kind, code) in [
+        (PrivateRelationshipPolicyCode::IGNORE, 1),
+        (PrivateRelationshipPolicyCode::BLOCK, 2),
+        (PrivateRelationshipPolicyCode::UNBLOCK, 3),
+        (PrivateRelationshipPolicyCode::EXPIRE, 4),
+        (PrivateRelationshipPolicyCode::LANE_OVERFLOW, 5),
+        (PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW, 6),
+        (PrivateRelationshipPolicyCode::RETIRE, 7),
+    ] {
+        assert_eq!(kind.code(), code);
+        assert!(kind.is_known());
+        let bytes = postcard::to_allocvec(&kind).unwrap();
+        assert_eq!(bytes, [code as u8]);
+        assert_eq!(
+            postcard::from_bytes::<PrivateRelationshipPolicyCode>(&bytes).unwrap(),
+            kind
+        );
+    }
+    for code in [0_u8, 99, 127] {
+        let kind: PrivateRelationshipPolicyCode = postcard::from_bytes(&[code]).unwrap();
+        assert_eq!(kind.code(), u16::from(code));
+        assert!(!kind.is_known());
+        assert_eq!(postcard::to_allocvec(&kind).unwrap(), [code]);
+    }
 }
 
 #[test]

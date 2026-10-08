@@ -1,15 +1,18 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body,
+        encode_canonical_body,
+    },
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
         RelationshipLaneAuthorSelector, RelationshipLaneOverflowWitnessBody,
         RelationshipLaneOverflowWitnessHash, RelationshipLaneOverflowed, RelationshipPolicyError,
-        RelationshipSelectorOverflowWitnessBody, RelationshipSelectorOverflowWitnessHash,
-        RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
-        derive_relationship_lane_overflow_witness_hash,
+        RelationshipRetired, RelationshipSelectorOverflowWitnessBody,
+        RelationshipSelectorOverflowWitnessHash, RelationshipSelectorOverflowed, RequestExpired,
+        RequestIgnored, derive_relationship_lane_overflow_witness_hash,
         derive_relationship_selector_overflow_witness_hash,
     },
     wire::{PrivateRelationshipPolicyCode, WireVersion},
@@ -17,6 +20,173 @@ use hub_core::{
 
 fn account(marker: u8) -> AccountId {
     AccountId::from_bytes([marker; 32])
+}
+
+fn retired() -> RelationshipRetired {
+    RelationshipRetired {
+        version: WireVersion::new(),
+        peer_account: account(2),
+        ext: Default::default(),
+    }
+}
+
+#[test]
+fn retire_has_one_to_32_sorted_heads_and_no_operation_parents() {
+    for count in [1, 2, 32] {
+        let value = payload(
+            PrivateRelationshipPolicyCode::RETIRE,
+            &retired(),
+            vec![],
+            (1..=count).map(event).collect(),
+        );
+        let bytes = encode_canonical_body(&value).unwrap();
+        assert_eq!(
+            decode_canonical_body::<PrivateRelationshipPolicyPayload>(&bytes).unwrap(),
+            value
+        );
+    }
+    for (operations, relationships, error) in [
+        (
+            vec![],
+            vec![],
+            RelationshipPolicyError::InvalidRetirementParents,
+        ),
+        (
+            vec![operation(1)],
+            vec![event(1)],
+            RelationshipPolicyError::InvalidRetirementParents,
+        ),
+        (
+            vec![],
+            vec![event(2), event(1)],
+            RelationshipPolicyError::ParentsNotSortedUnique,
+        ),
+        (
+            vec![],
+            vec![event(1), event(1)],
+            RelationshipPolicyError::ParentsNotSortedUnique,
+        ),
+    ] {
+        let value = payload(
+            PrivateRelationshipPolicyCode::RETIRE,
+            &retired(),
+            operations,
+            relationships,
+        );
+        assert_eq!(value.validate_shape(), Err(error));
+        assert!(encode_canonical_body(&value).is_err());
+        assert!(
+            decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+                &postcard::to_allocvec(&value).unwrap()
+            )
+            .is_err()
+        );
+    }
+    #[derive(serde::Serialize)]
+    struct TooManyParents {
+        version: WireVersion,
+        policy_kind: PrivateRelationshipPolicyCode,
+        operation_parents: Vec<OperationId>,
+        relationship_parents: Vec<RelationshipEventId>,
+        body: Vec<u8>,
+    }
+    let oversized = TooManyParents {
+        version: WireVersion::new(),
+        policy_kind: PrivateRelationshipPolicyCode::RETIRE,
+        operation_parents: vec![],
+        relationship_parents: (1..=33).map(event).collect(),
+        body: encode_canonical_body(&retired()).unwrap(),
+    };
+    assert!(
+        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+            &postcard::to_allocvec(&oversized).unwrap()
+        )
+        .is_err()
+    );
+    assert!(BoundedVec::<RelationshipEventId, 32>::new((1..=33).map(event).collect()).is_err());
+}
+
+#[test]
+fn retirement_rejects_zero_peer_wrong_version_and_oversized_body() {
+    let mut body = retired();
+    body.peer_account = account(0);
+    assert_eq!(
+        body.validate_shape(),
+        Err(RelationshipPolicyError::ZeroPeerAccount)
+    );
+    assert!(encode_canonical_body(&body).is_err());
+    let mut bytes = vec![1];
+    bytes.extend([0; 32]);
+    assert!(decode_canonical_body::<RelationshipRetired>(&bytes).is_err());
+    let mut bytes = encode_canonical_body(&retired()).unwrap();
+    bytes[0] = 2;
+    assert!(decode_canonical_body::<RelationshipRetired>(&bytes).is_err());
+    assert!(BoundedBytes::<512>::new(vec![0; 513]).is_err());
+    assert!(decode_canonical_body::<RelationshipRetired>(&vec![0; 513]).is_err());
+
+    let valid = payload(
+        PrivateRelationshipPolicyCode::RETIRE,
+        &retired(),
+        vec![],
+        vec![event(1)],
+    );
+    for bytes in [vec![1], vec![1, 2, 3], vec![2; 33]] {
+        let mut malformed = valid.clone();
+        malformed.body = BoundedBytes::new(bytes).unwrap();
+        assert_eq!(
+            malformed.validate_shape(),
+            Err(RelationshipPolicyError::InvalidSelectedBody)
+        );
+        let error = decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+            &postcard::to_allocvec(&malformed).unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            !matches!(error, CanonicalWireError::Unknown(_)),
+            "malformed bounded RETIRE bodies must remain hard errors: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn future_policy_kind_and_nested_critical_extension_keep_their_unknown_parts() {
+    let mut value = payload(
+        PrivateRelationshipPolicyCode::RETIRE,
+        &retired(),
+        vec![],
+        vec![event(1)],
+    );
+    value.policy_kind = postcard::from_bytes(&[99]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(RelationshipPolicyError::UnknownPolicyKind(99))
+    );
+    assert!(matches!(
+        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+            &postcard::to_allocvec(&value).unwrap()
+        ),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
+    ));
+    assert!(matches!(
+        encode_canonical_body(&value),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
+    ));
+    value.policy_kind = PrivateRelationshipPolicyCode::RETIRE;
+    let mut body = encode_canonical_body(&retired()).unwrap();
+    body.extend([3, 3, 1, 0xaa]);
+    value.body = BoundedBytes::new(body).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(RelationshipPolicyError::UnknownSelectedBody(
+            UnknownPart::CriticalField(3)
+        ))
+    );
+    assert!(matches!(
+        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+            &postcard::to_allocvec(&value).unwrap()
+        ),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+    ));
 }
 
 fn operation(marker: u8) -> OperationId {

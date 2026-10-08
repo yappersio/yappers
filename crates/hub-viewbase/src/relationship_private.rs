@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    codec::decode_canonical_body,
+    codec::{CanonicalWireError, decode_canonical_body},
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
-        RelationshipLaneOverflowed, RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
+        RelationshipLaneOverflowed, RelationshipRetired, RelationshipSelectorOverflowed,
+        RequestExpired, RequestIgnored,
     },
     wire::{DeviceOperationKind, PrivateRelationshipPolicyCode},
 };
@@ -57,6 +58,14 @@ pub struct AcceptedPrivateRelationshipPolicy {
     pub source_policy_parent_id: Option<OperationId>,
 }
 
+/// A structurally admitted RETIRE, kept outside the contact policy DAG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateRelationshipRetirement {
+    pub operation_id: OperationId,
+    pub peer_account: AccountId,
+    pub relationship_parents: Vec<RelationshipEventId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivateRelationshipPolicyBufferReason {
     MissingOperationParent { operation_id: OperationId },
@@ -96,6 +105,7 @@ pub struct PrivateRelationshipPolicyReduction {
     local_account: AccountId,
     peer_account: AccountId,
     accepted: Vec<AcceptedPrivateRelationshipPolicy>,
+    retirements: Vec<PrivateRelationshipRetirement>,
     buffered: Vec<BufferedPrivateRelationshipPolicy>,
     rejected: Vec<RejectedPrivateRelationshipPolicy>,
     unscoped_rejected: Vec<RejectedPrivateRelationshipPolicy>,
@@ -116,6 +126,11 @@ impl PrivateRelationshipPolicyReduction {
     #[must_use]
     pub fn accepted(&self) -> &[AcceptedPrivateRelationshipPolicy] {
         &self.accepted
+    }
+
+    #[must_use]
+    pub fn retirements(&self) -> &[PrivateRelationshipRetirement] {
+        &self.retirements
     }
 
     #[must_use]
@@ -164,6 +179,7 @@ enum PolicyBody {
     Expire(RequestExpired),
     LaneOverflow(RelationshipLaneOverflowed),
     SelectorOverflow(RelationshipSelectorOverflowed),
+    Retire(RelationshipRetired),
 }
 
 impl PolicyBody {
@@ -173,6 +189,7 @@ impl PolicyBody {
             Self::Block(body) => body.peer_account == peer_account,
             Self::Unblock(body) => body.peer_account == peer_account,
             Self::Expire(body) => body.peer_account == peer_account,
+            Self::Retire(body) => body.peer_account == peer_account,
             Self::LaneOverflow(body) => {
                 (body.event_account, body.peer_account) == (local_account, peer_account)
                     || (body.event_account, body.peer_account) == (peer_account, local_account)
@@ -190,8 +207,9 @@ impl PolicyBody {
         operation_parents: &[OperationId],
         relationship_parents: &[RelationshipEventId],
         source_policy_parent_id: Option<OperationId>,
-    ) -> AcceptedPrivateRelationshipPolicy {
+    ) -> Option<AcceptedPrivateRelationshipPolicy> {
         let (kind, request_id, relationship_reference, operation_reference, overflow) = match self {
+            Self::Retire(_) => return None,
             Self::Ignore(body) => (
                 PrivateRelationshipPolicyKind::Ignore,
                 Some(body.request_id),
@@ -235,7 +253,7 @@ impl PolicyBody {
                 Some(PrivateRelationshipOverflowPolicy::Selector(body.clone())),
             ),
         };
-        AcceptedPrivateRelationshipPolicy {
+        Some(AcceptedPrivateRelationshipPolicy {
             operation_id,
             kind,
             request_id,
@@ -245,7 +263,7 @@ impl PolicyBody {
             operation_parents: operation_parents.to_vec(),
             relationship_parents: relationship_parents.to_vec(),
             source_policy_parent_id,
-        }
+        })
     }
 }
 
@@ -336,7 +354,7 @@ pub fn reduce_private_relationship_policies(
         .filter(|(operation_id, status)| {
             target_operations.contains(operation_id) && **status == Status::Accepted
         })
-        .map(|(operation_id, _)| {
+        .filter_map(|(operation_id, _)| {
             let candidate = &candidates[operation_id];
             candidate.body.summary(
                 *operation_id,
@@ -344,6 +362,23 @@ pub fn reduce_private_relationship_policies(
                 &candidate.relationship_parents,
                 source_policy_parents.get(operation_id).copied(),
             )
+        })
+        .collect();
+    let retirements = statuses
+        .iter()
+        .filter_map(|(operation_id, status)| {
+            if *status != Status::Accepted || !target_operations.contains(operation_id) {
+                return None;
+            }
+            let candidate = &candidates[operation_id];
+            let PolicyBody::Retire(body) = &candidate.body else {
+                return None;
+            };
+            Some(PrivateRelationshipRetirement {
+                operation_id: *operation_id,
+                peer_account: body.peer_account,
+                relationship_parents: candidate.relationship_parents.clone(),
+            })
         })
         .collect();
     let buffered = statuses
@@ -383,6 +418,7 @@ pub fn reduce_private_relationship_policies(
         local_account: input.local_account,
         peer_account: input.peer_account,
         accepted,
+        retirements,
         buffered,
         rejected,
         unscoped_rejected: collection.unscoped_rejections,
@@ -396,7 +432,9 @@ fn source_policy_parents(
 ) -> BTreeMap<OperationId, OperationId> {
     let mut ordered = statuses
         .iter()
-        .filter(|(_, status)| **status == Status::Accepted)
+        .filter(|(id, status)| {
+            **status == Status::Accepted && !matches!(candidates[id].body, PolicyBody::Retire(_))
+        })
         .map(|(operation_id, _)| {
             let candidate = &candidates[operation_id];
             (
@@ -550,6 +588,7 @@ fn decode_candidate(
         match decode_canonical_body::<PrivateRelationshipPolicyPayload>(id_body.payload.as_slice())
         {
             Ok(payload) => payload,
+            Err(CanonicalWireError::Unknown(_)) => return None,
             Err(_) => {
                 return Some(Err(
                     PrivateRelationshipPolicyRejectionReason::InvalidPayload,
@@ -602,10 +641,16 @@ fn decode_policy_body(
         decode_canonical_body(bytes)
             .map(PolicyBody::LaneOverflow)
             .map_err(invalid)
-    } else {
+    } else if payload.policy_kind == PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW {
         decode_canonical_body(bytes)
             .map(PolicyBody::SelectorOverflow)
             .map_err(invalid)
+    } else if payload.policy_kind == PrivateRelationshipPolicyCode::RETIRE {
+        decode_canonical_body(bytes)
+            .map(PolicyBody::Retire)
+            .map_err(invalid)
+    } else {
+        Err(PrivateRelationshipPolicyRejectionReason::InvalidPayload)
     }
 }
 
@@ -643,6 +688,22 @@ fn evaluate_stack_safe(
         bump_traversal(traversal_steps)?;
         let candidate = &candidates[&current_id];
         if let Some(parent_id) = candidate.operation_parents.get(parent_index).copied() {
+            // Retirement is source evidence, never a contact policy parent.
+            if candidates
+                .get(&parent_id)
+                .is_some_and(|parent| matches!(parent.body, PolicyBody::Retire(_)))
+            {
+                statuses.insert(
+                    current_id,
+                    Status::Rejected(
+                        PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
+                            operation_id: parent_id,
+                        },
+                    ),
+                );
+                stack.pop();
+                continue;
+            }
             match statuses.get(&parent_id).copied() {
                 Some(Status::Accepted) => {
                     if let Some(frame) = stack.last_mut() {
@@ -800,7 +861,9 @@ fn validate_selected_body(
                 },
             }
         }
-        PolicyBody::LaneOverflow(_) | PolicyBody::SelectorOverflow(_) => Status::Accepted,
+        PolicyBody::LaneOverflow(_) | PolicyBody::SelectorOverflow(_) | PolicyBody::Retire(_) => {
+            Status::Accepted
+        }
     }
 }
 
