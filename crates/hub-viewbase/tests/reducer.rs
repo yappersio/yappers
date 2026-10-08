@@ -935,6 +935,208 @@ fn missing_current_operation_holds_the_checkpoint_back() {
 }
 
 #[test]
+fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_orders() {
+    use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
+    use hub_viewbase::{
+        account_document::{
+            AccountDocumentDescriptor, DocumentError, DocumentLimits,
+            account_document_operation_key, extract_saved_account_document_with_catalog,
+        },
+        checkpoint::{
+            RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+            reduce_account_sources_with_rotation, rotating_current_set,
+        },
+        reducer::reduce_account_with_rotation,
+    };
+
+    // Both cases exercise an old-document Joined that the rotation may still accept:
+    // above B's covered head, or from B when its selector was not covered at all.
+    for covered_b in [false, true] {
+        let fixture = Fixture::new();
+        let room = RoomId::from_bytes([80; 32]);
+        let ended = (room, RoomOperationId::from_bytes([81; 32]));
+        let rejoined = (room, RoomOperationId::from_bytes([82; 32]));
+        let hint = (
+            AccountId::from_bytes([83; 32]),
+            IrohEndpointId::from_bytes([84; 32]),
+        );
+        let joined_a =
+            fixture.space_directory_joined_operation(&fixture.device_a, 1, None, ended, &[]);
+        let left_a = fixture.space_directory_left_operation(
+            &fixture.device_a,
+            2,
+            Some(operation_id(&joined_a)),
+            ended,
+        );
+        let joined_b = fixture.space_directory_joined_operation(
+            &fixture.device_a,
+            3,
+            Some(operation_id(&left_a)),
+            rejoined,
+            &[],
+        );
+        let refreshed_b = fixture.space_directory_joined_operation(
+            &fixture.device_a,
+            4,
+            Some(operation_id(&joined_b)),
+            rejoined,
+            &[hint],
+        );
+        let sibling_b =
+            fixture.space_directory_joined_operation(&fixture.device_b, 1, None, rejoined, &[]);
+        let mut history = vec![joined_a.clone(), left_a.clone(), joined_b, refreshed_b];
+        if covered_b {
+            history.push(sibling_b.clone());
+        }
+        let old = AccountDocumentDescriptor::account_core(fixture.account_id).unwrap();
+        let container =
+            AccountDocumentDescriptor::account_core_generation(fixture.account_id, 2).unwrap();
+        let documents = DocumentCatalog::new(
+            fixture.account_id,
+            &[old.body.clone(), container.body.clone()],
+        )
+        .unwrap();
+        let before = fixture.account_sources(&history);
+        let sources = ok_sources(&before);
+        let current = rotating_current_set(&sources, &[], None);
+        assert!(
+            current.contains(&operation_id(&left_a)),
+            "original signed Left must be carried"
+        );
+        assert!(
+            !current.contains(&operation_id(&joined_a)),
+            "ended Joined remains superseded"
+        );
+        let checkpoint = prepare_rotating_account_checkpoint(None, &sources, &[]).unwrap();
+        assert_eq!(
+            checkpoint.current_count,
+            u64::try_from(current.len()).unwrap()
+        );
+        let checkpoint_op = fixture.signed_operation(
+            &fixture.device_a,
+            5,
+            Some(operation_id(history.get(3).unwrap())),
+            encode_canonical_body(&AccountOperationPayload {
+                version: WireVersion::new(),
+                operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
+                causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+                operation_body: AccountOperationBody::new(
+                    encode_canonical_body(&checkpoint).unwrap(),
+                )
+                .unwrap(),
+            })
+            .unwrap(),
+            container.body.clone(),
+        );
+        let mut carried: Vec<_> = history
+            .iter()
+            .filter(|op| current.contains(&operation_id(op)))
+            .cloned()
+            .collect();
+        carried.push(checkpoint_op.clone());
+        let mut doc = AutoCommit::new();
+        for op in &carried {
+            doc.put(
+                ROOT,
+                account_document_operation_key(operation_id(op)),
+                ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
+            )
+            .unwrap();
+        }
+        let bytes = doc.save();
+        let extracted = extract_saved_account_document_with_catalog(
+            &container,
+            &bytes,
+            DocumentLimits::production(),
+            &documents,
+        )
+        .unwrap()
+        .0;
+        assert!(
+            extracted.operations.contains(&left_a),
+            "original bytes/signature survive extraction"
+        );
+        // A package too small for its complete signed evidence refuses honestly.
+        // The selector must never drop Left merely to fit the document budget.
+        let tight =
+            DocumentLimits::bounded(16 * 1024 * 1024, 131_072, 1, 16 * 1024 * 1024, 1_024).unwrap();
+        assert!(matches!(
+            extract_saved_account_document_with_catalog(&container, &bytes, tight, &documents,),
+            Err(DocumentError::OperationsLimit { .. })
+        ));
+        let provenance =
+            RotatingCheckpointDocument::from_extracted(&container, &documents, &extracted).unwrap();
+        let late = fixture.space_directory_joined_operation(
+            &fixture.device_b,
+            if covered_b { 2 } else { 1 },
+            covered_b.then(|| operation_id(&sibling_b)),
+            ended,
+            &[],
+        );
+        let mut oracle_history = history.clone();
+        oracle_history.push(late.clone());
+        let oracle = fixture.reduce_sources(&fixture.account_sources(&oracle_history));
+        let mut full = oracle_history;
+        full.push(checkpoint_op);
+        carried.push(late.clone());
+        let external = ExternalContactEvidenceCatalog::empty();
+        for reverse in [false, true] {
+            let fold = |ops: &[SignedOp]| {
+                let mut ops = ops.to_vec();
+                if reverse {
+                    ops.reverse();
+                }
+                let mut chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
+                for op in ops {
+                    let body = &op.unsigned.id_body;
+                    chains
+                        .entry((body.author_device_id, body.author_device_generation))
+                        .or_default()
+                        .push(op);
+                }
+                let reduced = reduce_account_sources_with_rotation(
+                    fixture.account_id,
+                    &fixture.governance,
+                    &chains,
+                    &fixture.manifests,
+                    &VerifiedSignatures::default(),
+                    &documents,
+                    &BTreeMap::from([(2, provenance.clone())]),
+                );
+                assert!(
+                    ok_sources(&reduced).iter().any(|source| source
+                        .accepted()
+                        .iter()
+                        .any(|op| operation_id(op.operation()) == operation_id(&late))),
+                    "late Joined must be accepted, rather than hidden by rejection"
+                );
+                reduce_account_with_rotation(
+                    AccountReducerInput {
+                        account_id: fixture.account_id,
+                        governance: &fixture.governance,
+                        sources: &ok_sources(&reduced),
+                        documents: &documents,
+                        external_contacts: &external,
+                    },
+                    reduced.checkpoint().expect("complete carry applies"),
+                )
+                .unwrap()
+            };
+            let retained = fold(&full);
+            let compacted = fold(&carried);
+            assert_eq!(retained.space_directory(), oracle.space_directory());
+            assert_eq!(compacted.space_directory(), oracle.space_directory());
+            assert!(compacted.space_directory().has_left(ended.0, ended.1));
+            assert_eq!(compacted.space_directory().entries().len(), 1);
+            let entry = &compacted.space_directory().entries()[0];
+            assert_eq!((entry.room_id, entry.membership_operation_id), rejoined);
+            assert_eq!(entry.bootstrap.as_slice(), &[hint]);
+            assert_eq!(entry.joined_at_ms, if covered_b { 1_000 } else { 3_000 });
+        }
+    }
+}
+
+#[test]
 fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_compaction() {
     use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
     use hub_core::domain::{

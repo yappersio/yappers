@@ -361,7 +361,9 @@ pub fn prepare_account_checkpoint(
 }
 
 /// AL6 current operations at the supplied covered heads. Policies, unknown kinds and
-/// legacy contacts are retained; directory selection reads every live incarnation.
+/// legacy contacts are retained; directory selection reads every live incarnation. Original
+/// signed Left operations remain current until an authenticated incarnation floor permits
+/// retirement; carrying another hash-identified incarnation alone proves no succession.
 #[must_use]
 pub fn rotating_current_set(
     sources: &[SourceReduction],
@@ -430,6 +432,12 @@ fn rotating_current_set_from_operations<'a>(
                 payload.operation_body.as_slice(),
             ) {
                 left.insert((record.room_id, record.membership_operation_id));
+                // Preserve the original signed ending evidence, including when no Joined
+                // is held. Late Joined operations above a covered head or from an
+                // uncovered selector must not revive this incarnation after rotation.
+                // Keep every accepted Left: selecting one could lose suppression if that
+                // operation later becomes ineffective under a source freeze.
+                current.insert(id);
                 continue;
             }
         } else if kind == AccountOperationKind::DEVICE_FEATURES {
