@@ -20,6 +20,7 @@ import {
   type RefObject,
 } from "react";
 import { useNavigate } from "react-router";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
@@ -987,7 +988,7 @@ export function ScopedVoiceStageView({
             icon={<TriangleAlert size={16} />}
             title={text.connectedNoAudio}
             actions={
-              <HubButton size="sm" busy={view.pending === "devices"} onClick={onRetryMedia}>
+              <HubButton size="sm" busy={view.pending === "devices"} disabled={isMobileRuntime() && mediaError === "unsupported"} onClick={onRetryMedia}>
                 {text.retryMedia}
               </HubButton>
             }

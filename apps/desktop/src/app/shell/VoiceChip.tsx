@@ -21,11 +21,14 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useShellDrawer } from "./RegionSlots";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileVoiceAvailability.css";
 
 export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: readonly ScopedSpaceSummary[] }) {
   const { messages } = useI18n();
   const drawer = useShellDrawer();
   const channel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
+  const mediaError = useScopedVoiceStore((state) => state.voice?.mediaError ?? null);
   const pending = useScopedVoiceStore((state) => state.pending);
   const speaking = useScopedVoiceStore((state) => state.speakers.speakers.length > 0);
   const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(channel?.spaceId ?? ""));
@@ -69,6 +72,7 @@ export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: re
           <span data-type="caption" data-truncate="" lang={userTextLang(place)}>
             {place}
           </span>
+          {isMobileRuntime() && mediaError !== null && <span className="mobile-voice-availability" role="status">{messages.voice.mediaError(mediaError)}</span>}
         </button>
       </HubTooltip>
       <HubIconButton

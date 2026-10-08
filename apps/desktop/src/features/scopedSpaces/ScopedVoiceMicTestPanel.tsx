@@ -21,6 +21,7 @@ import {
   useShownInputSensitivity,
 } from "./scopedVoiceSensitivity";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 type VoiceText = MessageCatalog["voice"];
 
@@ -100,6 +101,7 @@ export function ScopedVoiceMicTestControls({
   const text = messages.voice;
   const line = micTestStatusLine(status, pending, muted, text);
   const inCall = status.source === "call";
+  const unsupported = isMobileRuntime() && status.error === "unsupported";
   // Hearing needs the test's own devices: not in a call, not while they fail (Try again).
   const hearingUnavailable = inCall || !status.active || status.error !== null;
 
@@ -131,7 +133,7 @@ export function ScopedVoiceMicTestControls({
           icon={<TriangleAlert size={16} />}
           title={text.micTestFailed}
           actions={
-            <HubButton size="sm" busy={pending} onClick={onRetry}>
+            <HubButton size="sm" busy={pending} disabled={unsupported} onClick={onRetry}>
               {text.retryMedia}
             </HubButton>
           }
@@ -149,7 +151,7 @@ export function ScopedVoiceMicTestControls({
           max={MAX_VOICE_INPUT_SENSITIVITY}
           step={1}
           format={text.sensitivityValue}
-          disabled={!sensitivityReady}
+          disabled={!sensitivityReady || unsupported}
           onValueChange={onSensitivityChange}
           onValueCommit={onSensitivityCommit}
         />
