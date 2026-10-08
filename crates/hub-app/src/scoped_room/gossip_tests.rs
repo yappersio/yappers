@@ -507,7 +507,9 @@ async fn isolate_completed_opening_refresh(
         );
         assert!(
             tokio::time::Instant::now() < deadline,
-            "actual bidirectional opening did not complete within LIVE_BOUND"
+            "actual bidirectional opening did not complete within LIVE_BOUND; left: {}; right: {}",
+            left_session.opening_debug_for_test(),
+            right_session.opening_debug_for_test(),
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

@@ -210,6 +210,37 @@ impl Default for Opening {
     }
 }
 impl Opening {
+    #[cfg(test)]
+    pub(super) fn debug_for_test(&self) -> String {
+        let status = self.status();
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let uncovered = state
+            .catalog
+            .iter()
+            .filter(|(topic, digest)| {
+                state.matched.get(*topic) != Some(*digest) && !state.pulled.contains(*topic)
+            })
+            .take(8)
+            .map(|(topic, _)| *topic)
+            .collect::<Vec<_>>();
+        format!(
+            "status={status:?} local_round={} peer_round={} peer_ack={} ack_sent={} work_pending={} refresh_queued={} emission_paused={} local_topics={} peer_topics={} matched={} pulled={} uncovered_first8={uncovered:?}",
+            state.local_round.is_some(),
+            state.round.is_some(),
+            state.peer_ack,
+            state.ack_sent,
+            state.work_pending,
+            state.refresh_since.is_some(),
+            state.refresh_emission_paused,
+            state.local_catalog.len(),
+            state.catalog.len(),
+            state.matched.len(),
+            state.pulled.len(),
+        )
+    }
     /// Isolates gossip/anti-entropy tests after a real complete opening.
     /// Only the refresh timer is paused; stale snapshots and ACKs remain invalid.
     #[cfg(test)]

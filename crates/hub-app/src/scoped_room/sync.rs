@@ -1216,6 +1216,10 @@ impl ScopedSyncHandle {
     ) -> Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce> {
         self.opening.pause_refresh_emission_for_test()
     }
+    #[cfg(test)]
+    pub(super) fn opening_debug_for_test(&self) -> String {
+        self.opening.debug_for_test()
+    }
     pub(super) fn task_id(&self) -> tokio::task::Id {
         self.task.id()
     }
@@ -3953,9 +3957,7 @@ pub(super) fn send_want_ops_with_held_tips(
             .collect::<Vec<_>>();
         // Coalesce by topic and honor the existing announcement batch bound.
         // The responder already stores these tips, so they create no graft.
-        for chunk in
-            tips.chunks(hub_core::limits::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS)
-        {
+        for chunk in tips.chunks(hub_core::limits::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
             let announcements = RoomScopedGossipAnnouncements::new(chunk.to_vec())?;
             if !queue.enqueue_required(RoomScopedFrame {
                 version: WireVersion::new(),
