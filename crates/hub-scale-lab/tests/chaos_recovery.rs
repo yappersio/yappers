@@ -373,7 +373,7 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         .unwrap();
     assert_eq!(batch.complete.item_count, 1);
     assert_eq!(
-        batch.items[0].item,
+        batch.items.as_slice()[0].item,
         MailboxItemFrame::Packet(packet.clone())
     );
     assert_eq!(
