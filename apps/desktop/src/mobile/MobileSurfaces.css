@@ -32,10 +32,187 @@
   }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-toolbar { display: none; }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; min-block-size: 48px; }
+  :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header {
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: var(--hub-space-1);
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header > .hub-part-author {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header > .hub-scope-role-badge {
+    flex: none;
+    align-self: center;
+    margin-inline-start: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header > .hub-part-role {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 28%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header > .hub-part-time {
+    flex: none;
+    align-self: center;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-role-chips {
+    flex-wrap: nowrap;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-role-chip {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] [data-mobile-role-fit] {
+    position: relative;
+    min-block-size: 48px;
+  }
+  :root[data-mobile-runtime] [data-mobile-role-fit] > .hub-part-role-chip {
+    flex: none;
+  }
+  :root[data-mobile-runtime] .mobile-member-role-probe {
+    position: absolute;
+    display: flex;
+    gap: 4px;
+    inline-size: 100%;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+  }
+  :root[data-mobile-runtime] .mobile-member-role-probe > * {
+    flex: none;
+  }
+  :root[data-mobile-runtime] .hub-scope-shared-item.hub-part-root {
+    grid-template-columns: minmax(0, 1fr) auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-shared-item.hub-part-primary {
+    grid-template-columns: auto minmax(0, 1fr);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-shared-item:is(.hub-part-text, .hub-part-name) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-shared-item.hub-part-name .hub-scope-file-name.hub-part-full {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-shared-item.hub-part-name .hub-scope-file-name.hub-part-root {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-shared-item.hub-part-actions button {
+    inline-size: 48px;
+    block-size: 48px;
+  }
+  /* Attachment slots use the message column, never a skin's desktop card width. */
+  :root[data-mobile-runtime] .hub-scope-message-row:is(.hub-part-attachments, .hub-part-attachment-cards) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    align-items: stretch;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-attachments > *,
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-attachment-cards > *,
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row :is(
+    .hub-scope-space-attachment.hub-part-root,
+    .hub-scope-attachment-card.hub-part-root,
+    .hub-scope-inline-attachment.hub-part-root,
+    .hub-scope-inline-attachment.hub-part-body,
+    .hub-scope-inline-attachment.hub-part-file) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-inline-attachment.hub-part-root,
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-inline-attachment.hub-part-body {
+    block-size: auto;
+    overflow: visible;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-inline-attachment:is(.hub-part-image-open, .hub-part-placeholder) {
+    flex: none;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    block-size: 160px;
+    overflow: hidden;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-inline-attachment.hub-part-image-open img {
+    display: block;
+    max-inline-size: 100%;
+    object-fit: contain;
+  }
+  :root[data-mobile-runtime] .hub-scope-inline-attachment.hub-part-root .hub-scope-viewer-player:is(.hub-part-root, .hub-part-stage, .hub-part-video, .hub-part-bar) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card.hub-part-layout {
+    grid-template-columns: 36px minmax(0, 1fr) 48px;
+    grid-template-areas: "icon text action" "message message message";
+    column-gap: var(--hub-space-2);
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card.hub-part-icon {
+    inline-size: 36px;
+    max-inline-size: 36px;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card:is(.hub-part-text, .hub-part-name, .hub-part-size) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card:is(.hub-part-name-start, .hub-part-size) {
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card.hub-part-action {
+    min-inline-size: 0;
+    justify-items: end;
+    align-self: center;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card.hub-part-action button {
+    inline-size: 48px;
+    block-size: 48px;
+    min-inline-size: 48px;
+    min-block-size: 48px;
+  }
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row .hub-scope-attachment-card.hub-part-action .hub-scope-space-attachment.hub-part-state {
+    max-inline-size: 48px;
+    padding-inline: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   :root[data-mobile-runtime] :is(.hub-scope-composer.hub-part-footer, .hub-scope-composer.hub-part-counter) {
     min-block-size: 0;
   }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
+  :root[data-mobile-runtime] :is(.hub-scope-space-composer, .hub-scope-messages-composer) .hub-scope-chat-security.hub-part-root { display: none; }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root {
     flex-shrink: 0;
     padding-inline: 16px;

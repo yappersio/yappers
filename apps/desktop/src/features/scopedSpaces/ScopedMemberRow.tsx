@@ -1,4 +1,6 @@
 import { personPresenceLabel } from "../../shared/presence/personPresence";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileMemberRoles } from "../../mobile/MobileMemberRoles";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import {
@@ -230,13 +232,13 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             )}
           </span>
           {(tag !== null || view.roles.length > 0) && (
-            <span data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
+            <MobileMemberRoles data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
               {tag !== null && (
                 <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
                   {tag.label}
                 </span>
               )}
-              {view.roles.slice(0, 2).map((role) => (
+              {(isMobileRuntime() ? view.roles : view.roles.slice(0, 2)).map((role) => (
                 <span
                   key={role.roleId}
                   data-scope="space-members"
@@ -248,7 +250,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   {role.name}
                 </span>
               ))}
-              {view.roles.length > 2 && (
+              {(isMobileRuntime() ? view.roles.length > 0 : view.roles.length > 2) && (
                 <button
                   type="button"
                   data-scope="space-members"
@@ -260,7 +262,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   +{view.roles.length - 2}
                 </button>
               )}
-            </span>
+            </MobileMemberRoles>
           )}
           {status !== "" && (
             <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
