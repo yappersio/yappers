@@ -2688,6 +2688,7 @@ async fn run(
                     .is_some_and(|allocation| allocation.visit_only)
                 {
                     visit_attempts.insert(abort_handle.id());
+                    priorities.note_visit_started(key.0, now);
                 }
                 dial_started.insert(abort_handle.id(), now);
                 #[cfg(any(test, feature = "scale-lab"))]

@@ -89,6 +89,7 @@ pub(super) struct PriorityRuntime {
     budget_slots: BTreeSet<SessionSlot>,
     legacy_rooms: BTreeSet<RoomId>,
     last_visit: BTreeMap<RoomId, Instant>,
+    visit_started_at: BTreeMap<RoomId, Instant>,
     visit_retry_until: BTreeMap<RoomId, Instant>,
     visit_cursor: Option<RoomId>,
     protected_rotating: bool,
@@ -499,9 +500,37 @@ impl PriorityRuntime {
             0
         };
         let mut ranked = targets;
+        let visiting: BTreeSet<_> = ranked
+            .iter()
+            .filter_map(|key| {
+                (Some(key.0) != on_screen
+                    && !self.legacy_rooms.contains(&key.0)
+                    && self.inputs.contains_key(&key.0)
+                    && !plan.rooms.contains_key(&key.0))
+                .then_some(key.0)
+            })
+            .collect();
+        let service_at = |room: &RoomId| {
+            self.last_visit
+                .get(room)
+                .into_iter()
+                .chain(self.visit_started_at.get(room))
+                .max()
+        };
         ranked.sort_by(|a, b| {
+            let a_visit = visiting.contains(&a.0);
+            let b_visit = visiting.contains(&b.0);
             self.book
-                .compare_priority(a.0, b.0)
+                .compare_priority_group(a.0, b.0)
+                .then_with(|| a_visit.cmp(&b_visit))
+                .then_with(|| {
+                    if a_visit {
+                        service_at(&a.0).cmp(&service_at(&b.0))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| self.book.compare_priority(a.0, b.0))
                 .then_with(|| preferred.contains(b).cmp(&preferred.contains(a)))
                 .then_with(|| a.1.cmp(&b.1))
         });
@@ -583,6 +612,12 @@ impl PriorityRuntime {
         accepted
     }
 
+    pub(super) fn note_visit_started(&mut self, room: RoomId, now: Instant) {
+        if self.inputs.contains_key(&room) {
+            self.visit_started_at.insert(room, now);
+        }
+    }
+
     pub(super) fn note_visit_end(&mut self, room: RoomId, complete: bool, now: Instant) {
         if !self.inputs.contains_key(&room) {
             return;
@@ -626,6 +661,7 @@ impl PriorityRuntime {
             self.inputs.remove(&room);
             self.book.remove(room);
             self.last_visit.remove(&room);
+            self.visit_started_at.remove(&room);
             self.visit_retry_until.remove(&room);
             self.visitable_rooms.remove(&room);
             self.unread_available.remove(&room);

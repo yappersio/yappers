@@ -156,6 +156,16 @@ impl SessionPriorityBook {
         }
     }
 
+    /// Scheduling class only; visit fairness must not override mention/mirror priority.
+    pub(super) fn compare_priority_group(&self, left: RoomId, right: RoomId) -> Ordering {
+        match (self.rooms.get(&left), self.rooms.get(&right)) {
+            (Some((_, left)), Some((_, right))) => left.group.cmp(&right.group),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    }
+
     /// Inclusive room-id cursor with one wrap; the scan budget precedes runtime filtering.
     pub fn room_ids_from(
         &self,
