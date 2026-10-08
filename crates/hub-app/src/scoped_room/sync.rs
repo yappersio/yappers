@@ -1183,6 +1183,12 @@ impl ScopedSyncHandle {
             status
         }
     }
+    #[cfg(test)]
+    pub(super) fn pause_opening_refresh_emission_for_test(
+        &self,
+    ) -> Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce> {
+        self.opening.pause_refresh_emission_for_test()
+    }
     pub(super) fn task_id(&self) -> tokio::task::Id {
         self.task.id()
     }
@@ -3881,18 +3887,63 @@ fn release_parked_heads(
 /// SR-A1: asks this session's peer for `ids` with one must-deliver
 /// `WantOps` -- what the room's repairs (`super::repair`) send, and nothing
 /// else does: a lane chain it names at two positions or more asks for the
-/// chain's range from the least of them, the requester's tip there
-/// ([`serve_want_ops`]). `false` when the writer refused it past its reply
-/// cap, and it was never sent.
+/// chain's range from the least of them. An actual local tip is announced
+/// first, so a multi-ID want never implies that an unknown lowest ID is held.
+/// `false` when the writer refused the hint or request past its reply cap;
+/// repairs keep the ask pending and retry it.
 pub(super) fn send_want_ops(
     queue: &WriterQueue,
     ids: &[RoomOperationId],
 ) -> Result<bool, ScopedSyncError> {
+    send_want_ops_with_held_tips(queue, ids, &[])
+}
+
+pub(super) fn send_want_ops_with_held_tips(
+    queue: &WriterQueue,
+    ids: &[RoomOperationId],
+    held_tips: &[(RoomScopeId, RoomOperationId)],
+) -> Result<bool, ScopedSyncError> {
+    use hub_core::room_scoped_session::{
+        RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
+    };
+    let operation_ids = RoomScopedWantOpsList::new(ids.to_vec())?;
+    if held_tips.len() > ROOM_SCOPED_SESSION_WANT_OPERATIONS {
+        return Err(ScopedSyncError::Protocol(
+            "repair held-tip batch exceeds wanted-ID bound",
+        ));
+    }
+    let mut by_topic = BTreeMap::<RoomScopeId, BTreeSet<RoomOperationId>>::new();
+    for &(topic, operation_id) in held_tips {
+        by_topic.entry(topic).or_default().insert(operation_id);
+    }
+    for (topic, tips) in by_topic {
+        let tips = tips
+            .into_iter()
+            .map(|operation_id| RoomScopedGossipAnnouncement {
+                operation_id,
+                round: 1,
+            })
+            .collect::<Vec<_>>();
+        // Coalesce by topic and honor the existing announcement batch bound.
+        // The responder already stores these tips, so they create no graft.
+        for chunk in
+            tips.chunks(hub_core::room_scoped_session::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS)
+        {
+            let announcements = RoomScopedGossipAnnouncements::new(chunk.to_vec())?;
+            if !queue.enqueue_required(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::GossipIHave {
+                    topic,
+                    announcements,
+                },
+            })? {
+                return Ok(false);
+            }
+        }
+    }
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
-        kind: RoomScopedFrameKind::WantOps {
-            operation_ids: RoomScopedWantOpsList::new(ids.to_vec())?,
-        },
+        kind: RoomScopedFrameKind::WantOps { operation_ids },
     };
     // ADR 0055 plan slice S26: a `WantOps` request this side is issuing is
     // must-deliver, not droppable -- see `WriterQueue::enqueue_required`'s
@@ -5278,8 +5329,9 @@ async fn serve_want_ops(
         .filter_map(|positions| positions.first())
         .filter_map(|(place, _)| Some((place.lane_scope, *lanes.get(&place.lane_scope)?)))
         .collect();
-    // SR-A1: the least position of each chain asked for at two or more, the
-    // requester's tip when the chain is a range repair's.
+    // SR-A1: the least position of each chain asked for at two or more.
+    // It is an exclusive repair tip only when an earlier hint proves it held;
+    // otherwise this is an inclusive multi-ID request.
     let tips: BTreeMap<_, (index::ContentPlace, RoomOperationId)> = asked
         .iter()
         .filter(|(_, positions)| positions.len() > 1)
@@ -5292,9 +5344,11 @@ async fn serve_want_ops(
         .collect();
     // An operation asked for again did not stay with the peer -- it waited,
     // or was dropped there -- so nothing sent is taken for held any more. A
-    // range's tip, which the peer holds, is not asked for again.
+    // explicitly held range tip is not asked for again. An unknown low ID
+    // remains a genuine ask, even when it appears with higher IDs.
     let range_tips: BTreeSet<RoomOperationId> = tips
         .values()
+        .filter(|(_, operation_id)| peer.held.contains(operation_id))
         .map(|(_, operation_id)| *operation_id)
         .collect();
     let asked_again = operation_ids
@@ -5737,9 +5791,11 @@ fn lane_answer(
                     let asked = want.lowest.saturating_sub(1);
                     if forked {
                         Some((asked, RoomOperationId::from_bytes([u8::MAX; 32])))
-                    } else if let Some(tip) = want.range_tip {
-                        // The range request itself names this held low tip;
-                        // it need not arrive first in a separate heads round.
+                    } else if let Some(tip) =
+                        want.range_tip.filter(|tip| peer.held.contains(&tip.1))
+                    {
+                        // An authenticated prior hint proves this exact low
+                        // tip is held. A multi-ID request alone cannot prove it.
                         Some(tip)
                     } else if want.chased {
                         peer.shown_position(&key).map(|position| {

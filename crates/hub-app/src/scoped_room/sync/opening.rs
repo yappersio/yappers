@@ -33,6 +33,8 @@ struct State {
     local_rounds: VecDeque<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
     peer_rounds: VecDeque<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
     refresh_since: Option<Instant>,
+    #[cfg(test)]
+    refresh_emission_paused: bool,
     local_catalog: BTreeMap<RoomScopeId, RoomScopedHeadsDigest>,
     local_round: Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
     peer_ack: bool,
@@ -187,6 +189,8 @@ impl Default for Opening {
                 local_rounds: VecDeque::new(),
                 peer_rounds: VecDeque::new(),
                 refresh_since: None,
+                #[cfg(test)]
+                refresh_emission_paused: false,
                 round: None,
                 local_catalog: BTreeMap::new(),
                 local_round: None,
@@ -206,6 +210,20 @@ impl Default for Opening {
     }
 }
 impl Opening {
+    /// Isolates gossip/anti-entropy tests after a real complete opening.
+    /// Only the refresh timer is paused; stale snapshots and ACKs remain invalid.
+    #[cfg(test)]
+    pub(super) fn pause_refresh_emission_for_test(
+        &self,
+    ) -> Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.refresh_emission_paused = true;
+        self.1.notify_one();
+        state.local_round
+    }
     pub(super) fn capacity_fallback(&self) {
         self.0
             .lock()
@@ -251,13 +269,35 @@ impl Opening {
     pub(super) async fn refresh_due(&self) {
         loop {
             let notified = self.1.notified();
-            let since = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .refresh_since;
+            let since = {
+                let state = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                #[cfg(test)]
+                {
+                    if state.refresh_emission_paused {
+                        None
+                    } else {
+                        state.refresh_since
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    state.refresh_since
+                }
+            };
             if let Some(since) = since {
                 tokio::time::sleep_until(since + OPENING_REFRESH_COALESCE).await;
+                #[cfg(test)]
+                if self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .refresh_emission_paused
+                {
+                    continue;
+                }
                 return;
             }
             notified.await;

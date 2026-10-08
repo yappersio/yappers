@@ -1843,6 +1843,10 @@ impl RepairState {
                 RepairTarget::Lane { tip: Some(tip), .. } => (tip.0, page_end),
                 _ => (0, u64::MAX),
             };
+            let held_tip = match (repair.topic, &repair.target) {
+                (Some(topic), RepairTarget::Lane { tip: Some(tip), .. }) => Some((topic, tip.1)),
+                _ => None,
+            };
             let Some(session) = self.sessions.get_mut(&session_key) else {
                 continue;
             };
@@ -1865,6 +1869,7 @@ impl RepairState {
                         session: session_key,
                         lane,
                         ids: Vec::new(),
+                        held_tips: Vec::new(),
                         operations: 0,
                         keys: Vec::new(),
                     });
@@ -1873,6 +1878,9 @@ impl RepairState {
                 }
             };
             frame.ids.extend(named.iter().copied());
+            if let Some(tip) = held_tip {
+                frame.held_tips.push(tip);
+            }
             frame.operations += operations;
             frame.keys.push((key, span));
             self.waiting.remove(&place);
@@ -1898,7 +1906,12 @@ impl RepairState {
                 .sessions
                 .get(&frame.session)
                 .and_then(|session| session.queue.upgrade())
-                .is_some_and(|queue| matches!(sync::send_want_ops(&queue, &frame.ids), Ok(true)));
+                .is_some_and(|queue| {
+                    matches!(
+                        sync::send_want_ops_with_held_tips(&queue, &frame.ids, &frame.held_tips),
+                        Ok(true)
+                    )
+                });
             if sent {
                 #[cfg(feature = "scale-lab")]
                 let lab_peer = self.sessions.get(&frame.session).and_then(|session| {
@@ -2015,6 +2028,8 @@ struct WantFrame {
     /// Ranges, rather than operation repairs.
     lane: bool,
     ids: Vec<RoomOperationId>,
+    /// Actual locally held range tips, announced before the request.
+    held_tips: Vec<(RoomScopeId, RoomOperationId)>,
     operations: u64,
     /// Its repairs, each with the span of its chain an answer brings.
     keys: Vec<(RepairKey, (u64, u64))>,

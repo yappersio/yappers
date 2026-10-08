@@ -475,6 +475,44 @@ async fn settle() {
     }
 }
 
+/// These two gossip-specific cases must not mistake new opening refresh
+/// repairs for nudge fan-out. Startup still completes over the actual link;
+/// only later refresh emission is paused, never ACK/snapshot validation.
+async fn isolate_completed_opening_refresh(
+    left: &TestAccount,
+    left_session: &sync::ScopedSyncHandle,
+    right: &TestAccount,
+    right_session: &sync::ScopedSyncHandle,
+    room_id: RoomId,
+) {
+    let deadline = tokio::time::Instant::now() + LIVE_BOUND;
+    loop {
+        if left_session.opening_status_at(&left.app, room_id) == sync::OpeningStatus::Complete
+            && right_session.opening_status_at(&right.app, room_id) == sync::OpeningStatus::Complete
+        {
+            let left_round = left_session
+                .pause_opening_refresh_emission_for_test()
+                .expect("actual left opening round");
+            let right_round = right_session
+                .pause_opening_refresh_emission_for_test()
+                .expect("actual right opening round");
+            eprintln!(
+                "gossip isolation: completed opening rounds {left_round:?}/{right_round:?}; subsequent refresh emission paused"
+            );
+            return;
+        }
+        assert!(
+            !left_session.is_finished() && !right_session.is_finished(),
+            "opening sessions stay live"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "actual bidirectional opening did not complete within LIVE_BOUND"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn test_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2328,6 +2366,9 @@ async fn missed_operation_converges_through_a_digest_mismatch() {
     );
     settle().await;
 
+    isolate_completed_opening_refresh(&member, &member_session, &owner, &owner_session, room_id)
+        .await;
+
     let objects = objects
         .into_iter()
         .map(|object| RoomScopedAdmissionObject {
@@ -2341,6 +2382,11 @@ async fn missed_operation_converges_through_a_digest_mismatch() {
         .admit_batch_from_peer(room_id, vec![message], objects, member.account_id())
         .expect("the owner admits the message as pulled from the member");
     assert_eq!(report.admitted, vec![message_id], "{report:?}");
+    assert_ne!(
+        owner_session.opening_status_at(&owner.app, room_id),
+        sync::OpeningStatus::Complete,
+        "paused emission never lets the old opening ACK cover a changed snapshot"
+    );
     let _ = sync::take_written_frames();
 
     let before_round = first_round
@@ -2652,6 +2698,9 @@ async fn operation_pulled_on_a_nudge_nudges_nobody() {
     );
     settle().await;
 
+    isolate_completed_opening_refresh(&third, &third_session, &owner, &owner_session, room_id)
+        .await;
+
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (112, 113)).await;
     // The member's first heads of its lane start the owner's session, as its
     // opening round would, and name nothing the owner lacks; everything the
@@ -2691,6 +2740,11 @@ async fn operation_pulled_on_a_nudge_nudges_nobody() {
     assert!(
         arrives(&owner, member_lane, message_id, LIVE_BOUND, &sessions).await,
         "the owner never admitted the message it pulled"
+    );
+    assert_ne!(
+        owner_session.opening_status_at(&owner.app, room_id),
+        sync::OpeningStatus::Complete,
+        "paused emission never lets the old opening ACK cover a changed snapshot"
     );
     let before_round = first_round
         .saturating_duration_since(tokio::time::Instant::now())
