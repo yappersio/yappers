@@ -4167,10 +4167,8 @@ impl ScopedRoomUseCases {
         let membership = if authored_governance.is_empty() {
             None
         } else {
-            action_capacity::committed_membership(
-                &governance::state(&self.app, room_id)?,
-                author_account_id,
-            )
+            let state = governance::state(&self.app, room_id)?;
+            action_capacity::committed_membership(state.as_ref(), author_account_id)
         };
         let mut occupancy =
             membership.map(|_| self.app.action_slots.space_commit(author_account_id));

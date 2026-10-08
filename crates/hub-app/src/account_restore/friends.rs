@@ -266,7 +266,7 @@ impl FriendRecoveryDiscovery {
                     let registry = Arc::clone(&registry);
                     let endpoint = endpoint.clone();
                     active.spawn(async move{
-                        let result=async {
+                        let result: Result<bool, hub_net::short_code_registry::ShortCodeRegistryError> = async {
                             let Some(locator)=registry.resolve_restore_locator(peer,now()).await? else{return Ok(false);};
                             let destination=hub_net::endpoint_addr_from_hints(locator.claimant_endpoint_id,&locator.direct_addresses,&locator.relay_urls).map_err(|_|hub_net::short_code_registry::ShortCodeRegistryError::Corrupt)?;
                             let connection=HubDialer::new(HubProtocol::RestoreRendezvous).connect(&endpoint,destination).await.map_err(|_|hub_net::short_code_registry::ShortCodeRegistryError::Unreachable)?;

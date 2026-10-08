@@ -5,7 +5,7 @@ use hub_core::ids::{AccountId, RoomId, RoomOperationId};
 use hub_room::GovernanceState;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, PoisonError},
+    sync::PoisonError,
 };
 
 fn effective(

@@ -2418,10 +2418,8 @@ impl ScopedRoomUseCases {
             .any(|(table, _, _)| table == hub_store::RoomScopedIndexTable::GovRecords);
         let local = self.local_account_id()?;
         let membership = if changed {
-            super::action_capacity::committed_membership(
-                &governance::state(&self.app, room_id)?,
-                local,
-            )
+            let state = governance::state(&self.app, room_id)?;
+            super::action_capacity::committed_membership(state.as_ref(), local)
         } else {
             None
         };

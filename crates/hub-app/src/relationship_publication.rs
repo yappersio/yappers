@@ -277,11 +277,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 let published = finalize_account_view(store, local_account, packet_id)?;
                 self.app
                     .remember_network_route_projection(published.projection, published.receipt);
-                reconcile_peer_retirement(
-                    self.app,
-                    candidate.marker.local_account,
-                    published.peer,
-                )?;
+                reconcile_peer_retirement(self.app, local_account, published.peer)?;
                 self.app
                     .notify_peer_account_state_changed(local_account, published.peer);
                 Ok(RelationshipPublicationRecoveryOutcome::PublishedCompleted)
