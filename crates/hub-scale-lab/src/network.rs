@@ -911,6 +911,7 @@ async fn liveness_inner(
         clock: &clock,
         nodes: &nodes,
         spaces: &spaces,
+        runtimes: &runtimes,
         wire: &wire,
     };
     let measured = run.measure(graft_probe).await;
@@ -1006,6 +1007,7 @@ struct Run<'run> {
     clock: &'run LabClock,
     nodes: &'run [NetNode],
     spaces: &'run [NetSpace],
+    runtimes: &'run [LabSessionRuntime],
     wire: &'run WireCount,
 }
 
@@ -1268,7 +1270,19 @@ impl Run<'_> {
         for (index, space) in self.spaces.iter().enumerate().skip(1) {
             let sender = index % self.nodes.len();
             let text = format!("off screen {index}");
-            let (_, deliveries) = self.deliver(space, sender, &text, DELIVERY_BOUND).await?;
+            self.wire.start();
+            let (operation, deliveries) =
+                self.deliver(space, sender, &text, DELIVERY_BOUND).await?;
+            let _unmeasured_bytes = self.wire.stop();
+            if deliveries
+                .iter()
+                .any(|delivery| delivery.is_none_or(|latency| latency > ANY_SPACE_GATE))
+            {
+                // Only diagnose after the immutable measured result is fixed.
+                // Neither this query nor late arrivals extend or repair its gate.
+                self.diagnose_offscreen_failure(space, sender, operation, &deliveries)
+                    .await?;
+            }
             any_space.extend(deliveries);
         }
 
@@ -1295,6 +1309,57 @@ impl Run<'_> {
             message_session_events,
             message_counters,
         })
+    }
+
+    async fn diagnose_offscreen_failure(
+        &self,
+        space: &NetSpace,
+        sender: usize,
+        operation: RoomOperationId,
+        deliveries: &[Option<Duration>],
+    ) -> LabResult<()> {
+        let receivers: Vec<_> = (0..self.nodes.len())
+            .filter(|index| *index != sender)
+            .collect();
+        let failed: Vec<_> = receivers
+            .into_iter()
+            .zip(deliveries)
+            .filter(|(_, latency)| latency.is_none_or(|latency| latency > ANY_SPACE_GATE))
+            .map(|(index, latency)| (index, *latency))
+            .collect();
+        let traces: Vec<_> = self
+            .wire
+            .frame_traces()
+            .into_iter()
+            .filter(|trace| trace.operation == operation)
+            .take(32)
+            .collect();
+        eprintln!(
+            "offscreen failure: room={:?}, operation={operation:?}, sender={sender}, failed={failed:?}; written frames (not received/admitted)={traces:?}",
+            space.room_id
+        );
+        for index in std::iter::once(sender)
+            .chain(failed.iter().map(|(index, _)| *index))
+            .take(16)
+        {
+            let node = &self.nodes[index];
+            let pending = LabAdmissionPaths::pending_reason(node.app()?, operation);
+            let runtime = &self.runtimes[index];
+            let state = tokio::time::timeout(Duration::from_millis(100), async {
+                (
+                    runtime.connected_peers(space.room_id).await,
+                    runtime.session_budget_snapshot().await,
+                    runtime.room_session_priority(space.room_id).await,
+                )
+            })
+            .await;
+            eprintln!(
+                "offscreen endpoint: index={index}, account={:?}, endpoint={:?}, pending={pending:?}, actual runtime state={state:?}",
+                node.account_id(),
+                node.identity.iroh_endpoint_id()
+            );
+        }
+        Ok(())
     }
 
     /// A two-device old-cache control fixture after measured deliveries. Frames
