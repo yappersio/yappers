@@ -2,6 +2,270 @@
 //! Pending credentials establish no active local identity or governance authority.
 
 use hub_core::ids::{AccountId, DeviceId, IrohEndpointId};
+use hub_crypto::{
+    DeviceVaultSession, RootVaultSession, VaultPassword, VaultProtectorKind, VaultRecordKind,
+};
+use hub_store::VaultKey;
+pub(crate) mod friends;
+mod legacy;
+mod runtime;
+pub use runtime::{AccountRestoreError, AccountRestoreRuntime};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+pub(crate) struct RestoreCredentials {
+    pub(crate) root: RootVaultSession,
+    pub(crate) device: DeviceVaultSession,
+    pub(crate) nonce: [u8; 32],
+}
+
+#[derive(Default)]
+pub(crate) struct AccountRestoreState {
+    credentials: Mutex<Option<Arc<RestoreCredentials>>>,
+    legacy_requested: AtomicBool,
+    pub(crate) owner: AtomicU64,
+    pub(crate) cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    pub(crate) transient: Mutex<Option<(u64, AccountRestoreStatus)>>,
+}
+
+impl AccountRestoreState {
+    pub(crate) fn clear_credentials(&self) {
+        self.credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+    pub(crate) fn credentials(&self, nonce: [u8; 32]) -> Option<Arc<RestoreCredentials>> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|keys| keys.nonce == nonce)
+            .cloned()
+    }
+}
+
+impl crate::HubApp {
+    pub(crate) async fn remember_initial_restore_password(
+        &self,
+        pending: &hub_store::PendingAccountRestore,
+        password: &VaultPassword,
+    ) -> Result<(), crate::AppPasswordError> {
+        let owner = self.account_restore.owner.load(Ordering::Acquire);
+        let root = pending
+            .root_vault()
+            .unlock_root_platform_user()
+            .await
+            .map_err(crate::AppPasswordError::Vault)?;
+        let device = pending
+            .device_vault()
+            .unlock_device_password(password, &mut hub_crypto::UnlockThrottle::default(), 0)
+            .map_err(crate::AppPasswordError::Vault)?;
+        self.install_restore_credentials(pending, root, device, owner)
+    }
+
+    /// Pending restore credentials are App-owned; a UI lock cancels their owner before clearing them.
+    pub fn lock_pending_account_restore(&self) {
+        let mut slot = self
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = self.account_restore.owner.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(cancel) = slot.take() {
+            cancel.cancel();
+        }
+        self.account_restore
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Ok(Some(status)) = self.store().pending_account_restore()
+            && status.phase != hub_store::AccountRestoreJournalPhase::Ready
+            && self.account_restore.owner.load(Ordering::Acquire) == generation
+        {
+            let _ = self.store().update_account_restore(
+                status.attempt_generation,
+                status.phase,
+                status.reason,
+                status.retry_at_ms,
+                false,
+            );
+        }
+    }
+
+    pub(crate) fn restore_password_is_open(&self, nonce: [u8; 32]) -> bool {
+        self.account_restore.credentials(nonce).is_some()
+    }
+
+    pub(crate) async fn unlock_restore_password(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<(), crate::AppPasswordError> {
+        let owner = self.account_restore.owner.load(Ordering::Acquire);
+        let pending = self
+            .store()
+            .pending_restore_material()
+            .map_err(crate::AppPasswordError::Store)?
+            .ok_or(crate::AppPasswordError::AccountNotInitialized)?;
+        let account = pending.status().account_id;
+        let root_key = VaultKey::new(account, VaultRecordKind::Root);
+        let device_key = VaultKey::new(account, VaultRecordKind::Device);
+        self.require_restore_vaults(&pending)?;
+        let store = Arc::clone(&self.store);
+        let root_password =
+            pending.root_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id;
+        let device_password =
+            pending.device_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id;
+        let (root, device) = crate::app_password::blocking(move || {
+            let root = if root_password {
+                Some(
+                    store
+                        .vault()
+                        .unlock_root_password(root_key, &password, now_ms),
+                )
+            } else {
+                None
+            };
+            let device = if device_password {
+                Some(
+                    store
+                        .vault()
+                        .unlock_device_password(device_key, &password, now_ms),
+                )
+            } else {
+                None
+            };
+            (root, device)
+        })
+        .await?;
+        let root = match root {
+            Some(root) => root.map_err(|error| self.password_unlock_error(root_key, error))?,
+            None => self
+                .store()
+                .vault()
+                .unlock_root_platform_user(root_key)
+                .await
+                .map_err(|error| self.password_unlock_error(root_key, error))?,
+        };
+        let device = match device {
+            Some(device) => {
+                device.map_err(|error| self.password_unlock_error(device_key, error))?
+            }
+            None => self
+                .store()
+                .vault()
+                .unlock_exact_device_platform_user(device_key, pending.device_vault())
+                .await
+                .map_err(|error| self.password_unlock_error(device_key, error))?
+                .ok_or(crate::AppPasswordError::Conflict)?,
+        };
+        self.install_restore_credentials(&pending, root, device, owner)
+    }
+
+    fn require_restore_vaults(
+        &self,
+        pending: &hub_store::PendingAccountRestore,
+    ) -> Result<(), crate::AppPasswordError> {
+        for (kind, expected) in [
+            (VaultRecordKind::Root, pending.root_vault()),
+            (VaultRecordKind::Device, pending.device_vault()),
+        ] {
+            let actual = self
+                .store()
+                .vault()
+                .load(VaultKey::new(pending.status().account_id, kind))
+                .map_err(crate::AppPasswordError::Store)?;
+            if actual
+                .record()
+                .encode()
+                .map_err(crate::AppPasswordError::Vault)?
+                != expected.encode().map_err(crate::AppPasswordError::Vault)?
+            {
+                return Err(crate::AppPasswordError::Conflict);
+            }
+        }
+        Ok(())
+    }
+
+    fn install_restore_credentials(
+        &self,
+        pending: &hub_store::PendingAccountRestore,
+        root: RootVaultSession,
+        device: DeviceVaultSession,
+        owner: u64,
+    ) -> Result<(), crate::AppPasswordError> {
+        self.require_restore_vaults(pending)?;
+        let current = self
+            .store()
+            .pending_restore_material()
+            .map_err(crate::AppPasswordError::Store)?
+            .ok_or(crate::AppPasswordError::Conflict)?;
+        if current.nonce() != pending.nonce()
+            || root.root().account_id() != pending.status().account_id
+            || device.device().device_id() != pending.status().device_id
+            || device.device().generation() != pending.status().device_generation
+            || crate::local_device::iroh_secret(device.iroh_endpoint_secret())
+                .public()
+                .as_bytes()
+                != pending.status().endpoint_id.as_bytes()
+        {
+            return Err(crate::AppPasswordError::Conflict);
+        }
+        let mut credentials = self
+            .account_restore
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.account_restore.owner.load(Ordering::Acquire) != owner {
+            return Err(crate::AppPasswordError::Conflict);
+        }
+        *credentials = Some(Arc::new(RestoreCredentials {
+            root,
+            device,
+            nonce: pending.nonce(),
+        }));
+        Ok(())
+    }
+
+    pub(crate) async fn open_platform_restore_credentials(
+        &self,
+        pending: &hub_store::PendingAccountRestore,
+    ) -> Result<Arc<RestoreCredentials>, crate::AppPasswordError> {
+        let owner = self.account_restore.owner.load(Ordering::Acquire);
+        if let Some(keys) = self.account_restore.credentials(pending.nonce()) {
+            return Ok(keys);
+        }
+        if pending.root_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id
+            || pending.device_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id
+        {
+            return Err(crate::AppPasswordError::CurrentRequired);
+        }
+        self.require_restore_vaults(pending)?;
+        let root_key = VaultKey::new(pending.status().account_id, VaultRecordKind::Root);
+        let device_key = VaultKey::new(pending.status().account_id, VaultRecordKind::Device);
+        let root = self
+            .store()
+            .vault()
+            .unlock_root_platform_user(root_key)
+            .await
+            .map_err(|error| self.password_unlock_error(root_key, error))?;
+        let device = self
+            .store()
+            .vault()
+            .unlock_exact_device_platform_user(device_key, pending.device_vault())
+            .await
+            .map_err(|error| self.password_unlock_error(device_key, error))?
+            .ok_or(crate::AppPasswordError::Conflict)?;
+        self.install_restore_credentials(pending, root, device, owner)?;
+        self.account_restore
+            .credentials(pending.nonce())
+            .ok_or(crate::AppPasswordError::Conflict)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountRestorePhase {
@@ -105,9 +369,56 @@ impl From<hub_store::AccountRestoreJournalStatus> for AccountRestoreStatus {
 }
 
 impl crate::HubApp {
+    /// Resolver rejection is a repair trigger, never evidence of recovered authority.
+    /// Exact registration epoch, including after its owned task has joined.
+    pub fn account_restore_owner_is_current(&self, owner: u64) -> bool {
+        self.account_restore.owner.load(Ordering::Acquire) == owner
+    }
+    pub fn legacy_account_restore_requested(&self) -> bool {
+        self.account_restore
+            .legacy_requested
+            .load(Ordering::Acquire)
+    }
+    pub(crate) fn request_legacy_account_restore(&self, identity: hub_store::LocalIdentity) {
+        if identity.kind() == hub_store::LocalIdentityKind::Root {
+            if !self
+                .account_restore
+                .legacy_requested
+                .swap(true, Ordering::AcqRel)
+            {
+                let _ = self.publish_state_invalidation(
+                    identity.account_id(),
+                    [crate::StateInvalidationScope::NetworkRoutes],
+                );
+            }
+        }
+    }
     pub fn account_restore_status(&self) -> hub_store::StoreResult<Option<AccountRestoreStatus>> {
-        self.store()
-            .pending_account_restore()
-            .map(|status| status.map(Into::into))
+        let live = self
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|owner| !owner.is_cancelled());
+        if let Some((generation, status)) = self
+            .account_restore
+            .transient
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            && *generation == self.account_restore.owner.load(Ordering::Acquire)
+        {
+            let mut status = status.clone();
+            status.retrying &= live;
+            return Ok(Some(status));
+        }
+        self.store().pending_account_restore().map(|status| {
+            status.map(|status| {
+                let mut status: AccountRestoreStatus = status.into();
+                status.retrying &= live;
+                status
+            })
+        })
     }
 }

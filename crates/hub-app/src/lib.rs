@@ -176,7 +176,8 @@ pub use account_projection::{
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
-    AccountRestoreOutcome, AccountRestorePhase, AccountRestoreReason, AccountRestoreStatus,
+    AccountRestoreError, AccountRestoreOutcome, AccountRestorePhase, AccountRestoreReason,
+    AccountRestoreRuntime, AccountRestoreStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError};
@@ -595,6 +596,8 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     network_route_changes: network_route_changes::NetworkRouteChanges,
+    account_restore: account_restore::AccountRestoreState,
+    friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active.
     friend_packet_connections: hub_net::ConnectionPool,
@@ -720,6 +723,8 @@ impl HubApp {
             ),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
+            account_restore: account_restore::AccountRestoreState::default(),
+            friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),

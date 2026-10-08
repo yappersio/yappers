@@ -63,6 +63,7 @@ pub struct AccountProtocolServer {
     scoped_room_inbound: Mutex<Option<mpsc::Receiver<Arc<dyn ScopedLink>>>>,
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
+    friend_recovery: Option<crate::account_restore::friends::FriendRecoveryDiscovery>,
     /// DM calls ring out from the router's endpoint until this is dropped
     /// (`crate::dm_call`): first thing at shutdown, so no clone of the
     /// endpoint outlives it and the next start binds the same port.
@@ -228,6 +229,14 @@ impl AccountProtocolServer {
                 // keep a handshake budget strangers cannot use up.
                 .with_known_peers(app.known_peer_endpoints())
                 .accept_handler(
+                    HubProtocol::FriendRecovery,
+                    crate::account_restore::friends::history_handler(
+                        Arc::clone(&app),
+                        identity.account_id(),
+                        local_endpoint_id,
+                    ),
+                )?
+                .accept_handler(
                     HubProtocol::Pairing,
                     PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
                 )?
@@ -298,7 +307,17 @@ impl AccountProtocolServer {
         if let Some(recovery) = recovery.clone() {
             builder = match builder.accept_handler(
                 HubProtocol::AccountRecovery,
-                AccountRecoveryHandler::new(Arc::clone(&app), recovery),
+                AccountRecoveryHandler::new(Arc::clone(&app), recovery.clone()),
+            ) {
+                Ok(builder) => builder,
+                Err(error) => {
+                    shutdown_endpoint.close().await;
+                    return Err(error.into());
+                }
+            };
+            builder = match builder.accept_handler(
+                HubProtocol::AccountRecoveryPaged,
+                AccountRecoveryHandler::new_paged(Arc::clone(&app), recovery.clone()),
             ) {
                 Ok(builder) => builder,
                 Err(error) => {
@@ -378,6 +397,13 @@ impl AccountProtocolServer {
                 hub_net::endpoint_addr_from_id(endpoint_id).ok()
             }),
         );
+        let friend_recovery = (mode != EndpointMode::LocalOnly).then(|| {
+            crate::account_restore::friends::FriendRecoveryDiscovery::spawn(
+                &app,
+                endpoint.clone(),
+                identity.account_id(),
+            )
+        });
         Ok((
             Self {
                 app,
@@ -389,6 +415,7 @@ impl AccountProtocolServer {
                 scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
                 router,
                 recovery,
+                friend_recovery,
                 dm_call_network,
             },
             content_runtime,
@@ -491,6 +518,9 @@ impl AccountProtocolServer {
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
+        if let Some(discovery) = self.friend_recovery {
+            discovery.shutdown().await;
+        }
         // The call in progress ends while the network still carries it, and
         // DM calls let go of the endpoint before it closes.
         drop(self.dm_call_network);

@@ -322,6 +322,9 @@ impl HubApp {
                 .await?
         };
         if outcome.outcome != MailboxOutcome::ACCEPTED {
+            if outcome.outcome == MailboxOutcome::REJECTED {
+                self.request_legacy_account_restore(identity);
+            }
             return Err(LocalHubCardError::ResolverRejected(outcome.outcome));
         }
         Ok(PublishedLocalHubCard {

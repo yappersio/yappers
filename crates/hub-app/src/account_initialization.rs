@@ -269,7 +269,15 @@ impl HubApp {
         } else {
             discard_pending_vaults(root, device).await;
         }
-        Ok(crate::AccountRestoreOutcome::Pending(result?.into()))
+        let status = result?;
+        if let Some(password) = device_password {
+            // Staging already committed. A failed unlock leaves an honest pending
+            // account for the existing password gate rather than undoing its journal.
+            let _ = self
+                .remember_initial_restore_password(&pending, password)
+                .await;
+        }
+        Ok(crate::AccountRestoreOutcome::Pending(status.into()))
     }
 
     pub fn activate_local_account(

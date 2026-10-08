@@ -147,6 +147,38 @@ pub(crate) enum ResealStage {
 
 impl HubApp {
     pub fn app_password_status(&self) -> Result<AppPasswordStatus, AppPasswordError> {
+        if let Some(pending) = self
+            .store()
+            .pending_restore_material()
+            .map_err(AppPasswordError::Store)?
+        {
+            let device = self
+                .store()
+                .vault()
+                .load(VaultKey::new(
+                    pending.status().account_id,
+                    VaultRecordKind::Device,
+                ))
+                .map_err(AppPasswordError::Store)?;
+            let root = self
+                .store()
+                .vault()
+                .load(VaultKey::new(
+                    pending.status().account_id,
+                    VaultRecordKind::Root,
+                ))
+                .map_err(AppPasswordError::Store)?;
+            let password_set = device.protector_kind() == VaultProtectorKind::PasswordArgon2id
+                || root.protector_kind() == VaultProtectorKind::PasswordArgon2id;
+            return Ok(AppPasswordStatus {
+                password_set,
+                keys_sealed: password_set && !self.restore_password_is_open(pending.nonce()),
+                retry_not_before_ms: device
+                    .throttle()
+                    .retry_not_before_ms()
+                    .max(root.throttle().retry_not_before_ms()),
+            });
+        }
         let identity = self.app_password_identity()?;
         let sealed = self
             .store()
@@ -175,6 +207,15 @@ impl HubApp {
         now_ms: u64,
     ) -> Result<AppPasswordEntry, AppPasswordError> {
         let _operation = self.app_password.operations.lock().await;
+        if self
+            .store()
+            .pending_restore_material()
+            .map_err(AppPasswordError::Store)?
+            .is_some()
+        {
+            self.unlock_restore_password(password, now_ms).await?;
+            return Ok(AppPasswordEntry::Unlocked);
+        }
         let identity = self.app_password_identity()?;
         match self.check_app_password(identity, password, now_ms).await? {
             PasswordCheck::App(unlocked) => {
@@ -452,7 +493,11 @@ impl HubApp {
             .map_or(0, |sealed| sealed.throttle().retry_not_before_ms())
     }
 
-    fn password_unlock_error(&self, key: VaultKey, error: VaultAccessError) -> AppPasswordError {
+    pub(crate) fn password_unlock_error(
+        &self,
+        key: VaultKey,
+        error: VaultAccessError,
+    ) -> AppPasswordError {
         match error {
             VaultAccessError::Vault(VaultError::UnlockFailed) => AppPasswordError::Wrong {
                 retry_at_ms: self.password_retry_at_ms(key),

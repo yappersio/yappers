@@ -90,3 +90,359 @@ async fn platform_word_restore_returns_pending_instead_of_an_initialized_account
     assert!(reopened.account_restore_status().unwrap().is_some());
     assert!(reopened.activate_local_account().unwrap().is_none());
 }
+
+#[tokio::test]
+async fn pending_restore_password_unlocks_exact_credentials_without_creating_an_identity_and_lock_cancels_owner()
+ {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.import_account(
+        WORDS,
+        InitialVaultProtector::Password(&VaultPassword::new("restore password")),
+    )
+    .unwrap();
+    let pending = app.store().pending_restore_material().unwrap().unwrap();
+    assert!(app.app_password_status().unwrap().password_set());
+    assert!(app.app_password_status().unwrap().keys_sealed());
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new("wrong password"), 1)
+            .await,
+        Err(crate::AppPasswordError::Wrong { .. })
+    ));
+    assert!(app.app_password_status().unwrap().keys_sealed());
+    let after = app
+        .app_password_status()
+        .unwrap()
+        .retry_not_before_ms()
+        .saturating_add(1);
+    assert_eq!(
+        app.unlock_app_password(VaultPassword::new("restore password"), after)
+            .await
+            .unwrap(),
+        crate::AppPasswordEntry::Unlocked
+    );
+    assert!(!app.app_password_status().unwrap().keys_sealed());
+    let keys = app.account_restore.credentials(pending.nonce()).unwrap();
+    assert_eq!(keys.root.root().account_id(), pending.status().account_id);
+    assert_eq!(keys.device.device().device_id(), pending.status().device_id);
+    drop(keys);
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert!(
+        app.store()
+            .governance()
+            .frontier(pending.status().account_id)
+            .unwrap()
+            .is_empty()
+    );
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *app.account_restore.cancel.lock().unwrap() = Some(cancel.clone());
+    app.lock_pending_account_restore();
+    assert!(cancel.is_cancelled());
+    assert!(app.app_password_status().unwrap().keys_sealed());
+    assert!(app.account_restore.credentials(pending.nonce()).is_none());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn platform_root_and_password_device_pending_restore_use_the_existing_password_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.import_account_platform_user(WORDS, Some(&VaultPassword::new("chosen restore password")))
+        .await
+        .unwrap();
+    let pending = app.store().pending_restore_material().unwrap().unwrap();
+    assert!(
+        !app.app_password_status().unwrap().keys_sealed(),
+        "the chosen password opens the exact staged device in memory"
+    );
+    app.lock_pending_account_restore();
+    assert!(app.app_password_status().unwrap().keys_sealed());
+    assert!(matches!(
+        app.open_platform_restore_credentials(&pending).await,
+        Err(crate::AppPasswordError::CurrentRequired)
+    ));
+    app.unlock_app_password(VaultPassword::new("chosen restore password"), 1)
+        .await
+        .unwrap();
+    assert!(!app.app_password_status().unwrap().keys_sealed());
+    assert!(
+        app.open_platform_restore_credentials(&pending)
+            .await
+            .is_ok()
+    );
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert!(!app.account_restore_status().unwrap().unwrap().retrying);
+    app.lock_pending_account_restore();
+    assert!(app.app_password_status().unwrap().keys_sealed());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn restore_shutdown_joins_cancelled_transport_and_a_new_owner_can_retry_without_false_ready()
+{
+    let directory = tempfile::tempdir().unwrap();
+    let app = std::sync::Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.import_account_platform_user(WORDS, None).await.unwrap();
+    let unreachable =
+        hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public());
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
+    let first = crate::AccountRestoreRuntime::start(
+        std::sync::Arc::clone(&app),
+        hub_net::EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    let first_owner = first.owner_generation();
+    let mut watch = first.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while watch.borrow().phase == AccountRestorePhase::Pending {
+            watch.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_ne!(watch.borrow().phase, AccountRestorePhase::Ready);
+    assert!(app.account_restore_status().unwrap().unwrap().retrying);
+    assert!(matches!(
+        crate::AccountRestoreRuntime::start(
+            std::sync::Arc::clone(&app),
+            hub_net::EndpointMode::LocalOnly,
+            &mailbox
+        )
+        .await,
+        Err(crate::AccountRestoreError::Busy)
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(2), first.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!watch.borrow().retrying);
+    assert!(!app.account_restore_status().unwrap().unwrap().retrying);
+    assert!(
+        !app.store()
+            .pending_account_restore()
+            .unwrap()
+            .unwrap()
+            .retrying
+    );
+    assert!(app.store().local_identity().unwrap().is_none());
+    let second = crate::AccountRestoreRuntime::start(
+        std::sync::Arc::clone(&app),
+        hub_net::EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    assert!(second.owner_generation() > first_owner);
+    assert!(second.status().retrying);
+    assert_ne!(second.status().phase, AccountRestorePhase::Ready);
+    app.lock_pending_account_restore();
+    tokio::time::timeout(std::time::Duration::from_secs(2), second.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!app.account_restore_status().unwrap().unwrap().retrying);
+    assert!(app.store().local_identity().unwrap().is_none());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never_claims_service_ready()
+ {
+    use hub_core::{restore_locator::RecoveryHolderHint, wire::WireVersion};
+    use hub_net::{EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, write_wire_body};
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let owner_dir = tempfile::tempdir().unwrap();
+    let holder_dir = tempfile::tempdir().unwrap();
+    let restore_dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
+    owner
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let old_identity = owner.store().local_identity().unwrap().unwrap();
+    let owner_node = owner
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let unreachable =
+        hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public());
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
+    let card = owner_node
+        .prepare_local_hub_card(&owner, &mailbox, now())
+        .unwrap()
+        .card()
+        .clone();
+    let old_governance = crate::pairing_authorization::load_current_governance(
+        owner.store(),
+        old_identity.account_id(),
+    )
+    .unwrap()
+    .operations()
+    .to_vec();
+    owner_node.shutdown().await;
+    let holder = Arc::new(HubApp::open(Some(holder_dir.path())).unwrap());
+    holder
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let holder_identity = holder.store().local_identity().unwrap().unwrap();
+    holder.import_hub_card(&card).unwrap();
+    assert!(
+        holder
+            .store()
+            .peer_governance()
+            .snapshot(holder_identity.account_id(), old_identity.account_id())
+            .unwrap()
+            .is_some()
+    );
+    let holder_node = holder
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let holder_router = HubRouterBuilder::new(holder_node.endpoint().clone())
+        .accept_handler(
+            HubProtocol::FriendRecovery,
+            crate::account_restore::friends::history_handler(
+                Arc::clone(&holder),
+                holder_identity.account_id(),
+                holder_identity.iroh_endpoint_id(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
+    let staged = restored
+        .import_account_platform_user(WORDS, None)
+        .await
+        .unwrap()
+        .pending()
+        .unwrap()
+        .clone();
+    let nonce = restored
+        .store()
+        .pending_restore_material()
+        .unwrap()
+        .unwrap()
+        .nonce();
+    let runtime = crate::AccountRestoreRuntime::start(
+        Arc::clone(&restored),
+        EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    let holder_addr = holder_node.endpoint().addr();
+    let (direct_addresses, relay_urls) =
+        crate::account_restore::friends::route_hints(holder_node.endpoint());
+    // An observed holder dial-back reaches the actual pending transport; its hint
+    // grants no history authority. The following root-read must verify the closure.
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if restored.store().local_identity().unwrap().is_some() {
+                break;
+            }
+            if let Some(destination) = runtime.active_endpoint_addr() {
+                if let Ok(connection) = HubDialer::new(HubProtocol::RestoreRendezvous)
+                    .connect(holder_node.endpoint(), destination)
+                    .await
+                {
+                    if let Ok(mut stream) = connection.open_bi().await {
+                        let hint = RecoveryHolderHint {
+                            version: WireVersion::new(),
+                            recovered_account_id: staged.account_id,
+                            restore_nonce: nonce,
+                            holder_endpoint_id: holder_identity.iroh_endpoint_id(),
+                            expires_at_ms: now() + 60_000,
+                            direct_addresses: direct_addresses.clone(),
+                            relay_urls: relay_urls.clone(),
+                        };
+                        if write_wire_body(
+                            stream.send_mut(),
+                            &hint,
+                            hub_net::ProtocolLimits::for_protocol(HubProtocol::RestoreRendezvous)
+                                .frame_write_timeout,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            let _ = stream.finish_request();
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let installed = restored.store().local_identity().unwrap().unwrap();
+    assert_eq!(installed.account_id(), old_identity.account_id());
+    assert_eq!(installed.device_id(), staged.device_id);
+    assert_ne!(installed.device_id(), old_identity.device_id());
+    let recovered =
+        crate::pairing_authorization::load_current_governance(restored.store(), staged.account_id)
+            .unwrap();
+    for operation in &old_governance {
+        assert!(
+            recovered
+                .operations()
+                .iter()
+                .any(|present| present == operation)
+        );
+    }
+    assert_eq!(recovered.operations().len(), old_governance.len() + 1);
+    let child = recovered
+        .operations()
+        .iter()
+        .find(|operation| !old_governance.iter().any(|old| old == *operation))
+        .unwrap();
+    assert_eq!(
+        child.unsigned.id_body.parents.as_slice(),
+        &[old_governance[0].unsigned.governance_op_id]
+    );
+    assert_ne!(runtime.status().phase, AccountRestorePhase::Ready);
+    assert_ne!(
+        restored.account_restore_status().unwrap().unwrap().phase,
+        AccountRestorePhase::Ready
+    );
+    // The mailbox is still unavailable; identity recovery is not a hosted-service acknowledgement.
+    let mut progress = runtime.subscribe();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if progress.borrow().phase == AccountRestorePhase::Incomplete
+                && progress.borrow().reason == Some(crate::AccountRestoreReason::MailboxUnavailable)
+            {
+                break;
+            }
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    runtime.shutdown().await.unwrap();
+    assert!(!restored.account_restore_status().unwrap().unwrap().retrying);
+    holder_router.shutdown().await.unwrap();
+    holder_node.shutdown().await;
+    drop(restored);
+    let reopened = HubApp::open(Some(restore_dir.path())).unwrap();
+    assert_eq!(reopened.store().local_identity().unwrap(), Some(installed));
+    assert_ne!(
+        reopened.account_restore_status().unwrap().unwrap().phase,
+        AccountRestorePhase::Ready
+    );
+    assert!(holder_addr.ip_addrs().next().is_some());
+}

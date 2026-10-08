@@ -47,6 +47,11 @@ pub struct UnlockedLocalDevice {
 }
 
 impl UnlockedLocalDevice {
+    pub(crate) fn duplicate_vault_session(
+        &self,
+    ) -> Result<hub_crypto::DeviceVaultSession, hub_crypto::VaultError> {
+        self.vault.duplicate()
+    }
     #[must_use]
     pub const fn identity(&self) -> LocalIdentity {
         self.identity

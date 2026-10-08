@@ -1,0 +1,734 @@
+//! One cancellable owner of a durable pending restore; retries never create authority.
+use super::*;
+use hub_core::{
+    governance::GovernanceRefs, ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned,
+    wire::WireVersion,
+};
+use hub_crypto::{EntropySource, OsEntropy};
+use hub_net::{EndpointMode, IrohEndpoint, MailboxClient, RecoveryReadError};
+use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::{sync::watch, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountRestoreError {
+    #[error("no pending account restore is available")]
+    Unavailable,
+    #[error("an account restore owner is already running")]
+    Busy,
+    #[error("account restore credentials are locked")]
+    CredentialsLocked,
+    #[error("account restore owner stopped")]
+    OwnerStopped,
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Password(#[from] crate::AppPasswordError),
+}
+
+pub struct AccountRestoreRuntime {
+    cancel: CancellationToken,
+    task: Option<JoinHandle<()>>,
+    status: watch::Receiver<AccountRestoreStatus>,
+    owner_generation: u64,
+    legacy: bool,
+    #[cfg(test)]
+    transport: Option<Arc<Mutex<Option<IrohEndpoint>>>>,
+}
+
+impl AccountRestoreRuntime {
+    pub async fn start_legacy(
+        app: Arc<crate::HubApp>,
+        mode: EndpointMode,
+        mailbox: &crate::DefaultMailboxRoute,
+    ) -> Result<Self, AccountRestoreError> {
+        super::legacy::start(app, mode, mailbox).await
+    }
+    /// Opens both password-protected credentials through their real repositories.
+    pub async fn start_legacy_with_password(
+        app: Arc<crate::HubApp>,
+        mode: EndpointMode,
+        mailbox: &crate::DefaultMailboxRoute,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<Self, AccountRestoreError> {
+        let generation = app.account_restore.owner.load(Ordering::Acquire);
+        let unlocked = app
+            .unlock_local_device_password(&password, now_ms)
+            .map_err(|_| AccountRestoreError::CredentialsLocked)?;
+        {
+            let _slot = app
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if app.account_restore.owner.load(Ordering::Acquire) != generation {
+                return Err(AccountRestoreError::CredentialsLocked);
+            }
+            app.replace_app_password_open(Some(unlocked));
+        }
+        Self::start_legacy_with_root_password(app, mode, mailbox, password, now_ms).await
+    }
+    /// The device must already be unlocked; the root credential may use a different password.
+    pub async fn start_legacy_with_root_password(
+        app: Arc<crate::HubApp>,
+        mode: EndpointMode,
+        mailbox: &crate::DefaultMailboxRoute,
+        root_password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<Self, AccountRestoreError> {
+        super::legacy::start_with_root_password(app, mode, mailbox, root_password, now_ms).await
+    }
+
+    pub(super) fn from_legacy(
+        cancel: CancellationToken,
+        task: JoinHandle<()>,
+        status: watch::Receiver<AccountRestoreStatus>,
+        owner_generation: u64,
+    ) -> Self {
+        Self {
+            cancel,
+            task: Some(task),
+            status,
+            owner_generation,
+            legacy: true,
+            #[cfg(test)]
+            transport: None,
+        }
+    }
+    pub async fn start(
+        app: Arc<crate::HubApp>,
+        mode: EndpointMode,
+        mailbox: &crate::DefaultMailboxRoute,
+    ) -> Result<Self, AccountRestoreError> {
+        let pending = app
+            .store()
+            .pending_restore_material()?
+            .ok_or(AccountRestoreError::Unavailable)?;
+        if pending.status().phase == Phase::Ready {
+            return Err(AccountRestoreError::Unavailable);
+        }
+        let before_unlock = app.account_restore.owner.load(Ordering::Acquire);
+        let keys = app
+            .open_platform_restore_credentials(&pending)
+            .await
+            .map_err(|error| match error {
+                crate::AppPasswordError::CurrentRequired => AccountRestoreError::CredentialsLocked,
+                error => AccountRestoreError::Password(error),
+            })?;
+        let cancel = CancellationToken::new();
+        let owner_generation = {
+            let mut owner = app
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if owner.as_ref().is_some_and(|owner| !owner.is_cancelled()) {
+                return Err(AccountRestoreError::Busy);
+            }
+            if app.account_restore.owner.load(Ordering::Acquire) != before_unlock {
+                return Err(AccountRestoreError::CredentialsLocked);
+            }
+            let generation = app.account_restore.owner.fetch_add(1, Ordering::AcqRel) + 1;
+            *owner = Some(cancel.clone());
+            generation
+        };
+        let initial_result = {
+            let _slot = app
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !owned(&app, owner_generation, &cancel) {
+                return Err(AccountRestoreError::OwnerStopped);
+            }
+            app.store().update_account_restore(
+                pending.status().attempt_generation,
+                pending.status().phase,
+                None,
+                None,
+                true,
+            )
+        };
+        let initial = match initial_result {
+            Ok(status) => status,
+            Err(error) => {
+                cancel.cancel();
+                let mut slot = app
+                    .account_restore
+                    .cancel
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if app.account_restore.owner.load(Ordering::Acquire) == owner_generation {
+                    slot.take();
+                }
+                return Err(error.into());
+            }
+        };
+        let (sender, status) = watch::channel(initial.clone().into());
+        let transport = Arc::new(Mutex::new(None::<IrohEndpoint>));
+        let task = tokio::spawn(run(
+            app,
+            keys,
+            initial,
+            mode,
+            mailbox.clone(),
+            owner_generation,
+            cancel.clone(),
+            sender,
+            Arc::clone(&transport),
+        ));
+        Ok(Self {
+            cancel,
+            task: Some(task),
+            status,
+            owner_generation,
+            legacy: false,
+            #[cfg(test)]
+            transport: Some(transport),
+        })
+    }
+
+    pub async fn start_with_password(
+        app: Arc<crate::HubApp>,
+        mode: EndpointMode,
+        mailbox: &crate::DefaultMailboxRoute,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<Self, AccountRestoreError> {
+        app.unlock_app_password(password, now_ms).await?;
+        Self::start(app, mode, mailbox).await
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<AccountRestoreStatus> {
+        self.status.clone()
+    }
+    #[must_use]
+    pub fn status(&self) -> AccountRestoreStatus {
+        self.status.borrow().clone()
+    }
+    #[must_use]
+    pub const fn owner_generation(&self) -> u64 {
+        self.owner_generation
+    }
+    #[must_use]
+    pub const fn is_legacy(&self) -> bool {
+        self.legacy
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_endpoint_addr(&self) -> Option<hub_net::IrohEndpointAddr> {
+        self.transport
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(IrohEndpoint::addr)
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), AccountRestoreError> {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            task.await.map_err(|_| AccountRestoreError::OwnerStopped)?;
+        }
+        Ok(())
+    }
+}
+impl Drop for AccountRestoreRuntime {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn owned(app: &crate::HubApp, owner: u64, cancel: &CancellationToken) -> bool {
+    !cancel.is_cancelled() && app.account_restore.owner.load(Ordering::Acquire) == owner
+}
+
+fn publish(
+    app: &crate::HubApp,
+    sender: &watch::Sender<AccountRestoreStatus>,
+    status: hub_store::AccountRestoreJournalStatus,
+    owner: u64,
+    cancel: &CancellationToken,
+) {
+    let _slot = app
+        .account_restore
+        .cancel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !owned(app, owner, cancel) {
+        let mut stopped: AccountRestoreStatus = status.into();
+        stopped.retrying = false;
+        sender.send_replace(stopped);
+        return;
+    }
+    let mut projected: AccountRestoreStatus = status.clone().into();
+    projected.retrying &= !cancel.is_cancelled();
+    sender.send_replace(projected);
+    let _ = app.publish_state_invalidation(
+        status.account_id,
+        [crate::StateInvalidationScope::AccountProjection],
+    );
+}
+
+async fn run(
+    app: Arc<crate::HubApp>,
+    keys: Arc<RestoreCredentials>,
+    mut status: hub_store::AccountRestoreJournalStatus,
+    mode: EndpointMode,
+    mailbox: crate::DefaultMailboxRoute,
+    owner: u64,
+    cancel: CancellationToken,
+    sender: watch::Sender<AccountRestoreStatus>,
+    transport: Arc<Mutex<Option<IrohEndpoint>>>,
+) {
+    let router = Arc::new(Mutex::new(None::<hub_net::HubRouter>));
+    let mut failures = 0_u32;
+    while owned(&app, owner, &cancel) {
+        let attempt = tokio::select! {biased;_=cancel.cancelled()=>break,result=attempt(&app,&keys,&mut status,mode,&mailbox,owner,&cancel,&sender,&transport,&router)=>result};
+        let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(active) = active {
+            let _ = active.shutdown().await;
+        }
+        let endpoint = transport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(endpoint) = endpoint {
+            endpoint.close().await;
+        }
+        match attempt {
+            Ok(()) => break,
+            Err(reason) => {
+                failures = failures.saturating_add(1);
+                let delay = Duration::from_secs(
+                    2_u64
+                        .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
+                        .min(300),
+                );
+                let at = now().saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+                if !owned(&app, owner, &cancel) {
+                    break;
+                }
+                match with_owned(&app, owner, &cancel, || {
+                    app.store().update_account_restore(
+                        status.attempt_generation,
+                        Phase::Incomplete,
+                        Some(reason),
+                        Some(at),
+                        true,
+                    )
+                }) {
+                    Ok(next) => {
+                        status = next;
+                        publish(&app, &sender, status.clone(), owner, &cancel);
+                    }
+                    Err(_) => break,
+                }
+                tokio::select! {_=cancel.cancelled()=>break,_=tokio::time::sleep(delay)=>{}}
+            }
+        }
+    }
+    let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(active) = active {
+        let _ = active.shutdown().await;
+    }
+    let endpoint = transport
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(endpoint) = endpoint {
+        endpoint.close().await;
+    }
+    if status.phase != Phase::Ready {
+        let mut stopped: AccountRestoreStatus = status.clone().into();
+        stopped.retrying = false;
+        sender.send_replace(stopped);
+    }
+    {
+        let mut slot = app
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if app.account_restore.owner.load(Ordering::Acquire) != owner {
+            return;
+        }
+        if status.phase != Phase::Ready {
+            if let Ok(next) = app.store().update_account_restore(
+                status.attempt_generation,
+                status.phase,
+                status.reason,
+                status.retry_at_ms,
+                false,
+            ) {
+                let mut stopped: AccountRestoreStatus = next.into();
+                stopped.retrying = false;
+                sender.send_replace(stopped);
+            }
+        }
+        if app.account_restore.owner.load(Ordering::Acquire) == owner {
+            slot.take();
+            if status.phase == Phase::Ready {
+                app.account_restore.clear_credentials();
+            }
+        }
+    }
+}
+
+fn with_owned<R>(
+    app: &crate::HubApp,
+    owner: u64,
+    cancel: &CancellationToken,
+    action: impl FnOnce() -> hub_store::StoreResult<R>,
+) -> Result<R, Reason> {
+    let _slot = app
+        .account_restore
+        .cancel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !owned(app, owner, cancel) {
+        return Err(Reason::ActivationFailed);
+    }
+    action().map_err(|_| Reason::ActivationFailed)
+}
+
+async fn attempt(
+    app: &Arc<crate::HubApp>,
+    keys: &Arc<RestoreCredentials>,
+    status: &mut hub_store::AccountRestoreJournalStatus,
+    mode: EndpointMode,
+    mailbox: &crate::DefaultMailboxRoute,
+    owner: u64,
+    cancel: &CancellationToken,
+    sender: &watch::Sender<AccountRestoreStatus>,
+    transport: &Arc<Mutex<Option<IrohEndpoint>>>,
+    router: &Arc<Mutex<Option<hub_net::HubRouter>>>,
+) -> Result<(), Reason> {
+    if app
+        .store()
+        .local_identity()
+        .map_err(|_| Reason::ActivationFailed)?
+        .is_none()
+    {
+        *status = with_owned(app, owner, cancel, || {
+            app.store().update_account_restore(
+                status.attempt_generation,
+                Phase::FetchingHistory,
+                None,
+                None,
+                true,
+            )
+        })?;
+        publish(app, sender, status.clone(), owner, cancel);
+        let endpoint = hub_net::EndpointConfig::new(
+            crate::local_device::iroh_secret(keys.device.iroh_endpoint_secret()),
+            mode,
+        )
+        .bind()
+        .await
+        .map_err(|_| Reason::DiscoveryUnavailable)?;
+        *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(endpoint.clone());
+        let nonce = keys.nonce;
+        let mut request_id = [0; 16];
+        OsEntropy
+            .fill(&mut request_id)
+            .map_err(|_| Reason::InvalidHistory)?;
+        let destination = mailbox.destination();
+        let request = keys
+            .root
+            .root()
+            .sign_recovery_read(RecoveryReadUnsigned {
+                version: WireVersion::new(),
+                request_id: MailboxRequestId::from_bytes(request_id),
+                account_id: status.account_id,
+                service_endpoint_id: IrohEndpointId::from_bytes(*destination.id.as_bytes()),
+                claimant_endpoint_id: status.endpoint_id,
+                nonce,
+                expected: None,
+                after: None,
+                limit: 512,
+                ext: Default::default(),
+            })
+            .map_err(|_| Reason::InvalidHistory)?;
+        let (candidates_tx, mut candidates) = tokio::sync::mpsc::channel(8);
+        let listener = hub_net::HubRouterBuilder::new(endpoint.clone())
+            .accept_handler(
+                hub_net::HubProtocol::RestoreRendezvous,
+                super::friends::RendezvousHandler {
+                    account: status.account_id,
+                    nonce,
+                    candidates: candidates_tx,
+                },
+            )
+            .map_err(|_| Reason::DiscoveryUnavailable)?
+            .spawn()
+            .map_err(|_| Reason::DiscoveryUnavailable)?;
+        *router.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
+        if mode != EndpointMode::LocalOnly {
+            if let Ok(registry) =
+                hub_net::short_code_registry::PkarrShortCodeRegistry::new(&endpoint)
+            {
+                let (direct_addresses, relay_urls) = super::friends::route_hints(&endpoint);
+                let issued_at_ms = now();
+                let locator = hub_core::restore_locator::RestoreLocatorBody {
+                    version: WireVersion::new(),
+                    account_id: status.account_id,
+                    claimant_endpoint_id: status.endpoint_id,
+                    nonce,
+                    issued_at_ms,
+                    expires_at_ms: issued_at_ms.saturating_add(300_000),
+                    direct_addresses,
+                    relay_urls,
+                };
+                if let Ok(packet) = keys.root.root().sign_restore_locator_packet(&locator) {
+                    let _ = registry.publish_restore_locator(&packet, now()).await;
+                }
+            }
+        }
+        let fetched = MailboxClient::new()
+            .fetch_recovery_closure(&endpoint, destination, &request)
+            .await;
+        let fetched = match fetched {
+            Ok(history) => Ok(history),
+            Err(mailbox_error) => {
+                let mut active = tokio::task::JoinSet::new();
+                let mut seen = std::collections::BTreeSet::new();
+                let until = tokio::time::Instant::now() + Duration::from_secs(10);
+                let mut recovered = None;
+                loop {
+                    tokio::select! {
+                        candidate=candidates.recv(),if active.len()<4=>{
+                            let Some(candidate)=candidate else{break;};if seen.len()>=32||!seen.insert(candidate.id) {continue;}
+                            let body=RecoveryReadUnsigned{version:WireVersion::new(),request_id:request.unsigned.request_id,account_id:status.account_id,service_endpoint_id:IrohEndpointId::from_bytes(*candidate.id.as_bytes()),claimant_endpoint_id:status.endpoint_id,nonce,expected:None,after:None,limit:512,ext:Default::default()};
+                            let signed=keys.root.root().sign_recovery_read(body).map_err(|_|Reason::InvalidHistory)?;let endpoint=endpoint.clone();
+                            active.spawn(async move{MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate,&signed).await});
+                        },
+                        result=active.join_next(),if !active.is_empty()=>{if let Some(Ok(Ok(history)))=result{recovered=Some(history);break;}},
+                        _=tokio::time::sleep_until(until)=>break,
+                    }
+                }
+                active.abort_all();
+                while active.join_next().await.is_some() {}
+                recovered.ok_or(mailbox_error)
+            }
+        };
+        let listener = router.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(listener) = listener {
+            let _ = listener.shutdown().await;
+        }
+        endpoint.close().await;
+        transport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let fetched = fetched.map_err(|error| match error {
+            RecoveryReadError::Unavailable => Reason::MailboxUnavailable,
+            RecoveryReadError::HistoryNotFound => Reason::HistoryNotFound,
+            RecoveryReadError::Incomplete => Reason::Unsupported,
+            RecoveryReadError::SnapshotChanged => Reason::MailboxUnavailable,
+            RecoveryReadError::InvalidHistory | RecoveryReadError::Limit => Reason::InvalidHistory,
+        })?;
+        if !owned(app, owner, cancel) {
+            return Err(Reason::ActivationFailed);
+        }
+        let history = app
+            .store()
+            .prepare_account_restore_history(fetched.snapshot(), fetched.governance())
+            .map_err(|_| Reason::InvalidHistory)?;
+        let complete =
+            hub_viewbase::validate_complete_governance(status.account_id, fetched.governance())
+                .map_err(|_| Reason::InvalidHistory)?;
+        if fetched.snapshot().manifest.id_body.mailbox_inbox_id
+            != keys
+                .root
+                .recovery_material()
+                .map_err(|_| Reason::InvalidHistory)?
+                .mailbox_inbox_id()
+        {
+            return Err(Reason::InvalidHistory);
+        }
+        let height = fetched
+            .governance()
+            .iter()
+            .map(|op| op.unsigned.id_body.logical_height)
+            .max()
+            .and_then(|height| height.checked_add(1))
+            .ok_or(Reason::InvalidHistory)?;
+        let authorization = keys
+            .root
+            .root()
+            .authorize_device(
+                keys.device.device(),
+                status.endpoint_id,
+                fetched.snapshot().manifest.id_body.mailbox_inbox_id,
+                GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
+                    .map_err(|_| Reason::InvalidHistory)?,
+                height,
+            )
+            .map_err(|_| Reason::InvalidHistory)?;
+        *status = with_owned(app, owner, cancel, || {
+            app.store().update_account_restore(
+                status.attempt_generation,
+                Phase::AuthorizingDevice,
+                None,
+                None,
+                true,
+            )
+        })?;
+        publish(app, sender, status.clone(), owner, cancel);
+        if !owned(app, owner, cancel) {
+            return Err(Reason::ActivationFailed);
+        }
+        let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
+        let finalized = with_owned(app, owner, cancel, || {
+            app.store().finalize_account_restore(
+                status.attempt_generation,
+                &history,
+                &authorization,
+                binding,
+                now(),
+            )
+        })?;
+        *status = finalized.status;
+        if !owned(app, owner, cancel) {
+            return Err(Reason::ActivationFailed);
+        }
+        *status = with_owned(app, owner, cancel, || {
+            app.store().update_account_restore(
+                status.attempt_generation,
+                Phase::Activating,
+                None,
+                None,
+                true,
+            )
+        })?;
+        publish(app, sender, status.clone(), owner, cancel);
+    }
+    if !owned(app, owner, cancel) {
+        return Err(Reason::ActivationFailed);
+    }
+    let identity = app
+        .activate_local_account()
+        .map_err(|_| Reason::ActivationFailed)?
+        .ok_or(Reason::ActivationFailed)?;
+    if status.phase != Phase::Activating || !status.retrying {
+        *status = with_owned(app, owner, cancel, || {
+            app.store().update_account_restore(
+                status.attempt_generation,
+                Phase::Activating,
+                None,
+                None,
+                true,
+            )
+        })?;
+        publish(app, sender, status.clone(), owner, cancel);
+    }
+    if identity.account_id() != status.account_id
+        || identity.device_id() != status.device_id
+        || identity.device_generation() != status.device_generation
+        || identity.iroh_endpoint_id() != status.endpoint_id
+    {
+        return Err(Reason::InvalidHistory);
+    }
+    let vault = keys
+        .device
+        .duplicate()
+        .map_err(|_| Reason::ActivationFailed)?;
+    let unlocked = crate::local_device::validate_unlocked(identity, vault)
+        .map_err(|_| Reason::ActivationFailed)?;
+    let node = unlocked
+        .bind(mode)
+        .await
+        .map_err(|_| Reason::ActivationFailed)?;
+    *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(node.endpoint().clone());
+    let result = async {
+        let prepared = node
+            .prepare_local_hub_card(app, mailbox, now())
+            .map_err(|_| Reason::ActivationFailed)?;
+        node.publish_local_hub_card(app, mailbox, &prepared, now())
+            .await
+            .map_err(|_| Reason::MailboxUnavailable)?;
+        let authority = app
+            .current_manifest_authority(status.account_id)
+            .map_err(|_| Reason::ActivationFailed)?;
+        let inbox = crate::MailboxInbox::new_with_authority(
+            Arc::clone(app),
+            node.shared_signing_device(),
+            authority,
+        )
+        .map_err(|_| Reason::ActivationFailed)?;
+        let mut entropy = OsEntropy;
+        let mut fetch = [0; 16];
+        let mut ack = [0; 16];
+        entropy
+            .fill(&mut fetch)
+            .map_err(|_| Reason::ActivationFailed)?;
+        entropy
+            .fill(&mut ack)
+            .map_err(|_| Reason::ActivationFailed)?;
+        inbox
+            .poll(
+                node.endpoint(),
+                mailbox.destination(),
+                crate::MailboxPollRequestIds {
+                    fetch: MailboxRequestId::from_bytes(fetch),
+                    lease_ack: MailboxRequestId::from_bytes(ack),
+                },
+                now(),
+                1,
+            )
+            .await
+            .map_err(|_| Reason::MailboxUnavailable)?;
+        if !owned(app, owner, cancel) {
+            return Err(Reason::ActivationFailed);
+        }
+        let pending = app
+            .store()
+            .pending_restore_material()
+            .map_err(|_| Reason::ActivationFailed)?
+            .ok_or(Reason::ActivationFailed)?;
+        let unlocked =
+            if pending.device_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id {
+                Some(
+                    crate::local_device::validate_unlocked(
+                        identity,
+                        keys.device
+                            .duplicate()
+                            .map_err(|_| Reason::ActivationFailed)?,
+                    )
+                    .map_err(|_| Reason::ActivationFailed)?,
+                )
+            } else {
+                None
+            };
+        *status = with_owned(app, owner, cancel, || {
+            if let Some(unlocked) = unlocked {
+                app.replace_app_password_open(Some(unlocked));
+            }
+            app.store()
+                .complete_account_restore(status.attempt_generation)
+        })?;
+        Ok(())
+    }
+    .await;
+    node.shutdown().await;
+    transport
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if result.is_ok() && owned(app, owner, cancel) {
+        publish(app, sender, status.clone(), owner, cancel);
+    }
+    result
+}

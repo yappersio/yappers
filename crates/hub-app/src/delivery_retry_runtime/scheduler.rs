@@ -594,6 +594,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             },
             Some(completed) = flushes.join_next(), if !flushes.is_empty() => {
                 if let Ok(completed) = completed {
+                    if !completed.cancelled&&completed.report.failed_routes>0 {
+                        app.signal_friend_recovery_probe(completed.key.0,completed.key.1);
+                    }
                     active_cancellations.remove(&completed.key);
                     owners.complete(completed.key);
                     if completed.cancelled {

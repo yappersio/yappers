@@ -1,4 +1,5 @@
 use std::sync::Arc;
+mod paging;
 
 use hub_core::{
     codec::decode_canonical_body,
@@ -30,7 +31,7 @@ pub(crate) struct AccountRecoveryContext {
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
-    governance: RecoveryGovernanceEnvelopes,
+    governance: Vec<RootGovernanceEnvelope>,
 }
 
 impl AccountRecoveryContext {
@@ -52,7 +53,18 @@ impl AccountRecoveryContext {
             identity.device_id(),
             identity.device_generation(),
         )?;
-        let governance = RecoveryGovernanceEnvelopes::new(governance.operations().to_vec())?;
+        let governance = governance
+            .operations()
+            .iter()
+            .filter(|operation| {
+                hub_core::recovery::is_claimant_operation(
+                    operation,
+                    identity.device_id(),
+                    identity.device_generation(),
+                )
+            })
+            .cloned()
+            .collect();
         Ok(Self {
             material,
             account_id: identity.account_id(),
@@ -81,7 +93,7 @@ impl AccountRecoveryContext {
             device_generation: self.device_generation,
             endpoint_id,
             nonce,
-            governance: self.governance.clone(),
+            governance: RecoveryGovernanceEnvelopes::new(self.governance.clone())?,
         };
         let proof = create_recovery_proof(self.material.capability(), &body)?;
         Ok(RecoveryClaim { body, proof })
@@ -106,11 +118,23 @@ impl AccountRecoveryContext {
 pub(crate) struct AccountRecoveryHandler {
     app: Arc<HubApp>,
     context: AccountRecoveryContext,
+    paged: bool,
 }
 
 impl AccountRecoveryHandler {
     pub(crate) fn new(app: Arc<HubApp>, context: AccountRecoveryContext) -> Self {
-        Self { app, context }
+        Self {
+            app,
+            context,
+            paged: false,
+        }
+    }
+    pub(crate) fn new_paged(app: Arc<HubApp>, context: AccountRecoveryContext) -> Self {
+        Self {
+            app,
+            context,
+            paged: true,
+        }
     }
 }
 
@@ -126,9 +150,15 @@ impl std::fmt::Debug for AccountRecoveryHandler {
 
 impl HubProtocolHandler for AccountRecoveryHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        run_responder(&self.app, &self.context, connection)
-            .await
-            .map_err(ProtocolAcceptError::from_err)
+        if self.paged {
+            run_responder(&self.app, &self.context, connection)
+                .await
+                .map_err(ProtocolAcceptError::from_err)
+        } else {
+            run_responder_legacy(&self.app, &self.context, connection)
+                .await
+                .map_err(ProtocolAcceptError::from_err)
+        }
     }
 }
 
@@ -147,30 +177,59 @@ pub(crate) async fn recover_from_endpoint(
     let destination_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
     let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
     let probe = context.probe(local_endpoint_id, nonce)?;
-    let dialer = HubDialer::new(HubProtocol::AccountRecovery);
+    let dialer = HubDialer::new(HubProtocol::AccountRecoveryPaged);
     let connection = dialer.connect(endpoint, destination).await?;
     if IrohEndpointId::from_bytes(*connection.remote_id().as_bytes()) != destination_id {
         return Err(AccountRecoveryError::EndpointMismatch);
     }
     let mut stream = connection.open_bi().await?;
-    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecovery);
-    write_wire_body(stream.send_mut(), &probe, limits.frame_write_timeout).await?;
-    let response: RecoveryClaim =
-        read_wire_body(stream.recv_mut(), limits.frame_read_timeout).await?;
-    validate_claim(
-        context,
-        &response,
+    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged);
+    let mut budget = paging::ExchangeBudget::new(&connection)?;
+    budget.io.write(stream.send_mut(), &probe).await?;
+    let current = AccountRecoveryContext::load(app, context.material)?;
+    let mut response = paging::receive_claim(
+        &mut stream,
+        &mut budget,
+        &current,
         RecoveryClaimKind::Response,
         destination_id,
-        Some(nonce),
-    )?;
-    let request = context.claim(RecoveryClaimKind::Request, local_endpoint_id, nonce)?;
-    write_wire_body(stream.send_mut(), &request, limits.frame_write_timeout).await?;
+        nonce,
+    )
+    .await?;
+    paging::send_claim(
+        &mut stream,
+        &mut budget,
+        &current,
+        RecoveryClaimKind::Request,
+        local_endpoint_id,
+        nonce,
+    )
+    .await?;
+    paging::request_ancestry(
+        &mut stream,
+        &mut budget,
+        app,
+        &current,
+        &mut response,
+        local_endpoint_id,
+        destination_id,
+    )
+    .await?;
+    paging::serve_ancestry(
+        &mut stream,
+        &mut budget,
+        app,
+        &current,
+        local_endpoint_id,
+        destination_id,
+        nonce,
+    )
+    .await?;
     stream.finish_request()?;
     stream
         .require_response_end(limits.frame_read_timeout)
         .await?;
-    merge_claim(app, context, &response)?;
+    merge_fragment(app, &current, &response)?;
     connection.close(0_u8.into(), b"account recovery complete");
     Ok(())
 }
@@ -180,11 +239,75 @@ async fn run_responder(
     context: &AccountRecoveryContext,
     connection: HubConnection,
 ) -> Result<(), AccountRecoveryError> {
-    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecovery);
+    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged);
     let remote_endpoint = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
+    let mut budget = paging::ExchangeBudget::new(&connection)?;
+    let accept_deadline = (tokio::time::Instant::now() + limits.post_alpn_accept_timeout)
+        .min(budget.io.hard_deadline());
+    let mut stream = tokio::time::timeout_at(accept_deadline, connection.accept_bi())
+        .await
+        .map_err(|_| AccountRecoveryError::InvalidClaim)??;
+    let probe: RecoveryProbe = budget.io.read(stream.recv_mut()).await?;
+    validate_probe(context, &probe, remote_endpoint)?;
+    let context = AccountRecoveryContext::load(app, context.material)?;
+    let local_endpoint = IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
+    paging::send_claim(
+        &mut stream,
+        &mut budget,
+        &context,
+        RecoveryClaimKind::Response,
+        local_endpoint,
+        probe.body.nonce,
+    )
+    .await?;
+    let mut request = paging::receive_claim(
+        &mut stream,
+        &mut budget,
+        &context,
+        RecoveryClaimKind::Request,
+        remote_endpoint,
+        probe.body.nonce,
+    )
+    .await?;
+    paging::serve_ancestry(
+        &mut stream,
+        &mut budget,
+        app,
+        &context,
+        local_endpoint,
+        remote_endpoint,
+        probe.body.nonce,
+    )
+    .await?;
+    paging::request_ancestry(
+        &mut stream,
+        &mut budget,
+        app,
+        &context,
+        &mut request,
+        local_endpoint,
+        remote_endpoint,
+    )
+    .await?;
+    stream
+        .require_request_end(limits.frame_read_timeout)
+        .await?;
+    merge_fragment(app, &context, &request)?;
+    stream.finish_response(limits.frame_write_timeout).await?;
+    Ok(())
+}
+
+async fn run_responder_legacy(
+    app: &Arc<HubApp>,
+    context: &AccountRecoveryContext,
+    connection: HubConnection,
+) -> Result<(), AccountRecoveryError> {
+    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecovery);
+    let remote = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
     let mut stream = connection.accept_bi().await?;
     let probe: RecoveryProbe = read_wire_body(stream.recv_mut(), limits.frame_read_timeout).await?;
-    validate_probe(context, &probe, remote_endpoint)?;
+    validate_probe(context, &probe, remote)?;
+    let context = AccountRecoveryContext::load(app, context.material)?;
     let response = context.claim(
         RecoveryClaimKind::Response,
         IrohEndpointId::from_bytes(*connection.local_id().as_bytes()),
@@ -197,13 +320,13 @@ async fn run_responder(
         .require_request_end(limits.frame_read_timeout)
         .await?;
     validate_claim(
-        context,
+        &context,
         &request,
         RecoveryClaimKind::Request,
-        remote_endpoint,
+        remote,
         Some(probe.body.nonce),
     )?;
-    merge_claim(app, context, &request)?;
+    merge_claim(app, &context, &request)?;
     stream.finish_response(limits.frame_write_timeout).await?;
     Ok(())
 }
@@ -291,11 +414,61 @@ fn merge_claim(
         claim.body.endpoint_id,
         Some(claim.body.nonce),
     )?;
+    merge_operations(
+        app,
+        context,
+        &payload,
+        claim.body.governance.as_slice(),
+        claim.body.endpoint_id,
+    )
+}
+
+fn merge_fragment(
+    app: &HubApp,
+    context: &AccountRecoveryContext,
+    fragment: &paging::Fragment,
+) -> Result<(), AccountRecoveryError> {
+    let header = &fragment.header;
+    let operation = fragment
+        .operations
+        .iter()
+        .filter(|op| op.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE)
+        .find(|op| {
+            decode_canonical_body::<DeviceAuthorizedPayload>(
+                op.unsigned.id_body.action_payload.as_slice(),
+            )
+            .is_ok_and(|p| {
+                p.device_id == header.device_id
+                    && p.device_generation == header.device_generation
+                    && p.iroh_endpoint_id == header.endpoint_id
+            })
+        })
+        .ok_or(AccountRecoveryError::InvalidAuthorization)?;
+    let payload = decode_canonical_body::<DeviceAuthorizedPayload>(
+        operation.unsigned.id_body.action_payload.as_slice(),
+    )
+    .map_err(|_| AccountRecoveryError::InvalidAuthorization)?;
+    if payload.mailbox_inbox_id != context.material.mailbox_inbox_id() {
+        return Err(AccountRecoveryError::InvalidAuthorization);
+    }
+    merge_operations(
+        app,
+        context,
+        &payload,
+        &fragment.operations,
+        header.endpoint_id,
+    )
+}
+
+fn merge_operations(
+    app: &HubApp,
+    context: &AccountRecoveryContext,
+    payload: &DeviceAuthorizedPayload,
+    incoming: &[RootGovernanceEnvelope],
+    endpoint: IrohEndpointId,
+) -> Result<(), AccountRecoveryError> {
     let current = load_current_governance(app.store(), context.account_id)?;
-    let incoming_ids = claim
-        .body
-        .governance
-        .as_slice()
+    let incoming_ids = incoming
         .iter()
         .map(|operation| operation.unsigned.governance_op_id)
         .collect::<Vec<_>>();
@@ -337,7 +510,7 @@ fn merge_claim(
         return Ok(());
     }
     let mut operations = current.operations().to_vec();
-    for incoming in claim.body.governance.as_slice() {
+    for incoming in incoming {
         if !operations.iter().any(|operation| {
             operation.unsigned.governance_op_id == incoming.unsigned.governance_op_id
         }) {
@@ -356,7 +529,7 @@ fn merge_claim(
             .any(|entry| {
                 entry.device_id == payload.device_id
                     && entry.device_generation == payload.device_generation
-                    && entry.iroh_endpoint_id == claim.body.endpoint_id
+                    && entry.iroh_endpoint_id == endpoint
             })
     {
         return Err(AccountRecoveryError::AuthorizationRejected);
@@ -697,5 +870,155 @@ mod tests {
         assert_ne!(third_identity.device_id(), second_identity.device_id());
         third_server.shutdown().await.unwrap();
         second_server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn paged_recovery_after_one_hundred_device_cycles_sends_only_claimant_chain_and_fetches_ancestry()
+     {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let first = Arc::new(HubApp::open(Some(first_dir.path())).unwrap());
+        let second = Arc::new(HubApp::open(Some(second_dir.path())).unwrap());
+        let first_identity = first
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap()
+            .account()
+            .identity();
+        second
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let material = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_recovery_material()
+            .unwrap();
+        let original = load_current_governance(first.store(), first_identity.account_id()).unwrap();
+        let mut operations = original.operations().to_vec();
+        let mut head = operations[0].unsigned.governance_op_id;
+        let mut height = 0;
+        for _ in 0..100 {
+            let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+            let retired_endpoint = IrohEndpointId::from_bytes(
+                *iroh::SecretKey::from_bytes(device.device_id().as_bytes())
+                    .public()
+                    .as_bytes(),
+            );
+            height += 1;
+            let authorization = root
+                .authorize_device(
+                    &device,
+                    retired_endpoint,
+                    material.mailbox_inbox_id(),
+                    hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                    height,
+                )
+                .unwrap();
+            head = authorization.unsigned.governance_op_id;
+            operations.push(authorization);
+            height += 1;
+            let revoke = root
+                .revoke_device(
+                    device.device_id(),
+                    1,
+                    0,
+                    None,
+                    hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                    height,
+                )
+                .unwrap();
+            head = revoke.unsigned.governance_op_id;
+            operations.push(revoke);
+        }
+        let device = first
+            .unlock_local_device_windows()
+            .unwrap()
+            .into_shared_signing_device();
+        operations.push(
+            root.authorize_device(
+                &device,
+                first_identity.iroh_endpoint_id(),
+                material.mailbox_inbox_id(),
+                hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                height + 1,
+            )
+            .unwrap(),
+        );
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let complete =
+            hub_viewbase::validate_complete_governance(first_identity.account_id(), &operations)
+                .unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        first
+            .store()
+            .merge_governance_with_manifest(
+                &operations,
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            )
+            .unwrap();
+        first
+            .rebuild_current_account_authority(first_identity.account_id())
+            .unwrap();
+        first
+            .rebuild_account_view(first_identity.account_id())
+            .unwrap();
+        let first_context = AccountRecoveryContext::load(&first, material).unwrap();
+        assert_eq!(operations.len(), 202);
+        assert_eq!(first_context.governance.len(), 2);
+        assert!(first_context.governance.iter().all(|operation| {
+            hub_core::recovery::is_claimant_operation(
+                operation,
+                first_identity.device_id(),
+                first_identity.device_generation(),
+            )
+        }));
+        let second_context = AccountRecoveryContext::load(&second, material).unwrap();
+        let first_server =
+            AccountProtocolServer::start(Arc::clone(&first), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        let second_server =
+            AccountProtocolServer::start(Arc::clone(&second), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        recover_from_endpoint(
+            &second,
+            second_server.endpoint(),
+            &second_context,
+            first_server.endpoint_addr(),
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+        for app in [&first, &second] {
+            let recovered =
+                load_current_governance(app.store(), first_identity.account_id()).unwrap();
+            assert_eq!(recovered.operations().len(), 203);
+            for operation in &operations {
+                assert!(
+                    recovered
+                        .operations()
+                        .iter()
+                        .any(|present| present == operation)
+                );
+            }
+            assert_eq!(
+                recovered
+                    .complete()
+                    .authority_snapshot()
+                    .unwrap()
+                    .manifest()
+                    .id_body
+                    .active_devices
+                    .len(),
+                2
+            );
+        }
+        second_server.shutdown().await.unwrap();
+        first_server.shutdown().await.unwrap();
     }
 }
