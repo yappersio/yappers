@@ -1,5 +1,10 @@
 use redb::TableDefinition;
 
+// P-ACCOUNT-BACKUP schema 105: counter reservations and signed observation floor,
+// independent of the mnemonic confirmation marker. No encrypted payload lives here.
+pub(crate) const OWN_ACCOUNT_BACKUP_VERSIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("own_account_backup_versions");
+
 pub(crate) const ROOM_SUPPORT_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_markers");
 pub(crate) const ROOM_SUPPORT_PAGES: TableDefinition<&[u8], &[u8]> =
@@ -488,7 +493,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 193] = [
+pub(crate) const TABLE_NAMES: [&str; 194] = [
+    "own_account_backup_versions",
     "pending_account_restore",
     "room_support_documents",
     "room_support_selectors",

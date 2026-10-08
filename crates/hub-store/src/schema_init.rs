@@ -4,6 +4,8 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 105 (P-ACCOUNT-BACKUP): empty own-version reservation/observation table.
+/// No snapshot, trust grant or existing account state is changed by migration.
 /// Schema 102 (R01): independent receipt retention metadata, lazily indexed in bounded batches.
 /// Schema 101 (R-PAIR-5): sealed pending restore journal, empty; migration authorizes no device.
 /// Schema 100 (MC2): optional bounded member-count cache rows; starts empty and never
@@ -59,7 +61,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 104;
+pub const CURRENT_SCHEMA_VERSION: u64 = 105;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -78,7 +80,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 29] = [
+static MIGRATIONS: [Migration; 30] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -413,6 +415,15 @@ static MIGRATIONS: [Migration; 29] = [
         removed_tables: &[],
         apply: |_| Ok(()),
     },
+    Migration {
+        from: 104,
+        added_tables: &["own_account_backup_versions"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -505,6 +516,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
     write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
     write.open_table(schema::ROOM_SUPPORT_MARKERS)?;
     write.open_table(schema::ROOM_SUPPORT_PAGES)?;

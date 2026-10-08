@@ -36,6 +36,7 @@ mod manifest;
 mod manifest_adoption;
 mod message_archive;
 mod outbox;
+mod own_account_backup_versions;
 mod packet_persistence;
 mod pairing_bootstrap;
 mod pairing_catch_up;
@@ -257,6 +258,10 @@ pub use outbox::{
     AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
     OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState,
     OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
+};
+pub use own_account_backup_versions::{
+    OwnAccountBackupObserveOutcome, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
+    OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{
