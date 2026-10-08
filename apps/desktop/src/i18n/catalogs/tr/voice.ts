@@ -194,6 +194,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   unavailableDevice: "Kullanılamayan cihaz",
   unavailableDeviceHint: "Bu cihaz bağlı değil. Başka bir cihaz seç.",
   devicesLoading: "Ses cihazları yükleniyor…",
+  devicesUnavailable: "Ses cihazları listelenemiyor",
   inputMode: "Giriş modu",
   voiceActivity: "Ses etkinliği",
   pushToTalk: "Bas-konuş",

@@ -327,7 +327,27 @@ function ToastItem({
         )}
       </div>
       {options.action !== undefined && (
-        <button type="button" data-scope="toast" data-part="action" onClick={options.action.onAction}
+        <button type="button" data-scope="toast" data-part="action"
+          aria-busy={options.action.busy || undefined}
+          aria-disabled={options.action.busy || undefined}
+          onClick={(event) => {
+            if (options.action?.busy) {
+              event.preventDefault();
+              return;
+            }
+            options.action?.onAction();
+          }}
+          onKeyDown={(event) => {
+            if (options.action?.busy && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          onKeyUp={(event) => {
+            if (options.action?.busy && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+            }
+          }}
           className="hub-has-scope hub-scope-toast hub-has-part hub-part-action"
         >
           {options.action.label}

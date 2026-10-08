@@ -56,7 +56,6 @@ function render({
         onSelectDevices={() => {}}
         onPushToTalkChange={() => {}}
         onShortcutChange={() => {}}
-        onRetryDevices={() => {}}
       />
     </I18nProvider>,
   );
@@ -126,7 +125,8 @@ describe("ScopedVoiceSettingsControls", () => {
       devicesStatus: "error",
       devicesErrorCode: "scoped_audio_unavailable",
     });
-    expect(byRole(refused, "alert")).not.toBeNull();
+    expect(byRole(refused, "alert")).toBeNull();
+    expect(byRole(refused, "combobox", "Input device")?.attrs["aria-describedby"]).toBeTruthy();
     expect(refused).toContain("can&#x27;t be listed right now");
   });
 });

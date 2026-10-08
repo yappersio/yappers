@@ -1,6 +1,6 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { Settings2, SlidersHorizontal } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
 
 import type {
   ScopedVoiceDevice,
@@ -8,12 +8,16 @@ import type {
 } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { HubShortcutRecorder } from "../../shared/ui/primitive/HubShortcutRecorder";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import {
+  scopedVoiceDeviceFeedbackElements,
+  useScopedVoiceDeviceFeedback,
+} from "./useScopedVoiceDeviceFeedback";
 
 import {
   loadScopedVoiceDevices,
@@ -50,6 +54,7 @@ const PUSH_TO_TALK = "push_to_talk";
  * Reads the voice store and loads the device list when it mounts.
  */
 export function ScopedVoiceSettings() {
+  const root = useRef<HTMLDivElement | null>(null);
   const accountId = useScopedVoiceStore((state) => state.accountId);
   const activation = useScopedVoiceStore((state) => state.activation);
   const devices = useScopedVoiceStore((state) => state.devices);
@@ -60,6 +65,7 @@ export function ScopedVoiceSettings() {
   const globalShortcutStatus = useScopedVoiceStore((state) => state.globalShortcutStatus);
   const pending = useScopedVoiceStore((state) => state.pending);
   const errorCode = useScopedVoiceStore((state) => state.errorCode);
+  useScopedVoiceDeviceFeedback(accountId, activation, root);
 
   useEffect(() => {
     if (accountId === null) return;
@@ -68,6 +74,7 @@ export function ScopedVoiceSettings() {
 
   return (
     <ScopedVoiceSettingsControls
+      rootRef={root}
       devices={devices}
       devicesStatus={devicesStatus}
       devicesErrorCode={devicesErrorCode}
@@ -81,10 +88,6 @@ export function ScopedVoiceSettings() {
       }
       onPushToTalkChange={(enabled) => void setScopedVoicePushToTalk(scopedVoiceStore, enabled)}
       onShortcutChange={(next) => setScopedVoiceShortcut(scopedVoiceStore, next)}
-      onRetryDevices={() => {
-        if (scopedVoiceStore.getState().devicesStatus === "loading") return;
-        void loadScopedVoiceDevices(scopedVoiceStore);
-      }}
     />
   );
 }
@@ -102,7 +105,7 @@ export function ScopedVoiceSettingsControls({
   onSelectDevices,
   onPushToTalkChange,
   onShortcutChange,
-  onRetryDevices,
+  rootRef,
 }: {
   devices: ScopedVoiceDevicesResponse | null;
   devicesStatus: ScopedVoiceDevicesStatus;
@@ -116,18 +119,21 @@ export function ScopedVoiceSettingsControls({
   onSelectDevices(inputDeviceId: string | null, outputDeviceId: string | null): void;
   onPushToTalkChange(enabled: boolean): void;
   onShortcutChange(shortcut: ScopedVoiceShortcutPreference): void;
-  onRetryDevices(): void;
+  rootRef?: RefObject<HTMLDivElement | null>;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
   const input = devices?.selectedInputDeviceId ?? null;
   const output = devices?.selectedOutputDeviceId ?? null;
   const loading = devicesStatus === "loading" && devices === null;
+  const errorMessageId = useId();
+  const devicesFailed = devicesStatus === "error" && devicesErrorCode !== null;
   const keyLabel = scopedVoiceBindingLabel(shortcut.binding, text);
 
   function deviceOptions(list: readonly ScopedVoiceDevice[]): SelectOption[] {
     return [
-      { value: SYSTEM_DEFAULT, label: loading ? text.devicesLoading : text.systemDefault },
+      { value: SYSTEM_DEFAULT, label: loading ? text.devicesLoading :
+        devicesStatus === "error" && devices === null ? text.devicesUnavailable : text.systemDefault },
       ...list.map((device) => {
         const name = device.name.trim().length > 0 ? device.name : text.unnamedDevice;
         return {
@@ -159,6 +165,7 @@ export function ScopedVoiceSettingsControls({
         loading={loading}
         loadingLabel={text.devicesLoading}
         disabled={busy || devices === null}
+        describedBy={devicesFailed ? errorMessageId : undefined}
         stale={
           stale
             ? { label: text.unavailableDevice, description: text.unavailableDeviceHint }
@@ -177,17 +184,14 @@ export function ScopedVoiceSettingsControls({
         : text.globalShortcutHint;
 
   return (
-    <div data-scope="voice-settings" data-part="root" aria-busy={loading || busy || undefined}
+    <div ref={rootRef} data-scope="voice-settings" data-part="root"
+      aria-busy={loading || busy || undefined}
       className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-root"
     >
-      {devicesStatus === "error" && devicesErrorCode !== null && (
-        <p data-scope="voice-settings" data-part="error" role="alert" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error">
-          {messages.scopedSpaces.errorMessage(devicesErrorCode)}
-          {" "}
-          <HubButton variant="ghost" size="sm" onClick={onRetryDevices}>
-            {messages.common.retry}
-          </HubButton>
-        </p>
+      {devicesFailed && (
+        <HubVisuallyHidden id={errorMessageId}>
+          {messages.scopedSpaces.errorMessage(devicesErrorCode!)}
+        </HubVisuallyHidden>
       )}
       {deviceSelect(text.inputDevice, devices?.inputs ?? [], input, (deviceId) =>
         onSelectDevices(deviceId, output),
@@ -268,6 +272,7 @@ export function ScopedVoiceSettingsPopover({
   const text = messages.voice;
   return (
     <HubPopover
+      ownedElements={scopedVoiceDeviceFeedbackElements}
       label={text.settings}
       title={text.settings}
       closeLabel={text.closeSettings}
