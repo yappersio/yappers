@@ -28,7 +28,7 @@ function WindowedBody({ rows }: { rows: ReactNode[] }) {
     count: rows.length,
     getScrollElement: () => viewport.current,
     getItemKey: keyOf,
-    estimateSize: () => 96,
+    estimateSize: () => 40,
     overscan: 8,
     scrollMargin: origin,
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),

@@ -3,7 +3,7 @@ import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { mobileHaptic } from "./mobileHaptic";
 
 /** Long press reuses the owner's context-menu action list; scrolling and interactive children win. */
-export function useMobileMessagePress(enabled: boolean): HTMLAttributes<HTMLElement> {
+export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = false): HTMLAttributes<HTMLElement> {
   const pending = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; target: HTMLElement } | null>(null);
   const lastOpened = useRef(0);
   function cancel() {
@@ -30,7 +30,10 @@ export function useMobileMessagePress(enabled: boolean): HTMLAttributes<HTMLElem
     onPointerDown: (event) => {
       cancel();
       if (!event.isPrimary || event.pointerType === "mouse" || event.button !== 0) return;
-      if (event.target instanceof Element && event.target.closest('button, a, input, textarea, [role="button"], [role="slider"]')) return;
+      if (event.target instanceof Element) {
+        const interactive = event.target.closest('button, a, input, textarea, [role="button"], [role="slider"]');
+        if (interactive && (!allowInteractiveRoot || interactive !== event.currentTarget)) return;
+      }
       lastOpened.current = 0;
       const target = event.currentTarget;
       const x = event.clientX;
