@@ -19,8 +19,7 @@ use super::{
     },
     usage::{
         InboxCapacityClass, InboxUsage, OPAQUE_INBOX_BYTES, OPAQUE_INBOX_PACKETS,
-        RESERVED_TYPED_BYTES, RESERVED_TYPED_ROWS, admission_limits, apply_usage_delta,
-        enforce_usage_limits, load_usage_in_write, store_usage_in_write,
+        RESERVED_TYPED_BYTES, RESERVED_TYPED_ROWS, admission_limits, enforce_usage_limits,
     },
 };
 use crate::{

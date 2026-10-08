@@ -2164,7 +2164,8 @@ fn stage_in_write(
     } else {
         packet_key.as_slice()
     });
-    crate::inbox::retention::pin_receipt(write, staging.packet_id, &receipt_witness)?;
+    crate::inbox::retention::pin_receipt(write, staging.packet_id, &receipt_witness)
+        .map_err(|error| RelationshipStoreError::Inbox(Box::new(error)))?;
     quarantine::advance_frontier(write, frontier)?;
     persist_usage(write, &account_usage, &directory_usage)?;
     Ok(RelationshipStagingDisposition::Staged)

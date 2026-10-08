@@ -66,6 +66,10 @@ pub enum RelationshipStoreError {
     RetirementCasConflict,
     #[error(transparent)]
     Store(#[from] crate::StoreError),
+    /// Pin failures retain their typed inbox cause. Boxed because inbox
+    /// admission can itself carry a relationship error.
+    #[error(transparent)]
+    Inbox(Box<crate::InboxStoreError>),
     #[error(transparent)]
     Document(#[from] crate::DocumentStoreError),
     #[error(transparent)]

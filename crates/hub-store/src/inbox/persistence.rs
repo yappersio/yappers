@@ -23,10 +23,7 @@ use super::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, InboxStoreError, PACKET_KEY_PREFIX,
         PacketBinding, REPLAY_BINDING_KEY_BYTES, REPLAY_WINDOW, ReplayState, SenderSelector,
     },
-    usage::{
-        InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
-        store_usage_in_write,
-    },
+    usage::{InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write},
 };
 
 #[cfg(test)]
