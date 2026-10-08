@@ -31,8 +31,8 @@ pub use policy::{
 pub use route_file::{MAX_MAILBOX_ROUTE_FILE_BYTES, MailboxRouteFile, MailboxRouteFileError};
 pub use service::{MailboxService, MailboxServiceError, MailboxTransportReadinessError};
 pub use store::{
-    LeaseAckOutcome, MailboxAuditReport, MailboxControlOutcome, MailboxFetchLease,
-    MailboxQueueItem, MailboxRecoveryEvidence, MailboxStore, MailboxStoreError,
-    MailboxStoreHealthSnapshot, QueueItemSnapshot, QueueSubmitOutcome, ResolverLookup,
-    ResolverPutOutcome, ResolverSnapshot, ValidatedResolverRecord,
+    LeaseAckOutcome, LeaseIndexProgress, MailboxAuditReport, MailboxControlOutcome,
+    MailboxFetchLease, MailboxQueueItem, MailboxRecoveryEvidence, MailboxStore, MailboxStoreError,
+    MailboxStoreHealthSnapshot, QueueExpiryWork, QueueItemSnapshot, QueueSubmitOutcome,
+    ResolverLookup, ResolverPutOutcome, ResolverSnapshot, ValidatedResolverRecord,
 };
