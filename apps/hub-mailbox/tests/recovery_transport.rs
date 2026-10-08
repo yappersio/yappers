@@ -348,12 +348,17 @@ async fn real_mailbox_recovers_retained_history_and_rejects_raw_wrong_root_bindi
             ..unsigned
         })
         .unwrap();
-    assert!(matches!(
-        MailboxClient::new()
-            .fetch_recovery_closure(&client_endpoint, address, &absent)
-            .await,
-        Err(hub_net::RecoveryReadError::HistoryNotFound)
-    ));
+    let absent_result = MailboxClient::new()
+        .fetch_recovery_closure(&client_endpoint, address, &absent)
+        .await;
+    assert!(
+        matches!(
+            absent_result,
+            Err(hub_net::RecoveryReadError::HistoryNotFound)
+        ),
+        "an authenticated absent root must report HistoryNotFound: {:?}",
+        absent_result.as_ref().err()
+    );
     service.shutdown().await.unwrap();
     client_endpoint.close().await;
 }
@@ -390,7 +395,8 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
         hub_core::ids::MailboxInboxId::from_bytes([83; 32]),
     );
     let sender_endpoint = EndpointConfig::new(
-        iroh::SecretKey::from_bytes(&[84; 32]),
+        // ResolverFixture marker82 authorizes endpoint marker82+20.
+        iroh::SecretKey::from_bytes(&[102; 32]),
         EndpointMode::LocalOnly,
     )
     .bind()
@@ -612,6 +618,7 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
             .any(|row| row.item_id == legacy_item)
     );
     node.endpoint().close().await;
+    drop(inbox_usecase);
     drop(node);
     drop(restored);
     let reopened = HubApp::open(Some(restore_dir.path())).unwrap();
