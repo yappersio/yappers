@@ -284,8 +284,14 @@ mod tests {
         let sibling_directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         let sibling = DesktopState::open(Some(sibling_directory.path())).unwrap();
-        state.import_account(SEED.into()).await.unwrap();
-        sibling.import_account(SEED.into()).await.unwrap();
+        state
+            .create_seeded_account_fixture(SEED.into())
+            .await
+            .unwrap();
+        sibling
+            .create_seeded_account_fixture(SEED.into())
+            .await
+            .unwrap();
         let context = state
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await

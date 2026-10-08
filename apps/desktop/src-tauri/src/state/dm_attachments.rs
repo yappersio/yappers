@@ -1816,12 +1816,12 @@ mod tests {
                 .unwrap();
                 let account_a = account_id(
                     state_a
-                        .import_account(ACCOUNT_A_MNEMONIC.to_owned())
+                        .create_seeded_account_fixture(ACCOUNT_A_MNEMONIC.to_owned())
                         .await
                         .unwrap(),
                 );
                 state_b
-                    .import_account(ACCOUNT_B_MNEMONIC.to_owned())
+                    .create_seeded_account_fixture(ACCOUNT_B_MNEMONIC.to_owned())
                     .await
                     .unwrap();
                 state_a.initialize_content_storage().await.unwrap();

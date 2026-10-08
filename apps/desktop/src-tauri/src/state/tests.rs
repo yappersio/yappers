@@ -1250,7 +1250,15 @@ async fn import_validates_seed_and_advances_revision() {
     ));
     let imported = state.import_account(MNEMONIC.to_owned()).await.unwrap();
     assert_eq!(imported.revision, 1);
-    assert!(matches!(imported.account, AccountSnapshot::Ready(_)));
+    assert!(matches!(
+        imported.account,
+        AccountSnapshot::RecoveryRequired {
+            restore_status: Some(_),
+            ..
+        }
+    ));
+    assert!(state.app.store().local_identity().unwrap().is_none());
+    assert!(state.app.account_restore_status().unwrap().is_some());
 }
 
 #[tokio::test]
@@ -1363,7 +1371,10 @@ async fn revoke_rejects_malformed_device_id_before_unlock() {
 async fn revoke_rejects_the_running_local_device() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
-    let snapshot = state.import_account(MNEMONIC.to_owned()).await.unwrap();
+    let snapshot = state
+        .create_seeded_account_fixture(MNEMONIC.to_owned())
+        .await
+        .unwrap();
     let AccountSnapshot::Ready(ready) = snapshot.account else {
         panic!("imported account should be ready");
     };
@@ -1781,7 +1792,10 @@ fn friend_invite_transport_whitespace_is_ignored() {
 async fn unpublished_friend_invite_stays_hidden_when_network_is_unavailable() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
-    state.import_account(MNEMONIC.to_owned()).await.unwrap();
+    state
+        .create_seeded_account_fixture(MNEMONIC.to_owned())
+        .await
+        .unwrap();
 
     assert!(matches!(
         state.prepare_friend_invite().await,
@@ -1803,7 +1817,10 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
 
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(account_directory.path())).unwrap();
-    state.import_account(MNEMONIC.to_owned()).await.unwrap();
+    state
+        .create_seeded_account_fixture(MNEMONIC.to_owned())
+        .await
+        .unwrap();
     let joiner_directory = tempfile::tempdir().unwrap();
     let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
     let pending = PendingDevicePairing::start(joiner, EndpointMode::LocalOnly)
@@ -2994,7 +3011,10 @@ async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApprove
         )
         .unwrap(),
     );
-    approver.import_account(MNEMONIC.to_owned()).await.unwrap();
+    approver
+        .create_seeded_account_fixture(MNEMONIC.to_owned())
+        .await
+        .unwrap();
     approver.start_network().await.unwrap();
 
     Box::new(PairedLifecycleApproverPhase {
@@ -3018,7 +3038,7 @@ async fn paired_lifecycle_peer_init_phase(
         )
         .unwrap(),
     );
-    peer.import_account(
+    peer.create_seeded_account_fixture(
         "legal winner thank year wave sausage worth useful legal winner thank yellow".to_owned(),
     )
     .await
@@ -4165,13 +4185,16 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
         )
         .await
         .unwrap();
-        let imported_a = state_a.import_account(MNEMONIC.to_owned()).await.unwrap();
+        let imported_a = state_a
+            .create_seeded_account_fixture(MNEMONIC.to_owned())
+            .await
+            .unwrap();
         let AccountSnapshot::Ready(account_a) = imported_a.account else {
             panic!("account A should be ready");
         };
         let account_a_id = account_a.account_id;
         state_b
-            .import_account(ACCOUNT_B_MNEMONIC.to_owned())
+            .create_seeded_account_fixture(ACCOUNT_B_MNEMONIC.to_owned())
             .await
             .unwrap();
         state_a.start_network().await.unwrap();

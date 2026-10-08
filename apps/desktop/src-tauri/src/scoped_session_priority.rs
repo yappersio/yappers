@@ -386,7 +386,10 @@ mod tests {
     async fn stale_session_or_network_context_never_applies_priority_preferences() {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
-        state.import_account(SEED.to_string()).await.unwrap();
+        state
+            .create_seeded_account_fixture(SEED.to_string())
+            .await
+            .unwrap();
         let context = state
             .capture_network_operation_context(scoped_stale_binding())
             .await

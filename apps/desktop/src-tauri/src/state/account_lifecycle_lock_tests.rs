@@ -317,7 +317,15 @@ async fn queries_progress_while_import_account_is_parked() {
             .unwrap()
             .unwrap();
         assert_eq!(imported.revision, 1);
-        assert!(matches!(imported.account, AccountSnapshot::Ready(_)));
+        assert!(matches!(
+            imported.account,
+            AccountSnapshot::RecoveryRequired {
+                restore_status: Some(_),
+                ..
+            }
+        ));
+        assert!(state.app.store().local_identity().unwrap().is_none());
+        assert!(state.app.account_restore_status().unwrap().is_some());
 
         clear_account_lifecycle_gates(&state).await;
     })

@@ -445,6 +445,7 @@ fn start_services(app: &AppHandle) {
     screen_share_commands::spawn_events(app.clone());
     screen_share_commands::install_capture_guard(app);
     deadhand_commands::install(app);
+    spawn_restore_progress(app.clone());
     spawn_network_start(app.clone());
     spawn_content_storage_start(app.clone());
     spawn_content_gc(app.clone());
@@ -462,6 +463,20 @@ fn spawn_network_start(app: AppHandle) {
             .await
         {
             commands::emit_revision(&app, snapshot.revision());
+        }
+    });
+}
+
+fn spawn_restore_progress(app: AppHandle) {
+    let mut progress = app
+        .state::<state::DesktopState>()
+        .subscribe_restore_progress();
+    tauri::async_runtime::spawn(async move {
+        while progress.changed().await.is_ok() {
+            let revision = *progress.borrow_and_update();
+            if let Some(revision) = revision {
+                commands::emit_revision(&app, revision);
+            }
         }
     });
 }

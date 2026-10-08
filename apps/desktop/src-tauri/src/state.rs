@@ -47,6 +47,7 @@ const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
+mod restore_runtime;
 pub use friendship::FriendControlResponse;
 #[cfg(test)]
 use friendship::FriendInvitePublicationTestGates;
@@ -222,6 +223,9 @@ pub struct DesktopState {
     embedded_mailbox: AsyncMutex<Option<MailboxService>>,
     embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
+    restore_execution: AsyncMutex<()>,
+    restore_owner: Mutex<Option<restore_runtime::RestoreOwnerSnapshot>>,
+    restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     /// R-DESK-2: the attachment downloads (scoped files, Space avatars, DM
     /// files) that may run at once; the others wait for a slot, showing their
@@ -386,6 +390,8 @@ const CONTENT_GC_BATCH_LIMIT: usize = 8;
 #[derive(Clone, Copy)]
 enum StartupAccount {
     Uninitialized,
+    /// Sealed pending credentials exist, but no local authority is installed.
+    Restoring(AccountId),
     Ready(LocalIdentity),
     Recovering(LocalIdentity),
     RecoveryRequired(Option<LocalIdentity>),
@@ -574,7 +580,29 @@ enum AccountSnapshot {
         device_id: Option<String>,
         device_generation: Option<u32>,
         backup_pending: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restore_status: Option<AccountRestoreStatusSnapshot>,
     },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountRestoreStatusSnapshot {
+    phase: &'static str,
+    reason: Option<&'static str>,
+    retrying: bool,
+    binding: AccountRestoreBindingSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountRestoreBindingSnapshot {
+    account_id: String,
+    local_device_id: String,
+    local_device_generation: u32,
+    session_id: String,
+    network_generation: String,
+    attempt_generation: String,
 }
 
 #[derive(Serialize)]
@@ -1053,6 +1081,34 @@ async fn enter_network_operation_gate(
 }
 
 impl DesktopState {
+    /// Known-root fresh accounts for backend fixtures, never user word restore.
+    #[cfg(all(test, windows))]
+    async fn create_seeded_account_fixture(
+        &self,
+        words: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        use seeded_fresh_account::SeededFreshAccountFixture as _;
+        let _reservation = self
+            .reserve_account_lifecycle(AccountLifecycleKind::Create)
+            .await?;
+        let _operation = self.operations.lock().await;
+        require_uninitialized(
+            *self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?,
+        )?;
+        let identity = self
+            .app
+            .create_seeded_account_fixture(&words, hub_app::InitialVaultProtector::WindowsUser)
+            .expect("known-root fresh fixture must initialize through creation primitives");
+        *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)? = StartupAccount::Ready(identity);
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.build_snapshot(StartupAccount::Ready(identity), revision)
+    }
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
     }
@@ -1160,7 +1216,11 @@ impl DesktopState {
         let app = Arc::new(app);
         let schema_version = app.store().schema_version()?;
         let pairing_recovery = app.pairing_recovery_status()?;
-        let account = if pairing_recovery.is_some() {
+        let pending_restore = app.account_restore_status()?;
+        let account = if let Some(status) = pending_restore {
+            terminal_restore_account(&app, &status)
+                .unwrap_or(StartupAccount::Restoring(status.account_id))
+        } else if pairing_recovery.is_some() {
             StartupAccount::Uninitialized
         } else {
             match app.activate_local_account() {
@@ -1225,6 +1285,9 @@ impl DesktopState {
             embedded_mailbox: AsyncMutex::new(None),
             embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
+            restore_execution: AsyncMutex::new(()),
+            restore_owner: Mutex::new(None),
+            restore_progress: tokio::sync::watch::channel(None).0,
             content_blobs: AsyncMutex::new(None),
             attachment_fetch_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_ATTACHMENT_FETCHES),
             lifecycle_serialization: AsyncMutex::new(()),
@@ -1570,6 +1633,7 @@ impl DesktopState {
             StartupAccount::Ready(identity)
             | StartupAccount::Recovering(identity)
             | StartupAccount::RecoveryRequired(Some(identity)) => Some(identity.account_id()),
+            StartupAccount::Restoring(account_id) => Some(account_id),
             StartupAccount::Uninitialized | StartupAccount::RecoveryRequired(None) => None,
         });
         account_id.or_else(|| {
@@ -1846,7 +1910,7 @@ impl DesktopState {
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
             require_uninitialized(*account)?;
-            *account = account_from_outcome(&outcome);
+            *account = account_from_restore_outcome(&outcome);
             *account
         };
         if password.is_some() {
@@ -1967,6 +2031,9 @@ impl DesktopState {
                             self.note_mailbox_applied(&network);
                         }
                     }
+                    if self.begin_legacy_restore(generation, identity).await {
+                        continue;
+                    }
                     return revision;
                 }
                 StartupAccount::Recovering(identity) => {
@@ -1992,6 +2059,15 @@ impl DesktopState {
                             return revision;
                         }
                         RecoveryDriveOutcome::Stale => return revision,
+                    }
+                }
+                StartupAccount::Restoring(account_id) => {
+                    match self
+                        .drive_account_restore(generation, account_id, &mut generation_changes)
+                        .await
+                    {
+                        RecoveryDriveOutcome::Ready => continue,
+                        _ => return revision,
                     }
                 }
                 StartupAccount::Uninitialized | StartupAccount::RecoveryRequired(_) => {
@@ -2260,6 +2336,7 @@ impl DesktopState {
             | StartupAccount::RecoveryRequired(Some(identity)) => {
                 identity.account_id() == account_id
             }
+            StartupAccount::Restoring(current) => current == account_id,
             _ => false,
         })
     }
@@ -2727,6 +2804,11 @@ impl DesktopState {
         &self,
         account_id: AccountId,
     ) -> Option<NetworkRefreshBinding> {
+        // Pending restore has no transport authority. Its dedicated retry owner
+        // handles progress; ordinary route invalidations must not start a network.
+        if matches!(*self.account.lock().ok()?, StartupAccount::Restoring(_)) {
+            return None;
+        }
         let binding = NetworkRefreshBinding {
             account_id,
             session_id: self.session_id,
@@ -2743,7 +2825,7 @@ impl DesktopState {
                 Some(identity)
             }
             StartupAccount::RecoveryRequired(identity) => identity,
-            StartupAccount::Uninitialized => None,
+            StartupAccount::Uninitialized | StartupAccount::Restoring(_) => None,
         })
     }
 
@@ -2848,6 +2930,24 @@ impl DesktopState {
         {
             return None;
         }
+        if self
+            .begin_legacy_restore(context.network_generation, context.identity)
+            .await
+        {
+            let mut changes = self.network_generation.subscribe();
+            if self
+                .drive_account_restore(
+                    context.network_generation,
+                    context.identity.account_id(),
+                    &mut changes,
+                )
+                .await
+                == RecoveryDriveOutcome::Ready
+            {
+                return self.start_network().await;
+            }
+            return None;
+        }
         self.publish_device_revocation(context);
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
@@ -2876,6 +2976,12 @@ impl DesktopState {
             self.shutting_down.store(true, Ordering::Release);
             self.begin_network_generation()
         };
+        self.app.lock_pending_account_restore();
+        // Generation cancellation wakes the owner; acquiring its execution gate
+        // waits until its transport and all retry children have joined.
+        {
+            let _restore = self.restore_execution.lock().await;
+        }
         let _lifecycle = self.lifecycle_serialization.lock().await;
         let cached = self
             .terminal_shutdown_outcome
@@ -3058,6 +3164,67 @@ impl DesktopState {
         }
     }
 
+    fn restore_snapshot(
+        &self,
+        account_id: AccountId,
+    ) -> Result<AccountSnapshot, DesktopStateError> {
+        let status = self
+            .app
+            .account_restore_status()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .filter(|status| status.account_id == account_id);
+        let Some(status) = status else {
+            // A legacy repair uses a transient owner; it leaves no fake journal.
+            // Once closed, the verified installed identity remains a truthful
+            // blocked recovery fallback rather than a snapshot read failure.
+            let identity = self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                .filter(|identity| identity.account_id() == account_id)
+                .ok_or(DesktopStateError::StateUnavailable)?;
+            return recovery_required_snapshot(&self.app, Some(identity));
+        };
+        Ok(AccountSnapshot::RecoveryRequired {
+            account_id: Some(encode_id(status.account_id.as_bytes())),
+            device_id: Some(encode_id(status.device_id.as_bytes())),
+            device_generation: Some(status.device_generation),
+            backup_pending: false,
+            restore_status: Some(AccountRestoreStatusSnapshot {
+                phase: match status.phase {
+                    hub_app::AccountRestorePhase::Pending => "pending",
+                    hub_app::AccountRestorePhase::FetchingHistory => "fetching_history",
+                    hub_app::AccountRestorePhase::AuthorizingDevice => "authorizing_device",
+                    hub_app::AccountRestorePhase::Activating
+                    | hub_app::AccountRestorePhase::Ready => "activating",
+                    hub_app::AccountRestorePhase::Incomplete => "incomplete",
+                },
+                reason: status.reason.map(|reason| match reason {
+                    hub_app::AccountRestoreReason::MailboxUnavailable => "mailbox_unavailable",
+                    hub_app::AccountRestoreReason::HistoryNotFound => "history_not_found",
+                    hub_app::AccountRestoreReason::Unsupported => "unsupported",
+                    hub_app::AccountRestoreReason::InvalidHistory => "invalid_history",
+                    hub_app::AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
+                    hub_app::AccountRestoreReason::ActivationFailed => "activation_failed",
+                }),
+                // A persisted deadline cannot establish a live native retry owner.
+                retrying: status.retrying && self.restore_status_is_owned(&status),
+                binding: AccountRestoreBindingSnapshot {
+                    account_id: encode_id(status.account_id.as_bytes()),
+                    local_device_id: encode_id(status.device_id.as_bytes()),
+                    local_device_generation: status.device_generation,
+                    session_id: self.session_id.to_string(),
+                    network_generation: self
+                        .network_generation_value
+                        .load(Ordering::Acquire)
+                        .to_string(),
+                    attempt_generation: status.attempt_generation.to_string(),
+                },
+            }),
+        })
+    }
+
     fn build_snapshot(
         &self,
         account: StartupAccount,
@@ -3073,17 +3240,21 @@ impl DesktopState {
                 network: self.network_condition().status.into(),
                 mailbox: self.mailbox_status().into(),
             },
-            account: account_snapshot(
-                &self.app,
-                account,
-                now_ms()?,
-                self.friend_invite
-                    .lock()
-                    .map_err(|_| DesktopStateError::StateUnavailable)?
-                    .clone(),
-                self.joiner_pairing_snapshot()?,
-                &self.device_book,
-            )?,
+            account: if let StartupAccount::Restoring(account_id) = account {
+                self.restore_snapshot(account_id)?
+            } else {
+                account_snapshot(
+                    &self.app,
+                    account,
+                    now_ms()?,
+                    self.friend_invite
+                        .lock()
+                        .map_err(|_| DesktopStateError::StateUnavailable)?
+                        .clone(),
+                    self.joiner_pairing_snapshot()?,
+                    &self.device_book,
+                )?
+            },
         })
     }
 
@@ -3387,6 +3558,32 @@ fn account_from_outcome(outcome: &AccountInitializationOutcome) -> StartupAccoun
     }
 }
 
+fn account_from_restore_outcome(outcome: &hub_app::AccountRestoreOutcome) -> StartupAccount {
+    match outcome {
+        hub_app::AccountRestoreOutcome::Pending(status) => {
+            StartupAccount::Restoring(status.account_id)
+        }
+        hub_app::AccountRestoreOutcome::Ready(account) => StartupAccount::Ready(account.identity()),
+        hub_app::AccountRestoreOutcome::RecoveryRequired { account, error } => {
+            if activation_error_is_retryable(error) {
+                StartupAccount::Recovering(account.identity())
+            } else {
+                StartupAccount::RecoveryRequired(Some(account.identity()))
+            }
+        }
+    }
+}
+
+fn restore_identity_matches(
+    status: &hub_app::AccountRestoreStatus,
+    identity: LocalIdentity,
+) -> bool {
+    status.account_id == identity.account_id()
+        && status.device_id == identity.device_id()
+        && status.device_generation == identity.device_generation()
+        && status.endpoint_id == identity.iroh_endpoint_id()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RecoveryDriveOutcome {
     Ready,
@@ -3400,6 +3597,29 @@ enum RelationshipRecoverySnapshotState {
     Pending,
     Complete,
     Fatal,
+}
+
+fn terminal_restore_account(
+    app: &HubApp,
+    status: &hub_app::AccountRestoreStatus,
+) -> Option<StartupAccount> {
+    if status.phase != hub_app::AccountRestorePhase::Ready {
+        return None;
+    }
+    let identity = app
+        .store()
+        .local_identity()
+        .ok()
+        .flatten()
+        .filter(|identity| restore_identity_matches(status, *identity))?;
+    match app.activate_local_account() {
+        Ok(Some(active)) if active == identity => Some(StartupAccount::Ready(identity)),
+        Err(error) if activation_error_is_retryable(&error) => {
+            Some(StartupAccount::Recovering(identity))
+        }
+        Err(_) => Some(StartupAccount::RecoveryRequired(Some(identity))),
+        _ => None,
+    }
 }
 
 fn relationship_recovery_snapshot_state(
@@ -3582,6 +3802,7 @@ fn account_snapshot(
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
+        StartupAccount::Restoring(_) => return Err(DesktopStateError::StateUnavailable),
         StartupAccount::Ready(identity) => AccountSnapshot::Ready(ready_account_snapshot(
             app,
             identity,
@@ -3607,6 +3828,7 @@ fn recovery_required_snapshot(
             .transpose()
             .map_err(|_| DesktopStateError::BackupProjection)?
             .unwrap_or(false),
+        restore_status: None,
     })
 }
 
@@ -3658,6 +3880,116 @@ mod recovery_test_support;
 mod recovery_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "../../../../crates/hub-app/tests/support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+
+#[cfg(all(test, windows))]
+mod restore_pending_tests {
+    use super::*;
+    const SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[tokio::test]
+    async fn pending_restore_password_restart_and_lock_never_install_authority() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .import_account_with_password(SEED.to_owned(), Some("restore password".to_owned()))
+            .await
+            .unwrap();
+        let generation = state.network_generation_value.load(Ordering::Acquire);
+        state.app_lock().unwrap();
+        assert!(state.network_generation_value.load(Ordering::Acquire) > generation);
+        assert!(state.app_password_keys_sealed());
+        assert!(state.app.store().local_identity().unwrap().is_none());
+        drop(state);
+        let reopened = DesktopState::open(Some(directory.path())).unwrap();
+        assert!(reopened.app_password_keys_sealed());
+        assert!(matches!(
+            *reopened.account.lock().unwrap(),
+            StartupAccount::Restoring(_)
+        ));
+        assert!(matches!(
+            reopened
+                .app_unlock("restore password".to_owned())
+                .await
+                .unwrap(),
+            app_lock::AppUnlock::Unlocked {
+                keys_opened: true,
+                ..
+            }
+        ));
+        assert!(!reopened.app_password_keys_sealed());
+        assert!(reopened.app.store().local_identity().unwrap().is_none());
+        let AccountSnapshot::RecoveryRequired {
+            restore_status: Some(status),
+            ..
+        } = reopened.snapshot().unwrap().account
+        else {
+            panic!("unlock must preserve pending restore until actual history recovery");
+        };
+        assert!(!status.retrying);
+    }
+
+    #[tokio::test]
+    async fn staged_restore_survives_reopen_without_authority_or_pairing_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let imported = state.import_account(SEED.to_owned()).await.unwrap();
+        let AccountSnapshot::RecoveryRequired {
+            restore_status: Some(status),
+            account_id: Some(account_id),
+            ..
+        } = imported.account
+        else {
+            panic!("staged restore must expose its recovery status");
+        };
+        assert_eq!(status.phase, "pending");
+        assert!(!status.retrying);
+        assert_eq!(status.binding.account_id, account_id);
+        assert!(state.app.store().local_identity().unwrap().is_none());
+        assert!(
+            state
+                .network_refresh_binding(state.event_account_id().unwrap())
+                .is_none()
+        );
+        assert!(matches!(
+            state.create_account().await,
+            Err(DesktopStateError::AccountExists)
+        ));
+        assert!(matches!(
+            state.import_account(SEED.to_owned()).await,
+            Err(DesktopStateError::AccountExists)
+        ));
+        drop(state);
+        let reopened = DesktopState::open(Some(directory.path())).unwrap();
+        assert!(matches!(
+            *reopened.account.lock().unwrap(),
+            StartupAccount::Restoring(_)
+        ));
+        assert!(reopened.joiner_pairing_snapshot().unwrap().is_none());
+        assert!(reopened.app.store().local_identity().unwrap().is_none());
+        let AccountSnapshot::RecoveryRequired {
+            restore_status: Some(restored),
+            ..
+        } = reopened.snapshot().unwrap().account
+        else {
+            panic!("restart must not hide pending restore under empty onboarding");
+        };
+        assert_eq!(restored.binding.account_id, status.binding.account_id);
+        assert_eq!(
+            restored.binding.local_device_id,
+            status.binding.local_device_id
+        );
+        assert_eq!(
+            restored.binding.attempt_generation,
+            status.binding.attempt_generation
+        );
+        assert_ne!(restored.binding.session_id, status.binding.session_id);
+        assert!(!restored.retrying);
+    }
+}
 
 #[cfg(all(test, windows))]
 mod route_refresh_binding_tests {
@@ -3748,8 +4080,14 @@ mod route_refresh_binding_tests {
         let sibling_dir = tempfile::tempdir().unwrap();
         let local = DesktopState::open(Some(local_dir.path())).unwrap();
         let sibling = DesktopState::open(Some(sibling_dir.path())).unwrap();
-        local.import_account(SEED.into()).await.unwrap();
-        sibling.import_account(SEED.into()).await.unwrap();
+        local
+            .create_seeded_account_fixture(SEED.into())
+            .await
+            .unwrap();
+        sibling
+            .create_seeded_account_fixture(SEED.into())
+            .await
+            .unwrap();
         let identity = local.app.store().local_identity().unwrap().unwrap();
         let sibling_identity = sibling.app.store().local_identity().unwrap().unwrap();
         assert_eq!(identity.account_id(), sibling_identity.account_id());

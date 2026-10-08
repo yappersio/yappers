@@ -211,6 +211,16 @@ impl DesktopState {
             self.record_deadhand_presence(now);
         }
         self.app_lock.set_locked(true);
+        if matches!(
+            *self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?,
+            super::StartupAccount::Restoring(_)
+        ) {
+            self.app.lock_pending_account_restore();
+            self.begin_network_generation();
+        }
         self.app_lock_status()
     }
 

@@ -482,6 +482,14 @@ impl DesktopNetwork {
             .map_or(EndpointMode::Public, |config| config.mode)
     }
 
+    pub(crate) fn restore_bootstrap_config(&self) -> Option<(EndpointMode, DefaultMailboxRoute)> {
+        let config = self.config.as_ref()?;
+        Some((
+            config.mode,
+            config.adopted.as_ref().unwrap_or(&config.mailbox).clone(),
+        ))
+    }
+
     pub fn is_running(&self) -> bool {
         matches!(
             self.owner.as_ref(),

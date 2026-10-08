@@ -37,8 +37,14 @@ async fn revoked_on_sibling_with(
     let sibling_directory = tempfile::tempdir().unwrap();
     let local = DesktopState::open_with_network(Some(directory.path()), network).unwrap();
     let sibling = DesktopState::open(Some(sibling_directory.path())).unwrap();
-    local.import_account(SEED.into()).await.unwrap();
-    sibling.import_account(SEED.into()).await.unwrap();
+    local
+        .create_seeded_account_fixture(SEED.into())
+        .await
+        .unwrap();
+    sibling
+        .create_seeded_account_fixture(SEED.into())
+        .await
+        .unwrap();
     let context = local
         .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
         .await
@@ -219,7 +225,10 @@ async fn delayed_revoked_network_retirement_does_not_publish_into_new_generation
 async fn recovering_and_recovery_required_invalidations_keep_the_existing_refresh_path() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
-    state.import_account(SEED.into()).await.unwrap();
+    state
+        .create_seeded_account_fixture(SEED.into())
+        .await
+        .unwrap();
     let identity = state.app.store().local_identity().unwrap().unwrap();
     for account in [
         StartupAccount::Recovering(identity),
