@@ -351,7 +351,7 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
     let stop_media = stop.clone();
     let flood = tokio::spawn(async move {
         let mut source = Remote::new(3);
-        let mut sequence = 0;
+        let mut sequence = 1;
         while !stop_media.is_cancelled() {
             let packet = source.frame(sequence);
             let entry = signer
@@ -399,9 +399,26 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
             tokio::task::yield_now().await;
         }
     });
+    // The actual transport reader fills the bounded actor queue before its
+    // consumer starts. Sampling a running fast actor can miss every admission.
+    // This is real encrypted ingress, not a synthetic LinkEvent injection.
+    for _ in 0..600 {
+        if events.capacity() == 0 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(
+        events.capacity(),
+        0,
+        "real reader must fill the bounded actor queue within 600ms"
+    );
+    let mut least_capacity = events.capacity();
     let started = Instant::now();
     let actor = tokio::spawn(session.run());
-    let mut least_capacity = LINK_EVENT_CAPACITY;
     for _ in 0..600 {
         tokio::time::advance(Duration::from_millis(1)).await;
         for _ in 0..8 {
