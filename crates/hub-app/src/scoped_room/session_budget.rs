@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 const MAX_ROOMS: usize = 4_096;
 const ORDINARY_BUDGET: usize = 24;
+pub(super) const PROTECTED_SESSION_CEILING: usize = 48;
 const MIRROR_TARGET: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +58,7 @@ pub(crate) struct RoomAllocation {
     pub visit_only: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct BudgetPlan {
     pub headless: bool,
     pub off_screen_limit: usize,
@@ -198,9 +199,39 @@ impl SessionPriorityBook {
         } else {
             ORDINARY_BUDGET
         };
+        let limit = limit.min(PROTECTED_SESSION_CEILING);
         let mut remaining = limit;
         let mut allocations = BTreeMap::new();
         let mut selected = BTreeSet::new();
+        let mut ordinary_rank = 0;
+        // Pending/unread mentions outrank mirror retention, including when
+        // mirror claims would otherwise consume the complete hard ceiling.
+        for key in &self.ordinary {
+            if Some(key.room) == context.on_screen
+                || !self
+                    .rooms
+                    .get(&key.room)
+                    .is_some_and(|(input, _)| input.pending_mention || input.unread_mention)
+            {
+                continue;
+            }
+            let target = (if ordinary_rank < 4 { 2 } else { 1 }).min(remaining);
+            if target == 0 {
+                break;
+            }
+            remaining -= target;
+            ordinary_rank += 1;
+            selected.insert(*key);
+            allocations.insert(
+                key.room,
+                RoomAllocation {
+                    outbound_target: target,
+                    total_persistent_limit: target,
+                    priority_rank: 0,
+                    visit_only: false,
+                },
+            );
+        }
         // Mirroring is an explicit local retention choice, so its eight-session claim is
         // reserved before ordinary rooms use the remainder. Mention priority still ranks
         // allocations and lease trimming within the selected set.
@@ -224,9 +255,11 @@ impl SessionPriorityBook {
                 },
             );
         }
-        let mut ordinary_rank = 0;
         for key in &self.ordinary {
             if Some(key.room) == context.on_screen {
+                continue;
+            }
+            if selected.contains(key) {
                 continue;
             }
             if remaining == 0 {

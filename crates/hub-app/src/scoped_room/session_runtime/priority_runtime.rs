@@ -1,5 +1,5 @@
-//! Native priority inputs and truthful diagnostics for the parked B2 activation.
-//! The existing scheduler remains authoritative until visits have a whole-round end.
+//! Native session budgeting with peer-proven whole-opening completion.
+//! Old peers retain an explicitly reported per-Space compatibility fallback.
 use super::super::session_budget::{
     BudgetContext, BudgetPlan, NotificationPriority, RoomPriorityInput, SessionPriorityBook,
 };
@@ -12,18 +12,28 @@ const PENDING_NOTICE_LIFETIME: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionBudgetFallback {
+    None,
+    CatalogUnavailable,
+    CatalogCapacity,
+    ProtectedCoverRotating,
+    CatalogPending,
+    TransientAdmission,
+    ActiveServiceOverflow,
     HeadlessCompatibility,
-    VisitProtocolUnavailable,
-    ActivationParked,
     BudgetComputationFailed,
 }
 impl SessionBudgetFallback {
     #[cfg(any(test, feature = "scale-lab"))]
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Self::None => "none",
+            Self::CatalogUnavailable => "catalog_unavailable",
+            Self::CatalogCapacity => "catalog_capacity",
+            Self::ProtectedCoverRotating => "protected_cover_rotating",
+            Self::CatalogPending => "catalog_pending",
+            Self::TransientAdmission => "transient_admission",
+            Self::ActiveServiceOverflow => "active_service_overflow",
             Self::HeadlessCompatibility => "headless_compatibility",
-            Self::VisitProtocolUnavailable => "visit_protocol_unavailable",
-            Self::ActivationParked => "activation_parked",
             Self::BudgetComputationFailed => "budget_computation_failed",
         }
     }
@@ -43,6 +53,15 @@ pub(crate) struct SessionBudgetSnapshot {
     pub planned_persistent_rooms: usize,
     pub planned_persistent_slots: usize,
     pub room_priority: Option<RoomPriorityInput>,
+    pub legacy_rooms: usize,
+    pub catalog_pending_sessions: usize,
+    pub catalog_capacity_sessions: usize,
+    pub visits_live: usize,
+    pub failed_visits: u64,
+    pub completed_visits: u64,
+    pub protected_rotating: bool,
+    pub overdue_visits: usize,
+    pub oldest_visit_overdue_ms: u64,
 }
 #[derive(Default)]
 struct RoomSignals {
@@ -67,6 +86,19 @@ pub(super) struct PriorityRuntime {
     cached_fallback: Option<SessionBudgetFallback>,
     requested_order: Vec<RoomId>,
     requested_slots: usize,
+    budget_slots: BTreeSet<SessionSlot>,
+    legacy_rooms: BTreeSet<RoomId>,
+    last_visit: BTreeMap<RoomId, Instant>,
+    visit_cursor: Option<RoomId>,
+    protected_rotating: bool,
+    effective_limit: usize,
+    allocation_changes: BTreeSet<RoomId>,
+    pinned_overflow: bool,
+    failed_visits: u64,
+    completed_visits: u64,
+    unread_available: BTreeSet<RoomId>,
+    visitable_rooms: BTreeSet<RoomId>,
+    first_plan_at: Option<Instant>,
 }
 impl PriorityRuntime {
     pub(super) fn new(full_target: usize) -> Self {
@@ -76,18 +108,24 @@ impl PriorityRuntime {
         }
     }
     pub(super) fn record_plan(&mut self, app: &Arc<HubApp>) {
+        let before = self.requested_order.clone();
         let (told, on_screen) = app.scoped_room_runtime.viewing().planning_state();
         let context = BudgetContext {
             told,
             on_screen,
             full_outbound_target: self.full_target,
         };
+        if context.told {
+            self.first_plan_at.get_or_insert_with(Instant::now);
+        }
         self.cached_fallback = Some(
             self.computed(context)
                 .err()
-                .unwrap_or(SessionBudgetFallback::ActivationParked),
+                .unwrap_or(SessionBudgetFallback::None),
         );
-        self.requested = self.book.plan(context).ok();
+        let next = self.book.plan(context).ok();
+        let changed = next != self.requested;
+        self.requested = next;
         self.requested_order = self
             .requested
             .as_ref()
@@ -96,6 +134,13 @@ impl PriorityRuntime {
             .collect();
         self.requested_order
             .sort_by(|a, b| self.book.compare_priority(*a, *b));
+        if changed || before != self.requested_order {
+            self.allocation_changes.extend(
+                before
+                    .into_iter()
+                    .chain(self.requested_order.iter().copied()),
+            );
+        }
         self.requested_slots = self
             .requested_order
             .iter()
@@ -109,6 +154,418 @@ impl PriorityRuntime {
             .fold(0usize, usize::saturating_add);
     }
 
+    pub(super) fn take_allocation_changes(&mut self) -> BTreeSet<RoomId> {
+        std::mem::take(&mut self.allocation_changes)
+    }
+    pub(super) async fn preempt_for_mentions(
+        &mut self,
+        sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+        selected: &mut BTreeMap<SessionSlot, SessionEntry>,
+        serving: &ServingSessions,
+    ) {
+        let wanted: Vec<_> = self
+            .requested_order
+            .iter()
+            .copied()
+            .filter(|room| {
+                self.inputs
+                    .get(room)
+                    .is_some_and(|input| input.pending_mention)
+            })
+            .take(4)
+            .collect();
+        for room in wanted {
+            let (first, last) = room_session_bounds(room);
+            if sessions
+                .range(first..=last)
+                .chain(selected.range(first..=last))
+                .any(|(_, entry)| !entry.handle.is_finished())
+            {
+                continue;
+            }
+            let mut victims: Vec<_> = self
+                .budget_slots
+                .iter()
+                .copied()
+                .filter(|slot| {
+                    slot.0 != room
+                        && !serving.needed(slot_key(slot), Instant::now())
+                        && self.book.compare_priority(room, slot.0).is_lt()
+                })
+                .filter(|slot| {
+                    sessions
+                        .get(slot)
+                        .or_else(|| selected.get(slot))
+                        .is_some_and(|entry| entry.visit)
+                })
+                .collect();
+            victims.sort_by(|a, b| self.book.compare_priority(b.0, a.0));
+            if let Some(slot) = victims.first().copied() {
+                if let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot)) {
+                    // This is an interrupted attempt, never completed evidence.
+                    self.failed_visits = self.failed_visits.saturating_add(1);
+                    let _ = entry.handle.stop().await;
+                    self.budget_slots.remove(&slot);
+                }
+            }
+        }
+    }
+    pub(super) fn allocation(
+        &self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+    ) -> Option<super::super::session_budget::RoomAllocation> {
+        let (told, on_screen) = app.scoped_room_runtime.viewing().planning_state();
+        self.requested.as_ref().and_then(|plan| {
+            self.book.allocation_for(
+                room,
+                plan,
+                BudgetContext {
+                    told,
+                    on_screen,
+                    full_outbound_target: self.full_target,
+                },
+            )
+        })
+    }
+    pub(super) fn visit_rooms(
+        &mut self,
+        app: &Arc<HubApp>,
+        sessions: &BTreeMap<SessionSlot, SessionEntry>,
+        now: Instant,
+    ) -> Vec<RoomId> {
+        if self.requested.as_ref().is_none_or(|plan| plan.headless) {
+            return Vec::new();
+        }
+        let start = self.visit_cursor.unwrap_or(RoomId::from_bytes([0; 32]));
+        let rooms: Vec<_> = self.book.room_ids_from(start, 8).collect();
+        let mut due = Vec::new();
+        for room in rooms {
+            let mut bytes = *room.as_bytes();
+            for byte in bytes.iter_mut().rev() {
+                *byte = byte.wrapping_add(1);
+                if *byte != 0 {
+                    break;
+                }
+            }
+            self.visit_cursor = Some(RoomId::from_bytes(bytes));
+            let period = if self
+                .inputs
+                .get(&room)
+                .is_some_and(|input| input.notification == NotificationPriority::All)
+            {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_secs(60)
+            };
+            let (first, last) = room_session_bounds(room);
+            if !self.visitable_rooms.contains(&room)
+                || self.legacy_rooms.contains(&room)
+                || self
+                    .allocation(app, room)
+                    .is_none_or(|allocation| !allocation.visit_only)
+                || sessions
+                    .range(first..=last)
+                    .any(|(_, entry)| !entry.handle.is_finished())
+                || self
+                    .last_visit
+                    .get(&room)
+                    .is_some_and(|at| now.duration_since(*at) < period)
+            {
+                continue;
+            }
+            due.push(room);
+            if due.len() == 2 {
+                break;
+            }
+        }
+        due
+    }
+
+    pub(super) async fn maintain_budget(
+        &mut self,
+        app: &Arc<HubApp>,
+        sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+        covers: &mut CoverCache,
+        serving: &ServingSessions,
+    ) -> BTreeSet<RoomId> {
+        let Some(plan) = self.requested.as_ref().filter(|plan| !plan.headless) else {
+            return BTreeSet::new();
+        };
+        let base = plan
+            .off_screen_limit
+            .min(super::super::session_budget::PROTECTED_SESSION_CEILING);
+        let reserve = if self.inputs.len() > plan.rooms.len() {
+            2
+        } else {
+            0
+        };
+        let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
+        let now = Instant::now();
+        let mut keys: Vec<_> = self
+            .budget_slots
+            .iter()
+            .copied()
+            .filter(|slot| sessions.contains_key(slot))
+            .collect();
+        keys.sort_by(|a, b| {
+            serving
+                .needed(slot_key(b), now)
+                .cmp(&serving.needed(slot_key(a), now))
+                .then_with(|| self.book.compare_priority(a.0, b.0))
+                .then_with(|| sessions[a].established.cmp(&sessions[b].established))
+        });
+        let mut connected: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
+        for slot in &keys {
+            if let Some(peer) = slot.1.member() {
+                connected.entry(slot.0).or_default().insert(peer);
+            }
+        }
+        let mut kept = 0;
+        let mut room_counts: BTreeMap<RoomId, usize> = BTreeMap::new();
+        let mut siblings = BTreeSet::new();
+        let mut protected_keys = BTreeSet::new();
+        let mut victims = Vec::new();
+        let rotate_cover = self.protected_rotating;
+        self.protected_rotating = false;
+        self.pinned_overflow = false;
+        let mut protected_representatives = BTreeSet::new();
+        for slot in keys {
+            let entry = &sessions[&slot];
+            if entry.handle.is_finished() {
+                continue;
+            }
+            if Some(slot.0) != on_screen
+                && (entry.handle.opening_status() == sync::OpeningStatus::CapacityFallback
+                    || (entry.handle.opening_status() == sync::OpeningStatus::Unknown
+                        && now.duration_since(entry.established) >= Duration::from_secs(30)))
+            {
+                self.legacy_rooms.insert(slot.0);
+                continue;
+            }
+            if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
+                continue;
+            }
+            let pinned = serving.needed(slot_key(&slot), now);
+            let protected = pinned
+                || slot.1.member().is_some_and(|peer| {
+                    let needed = governance::state(app, slot.0)
+                        .ok()
+                        .and_then(|state| {
+                            covers
+                                .get(
+                                    app,
+                                    slot.0,
+                                    app.scoped_rooms().local_account_id().ok()?,
+                                    &state,
+                                )
+                                .ok()
+                        })
+                        .is_some_and(|cover| {
+                            cover.needs(connected.get(&slot.0).unwrap_or(&BTreeSet::new()), peer)
+                        });
+                    needed && protected_representatives.insert((slot.0, peer))
+                });
+            if protected {
+                protected_keys.insert(slot);
+            }
+            let allocation = self.allocation(app, slot.0);
+            let count = room_counts.entry(slot.0).or_default();
+            let eligible = allocation.is_some_and(|allocation| {
+                !allocation.visit_only && *count < allocation.total_persistent_limit
+            });
+            let sibling_allowed = !slot.1.is_sibling() || siblings.insert(slot.0);
+            if pinned
+                || (sibling_allowed
+                    && ((eligible && kept < base.saturating_sub(reserve))
+                        || (protected && kept < 48usize.saturating_sub(reserve))))
+            {
+                kept += 1;
+                *count += 1;
+                sessions.get_mut(&slot).unwrap().visit = false;
+                if pinned && kept > 48 {
+                    self.pinned_overflow = true;
+                }
+            } else if entry.outbound
+                && self
+                    .allocation(app, slot.0)
+                    .is_some_and(|allocation| allocation.visit_only)
+            {
+                sessions.get_mut(&slot).unwrap().visit = true;
+            } else if now.duration_since(entry.established) >= Duration::from_secs(30) {
+                victims.push(slot);
+                if protected {
+                    self.protected_rotating = true;
+                }
+            }
+        }
+        if rotate_cover {
+            if let Some(slot) = protected_keys
+                .iter()
+                .filter(|slot| !serving.needed(slot_key(slot), now))
+                .max_by(|a, b| self.book.compare_priority(a.0, b.0))
+                .copied()
+            {
+                if kept > base.saturating_sub(reserve)
+                    && let Some(entry) = sessions.get_mut(&slot)
+                {
+                    entry.visit = true;
+                    kept = kept.saturating_sub(1);
+                    self.protected_rotating = true;
+                }
+            }
+        }
+        let mut visits = 0;
+        for slot in &self.budget_slots {
+            if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
+                continue;
+            }
+            if let Some(entry) = sessions.get(slot)
+                && entry.visit
+            {
+                if serving.needed(slot_key(slot), now) {
+                    continue;
+                }
+                let status = entry.handle.opening_status_at(app, slot.0);
+                if status == sync::OpeningStatus::Complete
+                    || status == sync::OpeningStatus::Invalid
+                    || (matches!(
+                        status,
+                        sync::OpeningStatus::Partial | sync::OpeningStatus::Advertised
+                    ) && now.duration_since(entry.established) >= Duration::from_secs(60))
+                    || visits >= 2
+                    || kept + visits >= 48
+                {
+                    if status != sync::OpeningStatus::Complete {
+                        self.failed_visits = self.failed_visits.saturating_add(1);
+                    }
+                    victims.push(*slot);
+                    if protected_keys.contains(slot) {
+                        self.protected_rotating = true;
+                    }
+                } else {
+                    visits += 1;
+                }
+            }
+        }
+        self.effective_limit = base.max(kept + visits).min(48);
+        let mut changed = BTreeSet::new();
+        victims.sort();
+        victims.dedup();
+        for slot in victims {
+            if let Some(entry) = sessions.remove(&slot) {
+                let complete = entry.visit
+                    && entry.handle.opening_status_at(app, slot.0) == sync::OpeningStatus::Complete;
+                let clean = entry.handle.stop().await.is_ok();
+                if complete && clean {
+                    self.completed_visits = self.completed_visits.saturating_add(1);
+                }
+                changed.insert(slot.0);
+                self.budget_slots.remove(&slot);
+                self.last_visit.insert(slot.0, now);
+            }
+        }
+        self.budget_slots
+            .retain(|slot| sessions.contains_key(slot) && !self.legacy_rooms.contains(&slot.0));
+        changed
+    }
+
+    pub(super) fn filter_targets(
+        &mut self,
+        app: &Arc<HubApp>,
+        targets: Vec<SessionKey>,
+        protected: &BTreeSet<SessionKey>,
+        sessions: &BTreeMap<SessionSlot, SessionEntry>,
+        selected_sessions: &BTreeMap<SessionSlot, SessionEntry>,
+        in_flight: &BTreeSet<SessionKey>,
+    ) -> Vec<SessionKey> {
+        let Some(plan) = self.requested.as_ref().filter(|plan| !plan.headless) else {
+            return targets;
+        };
+        let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
+        let base = plan.off_screen_limit.min(48);
+        let reserve = if self.inputs.len() > plan.rooms.len() {
+            2
+        } else {
+            0
+        };
+        let mut ranked = targets;
+        ranked.sort_by(|a, b| {
+            self.book
+                .compare_priority(a.0, b.0)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        ranked.dedup();
+        let mut counts = BTreeMap::<RoomId, usize>::new();
+        let mut total = 0;
+        let mut visits = 0;
+        for slot in &self.budget_slots {
+            if let Some(entry) = sessions.get(slot).or_else(|| selected_sessions.get(slot))
+                && !entry.handle.is_finished()
+                && Some(slot.0) != on_screen
+            {
+                total += 1;
+                *counts.entry(slot.0).or_default() += 1;
+                if entry.visit {
+                    visits += 1;
+                }
+            }
+        }
+        for key in in_flight {
+            if !self.legacy_rooms.contains(&key.0) && Some(key.0) != on_screen {
+                total += 1;
+                *counts.entry(key.0).or_default() += 1;
+                if self
+                    .allocation(app, key.0)
+                    .is_some_and(|allocation| allocation.visit_only)
+                {
+                    visits += 1;
+                }
+            }
+        }
+        let mut accepted = Vec::new();
+        for key in ranked {
+            if Some(key.0) == on_screen || self.legacy_rooms.contains(&key.0) {
+                accepted.push(key);
+                continue;
+            }
+            let Some(allocation) = self.allocation(app, key.0) else {
+                continue;
+            };
+            let count = counts.entry(key.0).or_default();
+            let allow = if protected.contains(&key) {
+                total < 48usize.saturating_sub(reserve)
+                    && self
+                        .last_visit
+                        .get(&key.0)
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+            } else if allocation.visit_only {
+                visits < 2
+                    && *count == 0
+                    && total < 48
+                    && self
+                        .last_visit
+                        .get(&key.0)
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+            } else {
+                *count < allocation.total_persistent_limit && total < base.saturating_sub(reserve)
+            };
+            if allow {
+                total += 1;
+                *count += 1;
+                if allocation.visit_only {
+                    visits += 1;
+                    self.last_visit.insert(key.0, Instant::now());
+                }
+                accepted.push(key);
+            } else if protected.contains(&key) {
+                self.protected_rotating = true;
+            }
+        }
+        self.effective_limit = base.max(total).min(48);
+        accepted
+    }
+
     pub(super) fn refresh(&mut self, app: &Arc<HubApp>, room: RoomId) {
         if !self.signals.contains_key(&room) && self.signals.len() >= PRIORITY_ROOM_CAP {
             self.failed = true;
@@ -118,6 +575,21 @@ impl PriorityRuntime {
         let native_count = governance::state(app, room)
             .ok()
             .map(|state| state.member_count());
+        let siblings = app
+            .scoped_rooms()
+            .local_account_id()
+            .ok()
+            .and_then(|local| {
+                app.scoped_rooms()
+                    .peer_active_endpoint_ids(room, local)
+                    .ok()
+            })
+            .is_some_and(|endpoints| endpoints.len() > 1);
+        if native_count.is_none_or(|count| count > 1) || siblings {
+            self.visitable_rooms.insert(room);
+        } else {
+            self.visitable_rooms.remove(&room);
+        }
         let notification = match app
             .scoped_room_runtime
             .session_priorities()
@@ -127,6 +599,44 @@ impl PriorityRuntime {
             EffectiveSessionNotificationLevel::Mentions => NotificationPriority::Mentions,
             EffectiveSessionNotificationLevel::Nothing => NotificationPriority::Nothing,
         };
+        let mut unread = false;
+        let mut unread_available = true;
+        if let (Ok(local), Ok(state), Ok(channels)) = (
+            app.scoped_rooms().local_account_id(),
+            governance::state(app, room),
+            app.scoped_rooms().channels(room),
+        ) {
+            for channel in channels {
+                if app
+                    .scoped_room_runtime
+                    .session_priorities()
+                    .channel_muted(room, channel.channel_id)
+                {
+                    continue;
+                }
+                if let Some(history) = state.channel_history(local, channel.channel_id) {
+                    match app.scoped_rooms().unread_mentions(
+                        room,
+                        channel.channel_id,
+                        local,
+                        history,
+                    ) {
+                        Ok((count, partial)) => {
+                            unread |= count > 0;
+                            unread_available &= !partial;
+                        }
+                        Err(_) => unread_available = false,
+                    }
+                }
+            }
+        } else {
+            unread_available = false;
+        }
+        if unread_available {
+            self.unread_available.insert(room);
+        } else {
+            self.unread_available.remove(&room);
+        }
         let input = RoomPriorityInput {
             room_id: room,
             pending_mention: notification != NotificationPriority::Nothing
@@ -138,7 +648,7 @@ impl PriorityRuntime {
                         .session_priorities()
                         .channel_muted(room, channel)
                 }),
-            unread_mention: false,
+            unread_mention: notification != NotificationPriority::Nothing && unread,
             mirrored: signal.mirrored,
             notification,
             last_activity: signal.activity,
@@ -232,6 +742,28 @@ impl PriorityRuntime {
     ) {
         for room in rooms {
             let (first, last) = room_session_bounds(*room);
+            let legacy = Some(*room) != on_screen
+                && sessions.range(first..=last).any(|(_, entry)| {
+                    !entry.handle.is_finished()
+                        && (entry.handle.opening_status() == sync::OpeningStatus::CapacityFallback
+                            || (entry.handle.opening_status() == sync::OpeningStatus::Unknown
+                                && entry.established.elapsed() >= Duration::from_secs(30)))
+                });
+            if legacy {
+                self.legacy_rooms.insert(*room);
+            } else {
+                self.legacy_rooms.remove(room);
+            }
+            if self.requested.as_ref().is_some_and(|plan| !plan.headless) && !self.failed {
+                self.budget_slots.retain(|slot| slot.0 != *room);
+                for (slot, entry) in sessions.range(first..=last) {
+                    if !entry.handle.is_finished() && !legacy {
+                        self.budget_slots.insert(*slot);
+                    }
+                }
+            } else {
+                self.budget_slots.clear();
+            }
             let count = sessions
                 .range(first..=last)
                 .filter(|(_, entry)| !entry.handle.is_finished())
@@ -263,9 +795,6 @@ impl PriorityRuntime {
             .book
             .plan(context)
             .map_err(|_| SessionBudgetFallback::BudgetComputationFailed)?;
-        if self.inputs.len() > plan.rooms.len() {
-            return Err(SessionBudgetFallback::VisitProtocolUnavailable);
-        }
         Ok(plan)
     }
     #[cfg(any(test, feature = "scale-lab"))]
@@ -274,7 +803,7 @@ impl PriorityRuntime {
         app: &Arc<HubApp>,
         fanout: usize,
         sessions: &BTreeMap<SessionSlot, SessionEntry>,
-        in_flight: usize,
+        in_flight: &HashMap<tokio::task::Id, SessionKey>,
         probe: Option<RoomId>,
     ) -> SessionBudgetSnapshot {
         let (_, on_screen) = app.scoped_room_runtime.viewing().planning_state();
@@ -307,22 +836,125 @@ impl PriorityRuntime {
             .book
             .room_ids_from(RoomId::from_bytes([0; 32]), PRIORITY_ROOM_CAP)
             .count();
+        let pending = sessions
+            .iter()
+            .filter(|(slot, entry)| {
+                Some(slot.0) != on_screen
+                    && !entry.handle.is_finished()
+                    && !self.legacy_rooms.contains(&slot.0)
+                    && matches!(
+                        entry.handle.opening_status(),
+                        sync::OpeningStatus::Unknown | sync::OpeningStatus::Partial
+                    )
+            })
+            .count();
+        let visits = sessions
+            .values()
+            .filter(|entry| entry.visit && !entry.handle.is_finished())
+            .count();
+        let capacity_rooms: BTreeSet<_> = sessions
+            .iter()
+            .filter(|(slot, entry)| {
+                Some(slot.0) != on_screen
+                    && !entry.handle.is_finished()
+                    && entry.handle.opening_status() == sync::OpeningStatus::CapacityFallback
+            })
+            .map(|(slot, _)| slot.0)
+            .collect();
+        let capacity_sessions = sessions
+            .iter()
+            .filter(|(slot, entry)| {
+                Some(slot.0) != on_screen
+                    && !entry.handle.is_finished()
+                    && entry.handle.opening_status() == sync::OpeningStatus::CapacityFallback
+            })
+            .count();
+        let limit = self
+            .effective_limit
+            .max(raw_plan.map(|plan| plan.off_screen_limit).unwrap_or(0))
+            .min(48);
+        let off_screen_in_flight = in_flight
+            .values()
+            .filter(|key| Some(key.0) != on_screen)
+            .count();
+        let within_limit = off_screen_live.saturating_add(off_screen_in_flight) <= limit;
+        let now = Instant::now();
+        let overdue: Vec<_> = self
+            .inputs
+            .iter()
+            .filter(|(room, _)| {
+                self.visitable_rooms.contains(*room)
+                    && !self.legacy_rooms.contains(*room)
+                    && self
+                        .allocation(app, **room)
+                        .is_some_and(|allocation| allocation.visit_only)
+            })
+            .filter_map(|(room, input)| {
+                let period =
+                    Duration::from_secs(if input.notification == NotificationPriority::All {
+                        10
+                    } else {
+                        60
+                    });
+                self.last_visit
+                    .get(room)
+                    .copied()
+                    .or(self.first_plan_at)
+                    .and_then(|at| now.saturating_duration_since(at).checked_sub(period))
+                    .filter(|late| !late.is_zero())
+            })
+            .collect();
         SessionBudgetSnapshot {
-            budget_enforced: false,
-            unread_signal_available: false,
-            fallback,
-            requested_off_screen_limit: raw_plan
-                .as_ref()
-                .map(|plan| plan.off_screen_limit)
-                .unwrap_or(0),
+            budget_enforced: raw_plan.is_some_and(|plan| !plan.headless)
+                && !self.failed
+                && self.legacy_rooms.is_empty()
+                && capacity_sessions == 0
+                && pending == 0
+                && !self.pinned_overflow
+                && within_limit,
+            unread_signal_available: raw_plan.is_some_and(|plan| !plan.headless)
+                && !self.inputs.is_empty()
+                && self
+                    .inputs
+                    .keys()
+                    .all(|room| self.unread_available.contains(room)),
+            fallback: if capacity_sessions > 0 {
+                SessionBudgetFallback::CatalogCapacity
+            } else if !self.legacy_rooms.is_empty() {
+                SessionBudgetFallback::CatalogUnavailable
+            } else if self.pinned_overflow {
+                SessionBudgetFallback::ActiveServiceOverflow
+            } else if pending > 0 {
+                SessionBudgetFallback::CatalogPending
+            } else if !within_limit {
+                SessionBudgetFallback::TransientAdmission
+            } else if self.protected_rotating {
+                SessionBudgetFallback::ProtectedCoverRotating
+            } else {
+                fallback
+            },
+            requested_off_screen_limit: limit,
             off_screen_live,
             on_screen_live,
             observed_peak_off_screen: self.peak,
-            in_flight,
+            in_flight: in_flight.len(),
             indexed_rooms: indexed,
             planned_persistent_rooms: planned.len(),
             planned_persistent_slots: self.requested_slots,
             room_priority: probe.and_then(|room| self.inputs.get(&room).copied()),
+            legacy_rooms: self.legacy_rooms.difference(&capacity_rooms).count(),
+            catalog_pending_sessions: pending,
+            catalog_capacity_sessions: capacity_sessions,
+            visits_live: visits,
+            failed_visits: self.failed_visits,
+            completed_visits: self.completed_visits,
+            protected_rotating: self.protected_rotating,
+            overdue_visits: overdue.len(),
+            oldest_visit_overdue_ms: overdue
+                .iter()
+                .map(|late| late.as_millis().min(u128::from(u64::MAX)) as u64)
+                .max()
+                .unwrap_or(0),
         }
     }
 }

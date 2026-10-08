@@ -1905,6 +1905,7 @@ struct SessionEntry {
     handle: ScopedSyncHandle,
     outbound: bool,
     established: Instant,
+    visit: bool,
 }
 
 struct InboundEstablished {
@@ -2112,6 +2113,7 @@ struct JoinLinkRedemptionOutcome {
 /// beside its dials ([`reconcile_targets`]).
 #[derive(Default)]
 struct PassPlan {
+    protected: BTreeSet<SessionKey>,
     /// The pass's dials, each room's in preference order.
     targets: Vec<SessionKey>,
     /// The endpoint a directory record hints at for each dial of a Space
@@ -2393,6 +2395,12 @@ async fn run(
             if let Some(room) = rotation_room {
                 room_work.mark(room);
             }
+            for room in priorities.take_allocation_changes() {
+                room_work.mark(room);
+            }
+            for room in priorities.visit_rooms(&app, &sessions, Instant::now()) {
+                room_work.mark(room);
+            }
             let dirty_count = room_work.dirty_len();
             let (selected, audited) = room_work.take_pass(std::mem::take(&mut audit_due));
             #[cfg(any(test, feature = "scale-lab"))]
@@ -2438,6 +2446,7 @@ async fn run(
                 &app,
                 local_account_id,
                 fanout.outbound_target_per_room,
+                &priorities,
                 &mut active_sessions,
                 &mut covers,
                 &serving,
@@ -2513,7 +2522,7 @@ async fn run(
                 .map(|(slot, _)| slot_key(slot))
                 .collect();
             update_outbound_counts(&active_sessions, &selected, &mut outbound_counts);
-            let plan = reconcile_targets(
+            let plan = reconcile_targets_with_budget(
                 &app,
                 local_account_id,
                 (device.device_id(), device.generation()),
@@ -2525,6 +2534,7 @@ async fn run(
                 &retries,
                 &recent,
                 fanout.outbound_target_per_room,
+                Some(&priorities),
                 Instant::now(),
                 &selected,
                 &outbound_counts,
@@ -2533,6 +2543,25 @@ async fn run(
                 candidate_start,
             );
             targets.extend(plan.targets.iter().copied());
+            priorities.observe(
+                &active_sessions,
+                &selected,
+                app.scoped_room_runtime.viewing().planning_state().1,
+            );
+            priorities
+                .preempt_for_mentions(&mut sessions, &mut active_sessions, &serving)
+                .await;
+            let mut protected = plan.protected.clone();
+            protected.extend(introduced_keys.iter().copied());
+            let actual_in_flight: BTreeSet<_> = in_flight.values().copied().collect();
+            targets = priorities.filter_targets(
+                &app,
+                targets,
+                &protected,
+                &sessions,
+                &active_sessions,
+                &actual_in_flight,
+            );
             // ADR 0055 plan slice M11d: a dial takes a slot under the
             // room's session cap before it starts, counted from the reap
             // just done, exactly as an inbound member's admission does.
@@ -2612,6 +2641,12 @@ async fn run(
                 &selected,
                 app.scoped_room_runtime.viewing().planning_state().1,
             );
+            for room in priorities
+                .maintain_budget(&app, &mut sessions, &mut covers, &serving)
+                .await
+            {
+                room_work.mark(room);
+            }
             for room in &selected {
                 if !bootstrapping.contains(room) {
                     bootstrap_failures.remove(room);
@@ -3005,9 +3040,9 @@ async fn run(
             received=runtime_events.recv(),if !runtime_events_closed=>{
                 match received {
                     Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
-                    Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>priorities.refresh(&app,room),
-                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>priorities.activity(&app,room),
-                    Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>priorities.notice(&app,room_id,channel_id,operation_id),
+                    Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;},
+                    Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
+                    Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>{priorities.notice(&app,room_id,channel_id,operation_id);room_work.mark(room_id);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::SessionFinished{room_id,task_id})=>{if completed_tasks.len()>=512{completed_tasks.pop_first();}completed_tasks.insert(task_id);room_work.mark(room_id);reconcile_needed=true;}
                     Err(RecvError::Lagged(_))=>{room_work.audit_after_lag();covers.clear();reconcile_needed=true;}
@@ -3026,7 +3061,7 @@ async fn run(
                         let demand=if key.1.member().is_some_and(|peer|peer!=local_account_id&&!blocks::is_blocked(&app,peer)){serving.pin_for(key,Instant::now(),lifetime).map(|_pin|ScopedSessionServiceDemand{_pin})}else{None};let _=reply.send(demand);
                     }
                     #[cfg(any(test,feature="scale-lab"))]
-                    Some(RuntimeCommand::BudgetSnapshot{probe,reply})=>{let _=reply.send(priorities.snapshot(&app,fanout.outbound_target_per_room,&sessions,in_flight.len(),probe));}
+                    Some(RuntimeCommand::BudgetSnapshot{probe,reply})=>{let _=reply.send(priorities.snapshot(&app,fanout.outbound_target_per_room,&sessions,&in_flight,probe));}
                     #[cfg(any(test,feature="scale-lab"))]
                     Some(RuntimeCommand::MirrorPriority{room,mirrored,reply})=>{priorities.mirror(&app,room,mirrored);let _=reply.send(());}
                     #[cfg(test)]
@@ -3653,6 +3688,7 @@ async fn stop_off_screen_excess_sessions(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
     full_target: usize,
+    priorities: &PriorityRuntime,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     covers: &mut CoverCache,
     serving: &ServingSessions,
@@ -3660,7 +3696,14 @@ async fn stop_off_screen_excess_sessions(
     let viewing = app.scoped_room_runtime.viewing();
     let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
     for room_id in rooms {
-        let target = viewing.outbound_target(room_id, full_target);
+        let target = priorities
+            .allocation(app, room_id)
+            .map(|allocation| {
+                allocation
+                    .outbound_target
+                    .max(usize::from(allocation.visit_only))
+            })
+            .unwrap_or_else(|| viewing.outbound_target(room_id, full_target));
         let mut outbound: Vec<(Instant, SessionSlot)> = sessions
             .iter()
             .filter(|(slot, entry)| {
@@ -4004,6 +4047,7 @@ async fn install_session(
         handle,
         outbound,
         established: Instant::now(),
+        visit: false,
     };
     if let Some(previous) = sessions.insert(slot, entry) {
         if !previous.handle.is_finished() {
@@ -4330,6 +4374,7 @@ fn removed_member_sessions(
 /// Plan slice S40: no account of `blocked`, the local account's blocks, is
 /// ever a candidate or a hinted dial.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn reconcile_targets(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
@@ -4342,6 +4387,48 @@ fn reconcile_targets(
     retries: &impl RetryStore,
     recent: &BTreeMap<SessionKey, Instant>,
     outbound_target_per_room: usize,
+    now: Instant,
+    selected: &BTreeSet<RoomId>,
+    outbound_counts: &BTreeMap<RoomId, usize>,
+    covers: &mut CoverCache,
+    #[cfg(test)] candidate_start: Option<AccountId>,
+) -> PassPlan {
+    reconcile_targets_with_budget(
+        app,
+        local_account_id,
+        local_device,
+        blocked,
+        directory,
+        sessions,
+        outbound_sessions,
+        in_flight,
+        retries,
+        recent,
+        outbound_target_per_room,
+        None,
+        now,
+        selected,
+        outbound_counts,
+        covers,
+        #[cfg(test)]
+        candidate_start,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_targets_with_budget(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    local_device: (DeviceId, u32),
+    blocked: &BTreeSet<AccountId>,
+    directory: Option<&SpaceDirectoryReduction>,
+    sessions: &BTreeSet<SessionKey>,
+    outbound_sessions: &BTreeSet<SessionKey>,
+    in_flight: &BTreeSet<SessionKey>,
+    retries: &impl RetryStore,
+    recent: &BTreeMap<SessionKey, Instant>,
+    outbound_target_per_room: usize,
+    priorities: Option<&PriorityRuntime>,
     now: Instant,
     selected: &BTreeSet<RoomId>,
     outbound_counts: &BTreeMap<RoomId, usize>,
@@ -4497,6 +4584,11 @@ fn reconcile_targets(
         let recent_at =
             |peer: AccountId| recent.get(&(room_id, SessionPeer::Member(peer))).copied();
         let mut cover_dials = cover.dials(&connected, &peers, recent_at);
+        plan.protected.extend(
+            cover_dials
+                .iter()
+                .map(|peer| (room_id, SessionPeer::Member(*peer))),
+        );
         // P-PRESENCE-SCALE D2: then the viewer cover of the channel on
         // screen, past the target too.
         let covered: BTreeSet<AccountId> = connected.iter().chain(&cover_dials).copied().collect();
@@ -4519,10 +4611,18 @@ fn reconcile_targets(
         let held_for_room = outbound_counts.get(&room_id).copied().unwrap_or(0)
             + in_flight.iter().filter(is_member_in_room).count()
             + cover_dials.len();
-        let target = app
-            .scoped_room_runtime
-            .viewing()
-            .outbound_target(room_id, outbound_target_per_room);
+        let target = priorities
+            .and_then(|priorities| priorities.allocation(app, room_id))
+            .map(|allocation| {
+                allocation
+                    .outbound_target
+                    .max(usize::from(allocation.visit_only))
+            })
+            .unwrap_or_else(|| {
+                app.scoped_room_runtime
+                    .viewing()
+                    .outbound_target(room_id, outbound_target_per_room)
+            });
         let remaining = target.saturating_sub(held_for_room);
         if remaining == 0 {
             continue;

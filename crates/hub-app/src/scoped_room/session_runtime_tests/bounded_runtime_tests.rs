@@ -819,12 +819,19 @@ async fn native_priority_preferences_and_notice_expiry_are_point_events_while_ac
 }
 
 #[tokio::test(start_paused = true)]
-async fn thirty_real_rooms_report_visit_fallback_and_real_sessions_without_claiming_a_cap() {
+async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_delivery() {
     let owner = TestAccount::create("b2-fallback-owner").await;
     let member = TestAccount::create("b2-fallback-member").await;
     let mut rooms = Vec::new();
     for _ in 0..30 {
         rooms.push(join_space(&owner, &member, test_now_ms()).0);
+    }
+    for room in &rooms {
+        owner
+            .app
+            .scoped_rooms()
+            .rename_space(&owner.device, *room, "Before opening", test_now_ms())
+            .unwrap();
     }
     owner.app.scoped_rooms().set_on_screen(None, None).unwrap();
     let network = MemoryNetwork::new();
@@ -843,25 +850,52 @@ async fn thirty_real_rooms_report_visit_fallback_and_real_sessions_without_claim
         network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
     );
     let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    let mut authored_after_opening = false;
     let snapshot = loop {
         let snapshot = runtime.session_budget_snapshot(None).await;
-        if snapshot.off_screen_live == 30 {
+        assert!(
+            snapshot.off_screen_live + snapshot.in_flight <= 24,
+            "new catalog peers must count actual handles and dials under the budget"
+        );
+        if !authored_after_opening && snapshot.completed_visits > 0 {
+            // Real rounds have already been sent/completed. A second durable
+            // operation must reach both persistent and subsequently revisited rooms.
+            for room in &rooms {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .rename_space(&owner.device, *room, "After opening", test_now_ms())
+                    .unwrap();
+            }
+            authored_after_opening = true;
+        }
+        let delivered = authored_after_opening
+            && rooms.iter().all(|room| {
+                governance::state(&member.app, *room)
+                    .ok()
+                    .and_then(|state| state.name().map(|name| name.as_str() == "After opening"))
+                    .unwrap_or(false)
+            });
+        if delivered && snapshot.completed_visits >= 10 && snapshot.budget_enforced {
             break snapshot;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the existing unbudgeted scheduler must still connect all thirty rooms"
+            "all thirty real rooms must receive the newer operation through persistent sessions and completed bidirectional visits"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert!(!snapshot.budget_enforced);
-    assert_eq!(snapshot.fallback.name(), "visit_protocol_unavailable");
+    assert!(snapshot.budget_enforced);
+    assert_eq!(snapshot.fallback.name(), "none");
     assert_eq!(snapshot.indexed_rooms, 30);
     assert_eq!(snapshot.requested_off_screen_limit, 24);
     assert_eq!(snapshot.planned_persistent_slots, 24);
     assert_eq!(snapshot.planned_persistent_rooms, 20);
-    assert_eq!(snapshot.off_screen_live, 30);
-    assert!(snapshot.observed_peak_off_screen >= 30);
+    assert!(snapshot.off_screen_live <= 24);
+    assert!(snapshot.observed_peak_off_screen <= 24);
+    assert_eq!(snapshot.legacy_rooms, 0);
+    assert_eq!(snapshot.catalog_pending_sessions, 0);
+    assert!(snapshot.completed_visits >= 10);
     assert_eq!(snapshot.on_screen_live, 0);
     let mut actual = 0;
     for room in rooms {
@@ -873,6 +907,41 @@ async fn thirty_real_rooms_report_visit_fallback_and_real_sessions_without_claim
     );
     runtime.shutdown().await.unwrap();
     acceptor.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_real_completed_catalog_cannot_close_after_a_new_local_operation() {
+    let owner = TestAccount::create("b2-stale-round-owner").await;
+    let member = TestAccount::create("b2-stale-round-member").await;
+    let (room, _) = join_space(&owner, &member, test_now_ms());
+    let network = MemoryNetwork::new();
+    let receiver = start_inbound_runtime(&member, &network);
+    let handle = establish_inbound_member(&member, &owner, &network, &receiver, room).await;
+    wait_for(|| handle.opening_status() == sync::OpeningStatus::Complete).await;
+    assert_eq!(
+        handle.opening_status_at(&owner.app, room),
+        sync::OpeningStatus::Complete
+    );
+    // No await separates this committed mutation from the production close guard.
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(&owner.device, room, "New after round", test_now_ms())
+        .unwrap();
+    assert_eq!(
+        handle.opening_status_at(&owner.app, room),
+        sync::OpeningStatus::Invalid,
+        "old peer ACK cannot authorize closing over new local data"
+    );
+    wait_for(|| {
+        governance::state(&member.app, room)
+            .ok()
+            .and_then(|state| state.name().map(|name| name.as_str() == "New after round"))
+            .unwrap_or(false)
+    })
+    .await;
+    handle.stop().await.unwrap();
+    receiver.shutdown().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

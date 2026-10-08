@@ -194,6 +194,51 @@ extensions! {
         /// The asked chains the responder holds only from a floor, ignorable: an older asker
         /// stops at what it got.
         2 => not_held_below: RoomScopedNotHeldChains,
+        /// B2 opening evidence. Even field 4 is ignorable by old peers.
+        4 => opening_catalog: RoomScopedOpeningCatalogPage,
+        /// Confirms the peer's entire catalog round was matched or pulled locally.
+        6 => opening_complete: RoomScopedAuthorityRequestNonce,
+    }
+}
+
+/// Reuses the hello's eight-scope page bound and the admitted-op batch's
+/// 64-page bound. Pages are empty OpsPush carriers within the frozen 638-byte
+/// region ceiling, never combined with a full not-held list.
+pub const ROOM_SCOPED_OPENING_PAGE_ENTRIES: usize = ROOM_SCOPED_SESSION_REQUESTED_SCOPES;
+pub const ROOM_SCOPED_OPENING_MAX_PAGES: usize = ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS;
+pub const ROOM_SCOPED_OPENING_MAX_TOPICS: usize =
+    ROOM_SCOPED_OPENING_PAGE_ENTRIES * ROOM_SCOPED_OPENING_MAX_PAGES;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedOpeningEntry {
+    pub topic: RoomScopeId,
+    pub digest: RoomScopedHeadsDigest,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedOpeningCatalogPage {
+    pub round: RoomScopedAuthorityRequestNonce,
+    pub page: u16,
+    pub last: bool,
+    pub entries: BoundedVec<RoomScopedOpeningEntry, ROOM_SCOPED_OPENING_PAGE_ENTRIES>,
+}
+impl RoomScopedOpeningCatalogPage {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if all_zero(self.round.as_bytes())
+            || usize::from(self.page) >= ROOM_SCOPED_OPENING_MAX_PAGES
+            || (!self.last && self.entries.len() != ROOM_SCOPED_OPENING_PAGE_ENTRIES)
+            || self
+                .entries
+                .as_slice()
+                .iter()
+                .any(|entry| all_zero(entry.topic.as_bytes()))
+            || self
+                .entries
+                .as_slice()
+                .windows(2)
+                .any(|pair| pair[0].topic >= pair[1].topic)
+        {
+            return Err(RoomScopedSessionShapeError::InvalidHeadsDigest);
+        }
+        Ok(())
     }
 }
 
@@ -1816,6 +1861,22 @@ impl RoomScopedFrameKind {
                 Ok(())
             }
             Self::OpsPush { ops, objects, ext } => {
+                if let Some(round) = &ext.opening_complete {
+                    if all_zero(round.as_bytes())
+                        || !ops.is_empty()
+                        || !objects.is_empty()
+                        || ext.not_held_below.is_some()
+                        || ext.opening_catalog.is_some()
+                    {
+                        return Err(RoomScopedSessionShapeError::InvalidHeadsDigest);
+                    }
+                }
+                if let Some(catalog) = &ext.opening_catalog {
+                    catalog.validate_shape()?;
+                    if !ops.is_empty() || !objects.is_empty() || ext.not_held_below.is_some() {
+                        return Err(RoomScopedSessionShapeError::InvalidHeadsDigest);
+                    }
+                }
                 for op in ops.as_slice() {
                     op.validate_integrity()
                         .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;

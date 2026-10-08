@@ -24,7 +24,7 @@ use crate::{HubApp, scoped_room::ScopedRoomSessionRuntime};
 /// starts it, but over `dialer` and `listener`.
 pub struct LabSessionRuntime(ScopedRoomSessionRuntime);
 
-/// Actual session counts and the requested, unactivated scheduling foundation.
+/// Actual session counts, activated budget, and observable compatibility/capacity fallbacks.
 #[derive(Clone, Debug)]
 pub struct LabSessionBudgetSnapshot {
     pub budget_enforced: bool,
@@ -38,6 +38,15 @@ pub struct LabSessionBudgetSnapshot {
     pub indexed_rooms: usize,
     pub planned_persistent_rooms: usize,
     pub planned_persistent_slots: usize,
+    pub legacy_rooms: usize,
+    pub catalog_pending_sessions: usize,
+    pub catalog_capacity_sessions: usize,
+    pub visits_live: usize,
+    pub failed_visits: u64,
+    pub completed_visits: u64,
+    pub protected_rotating: bool,
+    pub overdue_visits: usize,
+    pub oldest_visit_overdue_ms: u64,
 }
 /// Native inputs read from one room's event-updated priority cache.
 #[derive(Clone, Debug)]
@@ -86,6 +95,15 @@ impl LabSessionRuntime {
             indexed_rooms: snapshot.indexed_rooms,
             planned_persistent_rooms: snapshot.planned_persistent_rooms,
             planned_persistent_slots: snapshot.planned_persistent_slots,
+            legacy_rooms: snapshot.legacy_rooms,
+            catalog_pending_sessions: snapshot.catalog_pending_sessions,
+            catalog_capacity_sessions: snapshot.catalog_capacity_sessions,
+            visits_live: snapshot.visits_live,
+            failed_visits: snapshot.failed_visits,
+            completed_visits: snapshot.completed_visits,
+            protected_rotating: snapshot.protected_rotating,
+            overdue_visits: snapshot.overdue_visits,
+            oldest_visit_overdue_ms: snapshot.oldest_visit_overdue_ms,
         }
     }
     pub async fn room_session_priority(&self, room: RoomId) -> Option<LabRoomSessionPriority> {

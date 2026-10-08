@@ -603,6 +603,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
+mod opening;
+use opening::Opening;
+pub(crate) use opening::OpeningStatus;
 
 use super::{
     EstablishedScopedSession, ScopedRoomError, admission, attachment_holders, authoring, delivery,
@@ -1129,6 +1132,8 @@ impl Drop for ScopedCompletion {
 /// `stop`.
 #[derive(Debug)]
 pub struct ScopedSyncHandle {
+    opening: Opening,
+    opening_peer: AccountId,
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
     /// Test round 1, N2: this session's writer queue, to cut should its peer
@@ -1152,6 +1157,31 @@ pub struct ScopedSyncHandle {
 }
 
 impl ScopedSyncHandle {
+    pub(crate) fn opening_status(&self) -> OpeningStatus {
+        self.opening.status()
+    }
+    pub(crate) fn opening_status_at(&self, app: &Arc<HubApp>, room: RoomId) -> OpeningStatus {
+        let status = self.opening.status();
+        if status != OpeningStatus::Complete {
+            return status;
+        }
+        let snapshot = self.opening.local_snapshot();
+        let current = visible_scopes_for_peer(app, room, self.opening_peer)
+            .and_then(|scopes| scope_topics(&scopes));
+        let valid = current.is_ok_and(|topics| {
+            topics.len() == snapshot.len()
+                && topics.iter().all(|topic| {
+                    topic_heads_digest(app.store(), room, *topic).ok()
+                        == snapshot.get(topic).copied()
+                })
+        });
+        if !valid {
+            self.opening.invalidate();
+            OpeningStatus::Invalid
+        } else {
+            status
+        }
+    }
     pub(super) fn task_id(&self) -> tokio::task::Id {
         self.task.id()
     }
@@ -1256,6 +1286,9 @@ pub fn spawn_scoped_sync(
     session: EstablishedScopedSession,
     device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
+    let peer_account_id = session.peer_account_id;
+    let opening = Opening::default();
+    let task_opening = opening.clone();
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
     // ADR 0055 plan slice S23c2a: this session's own authenticated peer
@@ -1273,9 +1306,21 @@ pub fn spawn_scoped_sync(
     let writer = queue.cut_handle();
     let task = tokio::spawn(async move {
         let _completion = ScopedCompletion::new(&app, session.room_id);
-        establish_and_drive(app, link, session, queue, task_cancel, device, permit_rx).await
+        establish_and_drive(
+            app,
+            link,
+            session,
+            queue,
+            task_cancel,
+            device,
+            permit_rx,
+            task_opening,
+        )
+        .await
     });
     ScopedSyncHandle {
+        opening,
+        opening_peer: peer_account_id,
         cancel,
         task,
         writer,
@@ -1293,6 +1338,7 @@ async fn establish_and_drive(
     cancel: CancellationToken,
     device: Arc<DeviceKeyBundle>,
     permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
+    opening: Opening,
 ) -> Result<(), ScopedSyncError> {
     let (send, recv) = establish_sync_stream(&link, &session).await?;
     run_scoped_sync_loop(
@@ -1306,6 +1352,7 @@ async fn establish_and_drive(
         &cancel,
         &device,
         permit_commands,
+        opening,
     )
     .await
 }
@@ -1350,6 +1397,8 @@ pub(super) fn spawn_from_established_stream(
     recv: ScopedRecvStream,
     device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
+    let opening = Opening::default();
+    let task_opening = opening.clone();
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
     // See `spawn_scoped_sync`'s own identical computation for why this is
@@ -1371,10 +1420,13 @@ pub(super) fn spawn_from_established_stream(
             &task_cancel,
             &device,
             permit_rx,
+            task_opening,
         )
         .await
     });
     ScopedSyncHandle {
+        opening,
+        opening_peer: peer_account_id,
         cancel,
         task,
         writer,
@@ -1573,6 +1625,7 @@ async fn run_scoped_sync_loop(
     cancel: &CancellationToken,
     device: &Arc<DeviceKeyBundle>,
     permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
+    opening: Opening,
 ) -> Result<(), ScopedSyncError> {
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
     let mut writer_task = AbortOnDrop(queue.start(send, failure_tx));
@@ -1638,6 +1691,7 @@ async fn run_scoped_sync_loop(
                 &profiles,
                 &viewing,
                 &holders,
+                opening,
             )
             .await;
             (
@@ -1688,6 +1742,7 @@ async fn run_scoped_sync_loop_body(
     profiles: &member_profiles::SessionMemberProfiles,
     viewing: &viewing::SessionViewing,
     holders: &attachment_holders::SessionHolders,
+    opening: Opening,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1714,6 +1769,7 @@ async fn run_scoped_sync_loop_body(
     // heads rounds -- see `PeerKnowledge` -- starting with the digests the
     // opening round sends it (ADR 0055 plan slice S46g).
     let mut peer = PeerKnowledge::default();
+    peer.opening = opening;
     send_opening(app, room_id, peer_account_id, queue, gossip, &mut peer).await?;
     // SR-A1: this session's part in its room's repairs and topic pulls
     // (`super::repair`), which ask its peer for what they want of it, and
@@ -1965,6 +2021,18 @@ async fn run_scoped_sync_loop_body(
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
             }
         }
+        let before = peer.opening.status();
+        peer.opening.work_pending(
+            !peer.pulls.is_empty()
+                || !peer.wanted_pulls.is_empty()
+                || !peer.unknown_heads.is_empty(),
+        );
+        send_opening_ack(queue, &peer)?;
+        if before != peer.opening.status() {
+            app.scoped_room_runtime
+                .runtime_events()
+                .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
+        }
     }
 }
 
@@ -2026,6 +2094,20 @@ async fn handle_inbound_frame(
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::OpsPush { ops, objects, ext } => {
+            if let Some(catalog) = &ext.opening_catalog {
+                let before = peer.opening.status();
+                if !peer.opening.page(catalog) { return Err(ScopedSyncError::Protocol("invalid opening catalog sequence")); }
+                for entry in catalog.entries.as_slice() {
+                    if gossip.heads_digest(app.store(), room_id, entry.topic)? == entry.digest { peer.opening.matched(entry.topic, entry.digest); }
+                }
+                if peer.opening.status()!=before { app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id)); }
+                send_opening_ack(queue,peer)?;
+            }
+            if let Some(round) = ext.opening_complete {
+                let before=peer.opening.status();
+                if !peer.opening.acknowledge(round) { return Err(ScopedSyncError::Protocol("invalid opening acknowledgement")); }
+                if before!=peer.opening.status(){app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id));}
+            }
             #[cfg(feature = "scale-lab")]
             crate::lab_support::record_operation_ingress(app, peer_account_id, "OpsPush", ops.as_slice().iter());
             // P-RANGED-HISTORY D3: what the peer holds only from a floor goes
@@ -3105,6 +3187,25 @@ async fn send_all_heads(
 /// whose state does not show its own account a member -- would otherwise
 /// never write, and the peer would never see the session start, its accept
 /// timing out while this side waits for frames.
+fn send_opening_ack(queue: &WriterQueue, peer: &PeerKnowledge) -> Result<(), ScopedSyncError> {
+    if let Some(round) = peer.opening.acknowledgement() {
+        if queue.enqueue_required(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::OpsPush {
+                ops: RoomScopedOpsList::new(Vec::new())?,
+                objects: RoomScopedObjectBatch::new(Vec::new())?,
+                ext: OpsPushExt {
+                    opening_complete: Some(round),
+                    ..OpsPushExt::default()
+                },
+            },
+        })? {
+            peer.opening.acknowledgement_sent();
+        }
+    }
+    Ok(())
+}
+
 async fn send_opening(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -3114,17 +3215,80 @@ async fn send_opening(
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
     let scopes = visible_scopes_for_peer(app, room_id, peer_account_id)?;
+    let topics = scope_topics(&scopes)?;
+    if topics.len() <= hub_core::room_scoped_session::ROOM_SCOPED_OPENING_MAX_TOPICS {
+        use hub_core::room_scoped_session::{
+            ROOM_SCOPED_OPENING_PAGE_ENTRIES, RoomScopedOpeningCatalogPage, RoomScopedOpeningEntry,
+        };
+        let mut nonce = [0; 32];
+        OsEntropy
+            .fill(&mut nonce)
+            .map_err(|_| ScopedSyncError::Protocol("opening nonce unavailable"))?;
+        let round = RoomScopedAuthorityRequestNonce::from_bytes(nonce);
+        let entries: Vec<_> = topics
+            .iter()
+            .map(|topic| {
+                gossip
+                    .heads_digest(app.store(), room_id, *topic)
+                    .map(|digest| RoomScopedOpeningEntry {
+                        topic: *topic,
+                        digest,
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        let pages = entries
+            .len()
+            .max(1)
+            .div_ceil(ROOM_SCOPED_OPENING_PAGE_ENTRIES);
+        for page in 0..pages {
+            let start = page * ROOM_SCOPED_OPENING_PAGE_ENTRIES;
+            let end = (start + ROOM_SCOPED_OPENING_PAGE_ENTRIES).min(entries.len());
+            let catalog = RoomScopedOpeningCatalogPage {
+                round,
+                page: page as u16,
+                last: page + 1 == pages,
+                entries: hub_core::bounded::BoundedVec::new(entries[start..end].to_vec())
+                    .map_err(|_| ScopedSyncError::Protocol("opening catalog bound"))?,
+            };
+            let queued = queue.enqueue_required(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::OpsPush {
+                    ops: RoomScopedOpsList::new(Vec::new())?,
+                    objects: RoomScopedObjectBatch::new(Vec::new())?,
+                    ext: OpsPushExt {
+                        opening_catalog: Some(catalog),
+                        ..OpsPushExt::default()
+                    },
+                },
+            })?;
+            if !queued {
+                peer.opening.invalidate();
+                return Err(ScopedSyncError::Protocol("opening catalog queue exhausted"));
+            }
+        }
+        for entry in &entries {
+            if queue.enqueue_required(heads_digest_frame(entry.topic, entry.digest, false))? {
+                peer.digest_sent(entry.topic);
+            } else {
+                peer.opening.invalidate();
+                return Err(ScopedSyncError::Protocol("opening digest queue exhausted"));
+            }
+        }
+        peer.opening.local_round(round, &entries);
+    } else {
+        peer.opening.capacity_fallback();
+        for topic in &topics {
+            let digest = gossip.heads_digest(app.store(), room_id, *topic)?;
+            if queue.enqueue_required(heads_digest_frame(*topic, digest, false))? {
+                peer.digest_sent(*topic);
+            }
+        }
+    }
     if scopes.is_empty() {
         // Refused, the stream opens with the next round's frames instead.
         let _queued =
             queue.enqueue_required(empty_heads_frame(authoring::space_scope(room_id))?)?;
         return Ok(());
-    }
-    for topic in scope_topics(&scopes)? {
-        let digest = gossip.heads_digest(app.store(), room_id, topic)?;
-        if queue.enqueue_required(heads_digest_frame(topic, digest, false))? {
-            peer.digest_sent(topic);
-        }
     }
     let governance: Vec<RoomScopeIdBody> = scopes
         .into_iter()
@@ -3286,6 +3450,14 @@ async fn handle_heads_digest(
     }
     note_topic_exchange(app, room_id, topic, own == digest);
     if own == digest {
+        let before = peer.opening.status();
+        peer.opening.matched(topic, digest);
+        send_opening_ack(queue, peer)?;
+        if peer.opening.status() != before {
+            app.scoped_room_runtime
+                .runtime_events()
+                .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
+        }
         if delivery.awaits_digest(topic, own) {
             let scopes = known_topic_scopes(app.store(), room_id, topic)?;
             note_delivery_evidence(delivery.digest_matched(app, topic, own, &scopes));
@@ -3792,6 +3964,7 @@ fn advance_pulls(
                         complete: false,
                         progressed: now,
                         drops: app.scoped_room_runtime.pending_drops(room_id),
+                        opening_advertised: peer.opening.advertises(topic),
                     },
                 );
             }
@@ -4119,7 +4292,7 @@ fn handle_topic_pull_end(
     if !pull.windows.is_empty() || !pull.complete {
         return;
     }
-    let (part, drops) = (pull.part, pull.drops);
+    let (part, drops, opening_advertised) = (pull.part, pull.drops, pull.opening_advertised);
     peer.pulls.remove(&topic);
     repair.release_pull(&topic);
     if part == RoomScopedTopicPullPart::OBJECTS {
@@ -4128,6 +4301,16 @@ fn handle_topic_pull_end(
     }
     peer.unknown_heads.remove(&topic);
     if pull_caught_up(app, room_id, topic, drops) {
+        let before = peer.opening.status();
+        if opening_advertised {
+            peer.opening.pulled(topic);
+            let _ = send_opening_ack(queue, peer);
+        }
+        if peer.opening.status() != before {
+            app.scoped_room_runtime
+                .runtime_events()
+                .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
+        }
         // Review round 1 fix round 2: the M8 catch-up marker fires for any peer's completed pull
         // (see the digest call site's own comment); the S37g record and the device-loss
         // statement stay other-account-only.
@@ -6491,6 +6674,7 @@ pub(super) struct AuthorityRelayState {
 /// for the session, like [`ChaseBudget`].
 #[derive(Default)]
 struct PeerKnowledge {
+    opening: Opening,
     /// Operations the peer named in its heads or announcements or sent in
     /// its pushes -- all of them admitted there, so their ancestors too --
     /// at most [`SCOPED_SYNC_PEER_HELD_CAPACITY`], the oldest leaving first.
@@ -6563,6 +6747,8 @@ struct PeerKnowledge {
 /// (see the module doc's "Topic pulls").
 struct OutgoingPull {
     part: RoomScopedTopicPullPart,
+    /// A pull started before this topic's catalog cannot prove that newer snapshot.
+    opening_advertised: bool,
     /// The size of each window asked for and not ended yet, oldest first.
     windows: VecDeque<u16>,
     /// An end said nothing of the pull remains; once the windows still in
