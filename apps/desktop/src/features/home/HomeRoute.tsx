@@ -28,6 +28,7 @@ import { HomeDevices } from "./HomeDevices";
 import { HomeNav } from "./HomeNav";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileLanding.css";
+import { MobileHome } from "../../mobile/MobileHome";
 import { HomePanel } from "./HomePanel";
 import { deriveHomeAttention } from "./homeModel";
 
@@ -82,6 +83,8 @@ export function HomeRoute({
   });
   const editProfile = () =>
     void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" });
+
+  if (mobile) return <MobileHome key={accountId} accountId={accountId} profile={profile} contacts={contacts} backend={backend} refreshState={refreshState} />;
 
   return (
     <>

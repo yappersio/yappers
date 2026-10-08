@@ -7,8 +7,6 @@ import { buildMessagesClassicRoute, buildSettingsRoute, buildSpaceChannelRoute, 
 import { ContextColumnContext, DEFAULT_OPT_INS, RegionHostsContext, ScenePlacementContext, ShellDrawerContext, ShellMetricsContext, useContextColumnSuspended, useSlotLabel, type RegionHosts } from "../app/shell/RegionSlots";
 import { mountHost } from "../app/shell/NavColumn";
 import { NavFooter } from "../app/shell/NavFooter";
-import { VoiceChip } from "../app/shell/VoiceChip";
-import { DmCallChip } from "../features/messages/calls/DmCallChip";
 import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../i18n/I18nProvider";
 import { SwitcherHost, useSwitcherItems } from "../app/shell/SwitcherHost";
@@ -22,10 +20,11 @@ import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
-import { MobileVoiceContext } from "./MobileVoiceBar";
+import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
 import { MobileNavigation, type MobileDestination } from "./MobileNavigation";
 import { MobileRouteDeck } from "./MobileRouteDeck";
+import { useSwitcherPrefetch } from "../app/shell/switcherPrefetch";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
@@ -66,6 +65,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const placement = useMemo(() => ({ stage, navHeader, nav }), []);
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
+  useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
   const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
   const path = location.pathname;
   const dmOpen = /^\/messages\/classic\/[^/]+$/u.test(path);
@@ -191,6 +191,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>
+          <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
             {messagesList && <div ref={list} className="mobile-main-list" />}
@@ -198,7 +199,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               <MobileRouteDeck accountId={accountId} />
             </div>
           </main>
-          {!channelOpen && <div className="mobile-call-bar"><VoiceChip accountId={accountId} spaces={spaces} /><DmCallChip /></div>}
           {!channelOpen && !page && <MobileNavigation label={messages.shell.regions.sysnav} onNavigate={go}
             items={controls.map(({ id, path: destination, label }) => ({ id: id as MobileDestination, destination, label,
               active: id === "home" ? homeOpen : id === "messages" ? path.startsWith("/messages") : path.startsWith(destination) }))} />}
