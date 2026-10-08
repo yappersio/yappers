@@ -1,10 +1,10 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_core::ids::ContentId;
@@ -23,17 +23,23 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn encrypted_blob_import_download_export_round_trip() {
-    let root = test_root();
-    let result = run_round_trip(&root).await;
-    let _ = std::fs::remove_dir_all(&root);
+    // Atomically reserve a separate root for each concurrently running fixture.
+    // Keep it owned until the runner has closed its routers and stores.
+    let root = tempfile::Builder::new()
+        .prefix("hub-blobs-")
+        .tempdir()
+        .expect("create unique blob test root");
+    let result = run_round_trip(root.path()).await;
     result.unwrap();
 }
 
 #[tokio::test]
 async fn partial_download_survives_restart_and_resumes_from_another_provider() {
-    let root = test_root();
-    let result = run_restart_resume(&root).await;
-    let _ = std::fs::remove_dir_all(&root);
+    let root = tempfile::Builder::new()
+        .prefix("hub-blobs-")
+        .tempdir()
+        .expect("create unique blob test root");
+    let result = run_restart_resume(root.path()).await;
     result.unwrap();
 }
 
@@ -58,7 +64,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
         EndpointConfig::new(SecretKey::from_bytes(&[0x62; 32]), EndpointMode::LocalOnly)
             .bind()
             .await?;
-    let (first_events, first_chunks, release_first) = throttled_chunk_events();
+    let (first_events, first_chunks, release_first, first_progress) = throttled_chunk_events();
     let first_router = HubRouterBuilder::new(first_endpoint)
         .accept_blob_protocol(first_provider_store.protocol_with_events(first_events))?
         .spawn()?;
@@ -88,7 +94,10 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
                 std::io::Error::other("first provider chunk gate closed")
             }),
             result = &mut interrupted => Err(std::io::Error::other(format!(
-                "first download ended before chunk gate: {result:?}"
+                "first download ended before chunk gate: {result:?}; root={}; provider_authorized={}; provider_allowed_chunks={}",
+                root.display(),
+                first_progress.authorized.load(Ordering::Acquire),
+                first_progress.allowed_chunks.load(Ordering::Acquire),
             ))),
         }
     })
@@ -140,6 +149,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     .map_err(|_| std::io::Error::other("partial blob did not become durable"))?;
     receiver_store.shutdown().await?;
     first_router.shutdown().await?;
+    first_provider_store.shutdown().await?;
 
     let reopened = FilesystemBlobStore::load(&receiver_root).await?;
     assert!(matches!(
@@ -176,10 +186,22 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     reopened.shutdown().await?;
     receiver_endpoint.close().await;
     second_router.shutdown().await?;
+    second_provider_store.shutdown().await?;
     Ok(())
 }
 
-fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>, oneshot::Sender<()>) {
+#[derive(Default)]
+struct FirstProviderProgress {
+    authorized: AtomicBool,
+    allowed_chunks: AtomicU64,
+}
+
+fn throttled_chunk_events() -> (
+    EventSender,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    Arc<FirstProviderProgress>,
+) {
     let mask = EventMask {
         get: RequestMode::Intercept,
         throttle: ThrottleMode::Intercept,
@@ -188,6 +210,8 @@ fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>, oneshot::Sen
     let (events, mut messages) = EventSender::channel(32, mask);
     let (chunks_tx, chunks_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
+    let progress = Arc::new(FirstProviderProgress::default());
+    let observed = Arc::clone(&progress);
     tokio::spawn(async move {
         let mut chunks_tx = Some(chunks_tx);
         let mut release_rx = Some(release_rx);
@@ -195,11 +219,16 @@ fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>, oneshot::Sen
         while let Some(message) = messages.recv().await {
             match message {
                 ProviderMessage::GetRequestReceived(message) => {
-                    message.tx.send(Ok(())).await.ok();
+                    if message.tx.send(Ok(())).await.is_ok() {
+                        observed.authorized.store(true, Ordering::Release);
+                    }
                 }
                 ProviderMessage::Throttle(message) => {
                     if message.tx.send(Ok(())).await.is_ok() {
                         allowed_chunks = allowed_chunks.saturating_add(1);
+                        observed
+                            .allowed_chunks
+                            .store(u64::from(allowed_chunks), Ordering::Release);
                         if allowed_chunks == 8
                             && let Some(chunks_tx) = chunks_tx.take()
                         {
@@ -214,7 +243,7 @@ fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>, oneshot::Sen
             }
         }
     });
-    (events, chunks_rx, release_tx)
+    (events, chunks_rx, release_tx, progress)
 }
 
 fn payload_meter_events() -> (EventSender, Arc<AtomicU64>) {
@@ -337,15 +366,8 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     receiver_store.shutdown().await?;
     receiver_endpoint.close().await;
     router.shutdown().await?;
+    sender_store.shutdown().await?;
     Ok(())
-}
-
-fn test_root() -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock after Unix epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!("hub-blobs-{}-{nonce}", std::process::id()))
 }
 
 async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr, std::io::Error> {
