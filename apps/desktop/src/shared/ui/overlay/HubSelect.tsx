@@ -28,6 +28,8 @@ import {
 } from "./selectModel";
 import { useHubFloating } from "./useHubFloating";
 import { useLayerRoot } from "./useLayerRoot";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileSelect } from "../../../mobile/MobileSelect";
 
 export interface SelectOption {
   value: string;
@@ -110,7 +112,11 @@ function collator(): Intl.Collator {
 
 const SKELETON_ROWS = [0, 1, 2];
 
-export function HubSelect({
+export function HubSelect(props: HubSelectProps) {
+  return isMobileRuntime() && props.portal !== false ? <MobileSelect {...props} /> : <DesktopHubSelect {...props} />;
+}
+
+function DesktopHubSelect({
   label,
   labelVisibility = "visible",
   value,
