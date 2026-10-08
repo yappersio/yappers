@@ -199,6 +199,15 @@ impl VoiceMediaFailure {
 }
 
 impl DesktopVoice {
+    #[cfg(target_os = "android")]
+    pub(super) fn idle_reset(&self) -> u64 {
+        self.gate.idle_reset()
+    }
+
+    pub(super) fn reset_idle(&self) {
+        self.gate.reset_idle();
+    }
+
     /// This desktop's voice over `app`, its settings read back from the data
     /// directory; missing or unreadable settings are the defaults.
     pub(super) fn open(app: Arc<HubApp>) -> Arc<Self> {

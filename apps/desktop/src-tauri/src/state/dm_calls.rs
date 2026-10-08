@@ -661,14 +661,14 @@ impl DesktopState {
             self.dm_calls.changed();
             return;
         }
-        if action == 1 && self.voice.gate.idle_reset() != reset {
+        if action == 1 && self.voice.idle_reset() != reset {
             return;
         }
         let muted = action == 1 || !call.handle.is_muted();
         call.handle.set_muted(muted);
         if !muted {
             call.handle.set_deafened(false);
-            self.voice.gate.reset_idle();
+            self.voice.reset_idle();
         }
         self.dm_calls.changed();
         crate::android_audio::notify_muted(key, muted, action == 1);
@@ -791,7 +791,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))?;
         call_media.handle.set_muted(muted);
         if !muted {
-            self.voice.gate.reset_idle();
+            self.voice.reset_idle();
         }
         #[cfg(target_os = "android")]
         if let Some(devices) = call_media.devices.as_ref() {
