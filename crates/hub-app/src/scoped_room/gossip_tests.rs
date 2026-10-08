@@ -2253,7 +2253,7 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
     let topic_count = u64::try_from(topics.len()).expect("two topics");
     let digests = u64::from(MEMBERS) * 2 * topic_count * u64::from(ROUNDS);
     let expected = sync::WrittenFrames {
-        total: digests + written.presence,
+        total: digests + written.presence + written.opening_catalogs + written.opening_acks,
         heads: 0,
         digests,
         digest_requests: 0,
@@ -2262,11 +2262,17 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         pulls: 0,
         wants: 0,
         ops_pushes: 0,
+        opening_catalogs: 0,
+        opening_acks: written.opening_acks,
         pushed_operations: 0,
     };
     assert_eq!(
         written, expected,
         "an idle Space's rounds wrote more than one digest per session side and topic"
+    );
+    assert!(
+        written.opening_acks <= u64::from(MEMBERS) * 2,
+        "an opening round may acknowledge only once per session side: {written:?}"
     );
     // Presence runs beside the rounds on its own gossip tree
     // (P-PRESENCE-SCALE D1): every device renews its state once per renewal
@@ -2776,12 +2782,18 @@ async fn want_ops_answer_leaves_out_what_the_peer_showed_it_holds() {
     peer.write(want).await;
     let answered = peer
         .next_frame(LIVE_BOUND, |kind| match kind {
-            RoomScopedFrameKind::OpsPush { ops, .. } => Some(
-                ops.as_slice()
-                    .iter()
-                    .map(|operation| operation.unsigned.operation_id)
-                    .collect::<Vec<_>>(),
-            ),
+            RoomScopedFrameKind::OpsPush { ops, objects, ext }
+                if !ops.as_slice().is_empty()
+                    || !objects.as_slice().is_empty()
+                    || (ext.opening_catalog.is_none() && ext.opening_complete.is_none()) =>
+            {
+                Some(
+                    ops.as_slice()
+                        .iter()
+                        .map(|operation| operation.unsigned.operation_id)
+                        .collect::<Vec<_>>(),
+                )
+            }
             _ => None,
         })
         .await;

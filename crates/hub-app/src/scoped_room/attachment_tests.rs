@@ -238,6 +238,17 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
             .app
             .scoped_rooms()
             .register_account_authority(uses.local_account_authority(room_id).unwrap());
+        // The second invite causally follows the first invitee's acceptance.
+        // Its importer must validate that author's actual account authority too.
+        if member._identity.account_id() != from_grant._identity.account_id() {
+            member.app.scoped_rooms().register_account_authority(
+                from_grant
+                    .app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .unwrap(),
+            );
+        }
         let ticket = uses
             .invite(
                 owner.device(),
@@ -249,11 +260,29 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
         let operations =
             authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
                 .unwrap();
-        member
+        let invite_id = ticket.invite_operation.unsigned.operation_id;
+        assert!(
+            operations
+                .iter()
+                .any(|operation| operation.unsigned.operation_id == invite_id),
+            "the owner must export the just-committed invite {invite_id:?}"
+        );
+        let imported = member
             .app
             .scoped_rooms()
             .import_operations(room_id, operations, Vec::new())
             .unwrap();
+        let space_id =
+            hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room_id)).unwrap();
+        assert!(
+            member
+                .app
+                .store()
+                .room_scoped_durable_operation(space_id, invite_id)
+                .unwrap()
+                .is_some(),
+            "the joiner must hold the exported invite before signing acceptance: {imported:?}"
+        );
         let request = member
             .app
             .scoped_rooms()
@@ -263,7 +292,7 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
             .app
             .scoped_rooms()
             .accept_join(member.device(), &ticket, request, base + 30)
-            .unwrap();
+            .unwrap_or_else(|error| panic!("acceptance of durable invite {invite_id:?} failed after import {imported:?}: {error:?}"));
         uses.import_operations(room_id, vec![acceptance], Vec::new())
             .unwrap();
     }

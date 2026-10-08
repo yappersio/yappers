@@ -881,7 +881,15 @@ async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "all thirty real rooms must receive the newer operation through persistent sessions and completed bidirectional visits"
+            "all thirty real rooms must receive the newer operation through persistent sessions and completed bidirectional visits; authored={authored_after_opening}, snapshot={snapshot:?}, actual room names={:?}",
+            rooms
+                .iter()
+                .map(|room| (
+                    *room,
+                    governance::state(&member.app, *room)
+                        .map(|state| state.name().map(|name| name.as_str().to_owned()))
+                ))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
