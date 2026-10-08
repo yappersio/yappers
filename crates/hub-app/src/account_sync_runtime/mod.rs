@@ -88,6 +88,8 @@ pub struct AccountSyncRuntimeReport {
     pub deferred: u32,
     pub failed: u32,
     pub documents_processed: u32,
+    /// Passes with durable evidence changes or changed document sync work.
+    pub changed_routes: u32,
     pub account_core_applied_changes: u32,
     pub account_core_sent_bytes: u64,
     pub account_core_received_bytes: u64,

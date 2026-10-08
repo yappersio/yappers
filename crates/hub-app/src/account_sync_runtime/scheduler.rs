@@ -79,6 +79,8 @@ struct PendingRoutes {
     queue: VecDeque<RouteKey>,
     membership: BTreeSet<RouteKey>,
     failures: BTreeMap<RouteKey, (u8, Instant)>,
+    idle_until: BTreeMap<RouteKey, Instant>,
+    activity_generations: BTreeMap<RouteKey, u64>,
 }
 
 impl PendingRoutes {
@@ -93,10 +95,50 @@ impl PendingRoutes {
     fn remove(&mut self, key: RouteKey) {
         self.membership.remove(&key);
         self.failures.remove(&key);
+        self.idle_until.remove(&key);
+        self.activity_generations.remove(&key);
     }
 
     fn succeeded(&mut self, key: RouteKey) {
         self.failures.remove(&key);
+        self.reset_idle(key);
+    }
+
+    fn activity_generation(&self, key: RouteKey) -> u64 {
+        self.activity_generations.get(&key).copied().unwrap_or(0)
+    }
+
+    fn reset_idle(&mut self, key: RouteKey) {
+        self.idle_until.remove(&key);
+        let generation = self.activity_generations.entry(key).or_default();
+        *generation = generation.wrapping_add(1);
+    }
+
+    fn completed(&mut self, key: RouteKey, generation: u64, idle: bool, base: Duration) {
+        self.failures.remove(&key);
+        // A mutation/upsert queued in flight belongs to a newer activity
+        // generation. Its rerun must not inherit the old pass's idle delay.
+        if self.activity_generation(key) != generation {
+            return;
+        }
+        if idle {
+            let delay = base
+                .saturating_mul(10)
+                .min(Duration::from_secs(300))
+                .max(base);
+            self.idle_until.insert(key, Instant::now() + delay);
+        } else {
+            self.reset_idle(key);
+        }
+    }
+
+    fn ready_at(&self, key: RouteKey) -> Option<Instant> {
+        self.failures
+            .get(&key)
+            .map(|(_, deadline)| *deadline)
+            .into_iter()
+            .chain(self.idle_until.get(&key).copied())
+            .max()
     }
 
     fn failed(&mut self, key: RouteKey, base: Duration) {
@@ -113,12 +155,10 @@ impl PendingRoutes {
     }
 
     fn retry_deadline(&self) -> Option<Instant> {
-        self.failures
+        self.membership
             .iter()
-            .filter(|(key, (_, deadline))| {
-                self.membership.contains(*key) && *deadline > Instant::now()
-            })
-            .map(|(_, (_, deadline))| *deadline)
+            .filter_map(|key| self.ready_at(*key))
+            .filter(|deadline| *deadline > Instant::now())
             .min()
     }
 
@@ -140,9 +180,8 @@ impl PendingRoutes {
                 continue;
             }
             if self
-                .failures
-                .get(&key)
-                .is_some_and(|(_, deadline)| *deadline > Instant::now())
+                .ready_at(key)
+                .is_some_and(|deadline| deadline > Instant::now())
             {
                 self.queue.push_back(key);
                 continue;
@@ -222,6 +261,7 @@ async fn run_runtime(
                         if changed {
                             pending.succeeded(key);
                         }
+                        pending.reset_idle(key);
                         routes.insert(key, *route);
                         // Reconcile doubles as the local-mutation nudge. A no-op sync emits no
                         // account-state notification, so the reciprocal reconciliation stops.
@@ -284,6 +324,7 @@ async fn run_runtime(
                     // Keep one coalesced rerun queued even when this route is currently
                     // syncing. Otherwise an account mutation that lands in-flight is lost
                     // when the active attempt completes from its older snapshot.
+                    for key in routes.keys().copied() { pending.reset_idle(key); }
                     pending.queue(routes.keys().copied());
                     spawn_available_routes(
                         &mut syncs,
@@ -302,6 +343,7 @@ async fn run_runtime(
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    for key in routes.keys().copied() { pending.reset_idle(key); }
                     pending.queue(routes.keys().copied());
                     spawn_available_routes(
                         &mut syncs,
@@ -391,7 +433,9 @@ async fn run_runtime(
                             if completion.report.failed != 0 {
                                 pending.failed(completion.key, config.interval);
                             } else {
-                                pending.succeeded(completion.key);
+                                pending.completed(completion.key, completion.activity_generation,
+                                    completion.report.changed_routes == 0,
+                                    config.interval);
                             }
                             snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                 trigger: completion.trigger,
@@ -499,6 +543,7 @@ fn spawn_available_routes(
     }
     for route in selected {
         let key = route.key();
+        let activity_generation = pending.activity_generation(key);
         let inserted = active_routes.insert(key);
         debug_assert!(inserted);
         let app = app.clone();
@@ -518,6 +563,7 @@ fn spawn_available_routes(
                 trigger,
                 report,
                 key,
+                activity_generation,
             }
         });
         let previous = task_owners.insert(abort.id(), (key, trigger));
@@ -551,6 +597,7 @@ struct SyncCompletion {
     trigger: AccountSyncTrigger,
     report: AccountSyncRuntimeReport,
     key: RouteKey,
+    activity_generation: u64,
 }
 
 async fn sync_routes(
@@ -587,10 +634,17 @@ async fn sync_routes(
         .await
         {
             Some(Ok(sync)) => {
+                report.changed_routes = report
+                    .changed_routes
+                    .saturating_add(u32::from(sync.changed));
                 report.documents_processed = report
                     .documents_processed
                     .saturating_add(u32::try_from(sync.documents.len()).unwrap_or(u32::MAX));
-                if let Some(core) = sync.documents.first() {
+                if let Some(core) = sync
+                    .documents
+                    .iter()
+                    .find(|document| Some(document.document_id) == sync.account_core_document_id)
+                {
                     report.account_core_applied_changes = report
                         .account_core_applied_changes
                         .saturating_add(core.sync.applied_changes);

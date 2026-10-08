@@ -23,6 +23,62 @@ fn route(index: u8) -> AccountSyncRoute {
     )
 }
 
+#[tokio::test(start_paused = true)]
+async fn healthy_idle_routes_wait_five_minutes_and_activity_resets_them() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let active = std::collections::BTreeSet::new();
+    let mut pending = PendingRoutes::default();
+    pending.completed(key, 0, true, Duration::from_secs(30));
+    pending.queue([key]);
+    assert!(pending.take_available(&routes, &active).is_empty());
+    tokio::time::advance(Duration::from_secs(299)).await;
+    assert!(pending.take_available(&routes, &active).is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    pending.queue([key]);
+    pending.reset_idle(key);
+    assert_eq!(
+        pending.take_available(&routes, &active),
+        vec![route(1)],
+        "an account mutation must wake an idle route immediately"
+    );
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    pending.queue([key]);
+    pending.succeeded(key);
+    assert_eq!(
+        pending.take_available(&routes, &active),
+        vec![route(1)],
+        "a changed destination clears both idle and failed-attempt delays"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_idle_completion_does_not_delay_a_mutation_queued_in_flight() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let mut pending = PendingRoutes::default();
+    pending.queue([key]);
+    assert_eq!(
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        vec![route(1)]
+    );
+    let started_generation = pending.activity_generation(key);
+    let active = std::collections::BTreeSet::from([key]);
+    pending.reset_idle(key);
+    pending.queue([key]);
+    assert!(pending.take_available(&routes, &active).is_empty());
+    pending.completed(key, started_generation, true, Duration::from_secs(30));
+    assert_eq!(
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        vec![route(1)],
+        "the newer mutation rerun must not wait for an older pass's five-minute idle timer"
+    );
+}
+
 #[test]
 fn route_bounds_duplicates_and_batches_are_deterministic() {
     assert!(matches!(

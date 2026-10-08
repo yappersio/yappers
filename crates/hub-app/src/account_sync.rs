@@ -64,6 +64,11 @@ pub struct AccountSyncReport {
     pub refreshed_peer_governance: u32,
     pub manifest_refreshed: bool,
     pub documents: Vec<AccountDocumentSyncReport>,
+    /// The core identity remains explicit when unchanged documents are skipped.
+    pub account_core_document_id: Option<DocumentId>,
+    /// Whole-pass evidence or document progress, including deferred adoption
+    /// and source changes committed by checkpoint maintenance.
+    pub changed: bool,
     pub disposition: AccountSyncDisposition,
     /// Contacts whose sibling catalog artifacts were skipped with a warning this pass.
     pub skipped_contacts: u32,
@@ -258,6 +263,11 @@ impl AccountSyncUseCases {
         if self.app.store().local_identity()? != Some(identity) {
             return Err(AccountSyncError::LocalIdentityMismatch);
         }
+        let initial_revision = self
+            .app
+            .store()
+            .account_views()
+            .evidence_revision(identity.account_id())?;
         let initial_checkpoint = self
             .app
             .store()
@@ -337,7 +347,12 @@ impl AccountSyncUseCases {
         if background_plan == BackgroundSyncPlan::DeferToPeer {
             let adoption =
                 self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
-            let scopes = adoption.invalidation_scopes();
+            let mut scopes = adoption.invalidation_scopes();
+            // Each adopted peer was notified precisely at its durable commit.
+            // Keep projection publication without manufacturing an unknown route audit.
+            if !manifest_refreshed {
+                scopes.retain(|scope| *scope != crate::StateInvalidationScope::NetworkRoutes);
+            }
             if !scopes.is_empty() {
                 let _ = self
                     .app
@@ -354,6 +369,18 @@ impl AccountSyncUseCases {
                 manifest_refreshed,
                 refreshed_peer_governance: 0,
                 documents: Vec::new(),
+                account_core_document_id: None,
+                changed: pass_changed(
+                    initial_revision,
+                    self.app
+                        .store()
+                        .account_views()
+                        .evidence_revision(identity.account_id())?,
+                    manifest_refreshed,
+                    0,
+                    &adoption,
+                    &[],
+                ),
                 disposition: AccountSyncDisposition::DeferredToPeer,
                 skipped_contacts: adoption.skipped_contacts,
                 superseded_contacts: adoption.superseded_contacts,
@@ -380,23 +407,44 @@ impl AccountSyncUseCases {
         let (refreshed_peer_governance, peer_refresh_failure) = self
             .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
             .await?;
-        let mut entries = self.union_entries(identity.account_id(), &fetched)?;
+        let local_entries = self.local_catalog_entries(identity.account_id())?;
+        let mut entries = self.union_entries(&local_entries, &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
         let core = account_core_entry(entries.values())?.clone();
-        let sync = self
-            .sync_entry(node, target.clone(), identity.account_id(), &core)
-            .await?;
-        reports.push(AccountDocumentSyncReport {
-            document_id: core.document_id,
-            sync,
-        });
-        entries = self.union_entries(identity.account_id(), &fetched)?;
+        let core_document_id = core.document_id;
+        let remote_entries: BTreeMap<_, _> = fetched
+            .entries()
+            .iter()
+            .map(|entry| (entry.document_id, entry))
+            .collect();
+        if document_needs_sync(
+            local_entries.get(&core.document_id),
+            remote_entries.get(&core.document_id).copied(),
+        )? {
+            let sync = self
+                .sync_entry(node, target.clone(), identity.account_id(), &core)
+                .await?;
+            reports.push(AccountDocumentSyncReport {
+                document_id: core.document_id,
+                sync,
+            });
+        }
+        // The core and peer authority may have committed since the catalog
+        // fetch. Use fresh stored local heads, never the remote-preferred union.
+        let local_entries = self.local_catalog_entries(identity.account_id())?;
+        entries = self.union_entries(&local_entries, &fetched)?;
 
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
         {
+            if !document_needs_sync(
+                local_entries.get(&entry.document_id),
+                remote_entries.get(&entry.document_id).copied(),
+            )? {
+                continue;
+            }
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), entry)
                 .await?;
@@ -409,6 +457,12 @@ impl AccountSyncUseCases {
             .values()
             .filter(|entry| entry.descriptor.relationship.is_some())
         {
+            if !document_needs_sync(
+                local_entries.get(&entry.document_id),
+                remote_entries.get(&entry.document_id).copied(),
+            )? {
+                continue;
+            }
             let descriptor = RelationshipDocumentDescriptor::new(
                 entry
                     .descriptor
@@ -447,7 +501,7 @@ impl AccountSyncUseCases {
             return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
         }
         let adoption = self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
-        let scopes = aggregate_sync_invalidation_scopes(
+        let mut scopes = aggregate_sync_invalidation_scopes(
             initial_checkpoint.as_ref(),
             &final_checkpoint,
             manifest_refreshed,
@@ -455,6 +509,9 @@ impl AccountSyncUseCases {
             adoption.governance_changed,
             adoption.routes_changed(),
         );
+        if !manifest_refreshed && reports.is_empty() {
+            scopes.retain(|scope| *scope != crate::StateInvalidationScope::NetworkRoutes);
+        }
         if !scopes.is_empty() {
             let _ = self
                 .app
@@ -478,6 +535,17 @@ impl AccountSyncUseCases {
         if let Some(detail) = peer_refresh_failure {
             return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
         }
+        let changed = pass_changed(
+            initial_revision,
+            self.app
+                .store()
+                .account_views()
+                .evidence_revision(identity.account_id())?,
+            manifest_refreshed,
+            refreshed_peer_governance,
+            &adoption,
+            &reports,
+        );
         Ok(AccountSyncReport {
             account_id: identity.account_id(),
             manifest_id,
@@ -487,6 +555,8 @@ impl AccountSyncUseCases {
             refreshed_peer_governance,
             manifest_refreshed,
             documents: reports,
+            account_core_document_id: Some(core_document_id),
+            changed,
             disposition: AccountSyncDisposition::Converged,
             skipped_contacts: adoption.skipped_contacts,
             superseded_contacts: adoption.superseded_contacts,
@@ -653,6 +723,10 @@ impl AccountSyncUseCases {
                 return Ok(ContactAdoption::Skipped(catalog_adoption_detail(&error)));
             }
         };
+        if adopted.governance_changed || adopted.route_changed || adopted.hub_card_changed {
+            self.app
+                .notify_peer_account_state_changed(local_account, card.unsigned.account_id);
+        }
         if adopted.governance_changed {
             // The checkpoint this pass published is now behind; the next pass rebuilds it.
             return Ok(ContactAdoption::GovernanceChanged);
@@ -708,7 +782,7 @@ impl AccountSyncUseCases {
 
     fn union_entries(
         &self,
-        account_id: AccountId,
+        local_entries: &BTreeMap<DocumentId, CatalogEntry>,
         fetched: &FetchedDeviceCatalog,
     ) -> Result<BTreeMap<DocumentId, CatalogEntry>, AccountSyncError> {
         let mut entries = fetched
@@ -717,24 +791,39 @@ impl AccountSyncUseCases {
             .cloned()
             .map(|entry| (entry.document_id, entry))
             .collect::<BTreeMap<_, _>>();
-        for local in self.app.store().documents().catalog_entries(account_id)? {
+        for local in local_entries.values() {
             if let Some(remote) = entries.get(&local.document_id) {
                 if remote.descriptor != local.descriptor {
                     return Err(AccountSyncError::CatalogDescriptorConflict);
                 }
                 continue;
             }
-            entries.insert(
-                local.document_id,
-                CatalogEntry {
-                    version: hub_core::wire::WireVersion::new(),
-                    document_id: local.document_id,
-                    descriptor: local.descriptor,
-                    heads: hub_core::device_sync::SyncHeads::new(local.heads)?,
-                },
-            );
+            entries.insert(local.document_id, local.clone());
         }
         Ok(entries)
+    }
+
+    fn local_catalog_entries(
+        &self,
+        account_id: AccountId,
+    ) -> Result<BTreeMap<DocumentId, CatalogEntry>, AccountSyncError> {
+        self.app
+            .store()
+            .documents()
+            .catalog_entries(account_id)?
+            .into_iter()
+            .map(|local| {
+                Ok((
+                    local.document_id,
+                    CatalogEntry {
+                        version: hub_core::wire::WireVersion::new(),
+                        document_id: local.document_id,
+                        descriptor: local.descriptor,
+                        heads: hub_core::device_sync::SyncHeads::new(local.heads)?,
+                    },
+                ))
+            })
+            .collect()
     }
 
     async fn refresh_peer_governance<E: EntropySource>(
@@ -800,6 +889,10 @@ impl AccountSyncUseCases {
                         refreshed = refreshed
                             .checked_add(1)
                             .ok_or(AccountSyncError::ReportOverflow)?;
+                        self.app.notify_peer_account_state_changed(
+                            fetched.account_id(),
+                            requirement.peer_account,
+                        );
                         continue;
                     }
                     ("target_mismatch", None)
@@ -1561,6 +1654,271 @@ fn account_core_entry<'entry>(
         return Err(AccountSyncError::CatalogDescriptorConflict);
     }
     Ok(selected)
+}
+
+fn document_needs_sync(
+    local: Option<&CatalogEntry>,
+    remote: Option<&CatalogEntry>,
+) -> Result<bool, AccountSyncError> {
+    match (local, remote) {
+        (Some(local), Some(remote)) => {
+            if local.descriptor != remote.descriptor {
+                return Err(AccountSyncError::CatalogDescriptorConflict);
+            }
+            Ok(local.heads != remote.heads)
+        }
+        (Some(_), None) | (None, Some(_)) => Ok(true),
+        (None, None) => Err(AccountSyncError::InvalidCatalogEntry),
+    }
+}
+
+fn pass_changed(
+    before_revision: u64,
+    after_revision: u64,
+    manifest_refreshed: bool,
+    refreshed_peers: u32,
+    adoption: &CatalogAdoptionOutcome,
+    documents: &[AccountDocumentSyncReport],
+) -> bool {
+    before_revision != after_revision
+        || manifest_refreshed
+        || refreshed_peers != 0
+        || adoption.routes_changed()
+        || !documents.is_empty()
+}
+
+#[cfg(test)]
+mod sibling_delta_tests {
+    use super::*;
+    use crate::{
+        InitialVaultProtector,
+        sync::{DocumentActor, DocumentLimits, SignedOpDocument},
+    };
+    use hub_core::{
+        bounded::BoundedBytes,
+        domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents},
+        governance::{OperationIdBody, SignedOpUnsigned, derive_operation_id},
+        wire::{AccountOperationKind, DeviceOperationKind, WireVersion},
+    };
+    use hub_crypto::VaultPassword;
+
+    fn source_operation(
+        app: &HubApp,
+        device: &hub_crypto::DeviceKeyBundle,
+        descriptor: &AccountDocumentDescriptor,
+        kind: u16,
+        sequence: u64,
+        previous: Option<hub_core::ids::OperationId>,
+    ) -> hub_core::governance::SignedOp {
+        let kind: AccountOperationKind =
+            postcard::from_bytes(&postcard::to_allocvec(&kind).unwrap()).unwrap();
+        let payload = AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: kind,
+            causal_parents: OperationCausalParents::new(vec![]).unwrap(),
+            operation_body: AccountOperationBody::new(vec![]).unwrap(),
+        };
+        let body = OperationIdBody {
+            version: WireVersion::new(),
+            account_id: descriptor.account_id,
+            scope_id: descriptor.body.scope_id,
+            document_id: descriptor.document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: app
+                .current_manifest_authority(descriptor.account_id)
+                .unwrap()
+                .manifest()
+                .manifest_id,
+            source_seq: sequence,
+            previous_operation_id: previous,
+            created_at_ms: observed_now_ms().unwrap(),
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: BoundedBytes::new(postcard::to_allocvec(&payload).unwrap()).unwrap(),
+        };
+        device
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&body).unwrap(),
+                id_body: body,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn fresh_real_document_heads_skip_unchanged_and_select_only_the_changed_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = VaultPassword::new("sibling-delta-heads");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let device = unlocked.signing_device();
+        let account = app.store().local_identity().unwrap().unwrap().account_id();
+        let actor = DocumentActor::new(device.device_id(), device.generation()).unwrap();
+        let mut docs = Vec::new();
+        for partition in 1..=3 {
+            let descriptor = AccountDocumentDescriptor::note(account, partition, 1).unwrap();
+            let mut document = SignedOpDocument::create(
+                descriptor.clone(),
+                actor.clone(),
+                DocumentLimits::production(),
+            )
+            .unwrap();
+            let bytes = document.save().unwrap();
+            let stored = hub_store::DocumentDescriptor {
+                account_id: account,
+                id_body: descriptor.body.clone(),
+                document_id: descriptor.document_id,
+            };
+            app.store()
+                .documents()
+                .compare_and_replace(&stored, None, &[], &bytes)
+                .unwrap();
+            docs.push((descriptor, stored, document));
+        }
+        let usecases = AccountSyncUseCases::new(Arc::clone(&app));
+        let remote = usecases.local_catalog_entries(account).unwrap();
+        assert!(
+            remote
+                .values()
+                .all(|entry| !document_needs_sync(Some(entry), Some(entry)).unwrap())
+        );
+        let first_document_id = docs[0].0.document_id;
+        let (descriptor, stored, document) = &mut docs[1];
+        let operation = source_operation(&app, device, descriptor, 99, 1, None);
+        document.append(&operation).unwrap();
+        let heads = document
+            .heads()
+            .into_iter()
+            .map(|head| head.0)
+            .collect::<Vec<_>>();
+        let bytes = document.save().unwrap();
+        app.store()
+            .documents()
+            .compare_and_replace(stored, Some(1), &heads, &bytes)
+            .unwrap();
+        let fresh = usecases.local_catalog_entries(account).unwrap();
+        let changed: Vec<_> = remote
+            .iter()
+            .filter_map(|(id, remote)| {
+                document_needs_sync(fresh.get(id), Some(remote))
+                    .unwrap()
+                    .then_some(*id)
+            })
+            .collect();
+        assert_eq!(
+            changed,
+            vec![descriptor.document_id],
+            "remote-preferred union heads must not hide a changed stored document"
+        );
+        assert!(document_needs_sync(fresh.get(&descriptor.document_id), None).unwrap());
+        assert!(document_needs_sync(None, remote.get(&descriptor.document_id)).unwrap());
+        let mut conflict = remote[&descriptor.document_id].clone();
+        conflict.descriptor = remote[&first_document_id].descriptor.clone();
+        assert!(matches!(
+            document_needs_sync(fresh.get(&descriptor.document_id), Some(&conflict)),
+            Err(AccountSyncError::CatalogDescriptorConflict)
+        ));
+    }
+
+    #[test]
+    fn deferred_artifact_changes_and_checkpoint_maintenance_are_not_idle() {
+        let unchanged = CatalogAdoptionOutcome::default();
+        assert!(!pass_changed(7, 7, false, 0, &unchanged, &[]));
+        assert!(pass_changed(
+            7,
+            7,
+            false,
+            0,
+            &CatalogAdoptionOutcome {
+                route_changed: true,
+                ..Default::default()
+            },
+            &[]
+        ));
+        assert!(pass_changed(
+            7,
+            7,
+            false,
+            0,
+            &CatalogAdoptionOutcome {
+                governance_changed: true,
+                ..Default::default()
+            },
+            &[]
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let password = VaultPassword::new("sibling-maintenance-revision");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let device = unlocked.signing_device();
+        let account = app.store().local_identity().unwrap().unwrap().account_id();
+        let descriptor = AccountDocumentDescriptor::activity(account, 2026, 10).unwrap();
+        let selector = hub_store::SourceSelector {
+            account_id: account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let head = app.store().local_sources().head(selector).unwrap();
+        let signed = source_operation(
+            &app,
+            device,
+            &descriptor,
+            10,
+            head.map_or(1, |head| head.source_seq + 1),
+            head.map(|head| head.operation_id),
+        );
+        let local = device.prove_locally_authored(&signed).unwrap();
+        let mut document = SignedOpDocument::create(
+            descriptor.clone(),
+            DocumentActor::new(device.device_id(), device.generation()).unwrap(),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+        document.append(&signed).unwrap();
+        let heads = document
+            .heads()
+            .into_iter()
+            .map(|head| head.0)
+            .collect::<Vec<_>>();
+        let bytes = document.save().unwrap();
+        let stored = hub_store::DocumentDescriptor {
+            account_id: account,
+            id_body: descriptor.body,
+            document_id: descriptor.document_id,
+        };
+        app.store()
+            .local_sources()
+            .append_with_new_document(&local, head, &stored, &heads, &bytes)
+            .unwrap();
+        let before = app
+            .store()
+            .account_views()
+            .evidence_revision(account)
+            .unwrap();
+        let report = app
+            .account_checkpoints()
+            .maintain(device, observed_now_ms().unwrap())
+            .unwrap();
+        assert!(
+            report.written.is_some() || report.pruned_rows > 0 || report.detached_documents > 0,
+            "the fixture must exercise a real maintenance commit"
+        );
+        let after = app
+            .store()
+            .account_views()
+            .evidence_revision(account)
+            .unwrap();
+        assert!(after > before);
+        assert!(
+            pass_changed(before, after, false, 0, &unchanged, &[]),
+            "maintenance-only source progress must reset idle backoff"
+        );
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
