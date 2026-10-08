@@ -65,6 +65,55 @@ pub struct AccountReduction {
 }
 
 impl AccountReduction {
+    /// Pure AL6 eligibility from the latest accepted declarations of every device
+    /// in this reduction's current validated manifest. This does not authorize a
+    /// write: the producer must recheck source heads, document revisions and the
+    /// evidence/manifest CAS in its atomic publication transaction.
+    pub fn core_rotation_readiness(
+        &self,
+        governance: &CompleteGovernance,
+    ) -> Result<CoreRotationReadiness, CoreRotationGateError> {
+        let manifest = governance
+            .reduction()
+            .manifest
+            .as_ref()
+            .map_err(|error| CoreRotationGateError::Manifest(error.clone()))?;
+        if governance.reduction().account_id != self.snapshot.id_body.account_id
+            || manifest != &self.snapshot.id_body.manifest
+        {
+            return Err(CoreRotationGateError::StaleGovernance);
+        }
+        if manifest.id_body.active_devices.as_slice().is_empty() {
+            return Err(CoreRotationGateError::Manifest(
+                ManifestError::ZeroActiveDevices,
+            ));
+        }
+        let mut declarations = BTreeMap::new();
+        for device in manifest.id_body.active_devices.as_slice() {
+            let selector = (device.device_id, device.device_generation);
+            let declaration = self
+                .device_features
+                .get(&selector)
+                .filter(|declaration| self.accepts_source_operation(declaration.operation_id))
+                .ok_or(CoreRotationGateError::MissingDeclaration {
+                    device_id: device.device_id,
+                    device_generation: device.device_generation,
+                })?;
+            if declaration.features & hub_core::domain::DEVICE_FEATURE_CORE_ROTATION_V1 == 0 {
+                return Err(CoreRotationGateError::Unsupported {
+                    device_id: device.device_id,
+                    device_generation: device.device_generation,
+                    operation_id: declaration.operation_id,
+                });
+            }
+            declarations.insert(selector, declaration.clone());
+        }
+        Ok(CoreRotationReadiness {
+            manifest_id: manifest.manifest_id,
+            declarations,
+        })
+    }
+
     pub fn device_features(&self) -> &BTreeMap<(DeviceId, u32), DeviceFeatureProjection> {
         &self.device_features
     }
@@ -97,6 +146,46 @@ impl AccountReduction {
     pub fn accepts_source_operation(&self, operation_id: OperationId) -> bool {
         self.accepted_source_operations.contains(&operation_id)
     }
+}
+
+/// Snapshot of the accepted declarations that made the pure gate pass.
+/// Never a substitute for the producer's transactional head/document/evidence CAS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreRotationReadiness {
+    manifest_id: hub_core::ids::ManifestId,
+    declarations: BTreeMap<(DeviceId, u32), DeviceFeatureProjection>,
+}
+
+impl CoreRotationReadiness {
+    pub fn manifest_id(&self) -> hub_core::ids::ManifestId {
+        self.manifest_id
+    }
+    pub fn declarations(&self) -> &BTreeMap<(DeviceId, u32), DeviceFeatureProjection> {
+        &self.declarations
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CoreRotationGateError {
+    #[error("rotation gate was checked against different current governance")]
+    StaleGovernance,
+    #[error("rotation gate cannot obtain a current manifest: {0}")]
+    Manifest(ManifestError),
+    #[error(
+        "current device {device_id:?} generation {device_generation} has no accepted feature declaration"
+    )]
+    MissingDeclaration {
+        device_id: DeviceId,
+        device_generation: u32,
+    },
+    #[error(
+        "current device {device_id:?} generation {device_generation} cleared rotation support in {operation_id:?}"
+    )]
+    Unsupported {
+        device_id: DeviceId,
+        device_generation: u32,
+        operation_id: OperationId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
