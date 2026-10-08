@@ -991,6 +991,8 @@ fn map_scoped_invite_redemption_network_error(
 fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> ScopedErrorKind {
     use ScopedInviteRedemptionError as E;
     match error {
+        E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
+        E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         E::NoEndpointHint
         | E::DialFailed(_)
         | E::HandshakeFailed(_)

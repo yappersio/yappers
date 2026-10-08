@@ -417,6 +417,8 @@ fn scoped_join_link_redemption_error_kind(
 ) -> ScopedErrorKind {
     use ScopedJoinLinkRedemptionError as E;
     match error {
+        E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
+        E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         E::DialFailed(_) | E::HandshakeFailed(_) | E::TimedOut | E::RuntimeShuttingDown => {
             ScopedErrorKind::NetworkUnavailable
         }
