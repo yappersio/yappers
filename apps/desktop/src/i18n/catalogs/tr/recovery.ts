@@ -37,6 +37,21 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
     "Hesap hazır olduğunu bildirene kadar mesajlar, Space'ler ve cihaz değişiklikleri kullanılamaz.",
   refresh: "Yenile",
   refreshFailed: "Hesap durumu yenilenemedi.",
+  restoreTitle: "Hesabın geri yükleniyor…",
+  restoreIncomplete: "Geri yükleme tamamlanamadı",
+  restoreRetrying: "Otomatik olarak yeniden deneniyor.",
+  restorePaused: "Geri yükleme duraklatıldı.",
+  restoreReason: (reason: string | null): string => {
+    switch (reason) {
+      case "mailbox_unavailable": return "Posta kutusuna ulaşılamıyor.";
+      case "history_not_found": return "Hesabın geçmişi henüz bulunamadı.";
+      case "unsupported": return "Posta kutusu henüz hesap geri yüklemeyi desteklemiyor.";
+      case "invalid_history": return "Hesabın geçmişi doğrulanamadı.";
+      case "discovery_unavailable": return "Diğer cihazlara veya güvenilen arkadaşlara henüz ulaşılamıyor.";
+      case "activation_failed": return "Geri yüklenen hesap henüz etkinleştirilemedi.";
+      default: return "Hesabın geçmişi kurtarılmaya devam ediyor.";
+    }
+  },
   wordsCopy: "Kopyala",
   wordsCopyLabel: "Kurtarma kelimelerini kopyala",
   wordsCopied: "Kopyalandı",

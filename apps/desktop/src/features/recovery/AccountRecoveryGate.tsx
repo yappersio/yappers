@@ -32,11 +32,13 @@ export function AccountRecoveryGate({
 }) {
   const { messages } = useI18n();
   const copy = messages.recovery;
+  const restore = account.restoreStatus ?? null;
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const requests = useRef(createTargetRequestCoordinator());
   const [refreshing, setRefreshing] = useState(false);
+  const restoreKey = restore === null ? "" : JSON.stringify(restore.binding);
   const target = {
-    targetId: account.accountId ?? "unbound-account",
+    targetId: restoreKey || account.accountId || "unbound-account",
     generation: account.deviceGeneration ?? 0,
   };
 
@@ -45,7 +47,7 @@ export function AccountRecoveryGate({
     feedbackStore.getState().reset();
     requests.current.activate(target);
     return () => requests.current.activate(null);
-  }, [account.accountId, account.deviceGeneration]);
+  }, [account.accountId, account.deviceGeneration, restoreKey]);
 
   async function refresh() {
     setRefreshing(true);
@@ -59,8 +61,13 @@ export function AccountRecoveryGate({
 
   return (
     <OnboardingCard
-      title={copy.accountRequired}
-      lead={<p>{copy.accountDetail}</p>}
+      title={restore === null ? copy.accountRequired : restore.phase === "incomplete" ? copy.restoreIncomplete : copy.restoreTitle}
+      lead={restore === null ? <p>{copy.accountDetail}</p> : (
+        <div role="status" aria-live="polite" aria-atomic="true">
+          <p>{copy.restoreReason(restore.reason)}</p>
+          <p>{restore.retrying ? copy.restoreRetrying : copy.restorePaused}</p>
+        </div>
+      )}
       feedback={
         refreshState.kind === "error" ? (
           <HubCallout tone="danger" title={copy.refreshFailed} role="alert">

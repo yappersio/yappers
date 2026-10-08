@@ -1173,7 +1173,7 @@ export function installTauriMock(initial) {
         },
       };
     },
-    setRecovery(revision) {
+    setRecovery(revision, restoreStatus = null) {
       snapshot = {
         ...snapshot,
         revision,
@@ -1183,6 +1183,7 @@ export function installTauriMock(initial) {
           deviceId: snapshot.account.deviceId ?? null,
           deviceGeneration: snapshot.account.deviceGeneration ?? null,
           backupPending: false,
+          ...(restoreStatus === null ? {} : { restoreStatus: structuredClone(restoreStatus) }),
         },
       };
     },

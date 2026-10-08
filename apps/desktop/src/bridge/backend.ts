@@ -1,6 +1,41 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { NativeSessionBinding } from "./sessionBinding";
 import { parseContentResourceSettings, validateContentResourceInput } from "./contentResourceBridge";
+import { assertNativeCounter, parseNativeSessionBinding } from "./sessionBinding";
+import { assertBoolean, assertClosedValue, exactKeys as scopedExactKeys, record as scopedRecord } from "./scopedValidation";
+
+/** Local restore progress; credentials and recovered history never cross this DTO. */
+export interface AccountRestoreStatus {
+  phase: "pending" | "fetching_history" | "authorizing_device" | "activating" | "incomplete";
+  reason: "mailbox_unavailable" | "history_not_found" | "unsupported" | "invalid_history" | "discovery_unavailable" | "activation_failed" | null;
+  /** True only while the native retry owner for this exact attempt is alive. */
+  retrying: boolean;
+  binding: {
+    accountId: string;
+    localDeviceId: string;
+    localDeviceGeneration: number;
+    sessionId: string;
+    networkGeneration: string;
+    attemptGeneration: string;
+  };
+}
+
+function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
+  if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null) return snapshot;
+  const status = scopedRecord(snapshot.account.restoreStatus, "Account restore status");
+  scopedExactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
+  assertClosedValue(status.phase, ["pending", "fetching_history", "authorizing_device", "activating", "incomplete"] as const, "Restore phase");
+  if (status.reason !== null) assertClosedValue(status.reason, ["mailbox_unavailable", "history_not_found", "unsupported", "invalid_history", "discovery_unavailable", "activation_failed"] as const, "Restore reason");
+  assertBoolean(status.retrying, "Restore retry ownership");
+  const binding = scopedRecord(status.binding, "Restore binding");
+  scopedExactKeys(binding, ["accountId", "localDeviceId", "localDeviceGeneration", "sessionId", "networkGeneration", "attemptGeneration"], "Restore binding");
+  const { attemptGeneration, ...native } = binding;
+  const parsed = parseNativeSessionBinding(native);
+  if (parsed.accountId === "0".repeat(64) || parsed.localDeviceId === "0".repeat(64)) throw new Error("Restore identity is zero");
+  assertNativeCounter(attemptGeneration, "Restore attempt generation", true);
+  if (parsed.accountId !== snapshot.account.accountId || parsed.localDeviceId !== snapshot.account.deviceId || parsed.localDeviceGeneration !== snapshot.account.deviceGeneration) throw new Error("Restore account binding changed");
+  return snapshot;
+}
 
 export type AccountSnapshot =
   | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
@@ -22,6 +57,7 @@ export type AccountSnapshot =
       deviceId: string | null;
       deviceGeneration: number | null;
       backupPending: boolean;
+      restoreStatus?: AccountRestoreStatus | null;
     };
 
 export type JoinerPairingSnapshot = { session_id: string } & (
@@ -445,7 +481,7 @@ export interface RemoveSpaceAttachmentSelectionFileResponse {
 }
 
 export function getAppSnapshot(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("get_app_snapshot");
+  return invoke<AppSnapshot>("get_app_snapshot").then(validateRestoreSnapshot);
 }
 
 /**
@@ -488,7 +524,7 @@ export function importAccount(words: string, password?: string): Promise<AppSnap
   return invoke<AppSnapshot>(
     "import_account",
     password === undefined ? { words } : { words, password },
-  );
+  ).then(validateRestoreSnapshot);
 }
 
 export function startDevicePairing(): Promise<AppSnapshot> {

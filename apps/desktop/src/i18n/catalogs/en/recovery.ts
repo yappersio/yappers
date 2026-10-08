@@ -37,6 +37,21 @@ export const recoveryMessages = {
     "Messages, Spaces and device changes stay unavailable until the account reports ready.",
   refresh: "Refresh",
   refreshFailed: "The account state could not be refreshed.",
+  restoreTitle: "Restoring your account…",
+  restoreIncomplete: "Restore incomplete",
+  restoreRetrying: "Retrying automatically.",
+  restorePaused: "Restore is paused.",
+  restoreReason: (reason: string | null): string => {
+    switch (reason) {
+      case "mailbox_unavailable": return "The mailbox cannot be reached.";
+      case "history_not_found": return "The account's history has not been found yet.";
+      case "unsupported": return "The mailbox does not support account restore yet.";
+      case "invalid_history": return "The account's history could not be verified.";
+      case "discovery_unavailable": return "Other devices or trusted friends cannot be reached yet.";
+      case "activation_failed": return "The restored account could not be activated yet.";
+      default: return "The account's history is still being recovered.";
+    }
+  },
   // The recovery words' Copy and Save (test round 1, J).
   wordsCopy: "Copy",
   wordsCopyLabel: "Copy the recovery words",
