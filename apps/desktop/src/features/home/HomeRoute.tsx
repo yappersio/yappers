@@ -178,7 +178,7 @@ export function HomeRoute({
           className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"
         >
           {(!mobile || attention.length > 0) && <HomeAttention accountId={accountId} items={attention} />}
-          {!mobile && <HomePanel
+          <HomePanel
             id="home-code-title"
             panel="code"
             icon={<UserPlus size={16} />}
@@ -187,7 +187,7 @@ export function HomeRoute({
             {/* The short friend code (plan slice FF1) is the way to add friends: Copy,
              * Show QR and Change code, exactly as on People's own nav. */}
             <FriendCodeCard accountId={accountId} showTitle={false} />
-          </HomePanel>}
+          </HomePanel>
           <HomeDevices accountId={accountId} devices={devices} />
         </div>
       </section>
