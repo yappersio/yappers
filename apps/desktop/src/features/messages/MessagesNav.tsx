@@ -1,4 +1,6 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileMessages.css";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import {
   ChevronDown,
@@ -10,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 
 import {
   buildConversationRoute,
@@ -34,6 +36,7 @@ import type { UiLayoutDocument } from "../../state/layout/schema";
 import { UI_LAYOUT_MAX_CANVASES } from "../../state/layout/limits";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 export type MessagesNavActive =
   | { type: "classic"; peerAccountId: string | null }
@@ -107,6 +110,11 @@ export function MessagesNav({
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
+  const mobile = isMobileRuntime();
+  const openModal = useUtilityStore((state) => state.openModal);
+  const navigate = useNavigate();
+  const canAddFriend = useCanonicalStore((state) => state.loadState.kind === "ready" &&
+    state.loadState.snapshot.account.state === "ready" && state.loadState.snapshot.account.profile !== null);
   const presenceOf = usePersonPresenceLookup(accountId);
   const [query, setQuery] = useState("");
   const peerTravel = usePeerTravel();
@@ -137,6 +145,13 @@ export function MessagesNav({
   return (
     <NavSlot label={text.navLabel}>
       <div data-scope="messages-nav" data-part="root" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root">
+        {mobile && <div className="mobile-messages-people">
+          <HubButton variant="secondary" onClick={() => void navigate(productRoutePaths.people, { state: productLocationState(accountId) })}>{messages.people.accepted}</HubButton>
+          <HubButton variant="secondary" disabled={!canAddFriend} icon={<Plus aria-hidden="true" />} data-focus-origin="add-person-trigger"
+            onClick={() => openModal({ kind: "friend-request", target: { accountId }, origin: "add-person-trigger" })}>
+            {messages.people.addFriend}
+          </HubButton>
+        </div>}
         <section
           data-scope="messages-nav"
           data-part="section"
@@ -158,7 +173,7 @@ export function MessagesNav({
               </span>
             )}
           </div>
-          {acceptedCount > 0 && (
+          {(acceptedCount > 0 || mobile) && (
             <div data-scope="messages-nav" data-part="search" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-search">
               <HubSearchField
                 value={query}
@@ -226,7 +241,7 @@ export function MessagesNav({
           )}
         </section>
 
-        <CanvasSection accountId={accountId} document={document} active={active} />
+        {!mobile && <CanvasSection accountId={accountId} document={document} active={active} />}
       </div>
     </NavSlot>
   );

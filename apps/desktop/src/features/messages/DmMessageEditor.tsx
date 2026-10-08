@@ -1,4 +1,5 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode, editDirectMessage } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -29,19 +30,27 @@ export function DmMessageEditor({
   const text = messages.messages;
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, [peerAccountId, deliveryId]);
 
   async function save() {
-    if (busy) return;
+    if (saving.current) return;
     if (draft === initial) {
       onDone();
       return;
     }
+    saving.current = true;
+    const mine = generation.current;
     setBusy(true);
     try {
       await editDirectMessage(peerAccountId, deliveryId, draft);
+      if (mine !== generation.current) return;
       onSaved();
       onDone();
     } catch (error) {
+      if (mine !== generation.current) return;
+      saving.current = false;
       setBusy(false);
       toast.show({
         tone: "danger",
@@ -53,11 +62,11 @@ export function DmMessageEditor({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !saving.current) {
       event.preventDefault();
       event.stopPropagation();
       onDone();
-    } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    } else if (!isMobileRuntime() && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void save();
     }
@@ -84,10 +93,10 @@ export function DmMessageEditor({
         data-part="editor-actions"
         className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-editor-actions"
       >
-        <HubButton variant="link" size="xs" disabled={busy} onClick={onDone}>
+        <HubButton variant={isMobileRuntime() ? "secondary" : "link"} size={isMobileRuntime() ? "md" : "xs"} disabled={busy} onClick={onDone}>
           {text.cancelEdit}
         </HubButton>
-        <HubButton variant="link" size="xs" busy={busy} onClick={() => void save()}>
+        <HubButton variant={isMobileRuntime() ? "primary" : "link"} size={isMobileRuntime() ? "md" : "xs"} busy={busy} onClick={() => void save()}>
           {text.saveEdit}
         </HubButton>
       </span>

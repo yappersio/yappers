@@ -1,4 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { Paintbrush, Users } from "lucide-react";
 import {
   useCallback,
@@ -165,7 +166,7 @@ export function MessagesRoute({
       if (peerAccountId !== undefined && acceptedIds.has(peerAccountId)) {
         void rememberClassicAccount(peerAccountId);
       }
-    } else if (view === "canvas" && canvasId !== undefined && canvas !== undefined) {
+    } else if (!isMobileRuntime() && view === "canvas" && canvasId !== undefined && canvas !== undefined) {
       void setDestination({ type: "canvas", canvasId });
     }
     // `acceptedIds` is derived from `contacts` on every render.
@@ -248,10 +249,15 @@ export function MessagesRoute({
 
   if (document === null || document.accountId !== accountId) return null;
 
+  // Canvas is a desktop workspace in mobile v1, including restored destinations and direct links.
+  if (isMobileRuntime() && view === "canvas") {
+    return <Navigate replace to={buildMessagesClassicRoute(null)} state={productLocationState(accountId)} />;
+  }
+
   if (view === "bare") {
     const destination = document.messages.lastDestination;
     if (
-      destination.type === "canvas" &&
+      !isMobileRuntime() && destination.type === "canvas" &&
       document.messages.canvases[destination.canvasId] !== undefined
     ) {
       return (
