@@ -59,7 +59,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 103;
+pub const CURRENT_SCHEMA_VERSION: u64 = 104;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -78,7 +78,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 28] = [
+static MIGRATIONS: [Migration; 29] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -404,6 +404,14 @@ static MIGRATIONS: [Migration; 28] = [
             write.open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?;
             Ok(())
         },
+    },
+    // M2: owner code4 retains scoped mirror copies. There is no new table or
+    // row rewrite; older binaries must refuse rather than misread this kind.
+    Migration {
+        from: 103,
+        added_tables: &[],
+        removed_tables: &[],
+        apply: |_| Ok(()),
     },
 ];
 

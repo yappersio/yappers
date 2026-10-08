@@ -674,6 +674,11 @@ fn scoped_attachment_serve_class(
     for owner in owners {
         match owner.kind {
             PhysicalBlobOwnerKind::ScopedAttachment(_) => return Ok(Some(ServeClass::Direct)),
+            // Mirror opt-in overrides only contribution sharing preference.
+            // Scoped requester/history authorization is still mandatory.
+            PhysicalBlobOwnerKind::ScopedAttachmentMirror(_) => {
+                return Ok(Some(ServeClass::Direct));
+            }
             PhysicalBlobOwnerKind::ScopedAttachmentCopy(_) => class = Some(ServeClass::Policy),
             PhysicalBlobOwnerKind::Content(_) => {}
         }

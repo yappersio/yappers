@@ -227,7 +227,9 @@ fn custody_entries(app: &HubApp) -> Result<Vec<CustodyEntry>, ContentResourcePol
         let mut copy_owners = Vec::new();
         for owner in custody.owners {
             match owner {
-                PhysicalBlobOwnerKind::ScopedAttachment(_) | PhysicalBlobOwnerKind::Content(_) => {
+                PhysicalBlobOwnerKind::ScopedAttachment(_)
+                | PhysicalBlobOwnerKind::Content(_)
+                | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_) => {
                     own = true;
                 }
                 PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id) => {

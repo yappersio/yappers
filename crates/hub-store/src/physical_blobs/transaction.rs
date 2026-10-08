@@ -252,6 +252,62 @@ pub(crate) fn add_owner_in_write(
     ))
 }
 
+/// Transfer one exact logical copy owner without an ownerless/GC interval.
+/// The caller must serialize the mirror-set generation and recheck the last
+/// mirrored-room interest in `content_id` before a downgrade. ContentId is
+/// shared custody, not a per-room reference count; this ledger cannot infer
+/// that roomA was the final interested room. Other owners/leases are unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn swap_scoped_attachment_mirror_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+    content_id: hub_core::ids::ContentId,
+    expected_revision: u64,
+    mirror: bool,
+    now_ms: u64,
+    lease_now_ms: u64,
+) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
+    validate_binding(key, exact_bytes)?;
+    validate_time(now_ms)?;
+    let current = {
+        let table = write.open_table(RECORDS).map_err(StoreError::from)?;
+        read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
+    };
+    require_record_binding(&current, exact_bytes)?;
+    require_monotonic(&current, now_ms)?;
+    if current.revision != expected_revision {
+        return Err(PhysicalBlobStoreError::RevisionConflict {
+            expected: expected_revision,
+            actual: current.revision,
+        });
+    }
+    let old = PhysicalBlobOwner {
+        kind: if mirror {
+            PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
+        } else {
+            PhysicalBlobOwnerKind::ScopedAttachmentMirror(content_id)
+        },
+    };
+    let new = PhysicalBlobOwner {
+        kind: if mirror {
+            PhysicalBlobOwnerKind::ScopedAttachmentMirror(content_id)
+        } else {
+            PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
+        },
+    };
+    if !has_exact_owner_in_write(write, key, &old)? {
+        return Err(PhysicalBlobStoreError::OwnerConflict);
+    }
+    add_owner_in_write(write, key, exact_bytes, new, now_ms)?;
+    let (record, change) =
+        remove_owner_in_write(write, key, exact_bytes, &old, now_ms, lease_now_ms)?;
+    if change == PhysicalBlobApply::Duplicate {
+        return Err(PhysicalBlobStoreError::OwnerConflict);
+    }
+    Ok(record)
+}
+
 fn owner_state(
     owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: PhysicalBlobKey,
@@ -313,7 +369,8 @@ pub(super) fn owner_serve_class(owner: &PhysicalBlobOwner) -> Option<PhysicalBlo
         // single content-DM recipient, served to the other channel members
         // (decision 21, slice S23c).
         PhysicalBlobOwnerKind::ScopedAttachment(_)
-        | PhysicalBlobOwnerKind::ScopedAttachmentCopy(_) => Some(PhysicalBlobServeClass::Space),
+        | PhysicalBlobOwnerKind::ScopedAttachmentCopy(_)
+        | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_) => Some(PhysicalBlobServeClass::Space),
     }
 }
 
@@ -815,6 +872,7 @@ pub(super) fn validate_owner(owner: &PhysicalBlobOwner) -> Result<(), PhysicalBl
         PhysicalBlobOwnerKind::Content(content_id)
         | PhysicalBlobOwnerKind::ScopedAttachment(content_id)
         | PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
+        | PhysicalBlobOwnerKind::ScopedAttachmentMirror(content_id)
             if content_id.as_bytes() != &[0; 32] =>
         {
             Ok(())

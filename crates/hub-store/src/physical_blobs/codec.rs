@@ -130,6 +130,7 @@ fn owner_kind_code(kind: &PhysicalBlobOwnerKind) -> (u8, ContentId) {
         PhysicalBlobOwnerKind::Content(content_id) => (1, *content_id),
         PhysicalBlobOwnerKind::ScopedAttachment(content_id) => (2, *content_id),
         PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id) => (3, *content_id),
+        PhysicalBlobOwnerKind::ScopedAttachmentMirror(content_id) => (4, *content_id),
     }
 }
 pub(super) fn owner_locator(owner: &PhysicalBlobOwner) -> Result<Vec<u8>, PhysicalBlobStoreError> {
@@ -145,7 +146,7 @@ pub(super) fn decode_owner_key(
     let key = decode_record_key(&bytes[..32])?;
     let locator = bytes[32..].to_vec();
     match (locator.first().copied(), locator.len()) {
-        (Some(1..=3), 33) => Ok((key, locator)),
+        (Some(1..=4), 33) => Ok((key, locator)),
         _ => Err(PhysicalBlobStoreError::InvalidRecord),
     }
 }
@@ -239,6 +240,7 @@ pub(super) fn decode_owner(
         1 => PhysicalBlobOwnerKind::Content(value.content_id),
         2 => PhysicalBlobOwnerKind::ScopedAttachment(value.content_id),
         3 => PhysicalBlobOwnerKind::ScopedAttachmentCopy(value.content_id),
+        4 => PhysicalBlobOwnerKind::ScopedAttachmentMirror(value.content_id),
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
     Ok(PhysicalBlobOwner { kind })

@@ -681,7 +681,11 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     };
 
     let custody = fetched_custody(&app, content_id, reference.origin_account_id);
-    let own = matches!(custody.kind, PhysicalBlobOwnerKind::ScopedAttachment(_));
+    let own = matches!(
+        custody.kind,
+        PhysicalBlobOwnerKind::ScopedAttachment(_)
+            | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_)
+    );
     install_scoped_attachment_custody(
         &app,
         blobs,

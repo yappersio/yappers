@@ -198,6 +198,7 @@ impl ScopedRoomUseCases {
                 owner.kind,
                 PhysicalBlobOwnerKind::ScopedAttachment(content_id)
                     | PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
+                    | PhysicalBlobOwnerKind::ScopedAttachmentMirror(content_id)
                     if content_id == binding.content_id
             )
         });
@@ -327,6 +328,7 @@ impl ScopedRoomUseCases {
                 owner.kind,
                 PhysicalBlobOwnerKind::ScopedAttachment(owned_content_id)
                     | PhysicalBlobOwnerKind::ScopedAttachmentCopy(owned_content_id)
+                    | PhysicalBlobOwnerKind::ScopedAttachmentMirror(owned_content_id)
                     if owned_content_id == content_id
             )
         });

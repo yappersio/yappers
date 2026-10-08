@@ -283,6 +283,191 @@ fn own_content_past_the_budget_is_kept_and_storage_is_full() {
     assert_eq!(storage.own_bytes, 150);
     assert_eq!(storage.cache_bytes, 0);
     assert!(storage.full);
+    // M2 foundation: a copy becomes protected mirror custody in one CAS write.
+    // The setting/prefetch producer is deliberately absent; callers must guard
+    // their cross-room interests before removing the final logical mirror tag.
+    use crate::{
+        PhysicalBlobKey, PhysicalBlobLeaseInput, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
+        PhysicalBlobLeaseToken, PhysicalBlobStoreError,
+    };
+    let mirror = PhysicalBlobKey::from_bytes([40; 32]);
+    let shared = PhysicalBlobKey::from_bytes([42; 32]);
+    let content = ContentId::from_bytes([41; 32]);
+    let shared_content = ContentId::from_bytes([43; 32]);
+    let other = ContentId::from_bytes([44; 32]);
+    store.set_storage_budget(StorageBudget::Fixed(1000));
+    let first = store
+        .physical_blobs()
+        .add_owner(mirror, 150, copy_owner(*content.as_bytes()), 30)
+        .unwrap()
+        .0;
+    let before = (
+        store.physical_blobs().get(mirror).unwrap(),
+        store.physical_blobs().owners(mirror, 10).unwrap(),
+    );
+    assert!(matches!(
+        store.physical_blobs().swap_scoped_attachment_mirror(
+            mirror,
+            150,
+            content,
+            first.revision - 1,
+            true,
+            31
+        ),
+        Err(PhysicalBlobStoreError::RevisionConflict { .. })
+    ));
+    assert!(matches!(
+        store.physical_blobs().swap_scoped_attachment_mirror(
+            mirror,
+            151,
+            content,
+            first.revision,
+            true,
+            31
+        ),
+        Err(PhysicalBlobStoreError::HashSizeConflict)
+    ));
+    assert!(matches!(
+        store.physical_blobs().swap_scoped_attachment_mirror(
+            mirror,
+            150,
+            ContentId::from_bytes([77; 32]),
+            first.revision,
+            true,
+            31
+        ),
+        Err(PhysicalBlobStoreError::OwnerConflict)
+    ));
+    assert_eq!(
+        (
+            store.physical_blobs().get(mirror).unwrap(),
+            store.physical_blobs().owners(mirror, 10).unwrap()
+        ),
+        before
+    );
+    store
+        .physical_blobs()
+        .swap_scoped_attachment_mirror(mirror, 150, content, first.revision, true, 32)
+        .unwrap();
+    store
+        .physical_blobs()
+        .add_owner(shared, 200, copy_owner(*shared_content.as_bytes()), 33)
+        .unwrap();
+    store
+        .physical_blobs()
+        .add_owner(
+            shared,
+            200,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentMirror(other),
+            },
+            34,
+        )
+        .unwrap();
+    let token = PhysicalBlobLeaseToken::from_bytes([45; 16]);
+    let (lease, _) = store
+        .physical_blobs()
+        .acquire_lease(PhysicalBlobLeaseInput {
+            key: shared,
+            exact_bytes: 200,
+            token,
+            scope: PhysicalBlobLeaseScope::ScopedAttachment(shared_content),
+            kind: PhysicalBlobLeaseKind::Serve,
+            now_ms: 35,
+            ttl_ms: crate::MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+        })
+        .unwrap();
+    let lease_bytes = {
+        let read = store.database().begin_read().unwrap();
+        read.open_table(crate::schema::PHYSICAL_BLOB_LEASES)
+            .unwrap()
+            .get(lease.token.as_bytes().as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec()
+    };
+    let revision = store
+        .physical_blobs()
+        .get(shared)
+        .unwrap()
+        .unwrap()
+        .revision;
+    let shared_pinned = store
+        .physical_blobs()
+        .swap_scoped_attachment_mirror(shared, 200, shared_content, revision, true, 36)
+        .unwrap();
+    store.set_storage_budget(StorageBudget::Fixed(100));
+    store.enforce_storage_budget(37).unwrap();
+    assert!(store.physical_blobs().is_held(mirror).unwrap());
+    assert!(store.physical_blobs().is_held(shared).unwrap());
+    assert_eq!(store.health().unwrap().storage.own_bytes, 500);
+    let shared_copy = store
+        .physical_blobs()
+        .swap_scoped_attachment_mirror(
+            shared,
+            200,
+            shared_content,
+            shared_pinned.revision,
+            false,
+            38,
+        )
+        .unwrap();
+    assert!(shared_copy.eligible_after_ms.is_none());
+    assert!(
+        store
+            .physical_blobs()
+            .owners(shared, 10)
+            .unwrap()
+            .iter()
+            .any(|owner| owner.kind == PhysicalBlobOwnerKind::ScopedAttachmentMirror(other)),
+        "another logical mirror owner still protects shared ciphertext"
+    );
+    {
+        let read = store.database().begin_read().unwrap();
+        assert_eq!(
+            read.open_table(crate::schema::PHYSICAL_BLOB_LEASES)
+                .unwrap()
+                .get(token.as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+            lease_bytes.as_slice()
+        );
+    }
+    crate::physical_blobs::gc::audit(store.database()).unwrap();
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.set_storage_budget(StorageBudget::Fixed(100));
+    store.enforce_storage_budget(39).unwrap();
+    assert!(
+        store
+            .physical_blobs()
+            .owners(mirror, 10)
+            .unwrap()
+            .iter()
+            .any(|owner| owner.kind == PhysicalBlobOwnerKind::ScopedAttachmentMirror(content))
+    );
+    assert!(store.physical_blobs().is_held(mirror).unwrap());
+    assert!(store.physical_blobs().is_held(shared).unwrap());
+    let revision = store
+        .physical_blobs()
+        .get(mirror)
+        .unwrap()
+        .unwrap()
+        .revision;
+    let released = store
+        .physical_blobs()
+        .swap_scoped_attachment_mirror(mirror, 150, content, revision, false, 40)
+        .unwrap();
+    assert!(
+        released.eligible_after_ms.is_some(),
+        "last mirror downgrade returns the copy to ordinary eviction"
+    );
+    assert!(!store.physical_blobs().is_held(mirror).unwrap());
+    assert!(store.physical_blobs().is_held(shared).unwrap());
+    assert!(store.physical_blobs().is_held(own).unwrap());
+    crate::physical_blobs::gc::audit(store.database()).unwrap();
 }
 
 /// A DM file pinned through the content pins grows the content as much as a

@@ -180,6 +180,60 @@ impl<'store> PhysicalBlobRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
+
+    /// Local mirror-setting prerequisite only; no producer enables mirrors
+    /// yet. Caller holds its serialized mirror-set guard and, on downgrade,
+    /// has rechecked that no other mirrored room references this ContentId.
+    /// The transfer preserves other owners and leases. The normal budget
+    /// may then evict eligible ordinary copies, including the downgraded one;
+    /// own uploads, mirrors and active leases keep their existing protection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn swap_scoped_attachment_mirror(
+        &self,
+        key: PhysicalBlobKey,
+        exact_bytes: u64,
+        content_id: hub_core::ids::ContentId,
+        expected_revision: u64,
+        mirror: bool,
+        now_ms: u64,
+    ) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let lease_now = self.store.content_lease_now_ms();
+        transaction::swap_scoped_attachment_mirror_in_write(
+            &write,
+            key,
+            exact_bytes,
+            content_id,
+            expected_revision,
+            mirror,
+            now_ms,
+            lease_now,
+        )?;
+        if !mirror {
+            super::budget::enforce_in_write(
+                &write,
+                self.store.storage_budget(),
+                now_ms,
+                lease_now,
+                None,
+            )?;
+        }
+        let record = {
+            let table = write.open_table(super::RECORDS).map_err(StoreError::from)?;
+            transaction::read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
+        };
+        write.commit().map_err(StoreError::from)?;
+        Ok(record)
+    }
     pub fn admit_unowned(
         &self,
         key: PhysicalBlobKey,

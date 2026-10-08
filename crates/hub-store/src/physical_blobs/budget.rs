@@ -3,6 +3,7 @@
 //!
 //! A held blob is the user's own content (a DM file, [`PhysicalBlobOwnerKind::Content`],
 //! or a Space upload the account authored, [`PhysicalBlobOwnerKind::ScopedAttachment`]),
+//! or an explicitly retained mirror [`PhysicalBlobOwnerKind::ScopedAttachmentMirror`],
 //! a copy of someone else's file ([`PhysicalBlobOwnerKind::ScopedAttachmentCopy`]
 //! only), or pending (held by an operation in flight alone). Only a copy is
 //! ever evicted, the least recently used first and never while a lease holds
@@ -106,7 +107,9 @@ fn scan(
         let (blob, _) = decode_owner_key(key.value())?;
         let entry = holders.entry(blob).or_default();
         match decode_owner(blob, value.value())?.kind {
-            PhysicalBlobOwnerKind::Content(_) | PhysicalBlobOwnerKind::ScopedAttachment(_) => {
+            PhysicalBlobOwnerKind::Content(_)
+            | PhysicalBlobOwnerKind::ScopedAttachment(_)
+            | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_) => {
                 entry.own = true;
             }
             PhysicalBlobOwnerKind::ScopedAttachmentCopy(_) => {

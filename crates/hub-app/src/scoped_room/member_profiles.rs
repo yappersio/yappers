@@ -881,6 +881,7 @@ fn custodies(
             owner.kind,
             PhysicalBlobOwnerKind::ScopedAttachment(owned)
                 | PhysicalBlobOwnerKind::ScopedAttachmentCopy(owned)
+                | PhysicalBlobOwnerKind::ScopedAttachmentMirror(owned)
                 if owned == content_id
         )
     }))

@@ -90,6 +90,9 @@ pub enum PhysicalBlobOwnerKind {
     /// what the local account itself uploaded; the contribution settings
     /// govern serving a copy and may evict it, never an own upload.
     ScopedAttachmentCopy(ContentId),
+    /// Local opt-in retention for readable scoped ciphertext. This owner
+    /// grants no access and uses the ordinary scoped attachment permit.
+    ScopedAttachmentMirror(ContentId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,6 +178,8 @@ pub enum PhysicalBlobApply {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PhysicalBlobStoreError {
+    #[error("physical blob revision changed: expected {expected}, actual {actual}")]
+    RevisionConflict { expected: u64, actual: u64 },
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("physical blob key or size is invalid")]
