@@ -10,10 +10,10 @@ mod network;
 mod publication;
 mod registry;
 // Prepared memory candidates only; no registry/ingress/recovery activation yet.
-#[allow(dead_code)]
-pub(crate) mod rotation_preparation;
 mod relationship_registry;
 mod relationship_session;
+#[allow(dead_code)]
+pub(crate) mod rotation_preparation;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};

@@ -1,10 +1,16 @@
 //! Pure account-core target capability from an already verified preparation.
 //! Never selects a global maximum generation or authorizes a write by itself.
 //! A future transaction must recheck the exact source/document/evidence snapshot.
-use hub_core::{ids::{ManifestId, OperationId}, view::TrustedSourceHeads, wire::DocumentKind};
-use hub_viewbase::{AccountReduction, AppliedAccountCheckpoint, domain::DecodedDomainBody};
+use super::{
+    AccountDocumentDescriptor, DocumentError, rotation_preparation::PreparedRotatingDocument,
+};
 use crate::account_view_publication::PreparedAccountViewPublication;
-use super::{AccountDocumentDescriptor, DocumentError, rotation_preparation::PreparedRotatingDocument};
+use hub_core::{
+    ids::{ManifestId, OperationId},
+    view::TrustedSourceHeads,
+    wire::DocumentKind,
+};
+use hub_viewbase::{AccountReduction, AppliedAccountCheckpoint, domain::DecodedDomainBody};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AccountCoreTargetBinding {
@@ -27,12 +33,24 @@ pub(crate) struct AccountCoreTarget {
 }
 
 impl AccountCoreTarget {
-    pub(crate) fn descriptor(&self) -> &AccountDocumentDescriptor { &self.descriptor }
-    pub(crate) fn generation(&self) -> u32 { self.descriptor.body.generation }
-    pub(crate) fn checkpoint(&self) -> Option<OperationId> { self.checkpoint }
-    pub(crate) fn manifest(&self) -> ManifestId { self.manifest }
-    pub(crate) fn source_heads(&self) -> &TrustedSourceHeads { &self.source_heads }
-    pub(crate) fn binding(&self) -> &AccountCoreTargetBinding { &self.binding }
+    pub(crate) fn descriptor(&self) -> &AccountDocumentDescriptor {
+        &self.descriptor
+    }
+    pub(crate) fn generation(&self) -> u32 {
+        self.descriptor.body.generation
+    }
+    pub(crate) fn checkpoint(&self) -> Option<OperationId> {
+        self.checkpoint
+    }
+    pub(crate) fn manifest(&self) -> ManifestId {
+        self.manifest
+    }
+    pub(crate) fn source_heads(&self) -> &TrustedSourceHeads {
+        &self.source_heads
+    }
+    pub(crate) fn binding(&self) -> &AccountCoreTargetBinding {
+        &self.binding
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -56,25 +74,34 @@ fn verify_rotating_target(
 ) -> Result<(), AccountCoreTargetError> {
     descriptor.validate()?;
     let snapshot = &reduction.snapshot().id_body;
-    if descriptor.account_id != snapshot.account_id || checkpoint.account_id() != snapshot.account_id
+    if descriptor.account_id != snapshot.account_id
+        || checkpoint.account_id() != snapshot.account_id
         || snapshot.manifest.id_body.account_id != snapshot.account_id
     {
         return Err(AccountCoreTargetError::AccountMismatch);
     }
     let selector = checkpoint.selector();
-    let current_signer = snapshot.manifest.id_body.active_devices.as_slice().iter().any(|device| {
-        (device.device_id, device.device_generation) == selector
-    });
+    let current_signer = snapshot
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|device| (device.device_id, device.device_generation) == selector);
     let source = reduction.domain().decoded.iter().find(|op| {
         op.operation().unsigned.operation_id == checkpoint.operation_id()
             && matches!(op.body(), DecodedDomainBody::AccountCheckpoint(_))
     });
-    if descriptor.body.document_kind != DocumentKind::ACCOUNT_CORE || descriptor.body.partition != 0
-        || descriptor.body.generation < 2 || descriptor.body.generation != checkpoint.core_generation()
-        || !current_signer || !reduction.accepts_source_operation(checkpoint.operation_id())
+    if descriptor.body.document_kind != DocumentKind::ACCOUNT_CORE
+        || descriptor.body.partition != 0
+        || descriptor.body.generation < 2
+        || descriptor.body.generation != checkpoint.core_generation()
+        || !current_signer
+        || !reduction.accepts_source_operation(checkpoint.operation_id())
         || source.is_none_or(|op| {
             let body = &op.operation().unsigned.id_body;
-            body.account_id != snapshot.account_id || body.document_id != descriptor.document_id
+            body.account_id != snapshot.account_id
+                || body.document_id != descriptor.document_id
                 || (body.author_device_id, body.author_device_generation) != selector
         })
     {
@@ -86,13 +113,18 @@ fn verify_rotating_target(
 impl PreparedRotatingDocument {
     /// Target of this exact verified memory preparation only. No Store/global
     /// current-generation claim follows from a Ready candidate.
-    pub(crate) fn core_generation_target(&self) -> Result<AccountCoreTarget, AccountCoreTargetError> {
+    pub(crate) fn core_generation_target(
+        &self,
+    ) -> Result<AccountCoreTarget, AccountCoreTargetError> {
         verify_rotating_target(self.descriptor(), self.checkpoint(), self.reduction())?;
         Ok(AccountCoreTarget {
-            descriptor: self.descriptor().clone(), checkpoint: Some(self.checkpoint().operation_id()),
+            descriptor: self.descriptor().clone(),
+            checkpoint: Some(self.checkpoint().operation_id()),
             manifest: self.reduction().snapshot().id_body.manifest.manifest_id,
             source_heads: self.reduction().snapshot().id_body.source_heads.clone(),
-            binding: AccountCoreTargetBinding::StagedContainer { heads: self.heads().to_vec() },
+            binding: AccountCoreTargetBinding::StagedContainer {
+                heads: self.heads().to_vec(),
+            },
         })
     }
 }
@@ -100,24 +132,38 @@ impl PreparedRotatingDocument {
 impl PreparedAccountViewPublication {
     /// Select h from this publication's accepted checkpoint, never from an
     /// unverified catalog maximum. The sealed evidence CAS remains the write guard.
-    pub(crate) fn core_generation_target(&self) -> Result<AccountCoreTarget, AccountCoreTargetError> {
+    pub(crate) fn core_generation_target(
+        &self,
+    ) -> Result<AccountCoreTarget, AccountCoreTargetError> {
         let account = self.base.snapshot().id_body.account_id;
         if self.evidence.account_id() != account
             || self.base.snapshot().id_body.manifest.id_body.account_id != account
         {
             return Err(AccountCoreTargetError::AccountMismatch);
         }
-        let checkpoint = self.applied_checkpoint.as_ref().filter(|checkpoint| checkpoint.core_generation() >= 2);
+        let checkpoint = self
+            .applied_checkpoint
+            .as_ref()
+            .filter(|checkpoint| checkpoint.core_generation() >= 2);
         let descriptor = match checkpoint {
-            Some(checkpoint) => AccountDocumentDescriptor::account_core_generation(account, checkpoint.core_generation())?,
+            Some(checkpoint) => AccountDocumentDescriptor::account_core_generation(
+                account,
+                checkpoint.core_generation(),
+            )?,
             None => AccountDocumentDescriptor::account_core(account)?,
         };
         let mut selected = None;
         for document in self.evidence.documents() {
-            let Some(body) = document.descriptor.account.as_ref() else { continue; };
-            if body.document_kind != DocumentKind::ACCOUNT_CORE { continue; }
-            if checkpoint.is_none() && (body.generation != 1 || body != &descriptor.body
-                || document.document_id != descriptor.document_id)
+            let Some(body) = document.descriptor.account.as_ref() else {
+                continue;
+            };
+            if body.document_kind != DocumentKind::ACCOUNT_CORE {
+                continue;
+            }
+            if checkpoint.is_none()
+                && (body.generation != 1
+                    || body != &descriptor.body
+                    || document.document_id != descriptor.document_id)
             {
                 return Err(AccountCoreTargetError::UnverifiedCoreEvidence);
             }
@@ -129,7 +175,9 @@ impl PreparedAccountViewPublication {
             }
         }
         if let Some(checkpoint) = checkpoint {
-            if selected.is_none() { return Err(AccountCoreTargetError::MissingContainer); }
+            if selected.is_none() {
+                return Err(AccountCoreTargetError::MissingContainer);
+            }
             verify_rotating_target(&descriptor, checkpoint, &self.base)?;
         }
         // A fresh legacy account may not have materialized generation one yet.
@@ -166,16 +214,38 @@ mod tests {
         let prepared = app.prepare_rebuilt_account_view(account).unwrap();
         let target = prepared.core_generation_target().unwrap();
         assert_eq!(target.generation(), 1);
-        assert_eq!(target.descriptor(), &AccountDocumentDescriptor::account_core(account).unwrap());
+        assert_eq!(
+            target.descriptor(),
+            &AccountDocumentDescriptor::account_core(account).unwrap()
+        );
         assert!(target.checkpoint().is_none());
-        assert_eq!(target.manifest(), prepared.base.snapshot().id_body.manifest.manifest_id);
-        assert_eq!(target.source_heads(), &prepared.base.snapshot().id_body.source_heads);
-        assert!(matches!(target.binding(), AccountCoreTargetBinding::AccountViewEvidence { token, .. }
-            if *token == prepared.evidence.evidence_token()));
+        assert_eq!(
+            target.manifest(),
+            prepared.base.snapshot().id_body.manifest.manifest_id
+        );
+        assert_eq!(
+            target.source_heads(),
+            &prepared.base.snapshot().id_body.source_heads
+        );
+        assert!(
+            matches!(target.binding(), AccountCoreTargetBinding::AccountViewEvidence { token, .. }
+            if *token == prepared.evidence.evidence_token())
+        );
         let good = app.current_account_view(account).unwrap();
         drop(app);
         let reopened = HubApp::open(Some(temp.path())).unwrap();
-        assert_eq!(reopened.prepare_rebuilt_account_view(account).unwrap().core_generation_target().unwrap().generation(), 1);
-        assert_eq!(reopened.current_account_view(account).unwrap().snapshot, good.snapshot);
+        assert_eq!(
+            reopened
+                .prepare_rebuilt_account_view(account)
+                .unwrap()
+                .core_generation_target()
+                .unwrap()
+                .generation(),
+            1
+        );
+        assert_eq!(
+            reopened.current_account_view(account).unwrap().snapshot,
+            good.snapshot
+        );
     }
 }

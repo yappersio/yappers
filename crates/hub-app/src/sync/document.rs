@@ -14,10 +14,9 @@ pub use hub_viewbase::{
     RejectedDocumentOperation, RejectedDocumentOperationReason,
 };
 use hub_viewbase::{
+    DocumentCatalog, account_document::extract_account_document_history_with_catalog,
     account_document_operation_key, ensure_no_account_document_schema_rejections,
     extract_account_document_history, extract_saved_account_document,
-    account_document::extract_account_document_history_with_catalog,
-    DocumentCatalog,
 };
 
 #[cfg(test)]
@@ -272,8 +271,12 @@ impl SignedOpDocument {
     }
 
     pub fn extract(&mut self) -> Result<ExtractedDocument, DocumentError> {
-        extract_with_catalog(&mut self.document, &self.descriptor, self.limits,
-            self.origin_catalog.as_ref())
+        extract_with_catalog(
+            &mut self.document,
+            &self.descriptor,
+            self.limits,
+            self.origin_catalog.as_ref(),
+        )
     }
 
     #[must_use]
@@ -369,8 +372,12 @@ impl SignedOpDocument {
         &mut self,
         mut candidate: AutoCommit,
     ) -> Result<ValidatedCandidate, DocumentError> {
-        let extracted = extract_with_catalog(&mut candidate, &self.descriptor, self.limits,
-            self.origin_catalog.as_ref())?;
+        let extracted = extract_with_catalog(
+            &mut candidate,
+            &self.descriptor,
+            self.limits,
+            self.origin_catalog.as_ref(),
+        )?;
         ensure_no_account_document_schema_rejections(&extracted)?;
         let bytes = candidate.save_nocompress();
         if bytes.len() > self.limits.max_document_bytes() {
@@ -390,8 +397,10 @@ impl SignedOpDocument {
         let carried = self.origin_catalog.as_ref().is_some_and(|catalog| {
             catalog.descriptor(body.document_id).is_some_and(|origin| {
                 origin.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
-                    && origin.partition == 0 && origin.scope_id == self.descriptor.body.scope_id
-                    && origin.generation > 0 && origin.generation <= self.descriptor.body.generation
+                    && origin.partition == 0
+                    && origin.scope_id == self.descriptor.body.scope_id
+                    && origin.generation > 0
+                    && origin.generation <= self.descriptor.body.generation
             })
         });
         if body.account_id != self.descriptor.account_id
@@ -405,11 +414,13 @@ impl SignedOpDocument {
 }
 
 fn validate_rotation_catalog(
-    descriptor: &AccountDocumentDescriptor, catalog: &DocumentCatalog,
+    descriptor: &AccountDocumentDescriptor,
+    catalog: &DocumentCatalog,
 ) -> Result<(), DocumentError> {
     descriptor.validate()?;
     if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE
-        || descriptor.body.partition != 0 || descriptor.body.generation < 2
+        || descriptor.body.partition != 0
+        || descriptor.body.generation < 2
         || catalog.account_id() != descriptor.account_id
         || catalog.descriptor(descriptor.document_id) != Some(&descriptor.body)
     {
@@ -419,11 +430,15 @@ fn validate_rotation_catalog(
 }
 
 fn extract_with_catalog(
-    document: &mut AutoCommit, descriptor: &AccountDocumentDescriptor,
-    limits: DocumentLimits, catalog: Option<&DocumentCatalog>,
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<&DocumentCatalog>,
 ) -> Result<ExtractedDocument, DocumentError> {
     match catalog {
-        Some(catalog) => extract_account_document_history_with_catalog(document, descriptor, limits, catalog),
+        Some(catalog) => {
+            extract_account_document_history_with_catalog(document, descriptor, limits, catalog)
+        }
         None => extract_account_document_history(document, descriptor, limits),
     }
 }
