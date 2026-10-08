@@ -1,10 +1,11 @@
-import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent } from "react";
+import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronRight, X } from "lucide-react";
 import { useMobileCopy } from "./mobileCopy";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSlider } from "../shared/ui/primitive/HubSlider";
-import { menuExclusivity, ariaKeyShortcuts, type HubMenuEntry } from "../shared/ui/primitive/menuModel";
+import { menuExclusivity, ariaKeyShortcuts, menuKey, menuNavItems, type HubMenuEntry } from "../shared/ui/primitive/menuModel";
+import { EMPTY_TYPEAHEAD } from "../shared/ui/overlay/selectModel";
 import type { HubMenuTrigger, HubMenuTriggerProps, HubContextMenuTargetProps } from "../shared/ui/primitive/HubMenu";
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../shared/ui/overlay/useLayerRoot";
@@ -20,6 +21,9 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
   const id = suppliedId ?? generatedId;
   const root = useLayerRoot("modal");
   const surface = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const focusAfterBack = useRef<string | null>(null);
+  const typeahead = useRef(EMPTY_TYPEAHEAD);
   const [path, setPath] = useState<{ id: string; label: string }[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const generation = useRef(0);
@@ -44,14 +48,41 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     title = current.label;
   }
   function close() { generation.current += 1; closeRef.current(); }
-  function back() { if (path.length > 0) setPath((current) => current.slice(0, -1)); else close(); }
+  function back() {
+    if (path.length > 0) {
+      focusAfterBack.current = path.at(-1)?.id ?? null;
+      setPath((current) => current.slice(0, -1));
+    } else close();
+  }
   useLayer(true, {
     kind: "sheet", modal: true, element: () => surface.current,
     onDismiss: close, onEscape: () => { back(); return true; },
     opener, returnFocus: true, focusFallback,
   });
   useLayoutEffect(() => menuExclusivity.claim(close), []);
-  useLayoutEffect(() => { surface.current?.focus({ preventScroll: true }); }, [path.length]);
+  function rows() { return Array.from(viewport.current?.querySelectorAll<HTMLElement>('[data-mobile-menu-row], [role="slider"]') ?? []); }
+  useLayoutEffect(() => {
+    typeahead.current = EMPTY_TYPEAHEAD;
+    const visibleRows = rows();
+    const target = visibleRows.find((row) => row.dataset.mobileMenuRow === focusAfterBack.current) ?? visibleRows[0] ?? surface.current;
+    focusAfterBack.current = null;
+    target?.focus({ preventScroll: true });
+  }, [path.length]);
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented) return;
+    const visibleRows = rows();
+    const current = visibleRows.findIndex((row) => row === document.activeElement);
+    const trigger = document.activeElement instanceof HTMLElement && document.activeElement.dataset.mobileSubmenu === "true";
+    const result = menuKey(menuNavItems(entries), event, current, {
+      submenu: path.length > 0, onSubmenuTrigger: trigger, typeahead: typeahead.current,
+      now: performance.now(), collator: new Intl.Collator(document.documentElement.lang || undefined, { sensitivity: "base" }),
+    });
+    typeahead.current = result.typeahead;
+    if (result.action.type === "focus") { event.preventDefault(); visibleRows[result.action.index]?.focus(); }
+    else if (result.action.type === "open-submenu") { event.preventDefault(); (document.activeElement as HTMLElement)?.click(); }
+    else if (result.action.type === "close-submenu") { event.preventDefault(); back(); }
+    // Tab stays inside the modal's normal focus trap, including its back and close controls.
+  }
   useEffect(() => () => { generation.current += 1; }, []);
   function activate(key: string, action: () => void | Promise<void>) {
     if (busy !== null) return;
@@ -89,8 +120,9 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     surface.current?.style.setProperty("--sheet-drag", "0px");
     if (!cancelled && drag !== null && (drag.distance > 96 || (drag.distance > 32 && performance.now() - drag.time < 100 && drag.velocity > .65))) close();
   }
-  function row(key: string, disabled: boolean, action: () => void, body: ReactNode, checked?: boolean, role?: "menuitemcheckbox" | "menuitemradio", tone?: string, shortcut?: string) {
+  function row(key: string, disabled: boolean, action: () => void, body: ReactNode, checked?: boolean, role?: "menuitemcheckbox" | "menuitemradio", tone?: string, shortcut?: string, submenu = false) {
     return <button key={key} type="button" className="mobile-menu-row" role={role ?? "menuitem"}
+      data-mobile-menu-row={key} data-mobile-submenu={submenu || undefined} aria-haspopup={submenu ? "menu" : undefined}
       aria-disabled={disabled || busy !== null || undefined} aria-checked={checked} aria-busy={busy === key || undefined}
       aria-keyshortcuts={shortcut} data-tone={tone} onClick={() => { if (!disabled && busy === null) action(); }}>
       {body}{checked && <Check size={20} aria-hidden="true" />}{busy === key && <span role="status">{copy.busy}</span>}
@@ -103,10 +135,10 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     switch (entry.kind) {
       case "separator": return <hr key={entry.id} className="mobile-menu-separator" />;
       case "group": return <div key={entry.id} role="group" aria-label={entry.label}>{entry.label && <p className="mobile-menu-group">{entry.label}</p>}{entry.items.map(render)}</div>;
-      case "submenu": return row(entry.id, entry.disabled === true, () => setPath((current) => [...current, { id: entry.id, label: entry.label }]), <>{body(entry)}<ChevronRight size={20} aria-hidden="true" /></>);
+      case "submenu": return row(entry.id, entry.disabled === true, () => setPath((current) => [...current, { id: entry.id, label: entry.label }]), <>{body(entry)}<ChevronRight size={20} aria-hidden="true" /></>, undefined, undefined, undefined, undefined, true);
       case "checkbox": return row(entry.id, entry.disabled === true, () => activate(entry.id, () => entry.onCheckedChange(!entry.checked)), body(entry), entry.checked, "menuitemcheckbox", undefined, entry.keyShortcuts ?? ariaKeyShortcuts(entry.shortcut));
       case "radio-group": return <div key={entry.id} role="group" aria-label={entry.label}><p className="mobile-menu-group">{entry.label}</p>{entry.items.map((item) => row(`${entry.id}:${item.value}`, item.disabled === true, () => activate(`${entry.id}:${item.value}`, () => { if (item.value !== entry.value) entry.onValueChange(item.value); }), body(item), item.value === entry.value, "menuitemradio"))}</div>;
-      case "slider": return <div className="mobile-menu-slider" key={entry.id}><HubSlider label={entry.label} value={entry.value} min={entry.min} max={entry.max} step={entry.step} format={entry.format} disabled={entry.disabled || busy !== null} onValueChange={entry.onValueChange} onValueCommit={entry.onValueCommit} />{entry.description && <small>{entry.description}</small>}</div>;
+      case "slider": return <div className="mobile-menu-slider" key={entry.id}><HubSlider label={entry.label} value={entry.value} min={entry.min} max={entry.max} step={entry.step} format={entry.format} disabled={entry.disabled || busy !== null} onValueChange={entry.onValueChange} onValueCommit={entry.onValueCommit} menuRow={{ id: `${id}-slider-${entry.id}`, onFocus() {}, onBlur() {} }} />{entry.description && <small>{entry.description}</small>}</div>;
       default: return row(entry.id, entry.disabled === true, () => activate(entry.id, entry.onSelect), body(entry), undefined, undefined, entry.tone, entry.keyShortcuts ?? ariaKeyShortcuts(entry.shortcut));
     }
   }
@@ -121,7 +153,7 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
             <button key={action.id} type="button" aria-label={action.label} aria-disabled={busy !== null || undefined}
               onClick={() => activate(action.id, action.onSelect)}>{action.icon}</button>)}
         </div>}
-      <div className="mobile-menu-viewport" role="menu" aria-label={title}>{entries.map(render)}</div>
+      <div ref={viewport} className="mobile-menu-viewport" role="menu" aria-label={title} onKeyDown={onMenuKeyDown}>{entries.map(render)}</div>
     </div>
   </div>;
   return root === null ? content : createPortal(content, root);

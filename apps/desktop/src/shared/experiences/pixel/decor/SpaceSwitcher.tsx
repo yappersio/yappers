@@ -116,11 +116,11 @@ function useLitCells(ref: RefObject<Element | null>) {
 }
 
 /** A landmark sprite whose lit cells blink (a loop only where it has lit cells). */
-function LandmarkArt({ sprite }: { sprite: LandmarkSprite }) {
+function LandmarkArt({ sprite, still = false }: { sprite: LandmarkSprite; still?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLitCells(ref);
   return (
-    <span ref={ref} data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
+    <span ref={still ? undefined : ref} data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
       <PixelSprite sprite={sprite} />
     </span>
   );
@@ -222,8 +222,8 @@ function Beacon({ rise }: { rise: boolean }) {
 // Items.
 
 /** A Space's building on the bar (`barBuildings.ts`). */
-function SpaceLandmark({ item }: { item: SwitcherSpaceItem }) {
-  return <LandmarkArt sprite={useSpaceBuildingSprite(item)} />;
+export function SpaceLandmark({ item, still = false }: { item: SwitcherSpaceItem; still?: boolean }) {
+  return <LandmarkArt sprite={useSpaceBuildingSprite(item)} still={still} />;
 }
 
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {

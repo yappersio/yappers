@@ -87,7 +87,7 @@ function Clouds({ width, palette }: { width: number; palette: (typeof CLOUD_PALE
 }
 
 /** The bar's art: sky dither rows, clouds and the cities on their ground. */
-function SkylineArt() {
+export function SkylineArt() {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const size = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, () => NO_WINDOW);

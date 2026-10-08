@@ -27,6 +27,7 @@ import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../sha
 import {
   addDroppedFiles,
   addPastedFiles,
+  browserFileSource,
   type Adopt,
   type AddOutcome,
   type FileAdder,
@@ -684,6 +685,7 @@ export function ScopedComposer({
           )
         }
         onAttach={editing !== null ? undefined : () => void pickAttachments()}
+        onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={{ showFrom: COUNTER_FROM }}

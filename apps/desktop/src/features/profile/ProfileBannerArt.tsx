@@ -8,6 +8,8 @@ import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useCatalogBackground } from "../../shared/ui/art/useCatalogBackground";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { profileBannerPlace } from "./profileBanner";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobilePixelProfileBanner } from "../../mobile/MobilePixelProfileBanner";
 
 /**
  * C25: a profile's banner strip, drawn by this viewer in its own look from the profile's backdrop
@@ -26,7 +28,7 @@ export function ProfileBannerArt({
   return place.kind === "catalog" ? (
     <CatalogBanner id={place.id} look={look} dpr={dpr} />
   ) : (
-    <SceneBanner place={place} />
+    isMobileRuntime() && look.startsWith("pixel-") ? <MobilePixelProfileBanner place={place} /> : <SceneBanner place={place} />
   );
 }
 

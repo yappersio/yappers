@@ -1,6 +1,7 @@
 /** A bounded native shim supplies WebView insets and system-bar appearance, with no plugin. */
+import { installMobileFocusFollow } from "./focusViewport";
 interface MobileWindow extends Window {
-  HubMobile?: { insets(): string; bars(color: string, light: boolean): void; landscape(active: boolean): void };
+  HubMobile?: { insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void };
 }
 
 export function setMobileLandscape(active: boolean): void {
@@ -8,8 +9,9 @@ export function setMobileLandscape(active: boolean): void {
 }
 
 export function installMobileNativeMetrics(): () => void {
+  const stopFocus = installMobileFocusFollow();
   const native = (window as MobileWindow).HubMobile;
-  if (!native) return () => undefined;
+  if (!native) return stopFocus;
   const root = document.documentElement;
   function publish() {
     try {
@@ -23,16 +25,22 @@ export function installMobileNativeMetrics(): () => void {
         root.dataset.mobileKeyboard = insets.ime! > 0 ? "open" : "closed";
         root.style.setProperty("--hub-mobile-native-viewport-height", `${available}px`);
         root.style.setProperty("--hub-mobile-viewport-height", `${Math.min(window.visualViewport?.height ?? window.innerHeight, available)}px`);
+        window.dispatchEvent(new Event("hub:mobile-viewport"));
       }
     } catch { /* Keep the existing env/fallback values until the native window has insets. */ }
   }
   function appearance() {
-    native!.bars(getComputedStyle(root).getPropertyValue("--hub-surface-reading-solid").trim(), root.dataset.hubScheme === "light");
+    const style = getComputedStyle(root);
+    const pixel = root.classList.contains("hub-exp-pixel");
+    const status = style.getPropertyValue(pixel ? "--pixel-bar-1" : "--hub-surface-chrome-solid").trim();
+    const navigation = style.getPropertyValue("--hub-surface-nav-solid").trim();
+    const light = root.dataset.hubScheme === "light";
+    native!.bars(status, navigation, pixel ? false : light, light);
   }
   publish();
   appearance();
   window.addEventListener("hub:insets", publish);
   const observer = new MutationObserver(appearance);
   observer.observe(root, { attributes: true, attributeFilter: ["class", "data-hub-scheme"] });
-  return () => { observer.disconnect(); window.removeEventListener("hub:insets", publish); };
+  return () => { stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish); };
 }

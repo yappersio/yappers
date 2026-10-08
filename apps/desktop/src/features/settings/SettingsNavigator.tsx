@@ -9,6 +9,7 @@ import { NavSlot, StageHeaderSlot, useShellMetrics } from "../../app/shell/Regio
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
 import { HubNavItem } from "../../shared/ui/primitive/HubNavItem";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
   settingsGroupIds,
   settingsSectionsOf,
@@ -19,7 +20,7 @@ import {
 /** The Navigator switches to a Select in the stage header below this width (design-system 10.12.1). */
 const WIDE_WIDTHS = new Set(["standard", "wide", "full", "ultra"]);
 
-function groupLabel(
+export function groupLabel(
   group: SettingsGroupId,
   messages: {
     groupAccount: string;
@@ -40,7 +41,7 @@ function groupLabel(
   }
 }
 
-function sectionLabel(
+export function sectionLabel(
   id: SettingsSectionId,
   messages: {
     sectionProfile: string;
@@ -101,6 +102,8 @@ export function SettingsNavigator({
   const wide = WIDE_WIDTHS.has(width);
   const label = (id: SettingsSectionId) =>
     sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section);
+
+  if (isMobileRuntime()) return <StageHeaderSlot><span className="mobile-page-title">{label(activeSection)}</span></StageHeaderSlot>;
 
   return wide ? (
     <NavSlot label={messages.settings.routeTitle}>

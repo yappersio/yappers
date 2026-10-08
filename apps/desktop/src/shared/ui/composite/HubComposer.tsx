@@ -118,6 +118,7 @@ export interface HubComposerProps {
   /** Picked file chips; null or absent when nothing is picked (a picked file counts as content). */
   attachments?: ReactNode;
   onAttach?(): void;
+  onPickedFiles?(files: File[]): Promise<void>;
   attachBusy?: boolean;
   /**
    * The limit: characters for a `showFrom` counter (also the input's
@@ -171,6 +172,7 @@ export function HubComposer({
   context,
   attachments,
   onAttach,
+  onPickedFiles,
   attachBusy = false,
   maxLength,
   counter,
@@ -376,11 +378,7 @@ export function HubComposer({
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
             {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy} busy={attachBusy} label={labels.attach ?? ""} icon={attachIcon}
-              onFiles={onPaste === undefined ? undefined : (files) => {
-                const clipboardData = new DataTransfer();
-                for (const file of files) clipboardData.items.add(file);
-                input.current?.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
-              }} /> : <HubIconButton
+              onFiles={onPickedFiles} /> : <HubIconButton
               label={labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || undefined}

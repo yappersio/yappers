@@ -1,0 +1,21 @@
+import { ChevronRight } from "lucide-react";
+import { useNavigate } from "react-router";
+import { productLocationState, buildSettingsRoute } from "../app/router/routeDescriptors";
+import { settingsGroupIds, settingsSectionsOf } from "../features/settings/settingsSections";
+import { groupLabel, sectionLabel } from "../features/settings/SettingsNavigator";
+import { useI18n } from "../i18n/I18nProvider";
+import "./MobileSettings.css";
+
+export function MobileSettingsIndex({ accountId }: { accountId: string }) {
+  const { messages } = useI18n();
+  const navigate = useNavigate();
+  return <div className="mobile-settings-index">
+    {settingsGroupIds.map(group => <section key={group}>
+      <h2>{groupLabel(group, messages.settings)}</h2>
+      {settingsSectionsOf(group).map(({ id, icon: Icon }) => <button key={id} type="button"
+        onClick={() => void navigate(buildSettingsRoute(id), { state: productLocationState(accountId) })}>
+        <Icon size={22} aria-hidden="true" /><span>{sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section)}</span><ChevronRight size={20} aria-hidden="true" />
+      </button>)}
+    </section>)}
+  </div>;
+}
