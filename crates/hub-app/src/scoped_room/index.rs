@@ -5123,6 +5123,31 @@ pub(super) fn chain_positions(
     to_seq: u64,
     limit: usize,
 ) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
+    chain_positions_after(
+        store,
+        lane_scope,
+        device_id,
+        device_generation,
+        from_seq,
+        to_seq,
+        None,
+        limit,
+    )
+}
+
+/// Exclusive full-key pagination within one exact scope/device/generation.
+/// A sequence-only anchor (None id) includes every alternative at that seq.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chain_positions_after(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    device_id: DeviceId,
+    device_generation: u32,
+    from_seq: u64,
+    to_seq: u64,
+    cursor: Option<(u64, Option<RoomOperationId>)>,
+    limit: usize,
+) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
     if from_seq > to_seq {
         return Ok(Vec::new());
     }
@@ -5135,7 +5160,18 @@ pub(super) fn chain_positions(
             RoomOperationId::from_bytes(id),
         )
     };
-    let (start, end) = (chain(from_seq, ZERO_ID), chain(to_seq, MAX_ID));
+    let mut start = chain(from_seq, ZERO_ID).to_vec();
+    let end = chain(to_seq, MAX_ID);
+    if let Some((seq, id)) = cursor {
+        let cursor_start = match id {
+            Some(id) => after(&chain(seq, *id.as_bytes())),
+            None => chain(seq, ZERO_ID).to_vec(),
+        };
+        start = start.max(cursor_start);
+    }
+    if start.as_slice() > end.as_slice() {
+        return Ok(Vec::new());
+    }
     store
         .room_scoped_index_range(Table::ChainPositions, &start, &end, limit)?
         .iter()

@@ -330,7 +330,7 @@ fn range_bound(
     head: Option<(u64, RoomOperationId)>,
 ) -> (u64, RoomOperationId) {
     match head {
-        Some(head) if head.0 > tip.0 && head.0 < upto.0 => head,
+        Some(head) if head > tip && head < upto => head,
         _ => upto,
     }
 }
@@ -348,7 +348,11 @@ impl RepairTarget {
                 upto,
                 ..
             } => {
-                let bound = range_bound(*tip, *upto, head).0;
+                let bound = range_bound(*tip, *upto, head);
+                if bound.0 == tip.0 && bound > *tip {
+                    return (bound.0, REPAIR_PAGE_OPERATIONS);
+                }
+                let bound = bound.0;
                 let page_end = bound.min(tip.0.saturating_add(REPAIR_PAGE_OPERATIONS - 1));
                 (page_end, page_end.saturating_sub(tip.0).saturating_add(1))
             }
@@ -385,9 +389,10 @@ impl RepairTarget {
         }
     }
 
-    /// Whether its range was stored whole.
-    fn is_done(&self) -> bool {
-        matches!(self, Self::Lane { tip: Some(tip), upto, .. } if tip.0 >= upto.0)
+    /// Whether its declared missing endpoints were admitted. TopicPull owns
+    /// full-scope completeness; a range does not prove every fork is present.
+    fn is_done(&self, confirmed: &BTreeSet<RoomOperationId>) -> bool {
+        matches!(self, Self::Lane { upto,lowest,.. } if confirmed.contains(&upto.1) && confirmed.contains(&lowest.1))
     }
 }
 
@@ -401,6 +406,9 @@ struct Candidate {
 
 /// One repair.
 struct Repair {
+    /// At most the two declared missing endpoints, confirmed by durable
+    /// admission. A higher operation on another fork proves neither.
+    confirmed: BTreeSet<RoomOperationId>,
     target: RepairTarget,
     /// The topic what it wants travels on: only a session whose peer reads it
     /// is asked unless it named itself; `None` for an operation of a scope
@@ -443,7 +451,7 @@ impl Repair {
             .iter_mut()
             .find(|candidate| candidate.session == session)
         {
-            if head.is_some_and(|head| candidate.head.is_none_or(|known| head.0 > known.0)) {
+            if head.is_some_and(|head| candidate.head.is_none_or(|known| head > known)) {
                 candidate.head = head;
             }
             return;
@@ -498,6 +506,10 @@ impl Repair {
 
 /// One repair's request in flight.
 struct Flight {
+    /// Equal-sequence alternatives consume a real operation page, not one
+    /// numeric sequence step. Partial OpsPush batches do not end that page.
+    same_sequence: bool,
+    landed_records: u64,
     session: SessionKey,
     deadline: Instant,
     /// The operation ids it named.
@@ -1088,7 +1100,7 @@ impl RepairState {
         let key = RepairKey::Lane(chain.key());
         let Some(repair) = self.repairs.get_mut(&key) else {
             let opener = advertisers.first().copied();
-            if tip.is_some_and(|tip| tip.0 >= upto.0)
+            if tip.is_some_and(|tip| tip.1 == upto.1 && tip.1 == lowest.1)
                 || self.held_back(&key, now, advertisers)
                 || !self.may_open(opener)
             {
@@ -1097,6 +1109,11 @@ impl RepairState {
             let created = self.next_created;
             self.next_created += 1;
             let mut repair = Repair {
+                confirmed: tip
+                    .into_iter()
+                    .map(|tip| tip.1)
+                    .filter(|id| *id == upto.1 || *id == lowest.1)
+                    .collect(),
                 target: RepairTarget::Lane { tip, upto, lowest },
                 topic,
                 governance: false,
@@ -1131,20 +1148,25 @@ impl RepairState {
         } = &mut repair.target
         {
             if let Some(tip) = tip
-                && known_tip.is_none_or(|known| tip.0 > known.0)
+                && known_tip.is_none_or(|known| tip > known)
             {
                 *known_tip = Some(tip);
             }
-            if upto.0 > known_upto.0 {
+            if upto > *known_upto {
                 renames.push((known_upto.1, upto.1));
                 *known_upto = upto;
             }
-            if lowest.0 < known_lowest.0 {
+            if lowest < *known_lowest {
                 renames.push((known_lowest.1, lowest.1));
                 *known_lowest = lowest;
             }
         }
-        let done = repair.target.is_done();
+        let names = repair.target.names();
+        repair.confirmed.retain(|id| names.contains(id));
+        if let Some(tip) = tip.filter(|tip| names.contains(&tip.1)) {
+            repair.confirmed.insert(tip.1);
+        }
+        let done = repair.target.is_done(&repair.confirmed);
         for (old, new) in renames {
             self.rename(key, old, new);
         }
@@ -1188,6 +1210,7 @@ impl RepairState {
         let created = self.next_created;
         self.next_created += 1;
         let mut repair = Repair {
+            confirmed: BTreeSet::new(),
             target: RepairTarget::Operation(operation_id),
             topic,
             governance,
@@ -1236,6 +1259,7 @@ impl RepairState {
         let created = self.next_created;
         self.next_created += 1;
         let mut repair = Repair {
+            confirmed: BTreeSet::new(),
             target: RepairTarget::Operation(operation_id),
             topic: Some(topic),
             governance,
@@ -1284,14 +1308,23 @@ impl RepairState {
                 continue;
             };
             let key = RepairKey::Lane(*chain);
-            if let Some(Repair {
-                target: RepairTarget::Lane { tip, .. },
-                ..
-            }) = self.repairs.get_mut(&key)
-                && tip.is_none_or(|tip| *seq > tip.0)
-            {
-                *tip = Some((*seq, *operation_id));
-                moved.insert(key);
+            if let Some(repair) = self.repairs.get_mut(&key) {
+                if repair.target.names().contains(operation_id)
+                    && repair.confirmed.insert(*operation_id)
+                {
+                    moved.insert(key);
+                }
+                if let RepairTarget::Lane { tip, .. } = &mut repair.target {
+                    if tip.is_none_or(|tip| (*seq, *operation_id) > tip) {
+                        *tip = Some((*seq, *operation_id));
+                        moved.insert(key);
+                    }
+                }
+                if let Some(flight) = repair.flight.as_mut().filter(|flight| flight.same_sequence) {
+                    flight.landed_records = flight.landed_records.saturating_add(1);
+                    flight.progressed = true;
+                    moved.insert(key);
+                }
             }
         }
         if closed.is_empty() && moved.is_empty() {
@@ -1304,7 +1337,7 @@ impl RepairState {
             let Some(repair) = self.repairs.get_mut(&key) else {
                 continue;
             };
-            if repair.target.is_done() {
+            if repair.target.is_done(&repair.confirmed) {
                 self.remove(&key);
                 continue;
             }
@@ -1313,7 +1346,11 @@ impl RepairState {
             };
             let landed = repair.flight.as_mut().is_some_and(|flight| {
                 flight.progressed = true;
-                tip.0 >= flight.page_end
+                if flight.same_sequence {
+                    flight.landed_records >= flight.operations
+                } else {
+                    tip.0 >= flight.page_end
+                }
             });
             if landed {
                 self.land(key);
@@ -1635,7 +1672,13 @@ impl RepairState {
                         .filter(|(asked, _, _)| *asked == Some(*chain))
                         .collect();
                     (
-                        landed.iter().any(|(_, seq, _)| *seq >= flight.page_end),
+                        if flight.same_sequence {
+                            flight.landed_records.saturating_add(landed.len() as u64)
+                                >= flight.operations
+                                || landed.iter().any(|(_, _, id)| *id == wanted)
+                        } else {
+                            landed.iter().any(|(_, seq, _)| *seq >= flight.page_end)
+                        },
                         landed.len(),
                         landed.iter().any(|(_, _, id)| *id == wanted),
                     )
@@ -1708,11 +1751,11 @@ impl RepairState {
     fn choose(&self, repair: &Repair, operations: Option<u64>) -> Option<SessionKey> {
         let failed = |key: &SessionKey| repair.failed.contains(key);
         let tip = match repair.target {
-            RepairTarget::Lane { tip: Some(tip), .. } => Some(tip.0),
+            RepairTarget::Lane { tip: Some(tip), .. } => Some(tip),
             _ => None,
         };
         let behind = |key: &SessionKey| {
-            tip.is_some_and(|tip| repair.head_of(*key).is_some_and(|head| head.0 <= tip))
+            tip.is_some_and(|tip| repair.head_of(*key).is_some_and(|head| head <= tip))
         };
         let mut waiting = false;
         for candidate in &repair.candidates {
@@ -1835,6 +1878,8 @@ impl RepairState {
             self.waiting.remove(&place);
             if let Some(repair) = self.repairs.get_mut(&key) {
                 repair.flight = Some(Flight {
+                    same_sequence: matches!(repair.target,RepairTarget::Lane{tip:Some(tip),upto,..} if tip.0==range_bound(tip,upto,head).0 && tip<range_bound(tip,upto,head)),
+                    landed_records: 0,
                     session: session_key,
                     deadline,
                     named,
@@ -2298,6 +2343,13 @@ impl Repairs {
             if chain.below_floor(store, gap.seq)? {
                 continue;
             }
+            if store
+                .room_scoped_durable_operation(chain.lane_scope, gap.operation_id)
+                .map_err(ScopedRoomError::from)?
+                .is_some()
+            {
+                continue;
+            }
             let topic = derive_room_scoped_gossip_topic(&gap.scope)?;
             let tip = chain.stored_tip(store)?;
             lanes.push((chain, topic, tip, (gap.seq, gap.operation_id)));
@@ -2468,6 +2520,10 @@ impl RepairSession {
                     grace = grace.max(REPAIR_ARRIVING_GRACE);
                 }
                 let not_before = now + grace;
+                if known.is_some_and(|tip| tip >= position && tip.1 != position.1) {
+                    state.want_operation(now, position.1, topic, false, advertisers, not_before);
+                    continue;
+                }
                 state.want_lane(
                     now,
                     chain,

@@ -4372,17 +4372,20 @@ fn start_cursors(store: &Store, served: &mut ServedPull) -> Result<(), ScopedSyn
                 && place.device_generation == tip.device_generation
                 && place.seq == tip.seq
         });
-        let forked = !held
-            && !index::chain_positions(
-                store,
-                tip.chain,
-                tip.device_id,
-                tip.device_generation,
-                tip.seq,
-                tip.seq,
-                1,
-            )?
-            .is_empty();
+        let same_position = index::chain_positions(
+            store,
+            tip.chain,
+            tip.device_id,
+            tip.device_generation,
+            tip.seq,
+            tip.seq,
+            2,
+        )?;
+        let forked = if held {
+            same_position.iter().any(|(_, id)| *id != tip.operation_id)
+        } else {
+            !same_position.is_empty()
+        };
         let cursor = if forked {
             (
                 tip.seq.saturating_sub(SCOPED_SYNC_PULL_FORK_BACKTRACK),
@@ -4867,31 +4870,22 @@ impl ChainAhead {
                 return Ok(None);
             }
             let from = self.read.map_or(1, |(seq, _)| seq.max(1));
-            let positions = index::chain_positions(
+            let positions = index::chain_positions_after(
                 store,
                 lane_scope,
                 device_id,
                 device_generation,
                 from,
                 u64::MAX,
+                self.read,
                 SCOPED_SYNC_PULL_CHAIN_READ,
             )?;
             self.exhausted = positions.len() < SCOPED_SYNC_PULL_CHAIN_READ;
-            let read = self.read;
-            let fresh: Vec<(u64, RoomOperationId)> = positions
-                .into_iter()
-                .filter(|(seq, operation_id)| above(read.as_ref(), *seq, *operation_id))
-                .collect();
-            match fresh.last() {
+            match positions.last() {
                 Some((seq, operation_id)) => self.read = Some((*seq, Some(*operation_id))),
-                // A whole read at or below the position read last, all at its
-                // sequence number: a fork wider than a read, gone on past.
-                None if !self.exhausted => {
-                    self.read = Some((from.saturating_add(1), None));
-                }
                 None => {}
             }
-            self.positions.extend(fresh);
+            self.positions.extend(positions);
         }
     }
 }
@@ -5089,7 +5083,7 @@ async fn serve_want_ops(
     }
     let mut wanted: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], WantedChain> = BTreeMap::new();
     for (key, positions) in asked {
-        if let Some((tip, _)) = tips.get(&key) {
+        if let Some((tip, tip_id)) = tips.get(&key) {
             let upto = positions
                 .iter()
                 .map(|(place, _)| place.seq)
@@ -5105,18 +5099,20 @@ async fn serve_want_ops(
                     upto,
                     chased: false,
                     ranged: true,
+                    range_tip: Some((tip.seq, *tip_id)),
+                    requested: positions.iter().map(|(_, id)| *id).collect(),
                 },
             );
             continue;
         }
-        for (place, _) in positions {
+        for (place, operation_id) in positions {
             // Asked for again although sent: a chase, the peer lacking the
             // chain below it.
             let chased = peer
                 .sent_positions
-                .get(&key)
-                .is_some_and(|sent| sent >= place.seq);
-            want_chain(&mut wanted, &place, chased);
+                .get_cursor(&key)
+                .is_some_and(|sent| sent >= (place.seq, operation_id));
+            want_chain(&mut wanted, &place, operation_id, chased);
         }
     }
 
@@ -5331,7 +5327,7 @@ fn note_answer_sent(
                 body.author_device_id,
                 body.author_device_generation,
             );
-            peer.note_sent_position(chain, body.author_seq);
+            peer.note_sent_position(chain, body.author_seq, operation.unsigned.operation_id);
         }
     }
     Ok(())
@@ -5342,7 +5338,7 @@ fn note_answer_sent(
 /// and whether the peer chases it, asking for a position at or below one
 /// this side sent it, or (SR-A1) asks for it as a range from its tip, which
 /// it resumes itself should the answer cut it short.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct WantedChain {
     lane_scope: RoomScopeId,
     device_id: DeviceId,
@@ -5351,6 +5347,8 @@ struct WantedChain {
     upto: u64,
     chased: bool,
     ranged: bool,
+    range_tip: Option<(u64, RoomOperationId)>,
+    requested: BTreeSet<RoomOperationId>,
 }
 
 /// Adds the position `place` names to `wanted`, widening its chain's range
@@ -5359,10 +5357,12 @@ struct WantedChain {
 fn want_chain(
     wanted: &mut BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], WantedChain>,
     place: &index::ContentPlace,
+    operation_id: RoomOperationId,
     chased: bool,
 ) -> bool {
     match wanted.get_mut(&place.chain_key()) {
         Some(chain) => {
+            chain.requested.insert(operation_id);
             let grows = place.seq > chain.upto;
             chain.upto = chain.upto.max(place.seq);
             chain.lowest = chain.lowest.min(place.seq);
@@ -5380,6 +5380,8 @@ fn want_chain(
                     upto: place.seq,
                     chased,
                     ranged: false,
+                    range_tip: None,
+                    requested: BTreeSet::from([operation_id]),
                 },
             );
             true
@@ -5402,10 +5404,12 @@ struct LaneAnswer {
 /// read of it and not sent, and the operation it sends next, read as it
 /// came to the front.
 struct AnswerChain {
+    prioritized: BTreeSet<RoomOperationId>,
+    forked: bool,
     lane_scope: RoomScopeId,
     ahead: VecDeque<(u64, RoomOperationId)>,
     /// The greatest position read, or the one the chain was read from.
-    read_to: u64,
+    read_to: Option<(u64, RoomOperationId)>,
     front: Option<SignedRoomScopedOperation>,
     /// Its range goes on past what one answer reads.
     truncated: bool,
@@ -5471,8 +5475,35 @@ fn lane_answer(
     let mut operations = Vec::new();
     loop {
         while let Some(key) = work.pop() {
-            let Some(want) = wanted.get(&key).copied() else {
+            let Some(want) = wanted.get(&key).cloned() else {
                 continue;
+            };
+            let forked = match chains.get(&key) {
+                Some(chain) => chain.forked,
+                None => {
+                    index::chain_positions(
+                        store,
+                        want.lane_scope,
+                        want.device_id,
+                        want.device_generation,
+                        want.lowest,
+                        want.lowest,
+                        2,
+                    )?
+                    .len()
+                        > 1
+                        || index::chain_positions(
+                            store,
+                            want.lane_scope,
+                            want.device_id,
+                            want.device_generation,
+                            want.upto,
+                            want.upto,
+                            2,
+                        )?
+                        .len()
+                            > 1
+                }
             };
             let from = match chains.get(&key) {
                 Some(chain) => chain.read_to,
@@ -5482,55 +5513,57 @@ fn lane_answer(
                     // brought it the rest. One that chases the chain lacks
                     // it below, from where it last showed it stands.
                     let asked = want.lowest.saturating_sub(1);
-                    if want.chased {
-                        peer.shown_position(&key).unwrap_or(0).min(asked)
+                    if forked {
+                        Some((asked, RoomOperationId::from_bytes([u8::MAX; 32])))
+                    } else if let Some(tip) =
+                        want.range_tip.filter(|tip| peer.held.contains(&tip.1))
+                    {
+                        Some(tip)
+                    } else if want.chased {
+                        peer.shown_position(&key).map(|position| {
+                            position.min((asked, RoomOperationId::from_bytes([u8::MAX; 32])))
+                        })
                     } else {
-                        asked
+                        Some((asked, RoomOperationId::from_bytes([u8::MAX; 32])))
                     }
                 }
             };
-            if from >= want.upto {
+            if from.is_some_and(|cursor| {
+                cursor >= (want.upto, RoomOperationId::from_bytes([u8::MAX; 32]))
+            }) {
                 continue;
             }
-            let positions = index::chain_positions(
+            let positions = index::chain_positions_after(
                 store,
                 want.lane_scope,
                 want.device_id,
                 want.device_generation,
-                from.saturating_add(1),
+                1,
                 want.upto,
-                room,
+                from.map(|(seq, id)| (seq, Some(id))),
+                room.saturating_add(1),
             )?;
-            let truncated = positions.len() == room
-                && positions.last().is_some_and(|(seq, _)| *seq < want.upto);
-            let read_to = match positions.last() {
-                Some((seq, _)) if truncated => *seq,
-                _ => want.upto,
-            };
-            // The peer holds a position it showed or was sent, and what
-            // precedes it on the chain. SR-A1 (M1): of a chain asked for as a
-            // range, only its least position, the requester's tip, is
-            // skipped, and only when the peer showed it holds it: what was
-            // sent may have been lost there, which is why it asks again. A
-            // range's next page names as its tip the farthest position of
-            // the chain this side sent, which the peer shows it holds by
-            // naming it so.
-            let known = if want.ranged {
+            let truncated = positions.len() > room;
+            let positions: Vec<_> = positions.into_iter().take(room).collect();
+            let read_to = positions.last().copied().or(from);
+            // Only an exact held tip can be skipped on an unforked range.
+            // Sent bytes are not held evidence. A forked sequence backtracks
+            // and skips only individually held IDs, since one alternative
+            // proves nothing about the others at that sequence.
+            let known = if want.ranged && !forked {
                 positions
                     .first()
                     .filter(|(seq, operation_id)| {
-                        *seq == want.lowest
-                            && (peer.held.contains(operation_id)
-                                || (peer.sent.contains(operation_id)
-                                    && peer.sent_positions.get(&key) == Some(*seq)))
+                        want.range_tip == Some((*seq, *operation_id))
+                            && peer.held.contains(operation_id)
                     })
                     .map(|_| 0)
             } else {
-                positions
-                    .iter()
-                    .rposition(|(_, operation_id)| peer.knows(operation_id))
+                None
             };
             let chain = chains.entry(key).or_insert_with(|| AnswerChain {
+                prioritized: BTreeSet::new(),
+                forked,
                 lane_scope: want.lane_scope,
                 ahead: VecDeque::new(),
                 read_to: from,
@@ -5540,10 +5573,28 @@ fn lane_answer(
             if known.is_some() {
                 chain.ahead.clear();
             }
+            if forked {
+                for id in &want.requested {
+                    if !peer.held.contains(id)
+                        && chain.prioritized.insert(*id)
+                        && let Some(place) = index::content_place(store, *id)?
+                        && place.chain_key() == key
+                    {
+                        chain.ahead.push_back((place.seq, *id));
+                    }
+                }
+            }
             chain.ahead.extend(
                 positions
                     .into_iter()
-                    .skip(known.map_or(0, |index| index + 1)),
+                    .skip(known.map_or(0, |index| index + 1))
+                    .filter(|(_, id)| {
+                        if forked {
+                            !peer.held.contains(id) && !chain.prioritized.contains(id)
+                        } else {
+                            want.ranged || !peer.knows(id)
+                        }
+                    }),
             );
             chain.read_to = read_to;
             chain.truncated = truncated;
@@ -5607,7 +5658,7 @@ fn next_answer_front(
             };
             if place.lane_scope == chain.lane_scope
                 && place.chain_key() != key
-                && want_chain(wanted, &place, false)
+                && want_chain(wanted, &place, *parent, false)
             {
                 work.push(place.chain_key());
             }
@@ -5615,6 +5666,9 @@ fn next_answer_front(
         fronts.push(Reverse(merge_key(key, &operation)));
         chain.front = Some(operation);
         return Ok(());
+    }
+    if chain.truncated {
+        work.push(key);
     }
     Ok(())
 }
@@ -6560,7 +6614,7 @@ struct ServedPull {
 #[derive(Default)]
 pub(super) struct ChainPositions {
     /// Per chain, its position and when it was last used.
-    positions: HashMap<[u8; LANE_CHAIN_KEY_BYTES], (u64, u64)>,
+    positions: HashMap<[u8; LANE_CHAIN_KEY_BYTES], ((u64, RoomOperationId), u64)>,
     /// The chains by when each was last used, the least recent first.
     used: BTreeMap<u64, [u8; LANE_CHAIN_KEY_BYTES]>,
     clock: u64,
@@ -6568,13 +6622,25 @@ pub(super) struct ChainPositions {
 
 impl ChainPositions {
     /// Raises `chain`'s position to `seq`.
+    #[cfg(test)]
     pub(super) fn raise(&mut self, chain: [u8; LANE_CHAIN_KEY_BYTES], seq: u64) {
-        let position = self.get(&chain).map_or(seq, |position| position.max(seq));
+        self.raise_cursor(chain, (seq, RoomOperationId::from_bytes([0; 32])));
+    }
+
+    fn raise_cursor(&mut self, chain: [u8; LANE_CHAIN_KEY_BYTES], cursor: (u64, RoomOperationId)) {
+        let position = self
+            .get_cursor(&chain)
+            .map_or(cursor, |position| position.max(cursor));
         self.put(chain, position);
     }
 
     /// `chain`'s position; `None` for a chain not tracked.
+    #[cfg(test)]
     pub(super) fn get(&mut self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<u64> {
+        self.get_cursor(chain).map(|cursor| cursor.0)
+    }
+
+    fn get_cursor(&mut self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<(u64, RoomOperationId)> {
         let (position, used) = self.positions.get_mut(chain)?;
         self.used.remove(used);
         self.clock += 1;
@@ -6588,7 +6654,7 @@ impl ChainPositions {
         self.used.clear();
     }
 
-    fn put(&mut self, chain: [u8; LANE_CHAIN_KEY_BYTES], position: u64) {
+    fn put(&mut self, chain: [u8; LANE_CHAIN_KEY_BYTES], position: (u64, RoomOperationId)) {
         self.clock += 1;
         if let Some((_, used)) = self.positions.insert(chain, (position, self.clock)) {
             self.used.remove(&used);
@@ -6728,21 +6794,30 @@ impl PeerKnowledge {
             body.author_device_id,
             body.author_device_generation,
         );
-        self.positions.raise(chain, body.author_seq);
+        self.positions
+            .raise_cursor(chain, (body.author_seq, operation.unsigned.operation_id));
     }
 
     /// ADR 0055 plan slice S46g: notes that this side sent the peer the
     /// position `seq` of the lane chain `chain` in a `WantOps` answer.
-    fn note_sent_position(&mut self, chain: [u8; LANE_CHAIN_KEY_BYTES], seq: u64) {
-        self.sent_positions.raise(chain, seq);
+    fn note_sent_position(
+        &mut self,
+        chain: [u8; LANE_CHAIN_KEY_BYTES],
+        seq: u64,
+        operation_id: RoomOperationId,
+    ) {
+        self.sent_positions.raise_cursor(chain, (seq, operation_id));
     }
 
     /// ADR 0055 plan slice S46g: the greatest position on the lane chain
     /// `chain` the peer showed it holds, where the answer to a chase of the
     /// chain goes on from; `None` for a chain this session tracks nothing
     /// of.
-    fn shown_position(&mut self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<u64> {
-        self.positions.get(chain)
+    fn shown_position(
+        &mut self,
+        chain: &[u8; LANE_CHAIN_KEY_BYTES],
+    ) -> Option<(u64, RoomOperationId)> {
+        self.positions.get_cursor(chain)
     }
 
     /// ADR 0055 plan slice S46g: counts `unknown` more heads of `topic` this

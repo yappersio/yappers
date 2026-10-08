@@ -24,18 +24,21 @@ use std::{
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     message::MessageType,
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{
+        RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
+    },
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedTopicPull,
         RoomScopedTopicPullPart, RoomScopedTopicPullTips,
     },
+    room_scoped_writer::RoomScopedWriterOpenedAction,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -546,6 +549,164 @@ async fn lane_want_ops_answer_what_was_asked_and_a_chase_from_the_peers_position
         !heads_after.is_empty() && heads_after.iter().all(|after| *after == expected.len()),
         "the lane's heads follow the unfinished chase alone: {heads_after:?}"
     );
+    // Same-sequence evidence must continue past both the16-row pull read
+    // and64-operation WantOps answer, even when the last row is at upto.
+    for width in [17usize, 65] {
+        let channel = owner
+            .app
+            .scoped_rooms()
+            .create_channel(
+                &owner.device,
+                room_id,
+                &format!("want-forks-{width}"),
+                5000 + width as u64,
+            )
+            .unwrap();
+        let (fork_lane, forks) = signed_fork_evidence(&owner, room_id, channel, width, 6000);
+        let mut forks = forks;
+        forks.sort_by_key(|op| op.unsigned.operation_id);
+        let expected_ids: BTreeSet<_> = forks.iter().map(|op| op.unsigned.operation_id).collect();
+        let tip = forks[width.min(64) - 1].unsigned.operation_id;
+        let last = forks.last().unwrap().unsigned.operation_id;
+        let rounds = if width > 64 {
+            vec![vec![last], vec![tip, last]]
+        } else {
+            vec![vec![last]]
+        };
+        let (queue, mut frames) = sync::WriterQueue::new_for_test();
+        sync::serve_want_rounds_for_test(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            &[],
+            &rounds,
+        )
+        .await
+        .unwrap();
+        let mut actual = BTreeSet::new();
+        let mut unfinished_seen = false;
+        while let Ok(queued) = frames.try_recv() {
+            match queued.frame.kind {
+                RoomScopedFrameKind::OpsPush { ops, .. } => {
+                    for operation in ops.as_slice() {
+                        assert_eq!(operation.unsigned.id_body.scope, fork_lane);
+                        assert_eq!(
+                            operation.unsigned.id_body.author_device_id,
+                            owner.device.device_id()
+                        );
+                        actual.insert(operation.unsigned.operation_id);
+                    }
+                }
+                RoomScopedFrameKind::Heads { scope, .. } if scope == fork_lane => {
+                    unfinished_seen = true
+                }
+                other => panic!("unexpected fork-range frame: {other:?}"),
+            }
+        }
+        assert_eq!(
+            actual, expected_ids,
+            "exact retained fork union at width{width}, including final tip"
+        );
+        assert_eq!(
+            unfinished_seen,
+            width > 64,
+            "a full partial page at the same sequence is unfinished"
+        );
+        let lowest = forks.first().unwrap().unsigned.operation_id;
+        let extremes = BTreeSet::from([lowest, last]);
+        let (queue, mut frames) = sync::WriterQueue::new_for_test();
+        sync::serve_want_rounds_for_test(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            &[(fork_lane, vec![lowest, last])],
+            &[vec![lowest, last], vec![lowest, last]],
+        )
+        .await
+        .unwrap();
+        let mut middle = BTreeSet::new();
+        let mut count = 0;
+        while let Ok(queued) = frames.try_recv() {
+            if let RoomScopedFrameKind::OpsPush { ops, .. } = queued.frame.kind {
+                count += ops.len();
+                middle.extend(ops.as_slice().iter().map(|op| op.unsigned.operation_id));
+            }
+        }
+        assert_eq!(
+            middle,
+            expected_ids.difference(&extremes).copied().collect(),
+            "held extrema do not prove intermediate fork evidence at width{width}"
+        );
+        assert_eq!(
+            count,
+            2 * (width - 2),
+            "a repeated sparse-range request resends missing middles instead of trusting previously sent bytes"
+        );
+    }
+}
+
+fn signed_fork_evidence(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    width: usize,
+    now_ms: u64,
+) -> (RoomScopeIdBody, Vec<SignedRoomScopedOperation>) {
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, now_ms)
+        .unwrap();
+    let lane = lane_scope(owner, room_id, channel_id, owner.account_id());
+    let original = authoring::fetch_scope_operations(owner.app.store(), lane)
+        .unwrap()
+        .into_iter()
+        .find(|op| {
+            op.unsigned.id_body.author_seq == 1
+                && op.unsigned.id_body.operation_kind == RoomOperationKind::WRITER_LANE_CONTROL
+        })
+        .unwrap();
+    let mut forks = vec![original.clone()];
+    for index in 1..width {
+        let mut body = original.unsigned.id_body.clone();
+        let mut action =
+            decode_canonical_body::<RoomScopedWriterOpenedAction>(body.operation_body.as_slice())
+                .unwrap();
+        action.next_segment.branch_nonce = [91; 32];
+        action.next_segment.branch_nonce[..4].copy_from_slice(&(index as u32).to_le_bytes());
+        body.operation_body =
+            hub_core::bounded::BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap();
+        body.created_at_ms = now_ms + index as u64;
+        forks.push(
+            owner
+                .device
+                .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                    version: WireVersion::new(),
+                    operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+                    id_body: body,
+                })
+                .unwrap(),
+        );
+    }
+    // Reverse arrival order deliberately differs from the canonical cursor.
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            forks.iter().skip(1).rev().cloned().collect(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        report.admitted.len(),
+        width - 1,
+        "actual signed fork records admitted: {report:?}"
+    );
+    assert!(report.rejected.is_empty());
+    (lane, forks)
 }
 
 /// ADR 0055 plan slice S46g (design section 6.1, budgets): the Space topic
@@ -757,6 +918,129 @@ async fn a_newcomer_pulls_its_channel_in_windows_over_the_join_session() {
 
     let _ = newcomer_session.stop().await;
     let _ = owner_session.stop().await;
+    // Drive production pull windows directly after the real-session proof,
+    // so gossip cannot accidentally hide the equal-sequence cursor boundary.
+    for width in [17usize, 65] {
+        let channel = rooms
+            .create_channel(
+                &owner.device,
+                room_id,
+                &format!("pull-forks-{width}"),
+                7000 + width as u64,
+            )
+            .unwrap();
+        let (lane, _) = signed_fork_evidence(&owner, room_id, channel, width, 8000);
+        import_scope(&owner, &newcomer, room_id, authoring::space_scope(room_id));
+        import_scope(
+            &owner,
+            &newcomer,
+            room_id,
+            authoring::channel_scope(room_id, channel),
+        );
+        let expected = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+        let expected_ids: BTreeSet<_> =
+            expected.iter().map(|op| op.unsigned.operation_id).collect();
+        let mut alternatives: Vec<_> = expected
+            .iter()
+            .filter(|op| op.unsigned.id_body.author_seq == 1)
+            .cloned()
+            .collect();
+        alternatives.sort_by_key(|op| op.unsigned.operation_id);
+        import_as_is(
+            &owner,
+            &newcomer,
+            room_id,
+            vec![
+                alternatives.first().unwrap().clone(),
+                alternatives.last().unwrap().clone(),
+            ],
+        );
+        let request = |continuation| RoomScopedTopicPull {
+            topic: channel_topic(room_id, channel),
+            part: RoomScopedTopicPullPart::LANES,
+            tips: RoomScopedTopicPullTips::new(Vec::new()).unwrap(),
+            tips_page: 0,
+            last_tips_page: true,
+            window: 16,
+            continuation,
+            objects_from: None,
+            objects_until: None,
+        };
+        let high = alternatives.last().unwrap();
+        let mut sparse_start = request(false);
+        sparse_start.tips = RoomScopedTopicPullTips::new(vec![
+            hub_core::room_scoped_session::RoomScopedTopicPullTip {
+                chain: derive_room_scope_id(&lane).unwrap(),
+                device_id: high.unsigned.id_body.author_device_id,
+                device_generation: high.unsigned.id_body.author_device_generation,
+                seq: 1,
+                operation_id: high.unsigned.operation_id,
+            },
+        ])
+        .unwrap();
+        let mut pulls = vec![sparse_start];
+        pulls.extend((1..expected.len().div_ceil(16)).map(|_| request(true)));
+        let (queue, mut frames) = sync::WriterQueue::new_for_test();
+        sync::serve_topic_pulls_for_test(&owner.app, room_id, newcomer.account_id(), &queue, pulls)
+            .unwrap();
+        let mut ends = Vec::new();
+        while let Ok(queued) = frames.try_recv() {
+            match queued.frame.kind {
+                RoomScopedFrameKind::OpsPush { ops, .. } => {
+                    import_as_is(&owner, &newcomer, room_id, ops.into_inner())
+                }
+                RoomScopedFrameKind::TopicPullEnd { complete, .. } => ends.push(complete),
+                other => panic!("unexpected fork pull frame: {other:?}"),
+            }
+        }
+        assert_eq!(ends.last(), Some(&true));
+        assert!(
+            ends[..ends.len() - 1].iter().all(|done| !*done),
+            "partial windows cannot complete width{width}"
+        );
+        let actual: BTreeSet<_> = authoring::fetch_scope_operations(newcomer.app.store(), lane)
+            .unwrap()
+            .iter()
+            .map(|op| op.unsigned.operation_id)
+            .collect();
+        assert_eq!(
+            actual, expected_ids,
+            "replica retained evidence union at width{width}"
+        );
+        // A reconnect with the greatest fork ID already held still resends
+        // lower-ID alternatives: one tip is not a complete fork prefix.
+        let first = expected
+            .iter()
+            .filter(|op| op.unsigned.id_body.author_seq == 1)
+            .max_by_key(|op| op.unsigned.operation_id)
+            .unwrap();
+        let mut reconnect = request(false);
+        reconnect.tips = RoomScopedTopicPullTips::new(vec![
+            hub_core::room_scoped_session::RoomScopedTopicPullTip {
+                chain: derive_room_scope_id(&lane).unwrap(),
+                device_id: first.unsigned.id_body.author_device_id,
+                device_generation: first.unsigned.id_body.author_device_generation,
+                seq: 1,
+                operation_id: first.unsigned.operation_id,
+            },
+        ])
+        .unwrap();
+        let (queue, mut frames) = sync::WriterQueue::new_for_test();
+        let mut pulls = vec![reconnect];
+        pulls.extend((1..expected.len().div_ceil(16)).map(|_| request(true)));
+        sync::serve_topic_pulls_for_test(&owner.app, room_id, newcomer.account_id(), &queue, pulls)
+            .unwrap();
+        let mut resent = BTreeSet::new();
+        while let Ok(queued) = frames.try_recv() {
+            if let RoomScopedFrameKind::OpsPush { ops, .. } = queued.frame.kind {
+                resent.extend(ops.as_slice().iter().map(|op| op.unsigned.operation_id));
+            }
+        }
+        assert_eq!(
+            resent, expected_ids,
+            "reconnected arbitrary tip preserves all lower fork evidence"
+        );
+    }
 }
 
 /// Design test 10 (ADR 0055 plan slice S46g): `owner` sends `messages`
