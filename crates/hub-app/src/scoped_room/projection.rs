@@ -477,6 +477,7 @@ pub struct ScopedVoiceParticipant {
 pub struct ScopedMemberPresence {
     pub account_id: AccountId,
     pub online: bool,
+    pub mirror: bool,
     pub last_seen_ms: Option<u64>,
     pub link: Option<ScopedPeerLink>,
 }

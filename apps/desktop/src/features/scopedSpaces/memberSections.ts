@@ -38,6 +38,7 @@ export interface MemberView {
   isLocal: boolean;
   isOwner: boolean;
   isAdmin: boolean;
+  mirror?: boolean;
   /** The Space's roles the member holds, in the Space's role order (empty until the roles are loaded). */
   roles: readonly ScopedRoleSummary[];
   /** What the member's name wears and which hoisted role groups it (test round 1, T10). */
@@ -86,6 +87,7 @@ export function memberViews(
       isLocal: member.isLocal,
       isOwner: member.isOwner,
       isAdmin: member.isAdmin,
+      ...(row?.mirror === undefined ? {} : { mirror: state === "online" && row.mirror }),
       roles: scopedMemberRoles(member, roles),
       look: resolveMemberLook(member.roleIds, roles),
       presence: state,

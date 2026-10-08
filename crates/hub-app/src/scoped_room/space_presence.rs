@@ -316,6 +316,7 @@ impl LocalPresence {
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         flags: PresenceFlags,
+        mirror: bool,
         renewal_ms: u64,
         created_at_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
@@ -339,6 +340,7 @@ impl LocalPresence {
             flags,
             created_at_ms,
             ext: PresenceStateExt {
+                mirror: mirror.then_some(()),
                 renewal_ms: (renewal_ms > PRESENCE_RENEWAL_MIN_MS).then_some(renewal_ms),
                 ..PresenceStateExt::default()
             },
@@ -353,13 +355,14 @@ impl LocalPresence {
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         flags: PresenceFlags,
+        mirror: bool,
         renewal_ms: u64,
         now_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let created_at_ms = own.map_or(now_ms, |own| {
             now_ms.max(own.unsigned.created_at_ms.saturating_add(1))
         });
-        self.sign(room_id, own, flags, renewal_ms, created_at_ms)
+        self.sign(room_id, own, flags, mirror, renewal_ms, created_at_ms)
     }
 
     /// This device's hidden state in `room_id` while it hides since
@@ -371,6 +374,7 @@ impl LocalPresence {
         &self,
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
+        mirror: bool,
         renewal_ms: u64,
         since_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
@@ -378,6 +382,7 @@ impl LocalPresence {
             && self.is_current(own)
             && own.unsigned.flags.contains(PresenceFlags::HIDDEN)
             && own.unsigned.created_at_ms >= since_ms
+            && own.unsigned.mirror() == mirror
         {
             return Ok(own.clone());
         }
@@ -387,7 +392,7 @@ impl LocalPresence {
                 since_ms.max(own.unsigned.created_at_ms.saturating_add(1))
             });
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
-        self.sign(room_id, own, flags, renewal_ms, created_at_ms)
+        self.sign(room_id, own, flags, mirror, renewal_ms, created_at_ms)
     }
 }
 
@@ -396,12 +401,14 @@ impl LocalPresence {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Shown {
     online: bool,
+    mirror: bool,
     last_seen_ms: Option<u64>,
 }
 
 /// One Space's book.
 #[derive(Default)]
 struct RoomBook {
+    mirror: bool,
     /// The latest valid state of each member device, an `OFFLINE` one
     /// included until it expires.
     held: BTreeMap<(AccountId, DeviceId), HeldPresence>,
@@ -530,6 +537,9 @@ struct HeldPresence {
 }
 
 impl HeldPresence {
+    fn mirror(&self, now_ms: u64) -> bool {
+        self.is_online(now_ms) && self.state.unsigned.mirror()
+    }
     /// Its creation time, clamped to its receipt.
     fn clamped_ms(&self) -> u64 {
         self.state.unsigned.created_at_ms.min(self.receipt_ms)
@@ -775,6 +785,10 @@ impl RoomBook {
         let last_seen_ms = self.last_seen_ms(account_id, now_ms).filter(|_| !online);
         Shown {
             online,
+            mirror: self
+                .held
+                .range(device_range(account_id))
+                .any(|(_, held)| held.mirror(now_ms)),
             last_seen_ms,
         }
     }
@@ -1040,6 +1054,7 @@ impl RoomBook {
         match &self.own {
             Some(own)
                 if own.unsigned.incarnation == local.incarnation
+                    && own.unsigned.mirror() == self.mirror
                     && !own.unsigned.flags.contains(PresenceFlags::OFFLINE) =>
             {
                 Some(own.unsigned.created_at_ms.saturating_add(self.renewal_ms()))
@@ -1370,6 +1385,81 @@ struct Greeting {
 }
 
 impl ScopedSpacePresence {
+    fn set_mirror(&self, room_id: RoomId, mirror: bool, now_ms: u64, can_sign: bool) -> Effects {
+        let mut effects = Effects::default();
+        let mut book = self.state();
+        let PresenceBook {
+            rooms,
+            sharing,
+            local,
+            ..
+        } = &mut *book;
+        let room = rooms.entry(room_id).or_default();
+        if room.mirror == mirror {
+            return effects;
+        }
+        room.mirror = mirror;
+        if can_sign
+            && room.started > 0
+            && let Some(local) = local.as_ref()
+        {
+            let next = match *sharing {
+                Sharing::On => local.next(
+                    room_id,
+                    room.own.as_ref(),
+                    PresenceFlags::NONE,
+                    mirror,
+                    room.renewal_ms(),
+                    now_ms,
+                ),
+                Sharing::Hidden { since_ms } => local.hidden(
+                    room_id,
+                    room.own.as_ref(),
+                    mirror,
+                    room.renewal_ms(),
+                    since_ms,
+                ),
+            };
+            match next {
+                Ok(next) => {
+                    room.set_own(next.clone());
+                    effects.announce.push((room_id, next));
+                }
+                Err(error) => tracing::debug!(?error, "mirror presence update did not sign"),
+            }
+        }
+        if room.note_change(now_ms) {
+            effects.publish.insert(room_id);
+        }
+        room.wake();
+        effects
+    }
+    pub(super) fn mirrored_accounts(&self, room_id: RoomId, now_ms: u64) -> BTreeSet<AccountId> {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return BTreeSet::new();
+        };
+        let mut result: BTreeSet<_> = room
+            .held
+            .iter()
+            .filter(|(_, held)| held.mirror(now_ms))
+            .map(|((account, _), _)| *account)
+            .collect();
+        if book.sharing.is_on()
+            && !book.offline
+            && room.started > 0
+            && let Some(local) = book.local.as_ref()
+            && let Some(own) = room.own.as_ref()
+            && local.is_current(own)
+            && own.unsigned.account_id == local.account_id
+            && is_live_at(&own.unsigned, now_ms)
+            && own.unsigned.mirror()
+            && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
+        {
+            result.insert(own.unsigned.account_id);
+        }
+        result
+    }
     fn state(&self) -> MutexGuard<'_, PresenceBook> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1489,6 +1579,7 @@ impl ScopedSpacePresence {
                 room_id,
                 room.own.as_ref(),
                 PresenceFlags::NONE,
+                room.mirror,
                 renewal_ms,
                 now_ms,
             ) {
@@ -1504,7 +1595,13 @@ impl ScopedSpacePresence {
         }
         // While this device hides, every session's greeting tells it.
         if let (Sharing::Hidden { since_ms }, Some(local)) = (*sharing, local.as_ref()) {
-            match local.hidden(room_id, room.own.as_ref(), room.renewal_ms(), since_ms) {
+            match local.hidden(
+                room_id,
+                room.own.as_ref(),
+                room.mirror,
+                room.renewal_ms(),
+                since_ms,
+            ) {
                 Ok(hidden) => {
                     room.set_own(hidden);
                 }
@@ -1963,6 +2060,7 @@ impl ScopedSpacePresence {
                 room_id,
                 room.own.as_ref(),
                 PresenceFlags::NONE,
+                room.mirror,
                 renewal_ms,
                 now_ms,
             )),
@@ -2037,7 +2135,13 @@ impl ScopedSpacePresence {
             if let (Sharing::Hidden { since_ms }, Some(local)) = (sharing, local.as_ref())
                 && (room.own.is_some() || room.started > 0)
             {
-                match local.hidden(*room_id, room.own.as_ref(), room.renewal_ms(), since_ms) {
+                match local.hidden(
+                    *room_id,
+                    room.own.as_ref(),
+                    room.mirror,
+                    room.renewal_ms(),
+                    since_ms,
+                ) {
                     Ok(hidden) => {
                         room.set_own(hidden.clone());
                         effects.announce.push((*room_id, hidden));
@@ -2083,6 +2187,7 @@ impl ScopedSpacePresence {
                 *room_id,
                 room.own.as_ref(),
                 PresenceFlags::OFFLINE,
+                false,
                 renewal_ms,
                 now_ms,
             ) {
@@ -2249,6 +2354,11 @@ impl SessionPresence {
             return;
         };
         let presence = self.app.scoped_room_runtime.space_presence();
+        mirror_changed(
+            &self.app,
+            self.room_id,
+            self.app.scoped_rooms().is_mirrored(self.room_id),
+        );
         let mut effects = Effects::default();
         let started = presence.session_started(self.room_id, now_ms, &mut effects);
         let _ = self.book.set(started.book);
@@ -2624,6 +2734,24 @@ impl SessionPresence {
 }
 
 impl ScopedRoomUseCases {
+    /// Fresh verified presence is a routing hint only. Membership and block filters
+    /// remain mandatory, and every consumer still verifies the data it fetches.
+    pub fn mirrored_peers(&self, room_id: RoomId) -> BTreeSet<AccountId> {
+        let Some(now_ms) = presence_now_ms() else {
+            return BTreeSet::new();
+        };
+        let Ok(state) = governance::state(&self.app, room_id) else {
+            return BTreeSet::new();
+        };
+        let blocked = super::blocks::blocked_accounts(&self.app);
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .mirrored_accounts(room_id, now_ms)
+            .into_iter()
+            .filter(|account| state.is_member(*account) && !blocked.contains(account))
+            .collect()
+    }
     /// Every current member of `room_id` with its online presence (plan
     /// slice S44e; see `space_presence`'s module doc), in ascending account
     /// order: whether it is online, its last seen, and -- only for an online
@@ -2655,6 +2783,7 @@ impl ScopedRoomUseCases {
             runtime
                 .space_presence()
                 .members_shown(room_id, &members, local_account_id, now_ms);
+        let mirrors = runtime.space_presence().mirrored_accounts(room_id, now_ms);
         let blocked = super::blocks::blocked_accounts(&self.app);
         Ok(shown
             .into_iter()
@@ -2679,6 +2808,9 @@ impl ScopedRoomUseCases {
                 };
                 ScopedMemberPresence {
                     account_id,
+                    mirror: online
+                        && !blocked.contains(&account_id)
+                        && mirrors.contains(&account_id),
                     online,
                     last_seen_ms,
                     link,
@@ -2846,6 +2978,23 @@ async fn run_room(
 /// `room_id`'s due presence and typing work at `now_ms`: the renewal, and
 /// the authority cache's size (P2.1), follow the Space's size as it stands
 /// now.
+pub(super) fn mirror_changed(app: &Arc<HubApp>, room_id: RoomId, mirror: bool) {
+    let Some(now_ms) = presence_now_ms() else {
+        return;
+    };
+    let can_sign = app
+        .scoped_rooms()
+        .local_account_id()
+        .ok()
+        .is_some_and(|account| {
+            governance::state(app, room_id).is_ok_and(|state| state.is_member(account))
+        });
+    app.scoped_room_runtime
+        .space_presence()
+        .set_mirror(room_id, mirror, now_ms, can_sign)
+        .apply(app);
+}
+
 fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
     let runtime = &app.scoped_room_runtime;
     if let Ok(state) = governance::state(app, room_id) {

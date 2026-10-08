@@ -4690,6 +4690,28 @@ fn reconcile_targets_with_budget(
         recent_first.sort_by_key(|key| Reverse(recent.get(key).copied()));
         shuffle_randomly(&mut rest);
         recent_first.extend(rest);
+        let mirrors = app.scoped_rooms().mirrored_peers(room_id);
+        if !mirrors.is_empty() {
+            // Never replace an available non-mirror safety link with a hint.
+            // Small B2 allocations/visits stay non-mirror; this does not enlarge
+            // their budget or claim an impossible universal two-link floor.
+            let non_mirror_held = covered
+                .iter()
+                .filter(|account| !mirrors.contains(*account))
+                .count();
+            let needed = 2usize.saturating_sub(non_mirror_held).min(remaining);
+            let (mut plain, mut mirrored): (Vec<_>, Vec<_>) =
+                recent_first.into_iter().partition(|key| {
+                    key.1
+                        .member()
+                        .is_none_or(|account| !mirrors.contains(&account))
+                });
+            let reserved = needed.min(plain.len());
+            let mut ranked: Vec<_> = plain.drain(..reserved).collect();
+            ranked.append(&mut mirrored);
+            ranked.append(&mut plain);
+            recent_first = ranked;
+        }
         plan.targets
             .extend(recent_first.into_iter().take(remaining));
     }

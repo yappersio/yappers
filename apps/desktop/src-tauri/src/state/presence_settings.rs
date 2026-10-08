@@ -319,8 +319,14 @@ pub struct ScopedSpacePresenceResponse {
 struct ScopedMemberPresenceDto {
     account_id: String,
     online: bool,
+    #[serde(skip_serializing_if = "mirror_hint_absent")]
+    mirror: bool,
     last_seen_ms: Option<u64>,
     link: Option<ScopedPeerLinkDto>,
+}
+
+fn mirror_hint_absent(mirror: &bool) -> bool {
+    !mirror
 }
 
 /// The link of this device's live session with a member: `path` is
@@ -361,6 +367,7 @@ fn scoped_member_presence_dto(member: ScopedMemberPresence) -> ScopedMemberPrese
     ScopedMemberPresenceDto {
         account_id: encode_id(member.account_id.as_bytes()),
         online: member.online,
+        mirror: member.mirror,
         last_seen_ms: member.last_seen_ms,
         link: member.link.map(scoped_peer_link_dto),
     }
@@ -732,6 +739,7 @@ mod tests {
         let member = |online, last_seen_ms, link| ScopedMemberPresence {
             account_id,
             online,
+            mirror: false,
             last_seen_ms,
             link,
         };

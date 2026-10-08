@@ -1120,11 +1120,13 @@ async fn fetch_from_a_connected_peer(
     let announced = app
         .scoped_rooms()
         .announced_attachment_holders(room_id, expected.content_id);
-    let holders = holder_order(
+    let mirrors = app.scoped_rooms().mirrored_peers(room_id);
+    let holders = holder_order_with_mirrors(
         providers,
         ScopedAttachmentProvider::account_id,
         &announced,
         author_account_id,
+        &mirrors,
     );
     match swarm::fetch_from_holders(source, holders).await? {
         SwarmOutcome::Whole { done, served_by } => {
@@ -1138,21 +1140,39 @@ async fn fetch_from_a_connected_peer(
 /// `announced` the ciphertext, then the author's devices, since an author
 /// always keeps its own upload, then every other connected peer, each group
 /// as listed.
+#[cfg(test)]
 fn holder_order<P: Copy>(
-    mut providers: Vec<P>,
+    providers: Vec<P>,
     account_of: impl Fn(P) -> AccountId,
     announced: &BTreeSet<AccountId>,
     author_account_id: Option<AccountId>,
 ) -> Vec<P> {
+    holder_order_with_mirrors(
+        providers,
+        account_of,
+        announced,
+        author_account_id,
+        &BTreeSet::new(),
+    )
+}
+
+fn holder_order_with_mirrors<P: Copy>(
+    mut providers: Vec<P>,
+    account_of: impl Fn(P) -> AccountId,
+    announced: &BTreeSet<AccountId>,
+    author_account_id: Option<AccountId>,
+    mirrors: &BTreeSet<AccountId>,
+) -> Vec<P> {
     providers.sort_by_key(|provider| {
         let account_id = account_of(*provider);
-        if announced.contains(&account_id) {
+        let rank = if announced.contains(&account_id) {
             0
         } else if Some(account_id) == author_account_id {
             1
         } else {
             2
-        }
+        };
+        (rank, !mirrors.contains(&account_id))
     });
     providers
 }

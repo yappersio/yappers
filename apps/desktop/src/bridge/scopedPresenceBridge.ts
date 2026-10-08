@@ -54,6 +54,8 @@ export interface ScopedPeerLink {
 export interface ScopedMemberPresence {
   accountId: string;
   online: boolean;
+  /** Absent from older native/preview responses; normal non-mirror when absent. */
+  mirror?: boolean;
   lastSeenMs: number | null;
   link: ScopedPeerLink | null;
 }
@@ -87,9 +89,14 @@ function parseScopedPeerLink(value: unknown, field: string): ScopedPeerLink {
 
 function parseScopedMemberPresence(value: unknown, field: string): ScopedMemberPresence {
   const member = record(value, field);
-  exactKeys(member, ["accountId", "online", "lastSeenMs", "link"], field);
+  const hasMirror = Object.prototype.hasOwnProperty.call(member, "mirror");
+  exactKeys(member, ["accountId", "online", "lastSeenMs", "link", ...(hasMirror ? ["mirror"] : [])], field);
   assertScopedId(member.accountId, `${field} accountId`);
   assertBoolean(member.online, `${field} online`);
+  if (hasMirror) assertBoolean(member.mirror, `${field} mirror`);
+  if (member.mirror === true && !member.online) {
+    throw new Error(`${field} mirror is invalid`);
+  }
   if (member.lastSeenMs !== null) assertSafeCount(member.lastSeenMs, `${field} lastSeenMs`);
   const link = member.link === null ? null : parseScopedPeerLink(member.link, `${field} link`);
   if (link !== null && !member.online) {
@@ -98,6 +105,7 @@ function parseScopedMemberPresence(value: unknown, field: string): ScopedMemberP
   return {
     accountId: member.accountId,
     online: member.online,
+    ...(hasMirror ? { mirror: member.mirror as boolean } : {}),
     lastSeenMs: member.lastSeenMs,
     link,
   };

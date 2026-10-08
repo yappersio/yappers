@@ -99,6 +99,7 @@ export function presenceHandlers(context) {
       if (request.enabled) context.memberSpace(request.spaceId);
       if (request.enabled && state.mirroredSpaces.size >= 256 && !state.mirroredSpaces.has(request.spaceId)) refuse("scoped_invalid_input");
       if (request.enabled) state.mirroredSpaces.add(request.spaceId); else state.mirroredSpaces.delete(request.spaceId);
+      context.invalidate(scope.spacePresence(request.spaceId));
       return { binding: mirrorBinding(context), spaceIds: [...state.mirroredSpaces].sort(), saved: true };
     },
     // Exact contactPresenceBridge DTO, with no chosen-status or physical-link fallback.
@@ -144,9 +145,13 @@ export function presenceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();
       return {
-        members: space.members.map((member) =>
-          spacePresenceMember(space, member, local, state.voice),
-        ),
+        members: space.members.map((member) => {
+          const row=spacePresenceMember(space,member,local,state.voice);
+          const scripted=space.presence?.people?.[member.accountId];
+          const peerMirror=scripted === undefined ? member.mirror===true : scripted.mirror===true;
+          const mirror=row.online&&(member.accountId===local ? state.presence.shareStatus&&state.mirroredSpaces.has(space.spaceId) : peerMirror);
+          return mirror ? {...row,mirror:true} : row;
+        }),
         sharing: state.presence.shareStatus,
       };
     },
@@ -158,6 +163,7 @@ export function presenceHandlers(context) {
       if (space.presence === null) refuse("scoped_rejected");
       space.presence.people[args.accountId] = {
         online: args.online === true,
+        ...(args.mirror === true ? { mirror:true } : {}),
         ...(Number.isFinite(args.seenMinutes) && args.seenMinutes >= 0 ? { seenMinutes: args.seenMinutes } : {}),
         link: args.online === true && args.link ? { ...args.link } : null,
       };

@@ -356,6 +356,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
   spaceSettings: "Space ayarları",
   mirrorOnDevice: "Bu cihazda aynala",
+  mirrorBadge: "Ayna",
+  mirrorBadgeHelp: "Bu Space'in geçmişini ve dosyalarını erişilebilir tutar.",
   mirrorEnable: "Aynayı aç",
   mirrorHelp: "Bu Space'in tüm geçmişini ve dosyalarını bu cihazda tutar ve üyelerle paylaşır. Yappers açık kalmalı; pencereyi kapatınca tepside çalışmaya devam eder.",
   mirrorNotSaved: "Ayna ayarı kaydedilmedi. Yeniden başlatınca sıfırlanabilir. Lütfen tekrar deneyin.",

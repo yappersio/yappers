@@ -229,11 +229,17 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               </span>
             )}
           </span>
-          {(tag !== null || view.roles.length > 0) && (
+          {(tag !== null || view.roles.length > 0 || view.mirror === true) && (
             <span data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
               {tag !== null && (
                 <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
                   {tag.label}
+                </span>
+              )}
+              {view.mirror === true && (
+                <span data-scope="space-members" data-part="role-chip" data-role="role"
+                  title={text.mirrorBadgeHelp} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
+                  {text.mirrorBadge}
                 </span>
               )}
               {view.roles.slice(0, 2).map((role) => (

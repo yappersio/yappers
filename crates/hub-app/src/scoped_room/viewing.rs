@@ -635,6 +635,7 @@ impl ScopedRoomUseCases {
             changed
         };
         for room in changed {
+            super::space_presence::mirror_changed(&self.app, room, self.is_mirrored(room));
             self.app
                 .scoped_room_runtime
                 .runtime_events()
