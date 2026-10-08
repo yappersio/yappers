@@ -682,7 +682,7 @@ impl<'store> InboxRepository<'store> {
             Err(error) => return Err(InboxStoreError::PreparedAuthorityDelta(error)),
         }
         crate::account_view::install_prepared_projected_accepted_contact_in_write(
-            &write, prepared,
+            self.store, &write, prepared,
         )?;
         require_accepted_contact_only(
             &write,
@@ -1424,6 +1424,7 @@ impl<'store> InboxRepository<'store> {
             Err(error) => return Err(InboxStoreError::PreparedAuthorityDelta(error)),
         }
         crate::account_view::install_prepared_projected_accepted_contact_in_write(
+            self.store,
             &write,
             prepared_authority,
         )?;

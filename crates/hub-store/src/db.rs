@@ -18,6 +18,8 @@ pub struct Store {
     database: redb::Database,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
+    pub(crate) account_view_publications:
+        Mutex<crate::account_view::publication_receipt::PublicationRegistry>,
     pub(crate) pairing_publications:
         Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
     /// ADR 0055, plan slice S28a: the per-`(scope, generation)` cache of
@@ -74,6 +76,7 @@ impl Store {
             database,
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
+            account_view_publications: Mutex::new(Default::default()),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             room_scoped_closure_cache: Mutex::new(RoomScopedClosureCache::default()),
             #[cfg(test)]

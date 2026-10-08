@@ -368,7 +368,7 @@ pub use account_view::{
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedRevokeAccountEvidence, UntrustedAccountViewEvidence,
+    PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
 };
 
 pub use audio_session::{

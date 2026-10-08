@@ -36,6 +36,8 @@ use crate::{
 
 mod prepared_cas;
 pub(crate) use prepared_cas::PreparedAccountEvidenceCas;
+pub(crate) mod publication_receipt;
+pub use publication_receipt::PublishedAccountViewReceipt;
 
 #[cfg(test)]
 mod revision_tests;
@@ -651,6 +653,39 @@ impl<'store> AccountViewRepository<'store> {
         Self { store }
     }
 
+    /// One point read of the durable evidence revision. Derived checkpoint
+    /// publication does not move it; source, authority and document writes do.
+    pub fn evidence_revision(&self, account_id: AccountId) -> Result<u64, StoreError> {
+        let read = self.store.database().begin_read()?;
+        crate::account_evidence::revision_in_read(&read, account_id)
+    }
+
+    /// Compare exact process publication provenance and durable currentness
+    /// without decoding or hashing any checkpoint bytes.
+    pub fn receipt_is_current(
+        &self,
+        receipt: &PublishedAccountViewReceipt,
+    ) -> Result<bool, StoreError> {
+        let registry = self
+            .store
+            .account_view_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if registry.current.get(&receipt.account_id()) != Some(receipt) {
+            return Ok(false);
+        }
+        let read = self.store.database().begin_read()?;
+        if crate::account_evidence::revision_in_read(&read, receipt.account_id())?
+            != receipt.revision()
+        {
+            return Ok(false);
+        }
+        Ok(read
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+            .get(receipt.account_id().as_bytes().as_slice())?
+            .is_some())
+    }
+
     pub fn load_publication_candidate(
         &self,
         account_id: AccountId,
@@ -855,6 +890,15 @@ impl<'store> AccountViewRepository<'store> {
         candidate: &UntrustedAccountViewEvidence,
         validated: &ValidatedAccountViewCheckpoint,
     ) -> Result<(), AccountViewCheckpointStoreError> {
+        self.publish_validated_checkpoint_with_receipt(candidate, validated)
+            .map(|_| ())
+    }
+
+    pub fn publish_validated_checkpoint_with_receipt(
+        &self,
+        candidate: &UntrustedAccountViewEvidence,
+        validated: &ValidatedAccountViewCheckpoint,
+    ) -> Result<PublishedAccountViewReceipt, AccountViewCheckpointStoreError> {
         let checkpoint = validated.checkpoint();
         if checkpoint.account_id != candidate.account_id
             || checkpoint.frontier.account_id != candidate.account_id
@@ -884,6 +928,13 @@ impl<'store> AccountViewRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
+        // Writers acquire Redb first, then provenance; hold through commit and
+        // registration. Readers hold provenance while opening an MVCC read.
+        let mut provenance = self
+            .store
+            .account_view_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         check_prepared_account_evidence_in_write(
             &write,
             candidate
@@ -969,10 +1020,14 @@ impl<'store> AccountViewRepository<'store> {
             )
             .map_err(StoreError::from)?;
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
+        let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
+        let receipt = provenance.prepare(revision, validated)?;
         write.commit().map_err(StoreError::from)?;
+        provenance.committed(receipt.clone());
+        drop(provenance);
         #[cfg(test)]
         record_evidence_oracle(self.store, candidate.account_id);
-        Ok(())
+        Ok(receipt)
     }
 
     pub fn publish_rebuilt_checkpoint(
@@ -980,6 +1035,15 @@ impl<'store> AccountViewRepository<'store> {
         candidate: &UntrustedAccountViewEvidence,
         validated: &ValidatedAccountViewCheckpoint,
     ) -> Result<(), AccountViewCheckpointStoreError> {
+        self.publish_rebuilt_checkpoint_with_receipt(candidate, validated)
+            .map(|_| ())
+    }
+
+    pub fn publish_rebuilt_checkpoint_with_receipt(
+        &self,
+        candidate: &UntrustedAccountViewEvidence,
+        validated: &ValidatedAccountViewCheckpoint,
+    ) -> Result<PublishedAccountViewReceipt, AccountViewCheckpointStoreError> {
         if candidate.publication.is_some() {
             return Err(AccountViewCheckpointStoreError::InvalidPublication);
         }
@@ -1004,6 +1068,13 @@ impl<'store> AccountViewRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
+        // Writers acquire Redb first, then provenance; hold through commit and
+        // registration. Readers hold provenance while opening an MVCC read.
+        let mut provenance = self
+            .store
+            .account_view_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         check_prepared_account_evidence_in_write(
             &write,
             candidate
@@ -1019,10 +1090,14 @@ impl<'store> AccountViewRepository<'store> {
             )
             .map_err(StoreError::from)?;
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
+        let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
+        let receipt = provenance.prepare(revision, validated)?;
         write.commit().map_err(StoreError::from)?;
+        provenance.committed(receipt.clone());
+        drop(provenance);
         #[cfg(test)]
         record_evidence_oracle(self.store, candidate.account_id);
-        Ok(())
+        Ok(receipt)
     }
 
     pub fn publish_pairing_ready_checkpoint(
@@ -1031,6 +1106,16 @@ impl<'store> AccountViewRepository<'store> {
         candidate: &UntrustedAccountViewEvidence,
         validated: &ValidatedAccountViewCheckpoint,
     ) -> Result<(), AccountViewCheckpointStoreError> {
+        self.publish_pairing_ready_checkpoint_with_receipt(session_id, candidate, validated)
+            .map(|_| ())
+    }
+
+    pub fn publish_pairing_ready_checkpoint_with_receipt(
+        &self,
+        session_id: hub_core::ids::PairingSessionId,
+        candidate: &UntrustedAccountViewEvidence,
+        validated: &ValidatedAccountViewCheckpoint,
+    ) -> Result<PublishedAccountViewReceipt, AccountViewCheckpointStoreError> {
         let _identity = self
             .store
             .account_backup_guard
@@ -1081,11 +1166,22 @@ impl<'store> AccountViewRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
+        // Writers acquire Redb first, then provenance; hold through commit and
+        // registration. Readers hold provenance while opening an MVCC read.
+        let mut provenance = self
+            .store
+            .account_view_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::pairing_catch_up::apply_ready_transition_in_write(&write, &prepared)?;
+        let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
+        let receipt = provenance.prepare(revision, validated)?;
         write.commit().map_err(StoreError::from)?;
+        provenance.committed(receipt.clone());
+        drop(provenance);
         #[cfg(test)]
         record_evidence_oracle(self.store, candidate.account_id);
-        Ok(())
+        Ok(receipt)
     }
 }
 
@@ -1564,6 +1660,7 @@ pub(crate) fn check_prepared_accepted_artifact_ingress_in_write(
 }
 
 pub(crate) fn install_prepared_projected_accepted_contact_in_write(
+    store: &Store,
     write: &redb::WriteTransaction,
     prepared: &PreparedAcceptedArtifactIngress,
 ) -> Result<(), PreparedAcceptedArtifactIngressError> {
@@ -1575,6 +1672,13 @@ pub(crate) fn install_prepared_projected_accepted_contact_in_write(
     }
     let checkpoint_bytes = encode_canonical_body(&projected.checkpoint)
         .map_err(|_| PreparedAcceptedArtifactIngressError::InvalidPrepared)?;
+    // Compound ingress does not produce a receipt. Conservative invalidation
+    // precedes row replacement and remains safe on a later rollback.
+    store
+        .account_view_publications
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .invalidate(projected.local_account);
     write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?
