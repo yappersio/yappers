@@ -54,7 +54,9 @@ export function useMobileDrawer(enabled = true) {
   }
 
   const layer = useLayer(side !== null, {
-    kind: "sheet", modal: true, element: () => side ? element(side) : null,
+    // The scrim belongs to this modal too. Marking just the drawer as live made
+    // the shared in-page layer owner inert its sibling scrim, swallowing taps.
+    kind: "sheet", modal: true, element: () => side ? element(side)?.parentElement ?? null : null,
     onDismiss: () => setSide(null), returnFocus: true, dismissOnOutsidePress: false,
   });
   useLayoutEffect(() => {

@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
 import { useNavigate } from "react-router";
-import { buildSpaceRoute, productLocationState } from "../app/router/routeDescriptors";
+import { productRoutePaths, productLocationState } from "../app/router/routeDescriptors";
 import { scopedVoiceParticipantsKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants } from "../features/scopedSpaces/scopedVoiceParticipantsQuery";
@@ -45,7 +45,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
   const syncing=live&&audio.state?.active===true&&audio.state.muted!==voice?.channel?.muted;
   const alone=joined&&!loading&&entry?.status==="ready"&&participants.every(person=>person.accountId===accountId);
   return <section className="mobile-voice-view" data-mobile-full-call-view="true">
-    <MobileHeaderBack onBack={()=>void navigate(buildSpaceRoute(spaceId),{state:productLocationState(accountId)})}/>
+    <MobileHeaderBack onBack={()=>void navigate(productRoutePaths.spaces,{state:productLocationState(accountId)})}/>
     <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header"><strong dir="auto">{channelName}</strong><small>{status}</small></div></MobileHeaderPrimary>
     <div className="mobile-voice-body">
       {watching&&watchedPerson&&renderStream(scopedAuthor(watchedPerson.accountId,naming).kind==="id"?copy.participant:scopedAuthor(watchedPerson.accountId,naming).name)}
