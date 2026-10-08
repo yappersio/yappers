@@ -10,6 +10,39 @@ import type { AppOpenIntent } from "./types";
 const contact = acceptedContact("a".repeat(64));
 
 describe("open-intent coordinator", () => {
+  it("retains only Android join previews through onboarding and clears their previous account binding", () => {
+    const coordinator = new OpenIntentCoordinator(true);
+    const handlers = handlerFixture();
+    coordinator.registerHandlers(handlers);
+    const first: AppOpenIntent = { kind: "join-space", link: "hubjoin1:first" };
+    expect(coordinator.accept(first, 100)).toBe("queued");
+    for (const mode of ["uninitialized", "backup-pending", "recovery"] as const) {
+      coordinator.setGate({ mode });
+      expect(coordinator.pendingCount()).toBe(1);
+      expect(handlers.onIntent).not.toHaveBeenCalled();
+    }
+    expect(coordinator.accept({ kind: "navigate", route: { kind: "devices" } }, 101)).toBe("rejected");
+    coordinator.setGate({ mode: "ready", accountId: "owner-a", contacts: [] });
+    expect(handlers.onIntent).toHaveBeenCalledTimes(1);
+    expect(handlers.onIntent).toHaveBeenLastCalledWith(first);
+    coordinator.setGate({ mode: "launching" });
+    const bound: AppOpenIntent = { kind: "join-space", link: "hubjoin1:bound" };
+    expect(coordinator.accept(bound, 102)).toBe("queued");
+    coordinator.setGate({ mode: "ready", accountId: "owner-b", contacts: [] });
+    expect(handlers.onIntent).toHaveBeenCalledTimes(1);
+    coordinator.setGate({ mode: "uninitialized" });
+    const unbound: AppOpenIntent = { kind: "join-space", link: "hubjoin1:unbound" };
+    expect(coordinator.accept(unbound, 103)).toBe("queued");
+    coordinator.setGate({ mode: "backup-pending" });
+    coordinator.setGate({ mode: "recovery" });
+    coordinator.setGate({ mode: "ready", accountId: "owner-c", contacts: [] });
+    expect(handlers.onIntent).toHaveBeenLastCalledWith(unbound);
+    coordinator.setGate({ mode: "launching" });
+    coordinator.accept({ kind: "join-space", link: "hubjoin1:reset" }, 104);
+    coordinator.reset();
+    expect(coordinator.pendingCount()).toBe(0);
+  });
+
   it("joins cold intake and readiness into one ordered dispatcher", () => {
     const coordinator = new OpenIntentCoordinator();
     const handlers = handlerFixture();

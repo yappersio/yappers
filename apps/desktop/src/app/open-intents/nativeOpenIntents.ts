@@ -4,6 +4,8 @@ import {
   onOpenUrl,
 } from "@tauri-apps/plugin-deep-link";
 import { useEffect } from "react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { requestAndroidNative } from "../../shared/platform/androidNative";
 
 import { openIntentCoordinator } from "./OpenIntentCoordinator";
 import { parseOpenIntent } from "./parseOpenIntent";
@@ -24,10 +26,22 @@ export interface NativeOpenIntentSink {
   reject(reason: OpenIntentRejection): void;
 }
 
-const productionSource: NativeDeepLinkSource = {
+const desktopSource: NativeDeepLinkSource = {
   getCurrent,
   onOpenUrl,
 };
+const mobileSource: NativeDeepLinkSource = {
+  getCurrent: () => requestAndroidNative<string[]>("takeOpenUrls"),
+  async onOpenUrl(handler) {
+    let live = true;
+    const consume = () => void requestAndroidNative<string[]>("takeOpenUrls")
+      .then(urls => { if (live) handler(urls); })
+      .catch(() => { if (live) productionSink.reject("open-intent-unavailable"); });
+    window.addEventListener("hub:open-url", consume);
+    return () => { live = false; window.removeEventListener("hub:open-url", consume); };
+  },
+};
+const productionSource = isMobileRuntime() ? mobileSource : desktopSource;
 
 const productionSink: NativeOpenIntentSink = {
   accept: (intent) => {
