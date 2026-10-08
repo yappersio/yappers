@@ -1271,9 +1271,13 @@ mod tests {
         let report = registry.publish(&seed(10), b"over http").await.unwrap();
         assert_eq!(report.failed_relays, vec![dead.to_string()]);
 
-        // Only the real missing-record response reads as absence.
+        // Iroh's PUT-only fixture answers GET with 405, an unavailable read,
+        // rather than the registry's missing-record 404. Do not mask outages.
         let live = PkarrShortCodeRegistry::with_relays(&endpoint, &relays[..1]).unwrap();
-        assert_eq!(live.resolve(&seed(10)).await.unwrap(), None);
+        assert_eq!(
+            live.resolve(&seed(10)).await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
         let down = PkarrShortCodeRegistry::with_relays(&endpoint, &relays[1..2]).unwrap();
         assert_eq!(
             down.resolve(&seed(10)).await.unwrap_err(),
@@ -1302,6 +1306,9 @@ mod tests {
             (url, task)
         }
         let (missing, missing_task) = response_relay(404, vec![]).await;
+        let absent =
+            PkarrShortCodeRegistry::with_relays(&endpoint, std::slice::from_ref(&missing)).unwrap();
+        assert_eq!(absent.resolve(&seed(10)).await.unwrap(), None);
         let (limited, limited_task) = response_relay(429, vec![]).await;
         let (broken, broken_task) = response_relay(500, vec![]).await;
         let (unavailable, unavailable_task) = response_relay(503, vec![]).await;

@@ -1562,6 +1562,7 @@ mod pool_cancellation_tests {
     struct RetainingPeer {
         accepted: Arc<AtomicUsize>,
         requests: tokio::sync::mpsc::UnboundedSender<u8>,
+        completed: tokio::sync::mpsc::UnboundedSender<u8>,
         release: Arc<tokio::sync::Notify>,
         protocol: HubProtocol,
     }
@@ -1577,6 +1578,7 @@ mod pool_cancellation_tests {
                     incoming = connection.accept_bi() => {
                         let Ok(mut stream) = incoming else { break; };
                         let requests = self.requests.clone();
+                        let completed = self.completed.clone();
                         let release = Arc::clone(&self.release);
                         let protocol = self.protocol;
                         tasks.spawn(async move {
@@ -1600,6 +1602,8 @@ mod pool_cancellation_tests {
                             let Ok(carrier)=MailboxCommand::from_record(&record) else{return;};
                             let _=crate::write_wire_body(stream.send_mut(),&carrier,Duration::from_secs(2)).await;
                             let _=stream.finish_response(Duration::from_secs(2)).await;
+                            drop(stream);
+                            let _=completed.send(marker);
                             // A reset stream never closes this connection: unlike the
                             // standard handler this peer deliberately keeps serving.
                         });
@@ -1641,12 +1645,14 @@ mod pool_cancellation_tests {
         let friend_accepted = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(tokio::sync::Notify::new());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
         let router = HubRouterBuilder::new(server)
             .accept_handler(
                 HubProtocol::Mailbox,
                 RetainingPeer {
                     accepted: Arc::clone(&accepted),
                     requests: tx.clone(),
+                    completed: completed_tx.clone(),
                     release: Arc::clone(&release),
                     protocol: HubProtocol::Mailbox,
                 },
@@ -1657,6 +1663,7 @@ mod pool_cancellation_tests {
                 RetainingPeer {
                     accepted: Arc::clone(&friend_accepted),
                     requests: tx.clone(),
+                    completed: completed_tx.clone(),
                     release: Arc::clone(&release),
                     protocol: HubProtocol::FriendPacket,
                 },
@@ -1697,6 +1704,17 @@ mod pool_cancellation_tests {
         release.notify_waiters();
         for task in requests {
             assert!(task.await.unwrap().is_ok());
+        }
+        // Client response receipt precedes the server's FIN acknowledgement
+        // and stream-permit release. Start cancellation on the retained
+        // connection only after all four first-phase server streams ended.
+        for _ in 0..4 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), completed_rx.recv())
+                    .await
+                    .unwrap(),
+                Some(10)
+            );
         }
         assert_eq!(pool.len(), 1);
 
@@ -1825,6 +1843,7 @@ mod pool_cancellation_tests {
                 RetainingPeer {
                     accepted: Arc::clone(&accepted),
                     requests: tx,
+                    completed: completed_tx,
                     release,
                     protocol: HubProtocol::Mailbox,
                 },
