@@ -63,7 +63,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 107;
+pub const CURRENT_SCHEMA_VERSION: u64 = 108;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -82,7 +82,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 32] = [
+static MIGRATIONS: [Migration; 33] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -445,6 +445,23 @@ static MIGRATIONS: [Migration; 32] = [
             Ok(())
         },
     },
+    // Apply only after schema106 reactions and107 origins. Empty local metadata,
+    // no history scan or authority changes during open.
+    Migration {
+        from: 107,
+        added_tables: &[
+            "mirror_room_progress",
+            "mirror_room_interests",
+            "mirror_content_interests",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+            write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
+            write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
+            crate::mirror_bookkeeping::initialize_in_write(write)
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -519,6 +536,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
+        crate::mirror_bookkeeping::initialize_in_write(&write)?;
     }
     if fresh {
         write.open_table(schema::OUTBOX_USAGE)?.insert(
@@ -537,6 +555,9 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
+    write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
     write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
     write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
     write.open_table(schema::ROOM_SUPPORT_MARKERS)?;

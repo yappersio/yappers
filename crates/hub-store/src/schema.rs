@@ -4,6 +4,14 @@ use redb::TableDefinition;
 // independent of the mnemonic confirmation marker. No encrypted payload lives here.
 pub(crate) const OWN_ACCOUNT_BACKUP_VERSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("own_account_backup_versions");
+// M2 schema108: local progress/epochs and bidirectional shared content interests.
+// No membership, key or read authority is stored in these tables.
+pub(crate) const MIRROR_ROOM_PROGRESS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mirror_room_progress");
+pub(crate) const MIRROR_ROOM_INTERESTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mirror_room_interests");
+pub(crate) const MIRROR_CONTENT_INTERESTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mirror_content_interests");
 
 pub(crate) const ROOM_SUPPORT_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_markers");
@@ -499,7 +507,10 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 196] = [
+pub(crate) const TABLE_NAMES: [&str; 199] = [
+    "mirror_room_progress",
+    "mirror_room_interests",
+    "mirror_content_interests",
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",

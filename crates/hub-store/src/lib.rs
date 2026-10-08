@@ -35,6 +35,7 @@ mod mailbox_terminal;
 mod manifest;
 mod manifest_adoption;
 mod message_archive;
+mod mirror_bookkeeping;
 mod outbox;
 mod own_account_backup_versions;
 mod packet_persistence;
@@ -254,6 +255,10 @@ pub use message_archive::{
     MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
     MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+};
+pub use mirror_bookkeeping::{
+    MirrorBookkeepingError, MirrorContentBinding, MirrorInterestObservation, MirrorInterestPage,
+    MirrorRoomProgress,
 };
 pub use outbox::{
     AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
