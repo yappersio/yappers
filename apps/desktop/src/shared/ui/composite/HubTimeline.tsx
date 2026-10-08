@@ -717,7 +717,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   const setSize = windowed ? groups.length : undefined;
   return (
-    <div data-scope="timeline" data-part="root" data-windowed={windowed ? "" : undefined} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-root">
+    <div data-scope="timeline" data-part="root" data-message-count={total} data-windowed={windowed ? "" : undefined} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-root">
       <div
         ref={viewportRef}
         data-scope="timeline"

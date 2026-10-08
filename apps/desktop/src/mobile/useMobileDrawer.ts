@@ -15,7 +15,7 @@ export function useMobileDrawer(enabled = true) {
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<Drag | null>(null);
   const frame = useRef(0);
-  const suppressClickUntil = useRef(0);
+  const suppressClick = useRef(false);
   const element = (which: MobileDrawerSide) => which === "left" ? leftRef.current : rightRef.current;
 
   function paint(which: MobileDrawerSide, offset: number, width: number, moving: boolean) {
@@ -47,12 +47,12 @@ export function useMobileDrawer(enabled = true) {
   useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.isPrimary) suppressClickUntil.current = 0;
+    if (event.isPrimary) suppressClick.current = false;
     if (!enabled || event.pointerType === "mouse" || !event.isPrimary) return;
     const top = layerStack.top();
     if (top !== null && top.id !== layer.current?.id && top.kind !== "tooltip" && top.kind !== "hover-card") return;
     const target = event.target as Element;
-    if (target.closest('input,textarea,select,[role="slider"],[data-mobile-sheet]')) return;
+    if (target.closest('input,textarea,select,[role="slider"],[data-mobile-sheet],[data-mobile-gesture="local"]')) return;
     if (window.getSelection()?.toString()) return;
     const width = (side ? element(side) : leftRef.current)?.getBoundingClientRect().width ?? 0;
     drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX,
@@ -99,7 +99,7 @@ export function useMobileDrawer(enabled = true) {
     drag.current = null;
     if (frame.current) { cancelAnimationFrame(frame.current); frame.current = 0; }
     if (!current.side || !current.captured) return;
-    suppressClickUntil.current = performance.now() + 300;
+    suppressClick.current = true;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const direction = current.side === "left" ? 1 : -1;
     const velocity = event.timeStamp - current.time < 100 ? current.velocity * direction : 0;
@@ -112,7 +112,7 @@ export function useMobileDrawer(enabled = true) {
   return { side, setSide, leftRef, rightRef, scrimRef, gestureProps: {
     onPointerDown, onPointerMove,
     onClickCapture: (event: MouseEvent<HTMLDivElement>) => {
-      if (performance.now() < suppressClickUntil.current) { suppressClickUntil.current = 0; event.preventDefault(); event.stopPropagation(); }
+      if (suppressClick.current && event.isTrusted) { suppressClick.current = false; event.preventDefault(); event.stopPropagation(); }
     },
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => finish(event, false),
     onPointerCancel: (event: PointerEvent<HTMLDivElement>) => finish(event, true),

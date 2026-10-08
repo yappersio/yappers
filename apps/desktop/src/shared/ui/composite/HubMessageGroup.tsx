@@ -9,6 +9,8 @@ import { createContext, useId, useMemo, type ReactNode } from "react";
 
 import { userTextLang } from "../../theme/userTextLang";
 import { HubAvatar } from "../primitive/HubAvatar";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileMessageGroupBody } from "../../../mobile/MobileMessageGroupBody";
 
 export interface MessageAuthor {
   name: string;
@@ -129,7 +131,7 @@ export function HubMessageGroup({
       <div data-scope="message-group" data-part="rows"
         className="hub-has-scope hub-scope-message-group hub-has-part hub-part-rows"
       >
-        <MessageGroupContext.Provider value={ids}>{children}</MessageGroupContext.Provider>
+        <MessageGroupContext.Provider value={ids}>{isMobileRuntime() ? <MobileMessageGroupBody>{children}</MobileMessageGroupBody> : children}</MessageGroupContext.Provider>
       </div>
     </div>
   );

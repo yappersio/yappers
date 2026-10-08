@@ -46,7 +46,10 @@ try {
     $manifest = @()
     foreach ($architecture in $Architectures) {
         $flavor = switch ($architecture) { 'aarch64' { 'arm64' } 'x86_64' { 'x86_64' } default { throw 'Only ARM64 and emulator x86_64 are supported.' } }
-        $unsigned = Join-Path $frontend "src-tauri/gen/android/app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
+        $outputDirectory = Join-Path $frontend "src-tauri/gen/android/app/build/outputs/apk/$flavor/release"
+        $outputMetadata = Get-Content -LiteralPath (Join-Path $outputDirectory 'output-metadata.json') -Raw | ConvertFrom-Json
+        if ($outputMetadata.variantName -ne "${flavor}Release" -or $outputMetadata.elements.Count -ne 1) { throw 'Unexpected APK output variant.' }
+        $unsigned = Join-Path $outputDirectory $outputMetadata.elements[0].outputFile
         $aligned = Join-Path $artifacts "$flavor-aligned.apk"
         $signed = Join-Path $artifacts "yappers-$flavor-$kind.apk"
         & $align -P 16 4 $unsigned $aligned
@@ -70,6 +73,11 @@ try {
                 if (!$entry.FullName.StartsWith("lib/$expectedAbi/")) { throw 'Unexpected ABI in split APK.' }
                 $library = Join-Path $artifacts "$flavor-$($entry.Name)"
                 [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $library)
+                if ($entry.Name -eq 'libhub_desktop_lib.so') {
+                    $triple = if ($architecture -eq 'aarch64') { 'aarch64-linux-android' } else { 'x86_64-linux-android' }
+                    $releaseLibrary = Join-Path $workspace "target/$triple/release/libhub_desktop_lib.so"
+                    if ((Get-FileHash -LiteralPath $library).Hash -ne (Get-FileHash -LiteralPath $releaseLibrary).Hash) { throw 'APK native code does not match the release output.' }
+                }
                 $sections = & $readElf --sections $library
                 if ($LASTEXITCODE -ne 0 -or ($sections -match '\.debug_|\.symtab')) { throw 'APK still contains native debug symbols.' }
                 $sections | Set-Content -LiteralPath "$library-sections.txt" -Encoding utf8

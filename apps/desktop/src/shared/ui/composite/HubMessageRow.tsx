@@ -1,4 +1,5 @@
 import { useMobileMessagePress } from "../../../mobile/useMobileMessagePress";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { anatomyProps } from "../anatomy";
 // Message row (design-system 6.47): one message inside a group. The body is
 // selectable text with preserved line breaks, each paragraph in its own
@@ -152,7 +153,7 @@ export function HubMessageRow({
           {tick}
         </div>
       )}
-      {toolbar !== undefined && (
+      {!isMobileRuntime() && toolbar !== undefined && (
         <div data-scope="message-row" data-part="toolbar" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-toolbar">
           {toolbar}
         </div>
