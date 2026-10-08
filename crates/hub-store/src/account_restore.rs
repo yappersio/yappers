@@ -139,7 +139,22 @@ pub struct FinalizedAccountRestore {
     pub identity: crate::LocalIdentity,
     pub status: AccountRestoreJournalStatus,
 }
-#[derive(Serialize, Deserialize)]
+/// A local activation capability, distinct from mailbox recovery completion.
+///
+/// Produced only from installed authority and an exact opened device vault.
+/// Deliberately not Clone: the App/native owner transfers it by value once,
+/// after joining its restore transport. The owner must still guard its current
+/// session, network generation and unlocked state when consuming the witness.
+pub struct AccountRestoreActivationWitness {
+    identity: crate::LocalIdentity,
+    status: AccountRestoreJournalStatus,
+    nonce: [u8; 32],
+    installed: InstalledRestore,
+    current_manifest_id: hub_core::ids::ManifestId,
+    binding: hub_crypto::OpenedDeviceVaultBinding,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 struct InstalledRestore {
     version: u16,
     nonce: [u8; 32],
@@ -183,6 +198,147 @@ fn restored_identity(
 }
 
 impl Store {
+    /// Establishes local usability without claiming a successful remote exchange.
+    /// The durable journal remains Activating/Incomplete, never Ready.
+    pub fn prepare_account_restore_activation(
+        &self,
+        expected_generation: u64,
+        binding: &hub_crypto::OpenedDeviceVaultBinding,
+    ) -> StoreResult<AccountRestoreActivationWitness> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.revalidate_account_restore_activation(expected_generation, binding)
+    }
+
+    /// Consumes a non-Clone witness after the caller's restore transport has joined.
+    /// Rechecks durable state and current authority; an earlier successful prepare
+    /// cannot bypass a later journal change, revocation or credential replacement.
+    /// This is a point-in-time handoff, never a substitute for the normal account
+    /// network startup's fresh current-device authority checks.
+    pub fn consume_account_restore_activation(
+        &self,
+        witness: AccountRestoreActivationWitness,
+        binding: &hub_crypto::OpenedDeviceVaultBinding,
+    ) -> StoreResult<FinalizedAccountRestore> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current =
+            self.revalidate_account_restore_activation(witness.status.attempt_generation, binding)?;
+        if current.identity != witness.identity
+            || current.status != witness.status
+            || current.nonce != witness.nonce
+            || current.installed != witness.installed
+            || current.current_manifest_id != witness.current_manifest_id
+            || current.binding != witness.binding
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        Ok(FinalizedAccountRestore {
+            identity: current.identity,
+            status: current.status,
+        })
+    }
+
+    fn revalidate_account_restore_activation(
+        &self,
+        expected_generation: u64,
+        binding: &hub_crypto::OpenedDeviceVaultBinding,
+    ) -> StoreResult<AccountRestoreActivationWitness> {
+        // The single redb writer fences governance.merge_closure as well as
+        // journal writes. No durable write or claim is made: this transaction
+        // drops uncommitted after validating a coherent committed generation.
+        let write = self.database().begin_write()?;
+        let table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
+        let pending = table
+            .get(KEY)?
+            .map(|row| decode(row.value()))
+            .transpose()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        if pending.status.attempt_generation != expected_generation
+            || !matches!(
+                pending.status.phase,
+                AccountRestoreJournalPhase::Activating | AccountRestoreJournalPhase::Incomplete
+            )
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let installed = table
+            .get(INSTALLED_KEY)?
+            .map(|row| {
+                postcard::from_bytes::<InstalledRestore>(row.value())
+                    .map_err(|_| StoreError::IdentityInitCorrupt("activation installed decode"))
+            })
+            .transpose()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        let identity = restored_identity(self, &pending, &installed)?;
+        if self.local_identity()? != Some(identity) {
+            return Err(StoreError::IdentityInitConflict);
+        }
+
+        // This snapshot is the current complete closure, not the historical
+        // manifest saved in the immutable identity/installed marker.
+        let governance = crate::governance::snapshot_in_write(&write, identity.account_id())
+            .map_err(|_| StoreError::IdentityInitCorrupt("activation current history"))?;
+        let complete = hub_viewbase::validate_complete_governance(
+            identity.account_id(),
+            &governance.operations,
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("activation complete authority"))?;
+        if complete.reduction().governance_heads != governance.frontier {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let authority = complete
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("activation current authority"))?;
+        let manifest = authority.manifest();
+        if !manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| {
+                device.device_id == identity.device_id()
+                    && device.device_generation == identity.device_generation()
+                    && device.iroh_endpoint_id == identity.iroh_endpoint_id()
+                    && device.signing_public_key == binding.signing_public_key()
+                    && device.encryption_public_key == binding.encryption_public_key()
+            })
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+
+        // The current record load under vault_guard is the validation point:
+        // the database writer still fences every governance/journal change.
+        // Throttle/revision metadata is not provenance. A later revoke/reseal
+        // can invalidate usability, so callers must retain ordinary startup
+        // current-device authority and unlocked-owner checks; this witness
+        // does not pin authority for the lifetime of the normal network.
+        let vault = self.vault().load(crate::VaultKey::new(
+            identity.account_id(),
+            VaultRecordKind::Device,
+        ))?;
+        if !binding.matches_record(pending.device_vault())
+            || !binding.matches_record(vault.record())
+            || binding.device_id() != identity.device_id()
+            || binding.generation() != identity.device_generation()
+            || binding.endpoint_id() != identity.iroh_endpoint_id()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        Ok(AccountRestoreActivationWitness {
+            identity,
+            status: pending.status,
+            nonce: pending.nonce,
+            installed,
+            current_manifest_id: manifest.manifest_id,
+            binding: binding.clone(),
+        })
+    }
+
     /// Existing complete authority needs no further AUTHORIZE to retry route
     /// publication. Accept only an exact already-adopted historical subset.
     pub fn refresh_initialized_account_recovery_route(
@@ -990,6 +1146,570 @@ mod tests {
             self.0 = self.0.wrapping_add(1);
             Ok(())
         }
+    }
+
+    struct ActivationFixture {
+        _dir: tempfile::TempDir,
+        store: Store,
+        root: hub_crypto::RootSigningKey,
+        device: DeviceKeyBundle,
+        endpoint: IrohEndpointSecret,
+        password: VaultPassword,
+        opened: hub_crypto::DeviceVaultSession,
+        governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+        status: AccountRestoreJournalStatus,
+    }
+
+    fn activation_fixture() -> ActivationFixture {
+        use hub_core::{
+            bounded::BoundedVec,
+            governance::GovernanceRefs,
+            hub_card::HubCardUnsigned,
+            ids::MailboxRequestId,
+            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
+            manifest_authority::ManifestAuthorityCommitment,
+            wire::{FriendSubmissionSecret, WireVersion},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let mut entropy = Entropy(180);
+        let words = AccountMnemonic::generate(&mut entropy).unwrap();
+        let root = words.derive_root_signing_key().unwrap();
+        let account = root.account_id();
+        let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let old_endpoint = IrohEndpointId::from_bytes([181; 32]);
+        let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+        let old_authorization = root
+            .authorize_device(
+                &old,
+                old_endpoint,
+                inbox,
+                GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap();
+        let mut governance = vec![old_authorization];
+        let complete = hub_viewbase::validate_complete_governance(account, &governance).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let card = old
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: account,
+                rotation_epoch: 1,
+                signer_device_id: old.device_id(),
+                signer_device_generation: old.generation(),
+                signer_public_key: old.signing_key().public_key(),
+                iroh_endpoint_id: old_endpoint,
+                route: None,
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                inline_manifest_proof: None,
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
+                mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
+                mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
+                mailbox_inbox_id: inbox,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([183; 16]),
+            })
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let endpoint = IrohEndpointSecret::generate(&mut entropy).unwrap();
+        let password = VaultPassword::new("activation-witness");
+        let pending = PendingAccountRestore::new(
+            VaultRecord::seal_root_password(&words, &password, &mut entropy).unwrap(),
+            VaultRecord::seal_device_password(account, &device, &endpoint, &password, &mut entropy)
+                .unwrap(),
+            account,
+            device.device_id(),
+            device.generation(),
+            endpoint.endpoint_id(),
+            [184; 32],
+        )
+        .unwrap();
+        store.stage_account_restore(&pending).unwrap();
+        let snapshot = RecoveryReadSnapshot {
+            version: WireVersion::new(),
+            request_id: MailboxRequestId::from_bytes([185; 16]),
+            account_id: account,
+            service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+            claimant_endpoint_id: endpoint.endpoint_id(),
+            nonce: pending.nonce(),
+            commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &manifest,
+                &governance,
+            )
+            .unwrap(),
+            manifest: manifest.clone(),
+            card,
+            routes: RecoveryRoutes::new(vec![]).unwrap(),
+            ext: Default::default(),
+        };
+        let verified = store
+            .prepare_account_restore_history(&snapshot, &governance)
+            .unwrap();
+        let opened = store
+            .vault()
+            .unlock_device_password(
+                crate::VaultKey::new(account, VaultRecordKind::Device),
+                &password,
+                100,
+            )
+            .unwrap();
+        let child = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                inbox,
+                manifest.id_body.governance_heads.clone(),
+                1,
+            )
+            .unwrap();
+        let finalized = store
+            .finalize_account_restore(1, &verified, &child, opened.opened_binding().unwrap(), 100)
+            .unwrap();
+        governance.push(child);
+        ActivationFixture {
+            _dir: dir,
+            store,
+            root,
+            device,
+            endpoint,
+            password,
+            opened,
+            governance,
+            status: finalized.status,
+        }
+    }
+
+    #[test]
+    fn activation_witness_preserves_incomplete_journal_without_remote_ready() {
+        let fixture = activation_fixture();
+        let binding = fixture.opened.opened_binding().unwrap();
+        let before = fixture.store.pending_account_restore().unwrap().unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(before.attempt_generation, binding)
+            .unwrap();
+        let activated = fixture
+            .store
+            .consume_account_restore_activation(witness, binding)
+            .unwrap();
+        assert_eq!(
+            activated.identity,
+            fixture.store.local_identity().unwrap().unwrap()
+        );
+        assert_eq!(activated.status, before);
+        assert_eq!(
+            fixture.store.pending_account_restore().unwrap(),
+            Some(before.clone())
+        );
+        assert_eq!(before.phase, AccountRestoreJournalPhase::Activating);
+        assert!(fixture.store.pending_restore_material().unwrap().is_some());
+        assert!(
+            fixture
+                .store
+                .complete_account_restore(before.attempt_generation)
+                .is_err()
+        );
+
+        let incomplete = fixture
+            .store
+            .update_account_restore(
+                before.attempt_generation,
+                AccountRestoreJournalPhase::Incomplete,
+                Some(AccountRestoreJournalReason::MailboxUnavailable),
+                Some(1000),
+                true,
+            )
+            .unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(incomplete.attempt_generation, binding)
+            .unwrap();
+        let activated = fixture
+            .store
+            .consume_account_restore_activation(witness, binding)
+            .unwrap();
+        assert_eq!(activated.status, incomplete);
+        assert_eq!(
+            activated.status.phase,
+            AccountRestoreJournalPhase::Incomplete
+        );
+        assert_eq!(
+            fixture.store.pending_account_restore().unwrap(),
+            Some(incomplete)
+        );
+    }
+
+    #[test]
+    fn activation_witness_rejects_stale_journal_and_revalidates_a_new_attempt() {
+        let fixture = activation_fixture();
+        let binding = fixture.opened.opened_binding().unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+            .unwrap();
+        let next = fixture
+            .store
+            .update_account_restore(
+                fixture.status.attempt_generation,
+                AccountRestoreJournalPhase::Incomplete,
+                Some(AccountRestoreJournalReason::MailboxUnavailable),
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(
+            fixture
+                .store
+                .consume_account_restore_activation(witness, binding)
+                .is_err()
+        );
+        assert!(
+            fixture
+                .store
+                .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+                .is_err()
+        );
+        let fresh = fixture
+            .store
+            .prepare_account_restore_activation(next.attempt_generation, binding)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .consume_account_restore_activation(fresh, binding)
+                .unwrap()
+                .status,
+            next,
+        );
+    }
+
+    #[test]
+    fn activation_witness_rejects_changed_or_missing_installed_journal_binding() {
+        for mutation in 0..7 {
+            let fixture = activation_fixture();
+            let binding = fixture.opened.opened_binding().unwrap();
+            let witness = fixture
+                .store
+                .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+                .unwrap();
+            let write = fixture.store.database().begin_write().unwrap();
+            {
+                let mut table = write.open_table(schema::PENDING_ACCOUNT_RESTORE).unwrap();
+                let bytes = table.get(INSTALLED_KEY).unwrap().unwrap().value().to_vec();
+                let mut installed: InstalledRestore = postcard::from_bytes(&bytes).unwrap();
+                match mutation {
+                    0 => {
+                        table.remove(INSTALLED_KEY).unwrap();
+                    }
+                    1 => {
+                        installed.nonce[0] ^= 1;
+                        table
+                            .insert(
+                                INSTALLED_KEY,
+                                postcard::to_allocvec(&installed).unwrap().as_slice(),
+                            )
+                            .unwrap();
+                    }
+                    2 => {
+                        installed.version = 0;
+                        table
+                            .insert(
+                                INSTALLED_KEY,
+                                postcard::to_allocvec(&installed).unwrap().as_slice(),
+                            )
+                            .unwrap();
+                    }
+                    3 => {
+                        installed.authorization =
+                            hub_core::ids::GovernanceOpId::from_bytes([199; 32]);
+                        table
+                            .insert(
+                                INSTALLED_KEY,
+                                postcard::to_allocvec(&installed).unwrap().as_slice(),
+                            )
+                            .unwrap();
+                    }
+                    4 => {
+                        installed.manifest = hub_core::ids::ManifestId::from_bytes([199; 32]);
+                        table
+                            .insert(
+                                INSTALLED_KEY,
+                                postcard::to_allocvec(&installed).unwrap().as_slice(),
+                            )
+                            .unwrap();
+                    }
+                    _ => {
+                        let mut pending = decode(table.get(KEY).unwrap().unwrap().value()).unwrap();
+                        pending.nonce[0] ^= 1;
+                        if mutation == 6 {
+                            installed.nonce = pending.nonce;
+                            table
+                                .insert(
+                                    INSTALLED_KEY,
+                                    postcard::to_allocvec(&installed).unwrap().as_slice(),
+                                )
+                                .unwrap();
+                        }
+                        table
+                            .insert(KEY, encode(&pending).unwrap().as_slice())
+                            .unwrap();
+                    }
+                }
+            }
+            write.commit().unwrap();
+            assert!(
+                fixture
+                    .store
+                    .consume_account_restore_activation(witness, binding)
+                    .is_err()
+            );
+            let prepared = fixture
+                .store
+                .prepare_account_restore_activation(fixture.status.attempt_generation, binding);
+            if mutation == 6 {
+                assert!(
+                    prepared.is_ok(),
+                    "the new nonce is valid, but cannot reuse its old witness"
+                );
+            } else {
+                assert!(prepared.is_err());
+            }
+            assert_ne!(
+                fixture
+                    .store
+                    .pending_account_restore()
+                    .unwrap()
+                    .unwrap()
+                    .phase,
+                AccountRestoreJournalPhase::Ready
+            );
+        }
+    }
+
+    #[test]
+    fn activation_witness_rejects_resealed_and_replaced_current_device_vaults() {
+        for replace_keys in [false, true] {
+            let fixture = activation_fixture();
+            let binding = fixture.opened.opened_binding().unwrap();
+            let witness = fixture
+                .store
+                .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+                .unwrap();
+            let mut entropy = Entropy(220);
+            let replacement_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+            let replacement = VaultRecord::seal_device_password(
+                fixture.status.account_id,
+                if replace_keys {
+                    &replacement_device
+                } else {
+                    &fixture.device
+                },
+                &fixture.endpoint,
+                &fixture.password,
+                &mut entropy,
+            )
+            .unwrap();
+            let key = crate::VaultKey::new(fixture.status.account_id, VaultRecordKind::Device);
+            let expected = fixture.store.vault().load(key).unwrap();
+            fixture
+                .store
+                .vault()
+                .replace_exact(&expected, &replacement)
+                .unwrap();
+            assert!(
+                fixture
+                    .store
+                    .consume_account_restore_activation(witness, binding)
+                    .is_err()
+            );
+            assert!(
+                fixture
+                    .store
+                    .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+                    .is_err()
+            );
+            let newly_opened = fixture
+                .store
+                .vault()
+                .unlock_device_password(key, &fixture.password, 200)
+                .unwrap();
+            assert!(
+                fixture
+                    .store
+                    .prepare_account_restore_activation(
+                        fixture.status.attempt_generation,
+                        newly_opened.opened_binding().unwrap(),
+                    )
+                    .is_err(),
+                "a newly opened replacement cannot bypass the journal's exact record"
+            );
+        }
+    }
+
+    #[test]
+    fn activation_witness_rejects_current_revocation_despite_historical_installed_identity() {
+        let mut fixture = activation_fixture();
+        let binding = fixture.opened.opened_binding().unwrap();
+        let identity = fixture.store.local_identity().unwrap().unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+            .unwrap();
+        let revoke = fixture
+            .root
+            .revoke_device(
+                fixture.device.device_id(),
+                fixture.device.generation(),
+                0,
+                None,
+                hub_core::governance::GovernanceRefs::new(vec![
+                    fixture.governance.last().unwrap().unsigned.governance_op_id,
+                ])
+                .unwrap(),
+                2,
+            )
+            .unwrap();
+        fixture.governance.push(revoke.clone());
+        fixture
+            .store
+            .governance()
+            .merge_closure(&fixture.governance, &[revoke.unsigned.governance_op_id])
+            .unwrap();
+        assert_eq!(fixture.store.local_identity().unwrap(), Some(identity));
+        assert!(
+            fixture
+                .store
+                .consume_account_restore_activation(witness, binding)
+                .is_err()
+        );
+        assert!(
+            fixture
+                .store
+                .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+                .is_err()
+        );
+        assert_eq!(
+            fixture.store.pending_account_restore().unwrap(),
+            Some(fixture.status)
+        );
+    }
+
+    #[test]
+    fn activation_witness_survives_only_mutable_unlock_throttle_metadata() {
+        let fixture = activation_fixture();
+        let binding = fixture.opened.opened_binding().unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+            .unwrap();
+        let key = crate::VaultKey::new(fixture.status.account_id, VaultRecordKind::Device);
+        let before = fixture.store.vault().load(key).unwrap();
+        assert!(
+            fixture
+                .store
+                .vault()
+                .unlock_device_password(key, &VaultPassword::new("incorrect"), 200,)
+                .is_err()
+        );
+        let after = fixture.store.vault().load(key).unwrap();
+        assert_ne!(before.revision(), after.revision());
+        assert!(binding.matches_record(after.record()));
+        let activated = fixture
+            .store
+            .consume_account_restore_activation(witness, binding)
+            .unwrap();
+        assert_eq!(activated.status, fixture.status);
+    }
+
+    #[test]
+    fn activation_witness_can_be_freshly_revalidated_after_restart_without_service_ready() {
+        let fixture = activation_fixture();
+        let identity = fixture.store.local_identity().unwrap().unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(
+                fixture.status.attempt_generation,
+                fixture.opened.opened_binding().unwrap(),
+            )
+            .unwrap();
+        // An old process owner cannot carry its handoff into the new session.
+        drop(witness);
+        drop(fixture.store);
+        let reopened = Store::open(Some(fixture._dir.path())).unwrap();
+        let opened = reopened
+            .vault()
+            .unlock_device_password(
+                crate::VaultKey::new(fixture.status.account_id, VaultRecordKind::Device),
+                &fixture.password,
+                200,
+            )
+            .unwrap();
+        let status = reopened.pending_account_restore().unwrap().unwrap();
+        let binding = opened.opened_binding().unwrap();
+        let fresh = reopened
+            .prepare_account_restore_activation(status.attempt_generation, binding)
+            .unwrap();
+        let activated = reopened
+            .consume_account_restore_activation(fresh, binding)
+            .unwrap();
+        assert_eq!(activated.identity, identity);
+        assert_eq!(activated.status, status);
+        assert_ne!(status.phase, AccountRestoreJournalPhase::Ready);
+        assert!(reopened.pending_restore_material().unwrap().is_some());
+    }
+
+    #[test]
+    fn activation_witness_rejects_a_changed_frontier_and_accepts_fresh_current_authority() {
+        let mut fixture = activation_fixture();
+        let binding = fixture.opened.opened_binding().unwrap();
+        let witness = fixture
+            .store
+            .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+            .unwrap();
+        let mut entropy = Entropy(230);
+        let sibling = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let complete = hub_viewbase::validate_complete_governance(
+            fixture.status.account_id,
+            &fixture.governance,
+        )
+        .unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let child = fixture
+            .root
+            .authorize_device(
+                &sibling,
+                IrohEndpointId::from_bytes([231; 32]),
+                manifest.id_body.mailbox_inbox_id,
+                manifest.id_body.governance_heads.clone(),
+                2,
+            )
+            .unwrap();
+        fixture.governance.push(child.clone());
+        fixture
+            .store
+            .governance()
+            .merge_closure(&fixture.governance, &[child.unsigned.governance_op_id])
+            .unwrap();
+        assert!(
+            fixture
+                .store
+                .consume_account_restore_activation(witness, binding)
+                .is_err()
+        );
+        let fresh = fixture
+            .store
+            .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
+            .unwrap();
+        let activated = fixture
+            .store
+            .consume_account_restore_activation(fresh, binding)
+            .unwrap();
+        assert_eq!(activated.status, fixture.status);
+        assert_eq!(
+            activated.identity,
+            fixture.store.local_identity().unwrap().unwrap()
+        );
     }
 
     #[test]

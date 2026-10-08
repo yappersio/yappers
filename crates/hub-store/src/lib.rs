@@ -369,8 +369,9 @@ pub use vault::{
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
 pub use account_restore::{
-    AccountRestoreJournalPhase, AccountRestoreJournalReason, AccountRestoreJournalStatus,
-    FinalizedAccountRestore, PendingAccountRestore, VerifiedAccountRestoreHistory,
+    AccountRestoreActivationWitness, AccountRestoreJournalPhase, AccountRestoreJournalReason,
+    AccountRestoreJournalStatus, FinalizedAccountRestore, PendingAccountRestore,
+    VerifiedAccountRestoreHistory,
 };
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
