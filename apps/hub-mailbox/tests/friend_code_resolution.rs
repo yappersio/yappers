@@ -1,3 +1,7 @@
+#[path = "../../../crates/hub-app/tests/support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+use seeded_fresh_account::SeededFreshAccountFixture;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hub_app::{
@@ -34,19 +38,17 @@ async fn resolver_code_is_capability_checked_then_imported_durably() {
     let password_a = VaultPassword::new("friend-code-a");
     let password_b = VaultPassword::new("friend-code-b");
     app_a
-        .import_account(
+        .create_seeded_account_fixture(
             ACCOUNT_A_MNEMONIC,
             InitialVaultProtector::Password(&password_a),
         )
         .unwrap();
     let account_b = app_b
-        .import_account(
+        .create_seeded_account_fixture(
             ACCOUNT_B_MNEMONIC,
             InitialVaultProtector::Password(&password_b),
         )
         .unwrap()
-        .account()
-        .identity()
         .account_id();
     let node_a = app_a
         .unlock_local_device_password(&password_a, 1)

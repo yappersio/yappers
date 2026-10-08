@@ -1,5 +1,9 @@
 #![cfg(windows)]
 
+#[path = "../../../crates/hub-app/tests/support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+use seeded_fresh_account::SeededFreshAccountFixture;
+
 use std::{
     sync::Arc,
     time::{Duration, SystemTime},
@@ -57,16 +61,12 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
         let app_a = Arc::new(HubApp::open(Some(directory_a.path())).unwrap());
         let app_b = Arc::new(HubApp::open(Some(directory_b.path())).unwrap());
         let account_a = app_a
-            .import_account(ACCOUNT_A_MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(ACCOUNT_A_MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
-            .account()
-            .identity()
             .account_id();
         let account_b = app_b
-            .import_account(ACCOUNT_B_MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(ACCOUNT_B_MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
-            .account()
-            .identity()
             .account_id();
         let mut network_a = AccountNetworkSupervisor::start(
             Arc::clone(&app_a),
@@ -230,16 +230,12 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         let app_a = Arc::new(HubApp::open(Some(directory_a.path())).unwrap());
         let app_b = Arc::new(HubApp::open(Some(directory_b.path())).unwrap());
         let account_a = app_a
-            .import_account(ACCOUNT_A_MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(ACCOUNT_A_MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
-            .account()
-            .identity()
             .account_id();
         let account_b = app_b
-            .import_account(ACCOUNT_B_MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(ACCOUNT_B_MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
-            .account()
-            .identity()
             .account_id();
         let friendship_config = AccountNetworkRuntimeConfig {
             mailbox_poll: MailboxPollRuntimeConfig::new(Duration::from_millis(25), 8).unwrap(),
@@ -1088,10 +1084,8 @@ fn padded_route(mailbox: &MailboxService) -> DefaultMailboxRoute {
 fn import_account(directory: &std::path::Path, mnemonic: &str) -> (Arc<HubApp>, AccountId) {
     let app = Arc::new(HubApp::open(Some(directory)).unwrap());
     let account_id = app
-        .import_account(mnemonic, InitialVaultProtector::WindowsUser)
+        .create_seeded_account_fixture(mnemonic, InitialVaultProtector::WindowsUser)
         .unwrap()
-        .account()
-        .identity()
         .account_id();
     (app, account_id)
 }

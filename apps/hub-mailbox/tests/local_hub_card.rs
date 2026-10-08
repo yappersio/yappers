@@ -1,3 +1,7 @@
+#[path = "../../../crates/hub-app/tests/support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+use seeded_fresh_account::SeededFreshAccountFixture;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hub_app::{HubApp, InitialVaultProtector};
@@ -32,7 +36,7 @@ async fn local_account_publishes_and_reuses_resolvable_hub_card() {
     let account_directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(account_directory.path())).unwrap();
     let password = VaultPassword::new("published-hub-card-test");
-    app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+    app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap();
     let node = app
         .unlock_local_device_password(&password, 1)
@@ -88,7 +92,7 @@ async fn large_account_publishes_and_resolves_proofless_hub_card() {
     let account_directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(account_directory.path())).unwrap();
     let password = VaultPassword::new("proofless-published-hub-card-test");
-    app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+    app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap();
     grow_governance_past_inline_limit(&app);
     let node = app
