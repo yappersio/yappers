@@ -9,11 +9,6 @@ use hub_app::HubApp;
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::EndpointMode;
 
-const MNEMONIC: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const RESOLVER_MNEMONIC: &str =
-    "legal winner thank year wave sausage worth useful legal winner thank yellow";
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_then_show_reuses_cli_friend_code() {
     let mailbox_directory = tempfile::tempdir().unwrap();
@@ -27,7 +22,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     .await
     .unwrap();
     let account_directory = tempfile::tempdir().unwrap();
-    import_account(account_directory.path(), MNEMONIC);
+    create_account(account_directory.path());
     let address = mailbox.endpoint_addr();
     let config_path = account_directory.path().join("mailbox-client.json");
     std::fs::write(
@@ -56,7 +51,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     let published_account = published["account_id"].as_str().unwrap();
 
     let resolver_directory = tempfile::tempdir().unwrap();
-    import_account(resolver_directory.path(), RESOLVER_MNEMONIC);
+    create_account(resolver_directory.path());
     let resolved = command(resolver_directory.path())
         .args([
             "--json",
@@ -315,21 +310,15 @@ fn assert_single_contact_accepted(data_dir: &std::path::Path) {
     assert_eq!(contacts[0].state, hub_core::wire::ContactState::ACCEPTED);
 }
 
-fn import_account(data_dir: &std::path::Path, mnemonic: &str) {
-    let mut child = command(data_dir)
-        .args(["--json", "account", "import"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+fn create_account(data_dir: &std::path::Path) {
+    // Creation is a fresh root, while word import now starts verified recovery.
+    // Suppress human-mode recovery words instead of exposing them to JSON/logs.
+    let output = command(data_dir)
+        .args(["account", "create"])
+        .stdout(Stdio::null())
+        .output()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{mnemonic}\n").as_bytes())
-        .unwrap();
-    assert_success(&child.wait_with_output().unwrap());
+    assert_success(&output);
 }
 
 fn command(data_dir: &std::path::Path) -> Command {
