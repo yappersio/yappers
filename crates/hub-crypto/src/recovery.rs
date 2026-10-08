@@ -121,7 +121,7 @@ fn create_header_fields_proof(
         return Err(CryptoError::InvalidProtocolBody);
     }
     let core = encode_canonical_body(body).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let fields = postcard::to_stdvec(ext).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let fields = postcard::to_allocvec(ext).map_err(|_| CryptoError::InvalidProtocolBody)?;
     let mut bytes = Vec::with_capacity(domain.len() + core.len() + fields.len());
     bytes.extend_from_slice(domain);
     bytes.extend_from_slice(&core);
