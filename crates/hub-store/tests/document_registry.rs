@@ -242,18 +242,38 @@ fn heads_and_document_size_are_bounded() {
 fn account_quota_is_independent_of_sync_offer_limit() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    for partition in 0..MAX_DOCUMENTS_PER_ACCOUNT as u32 {
+    let capacity = MAX_DOCUMENTS_PER_ACCOUNT.min(hub_store::MAX_DOCUMENTS_TOTAL);
+    assert!(capacity > MAX_DOCUMENT_PAGE_RECORDS);
+    for partition in 0..capacity as u32 {
         let descriptor = descriptor(4, partition);
         store
             .documents()
             .compare_and_replace(&descriptor, None, &[], &[])
             .unwrap();
     }
-    let over = descriptor(4, MAX_DOCUMENTS_PER_ACCOUNT as u32);
-    assert!(matches!(
-        store.documents().compare_and_replace(&over, None, &[], &[]),
-        Err(DocumentStoreError::AccountDocumentQuotaExceeded)
-    ));
+    let over = descriptor(4, capacity as u32);
+    let error = store
+        .documents()
+        .compare_and_replace(&over, None, &[], &[])
+        .unwrap_err();
+    if hub_store::MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT {
+        assert!(matches!(
+            error,
+            DocumentStoreError::TotalDocumentQuotaExceeded
+        ));
+    } else {
+        assert!(matches!(
+            error,
+            DocumentStoreError::AccountDocumentQuotaExceeded
+        ));
+    }
+    assert!(
+        store
+            .documents()
+            .get(over.account_id, over.document_id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

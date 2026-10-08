@@ -1341,7 +1341,10 @@ mod tests {
         write.commit().unwrap();
         drop(database);
         let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 100);
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
         assert_eq!(store.content_pins().get(content).unwrap(), before);
         assert!(
             store
@@ -1504,7 +1507,10 @@ mod tests {
         write.commit().unwrap();
         drop(database);
         let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 100);
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
         assert!(
             store
                 .room_scoped_member_count_cache_page(ROOM, None, 512)

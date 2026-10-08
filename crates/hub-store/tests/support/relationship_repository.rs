@@ -419,6 +419,23 @@ impl Fixture {
         marker: u8,
         sender_manifest: &DeviceManifest,
     ) -> (VerifiedPacket, Vec<u8>) {
+        self.relationship_packet_with_evidence(
+            event,
+            sequence,
+            marker,
+            sender_manifest,
+            std::slice::from_ref(event),
+        )
+    }
+
+    pub(super) fn relationship_packet_with_evidence(
+        &self,
+        event: &SignedRelationshipEvent,
+        sequence: u64,
+        marker: u8,
+        sender_manifest: &DeviceManifest,
+        events: &[SignedRelationshipEvent],
+    ) -> (VerifiedPacket, Vec<u8>) {
         let selected = decode_canonical_body::<RelationshipContactRequested>(
             event.unsigned.id_body.event_body.as_slice(),
         )
@@ -454,7 +471,14 @@ impl Fixture {
         let payload = FriendRequestPayload {
             version: WireVersion::new(),
             request_id: selected.request_id,
-            proof: self.proof(event),
+            proof: RelationshipLaneProofCarrier::active(
+                hub_core::relationship::RelationshipLaneProof {
+                    version: WireVersion::new(),
+                    target_event_id: event.unsigned.event_id,
+                    events: hub_core::relationship::RelationshipLaneEvents::new(events.to_vec())
+                        .unwrap(),
+                },
+            ),
             return_hub_card: card,
             display_name: selected.display_name,
             small_avatar: None,
@@ -589,6 +613,16 @@ impl Fixture {
         event: &SignedRelationshipEvent,
         governance: RelationshipGovernanceEvidence,
     ) -> RelationshipStaging {
+        self.staging_with_evidence(packet, event, governance, std::slice::from_ref(event))
+    }
+
+    pub(super) fn staging_with_evidence(
+        &self,
+        packet: &VerifiedPacket,
+        event: &SignedRelationshipEvent,
+        governance: RelationshipGovernanceEvidence,
+        events: &[SignedRelationshipEvent],
+    ) -> RelationshipStaging {
         let envelope = packet.envelope();
         let descriptor = RelationshipDocumentIdBody {
             version: WireVersion::new(),
@@ -596,11 +630,19 @@ impl Fixture {
             peer_account: self.account(),
             generation: 1,
         };
-        let proof = self.proof(event);
-        let records = RelationshipDocumentRecords::new(vec![
-            RelationshipDocumentRecord::relationship_event(event).unwrap(),
-        ])
-        .unwrap();
+        let proof =
+            RelationshipLaneProofCarrier::active(hub_core::relationship::RelationshipLaneProof {
+                version: WireVersion::new(),
+                target_event_id: event.unsigned.event_id,
+                events: hub_core::relationship::RelationshipLaneEvents::new(events.to_vec())
+                    .unwrap(),
+            });
+        let mut records = events
+            .iter()
+            .map(|event| RelationshipDocumentRecord::relationship_event(event).unwrap())
+            .collect::<Vec<_>>();
+        records.sort_by_key(|record| record.event_id);
+        let records = RelationshipDocumentRecords::new(records).unwrap();
         let body = RelationshipStagingHashBody {
             version: WireVersion::new(),
             local_account: self.peer,

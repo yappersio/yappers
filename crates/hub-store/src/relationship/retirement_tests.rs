@@ -623,9 +623,21 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         2
     );
     let next = fixture.event(2, Some(request.unsigned.event_id), 173);
-    let next_lane = fixture.reduce(&[request.clone(), next.clone()]);
-    let (packet, plaintext) = fixture.relationship_packet(&next, 2, 173);
-    let staging = fixture.staging(&packet, &next);
+    let next_events = [request.clone(), next.clone()];
+    let next_lane = fixture.reduce(&next_events);
+    let (packet, plaintext) = fixture.relationship_packet_with_evidence(
+        &next,
+        2,
+        173,
+        &fixture.sender_manifest,
+        &next_events,
+    );
+    let staging = fixture.staging_with_evidence(
+        &packet,
+        &next,
+        fixture.sender_governance.clone(),
+        &next_events,
+    );
     store
         .relationships()
         .receive_staged_relationship(&packet, &plaintext, &staging, &next_lane, |context| {

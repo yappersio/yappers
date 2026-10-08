@@ -1204,6 +1204,7 @@ mod tests {
             .unwrap();
         let mut revoked_operations = history.clone();
         revoked_operations.extend([competing.clone(), revoked.clone()]);
+        revoked_operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
         let revoked_complete =
             hub_viewbase::validate_complete_governance(account, &revoked_operations).unwrap();
         let revoked_manifest = revoked_complete

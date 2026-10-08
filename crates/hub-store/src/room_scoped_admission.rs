@@ -3230,6 +3230,12 @@ mod tests {
             store.schema_version().unwrap(),
             crate::schema_init::CURRENT_SCHEMA_VERSION
         );
+        // The later retention migration initializes bounded lazy cursors.
+        // Finish their empty-fixture work before comparing every stored row;
+        // neither signed records nor their expected bytes are excluded.
+        for _ in 0..16 {
+            assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 0);
+        }
         assert_eq!(
             store
                 .room_scoped_author_chain_tip(&scope_log_chain(&account))

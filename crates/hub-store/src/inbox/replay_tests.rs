@@ -587,7 +587,7 @@ fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substi
             fixture.receiver.generation(),
         )
         .unwrap();
-    assert_eq!(recovered, Some(expected));
+    assert_eq!(recovered, Some(expected.clone()));
 
     let mut altered_body = envelope.clone();
     let mut ciphertext = altered_body.ciphertext.as_slice().to_vec();
@@ -602,7 +602,6 @@ fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substi
 
     for (case, altered) in [
         ("packet-id body", altered_body),
-        ("explicit packet id", altered_id),
         ("device signature", altered_signature),
     ] {
         let error = reopened
@@ -616,6 +615,34 @@ fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substi
             .expect_err(case);
         assert!(matches!(error, InboxStoreError::PacketConflict), "{case}");
     }
+    // A different packet ID cannot borrow the other retained packet's receipt:
+    // its sender/sequence binding differs before indexed evidence is consulted.
+    assert_eq!(
+        reopened
+            .inbox()
+            .lookup_authoritative_receipt_for_exact_envelope(
+                &altered_id,
+                fixture.receiver_manifest.id_body.account_id,
+                fixture.receiver.device_id(),
+                fixture.receiver.generation(),
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        reopened
+            .inbox()
+            .lookup_authoritative_receipt(&packet)
+            .unwrap(),
+        Some(expected)
+    );
+    assert!(
+        reopened
+            .inbox()
+            .lookup_authoritative_receipt(&second)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -2956,7 +2983,7 @@ fn schema_101_retention_upgrade_rolls_back_then_backfills_orphans_and_retries_on
     // metadata outlived its replay binding in that schema, without a live payload.
     let database = redb::Database::create(&database_path).unwrap();
     let write = database.begin_write().unwrap();
-    write.delete_table(schema::INBOX_RETENTION).unwrap();
+    crate::schema_init::rewind_in_write(&write, 101);
     let encoded = super::codec::encode_receipt_bytes(
         &hub_core::codec::encode_canonical_body(&old_receipt).unwrap(),
         super::codec::derive_envelope_commitment(old.envelope()).unwrap(),
@@ -2977,11 +3004,6 @@ fn schema_101_retention_upgrade_rolls_back_then_backfills_orphans_and_retries_on
             delivery_key(old.envelope().delivery_id).as_slice(),
             saved_delivery.as_slice(),
         )
-        .unwrap();
-    write
-        .open_table(schema::META)
-        .unwrap()
-        .insert(schema::SCHEMA_VERSION_KEY, 101)
         .unwrap();
     write.commit().unwrap();
     drop(database);
