@@ -48,10 +48,14 @@ android {
             isProfileable = releaseBenchmark
             isMinifyEnabled = true
             proguardFiles(
-                *fileTree(".") { include("**/*.pro") }
+                *fileTree(".") {
+                    include("**/*.pro")
+                    exclude("**/proguard-benchmark-tests.pro")
+                }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
                     .toList().toTypedArray()
             )
+            if (releaseBenchmark) proguardFiles("proguard-benchmark-tests.pro")
         }
     }
     kotlinOptions {

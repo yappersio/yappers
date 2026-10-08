@@ -34,7 +34,7 @@ try {
     $env:ANDROID_HOME = $AndroidSdk
     $env:ANDROID_NDK_HOME = $AndroidNdk
     $env:NDK_HOME = $AndroidNdk
-    $env:CARGO_BUILD_JOBS = '12'
+    if (!$env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
     $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = '3'
     $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
     $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'

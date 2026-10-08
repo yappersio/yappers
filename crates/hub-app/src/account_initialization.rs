@@ -4,7 +4,7 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId},
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 use hub_crypto::PendingPlatformVaultRecord;
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
@@ -109,7 +109,7 @@ impl HubApp {
     /// Creates the account with its root vault sealed by the OS keystore,
     /// and its device vault too, or (test round 1, T30) with the app
     /// password `device_password` (see `app_password.rs`).
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     pub async fn create_account_platform_user(
         &self,
         device_password: Option<&VaultPassword>,
@@ -139,7 +139,7 @@ impl HubApp {
         Ok(outcome)
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     pub async fn create_account_platform_user(
         &self,
         device_password: Option<&VaultPassword>,
@@ -162,7 +162,7 @@ impl HubApp {
     }
 
     /// Imports the account as `create_account_platform_user` creates one.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     pub async fn import_account_platform_user(
         &self,
         words: &str,
@@ -182,7 +182,7 @@ impl HubApp {
         Ok(outcome)
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     pub async fn import_account_platform_user(
         &self,
         words: &str,
@@ -194,7 +194,7 @@ impl HubApp {
             .await
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     fn open_mobile_initial_password(
         &self,
         outcome: &AccountInitializationOutcome,
@@ -297,7 +297,10 @@ impl HubApp {
         self.install_and_activate_account(identity, &material, backup_words, backup_pending)
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    // Android has the injected native Keystore provider. Only iOS still
+    // requires the password fallback; an optional password seals the device,
+    // while the recovery root remains protected by the platform provider.
+    #[cfg(not(target_os = "ios"))]
     async fn initialize_account_platform_user(
         &self,
         mnemonic: AccountMnemonic,
@@ -614,13 +617,13 @@ fn prepare_account_material(
 
 /// The device vault of an account created or imported for the platform user:
 /// sealed by the OS keystore, or (test round 1, T30) by the app password.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 enum InitialDeviceVault {
     Platform(PendingPlatformVaultRecord),
     Password(VaultRecord),
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 impl InitialDeviceVault {
     fn record(&self) -> &VaultRecord {
         match self {
@@ -642,7 +645,7 @@ impl InitialDeviceVault {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 async fn discard_pending_vaults(root: PendingPlatformVaultRecord, device: InitialDeviceVault) {
     let _ = root.discard().await;
     device.discard().await;

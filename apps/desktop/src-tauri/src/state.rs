@@ -857,6 +857,72 @@ impl DesktopStateError {
 }
 
 fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {
+    // Bounded diagnostics: never log profile fields, vaults, or error prose.
+    // In particular, a first photo write may fail at filesystem publication
+    // while a retry reads its retained staging copy. Keep its errno visible.
+    if let ProfileAuthoringError::Photo(hub_app::ProfilePhotoError::Io(io)) = &error {
+        tracing::warn!(kind = ?io.kind(), errno = io.raw_os_error(), "profile photo filesystem operation failed");
+    }
+    let reason = match &error {
+        ProfileAuthoringError::AccountNotInitialized => "account_not_initialized",
+        ProfileAuthoringError::InvalidAvatar(_) => "invalid_avatar",
+        ProfileAuthoringError::LocalDeviceMismatch => "local_device_mismatch",
+        ProfileAuthoringError::LocalDeviceInactive => "local_device_inactive",
+        ProfileAuthoringError::RevisionExhausted => "revision_exhausted",
+        ProfileAuthoringError::SourceSequenceExhausted => "source_sequence_exhausted",
+        ProfileAuthoringError::OperationRejected => "operation_rejected",
+        ProfileAuthoringError::ConcurrentSourceUpdates => "concurrent_source_updates",
+        ProfileAuthoringError::CommittedProjectionPending { .. } => "projection_pending",
+        ProfileAuthoringError::CommittedRecoveryPending { .. } => "recovery_pending",
+        ProfileAuthoringError::Canonical(_) => "canonical",
+        ProfileAuthoringError::Limit(_) => "limit",
+        ProfileAuthoringError::Crypto(_) => "crypto",
+        ProfileAuthoringError::Store(_) => "store",
+        ProfileAuthoringError::Photo(_) => "photo",
+        ProfileAuthoringError::Source(_) => "source",
+        ProfileAuthoringError::Document(_) => "document",
+        ProfileAuthoringError::Publication(_) => "publication",
+        ProfileAuthoringError::Rebuild(_) => "rebuild",
+        ProfileAuthoringError::Recovery(_) => "recovery",
+    };
+    tracing::warn!(reason, "profile authoring failed");
+    #[cfg(target_os = "android")]
+    {
+        let category = match &error {
+            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+            )) => "rebuild_store_candidate_changed",
+            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
+            )) => "rebuild_store_candidate_mismatch",
+            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::InvalidCheckpoint,
+            )) => "rebuild_store_invalid_checkpoint",
+            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(_)) => {
+                "rebuild_store"
+            }
+            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Prepare(_)) => {
+                "rebuild_prepare"
+            }
+            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Authority(_)) => {
+                "rebuild_authority"
+            }
+            ProfileAuthoringError::Photo(hub_app::ProfilePhotoError::Io(_)) => "photo_io",
+            ProfileAuthoringError::Photo(hub_app::ProfilePhotoError::Invalid) => "photo_invalid",
+            ProfileAuthoringError::Photo(hub_app::ProfilePhotoError::Unauthorized) => {
+                "photo_unauthorized"
+            }
+            ProfileAuthoringError::Photo(hub_app::ProfilePhotoError::Authority(_)) => {
+                "photo_authority"
+            }
+            _ => reason,
+        };
+        let io = match &error {
+            ProfileAuthoringError::Photo(hub_app::ProfilePhotoError::Io(io)) => Some(io),
+            _ => None,
+        };
+        android_profile_diagnostic(category, io);
+    }
     match error {
         ProfileAuthoringError::InvalidAvatar(error) => {
             DesktopStateError::ProfileAvatarInvalid(error)
@@ -866,6 +932,35 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
             DesktopStateError::ProfileRefreshPending
         }
         _ => DesktopStateError::ProfileUpdate,
+    }
+}
+
+/// The mobile log ring has no export API. Forward only bounded, public error
+/// categories to Android's system log, never an error's Display/Debug text.
+#[cfg(target_os = "android")]
+fn android_profile_diagnostic(category: &'static str, io: Option<&std::io::Error>) {
+    use std::ffi::{CString, c_char, c_int};
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    // android/log.h: UNKNOWN=0, DEFAULT=1, VERBOSE=2, DEBUG=3, INFO=4, WARN=5.
+    const ANDROID_LOG_WARN: c_int = 5;
+    let text = match io {
+        Some(io) => format!(
+            "category={category} io_kind={:?} errno={:?}",
+            io.kind(),
+            io.raw_os_error()
+        ),
+        None => format!("category={category}"),
+    };
+    let (Ok(tag), Ok(text)) = (CString::new("YappersProfile"), CString::new(text)) else {
+        return;
+    };
+    // SAFETY: the documented NDK function consumes two NUL-terminated strings
+    // synchronously. Both owned CStrings remain alive throughout this call.
+    unsafe {
+        let _ = __android_log_write(ANDROID_LOG_WARN, tag.as_ptr(), text.as_ptr());
     }
 }
 

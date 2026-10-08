@@ -113,6 +113,12 @@ export const lockMessages: MessageCatalog["lock"] = {
 
   settings: {
     groupTitle: "Uygulama parolası",
+    groupDescriptionOffMobile: "Hub başlarken parola iste. Bu cihazı kilitlemek için Şimdi kilitle'yi kullan.",
+    groupDescriptionOnMobile: "Hub başlarken parolayı ister. İstediğin zaman Şimdi kilitle'yi kullanabilirsin.",
+    protectsMobile: "Kilit, bu cihazı kullanan diğer kişileri Hub'dan uzak tutar. Yeniden başlattıktan sonra parolayı girene kadar cihaz anahtarları mühürlü kalır. Ele geçirilmiş bir cihazı korumaz.",
+    removeDescriptionMobile: "Hub artık parola istemez. Bu cihazın anahtarları cihazın güvenli depolamasına döner.",
+    removeConfirmDescriptionMobile: "Hub başlarken ya da kilitlenirken artık parola istemez. Bu cihazı kullanan herkes Hub'ı açabilir. Daha sonra yeni bir parola belirleyebilirsin.",
+    idleDescriptionMobile: "Hub'da bu kadar süre etkileşim olmazsa kilitle. Bu cihazda saklanır.",
     groupDescriptionOff:
       "Hub başlarken parola iste ve Hub'ı kilit düğmesiyle ya da Ctrl+L ile kilitle.",
     groupDescriptionOn:

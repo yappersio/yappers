@@ -65,6 +65,9 @@ impl DesktopState {
         let _operation = self.operations.lock().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
+            tracing::warn!(reason = "stale_device_binding", "profile update refused");
+            #[cfg(target_os = "android")]
+            super::android_profile_diagnostic("stale_device_binding", None);
             return Err(DesktopStateError::ProfileUpdate);
         }
         let result = self
@@ -237,6 +240,102 @@ mod tests {
         assert_eq!(encoded["account"]["profile"]["revision"], 1);
     }
 
+    /// The mobile failure was a successful password reseal followed by
+    /// `profile_update_failed`. Exercise the production state binding and
+    /// authoring path, including a reopened password vault, before changing it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn profile_avatar_save_survives_app_password_set_change_and_restart() {
+        async fn save(state: &DesktopState, name: &str, photo: &[u8]) -> String {
+            let result = state
+                .update_profile(
+                    name.to_owned(),
+                    "password regression".to_owned(),
+                    "available".to_owned(),
+                    Some(set(photo)),
+                    None,
+                )
+                .await;
+            let snapshot = match result {
+                Ok(snapshot) => snapshot,
+                Err(mapped) => {
+                    // Preserve the narrower cause in red test output rather
+                    // than guessing from the deliberately bounded UI code.
+                    let (device, binding) = state
+                        .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+                        .await
+                        .expect("diagnostic device unlock");
+                    let _operation = state.operations.lock().await;
+                    let binding_current = state.device_binding_is_current(&binding, &device);
+                    let update = ProfileUpdate {
+                        avatar: avatar_update(Some(set(photo))).unwrap(),
+                        ..validate_profile(name.to_owned(), String::new(), String::new()).unwrap()
+                    };
+                    let authoring = state.app.profile_authoring().set(
+                        device.signing_device(),
+                        update,
+                        now_ms().unwrap(),
+                    );
+                    device.lock();
+                    panic!(
+                        "mapped={mapped:?}; binding_current={binding_current}; authoring={authoring:?}"
+                    );
+                }
+            };
+            let encoded = serde_json::to_value(snapshot).unwrap();
+            assert_eq!(encoded["account"]["profile"]["displayName"], name);
+            assert_eq!(encoded["account"]["profile"]["hasAvatar"], true);
+            let account = encoded["account"]["accountId"].as_str().unwrap().to_owned();
+            assert_eq!(state.profile_avatar(account.clone()).unwrap(), photo);
+            account
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let created = state.create_account().await.unwrap();
+        let words = created.backup_words.split_whitespace().collect::<Vec<_>>();
+        let verification = created
+            .verification_positions
+            .map(|position| words[position].to_owned());
+        state
+            .confirm_account_backup(verification.to_vec())
+            .await
+            .unwrap();
+        let baseline_photo = png(64, 64, 300);
+        let password_photo = png(80, 80, 350);
+        let account = save(&state, "Before password", &baseline_photo).await;
+        state
+            .app_password_set(None, "regression first".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(save(&state, "After set", &password_photo).await, account);
+        state
+            .app_password_set(
+                Some("regression first".to_owned()),
+                "regression second".to_owned(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save(&state, "After change", &baseline_photo).await, account);
+        drop(state);
+
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert!(state.app_password_keys_sealed());
+        state
+            .app_unlock("regression second".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(
+            save(&state, "After restart", &password_photo).await,
+            account
+        );
+        state
+            .app_password_remove("regression second".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(save(&state, "After remove", &baseline_photo).await, account);
+    }
+
     /// A PNG container of `width` x `height` and exactly `total` bytes, its
     /// `IDAT` filler: a small avatar's checks read no pixel and no CRC.
     fn png(width: u32, height: u32, total: usize) -> Vec<u8> {
@@ -255,6 +354,40 @@ mod tests {
             encoded.extend_from_slice(&[0; 4]);
         }
         encoded
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn first_avatar_after_password_account_backup_is_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let created = state
+            .create_account_with_password(Some("initial profile regression".to_owned()))
+            .await
+            .unwrap();
+        let words = created.backup_words.split_whitespace().collect::<Vec<_>>();
+        let verification = created
+            .verification_positions
+            .map(|position| words[position].to_owned());
+        state
+            .confirm_account_backup(verification.to_vec())
+            .await
+            .unwrap();
+        let photo = png(64, 64, 301);
+        let snapshot = state
+            .update_profile(
+                "First profile".to_owned(),
+                String::new(),
+                "Custom status".to_owned(),
+                Some(set(&photo)),
+                None,
+            )
+            .await
+            .expect("the first profile photo after backup must publish without retry");
+        let encoded = serde_json::to_value(snapshot).unwrap();
+        let account = encoded["account"]["accountId"].as_str().unwrap().to_owned();
+        assert_eq!(encoded["account"]["profile"]["status"], "Custom status");
+        assert_eq!(state.profile_avatar(account).unwrap(), photo);
     }
 
     fn set(bytes: &[u8]) -> ProfileAvatarInput {

@@ -4,6 +4,7 @@
 
 import { enCatalog } from "../../i18n/catalogs/en";
 import type { MessageCatalog } from "../../i18n/types";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 let current: MessageCatalog["lock"] = enCatalog.lock;
 
@@ -12,5 +13,17 @@ export function setLockCopy(copy: MessageCatalog["lock"]): void {
 }
 
 export function lockCopy(): MessageCatalog["lock"] {
-  return current;
+  return platformLockCopy(current);
+}
+
+export function platformLockCopy(copy: MessageCatalog["lock"], mobile = isMobileRuntime()): MessageCatalog["lock"] {
+  if (!mobile) return copy;
+  return { ...copy, settings: { ...copy.settings,
+    groupDescriptionOff: copy.settings.groupDescriptionOffMobile,
+    groupDescriptionOn: copy.settings.groupDescriptionOnMobile,
+    protects: copy.settings.protectsMobile,
+    removeDescription: copy.settings.removeDescriptionMobile,
+    removeConfirmDescription: copy.settings.removeConfirmDescriptionMobile,
+    idleDescription: copy.settings.idleDescriptionMobile,
+  } };
 }

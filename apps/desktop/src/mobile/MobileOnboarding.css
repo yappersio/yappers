@@ -1,0 +1,140 @@
+/* Mobile presentation of the existing gated onboarding/recovery owners. */
+@layer hub.a11y {
+  :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root {
+    --hub-layout-chrome-h: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + var(--hub-control-sm));
+    --onb-margin: var(--hub-space-4);
+    --onb-pad-inline: var(--hub-space-4);
+    --onb-pad-block: var(--hub-space-4);
+    --onb-gap: var(--hub-space-4);
+    block-size: var(--hub-mobile-viewport-height, 100dvh);
+    inset-block-end: auto;
+  }
+  :root[data-mobile-runtime] .hub-scope-shell.hub-part-window-strip[data-pre-product] {
+    box-sizing: border-box;
+    block-size: var(--hub-layout-chrome-h);
+    padding-block-start: var(--hub-mobile-safe-top, env(safe-area-inset-top));
+    padding-inline: var(--hub-space-4);
+  }
+  :root[data-mobile-runtime] .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-root {
+    position: absolute;
+    inset: var(--hub-layout-chrome-h) 0 var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-mobile-runtime] .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
+    grid-column: 1 / -1;
+    padding: var(--hub-space-4);
+    place-items: stretch;
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-root {
+    --_pad-inline: var(--hub-space-4);
+    --_pad-block: var(--hub-space-4);
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-root[data-kind="journey"] {
+    block-size: 100%;
+    max-block-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-root[data-kind="notice"] {
+    align-self: center;
+    inline-size: 100%;
+    max-block-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-title {
+    font-size: var(--hub-space-5);
+    line-height: 1.4;
+    text-wrap: pretty;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-topline {
+    flex-wrap: wrap;
+    gap: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-progress {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-content {
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
+    scrollbar-gutter: auto;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-actions > .hub-scope-button {
+    flex: 1;
+    min-inline-size: 0;
+    margin-inline-start: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-actions > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-actions .hub-scope-button.hub-part-label {
+    white-space: normal;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="backup"] .hub-scope-onboarding-card.hub-part-actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="backup"] .hub-scope-onboarding-card.hub-part-actions > :last-child {
+    grid-column: 1 / -1;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-choices {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--hub-space-4);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-choice {
+    padding: var(--hub-space-4);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-word-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-word-cell {
+    gap: var(--hub-space-2);
+    padding-inline: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .hub-scope-seed-composer.hub-part-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-verify-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-profile-head {
+    display: grid;
+    gap: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding.hub-part-profile-fields {
+    gap: var(--hub-space-4);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-root {
+    scrollbar-gutter: auto;
+  }
+  :root[data-mobile-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-lead {
+    display: none;
+  }
+  :root[data-mobile-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-header {
+    gap: var(--hub-space-1);
+    margin-block-end: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding.hub-part-profile-preview {
+    display: none;
+  }
+}
