@@ -3,6 +3,11 @@ export function isMobileRuntime(userAgent: string = globalThis.navigator?.userAg
   return /Android|iPhone|iPad|iPod/iu.test(userAgent);
 }
 
+/** Android has a native Keystore provider; unsupported mobile targets keep their gates. */
+export function isAndroidRuntime(userAgent: string = globalThis.navigator?.userAgent ?? ""): boolean {
+  return /Android/iu.test(userAgent);
+}
+
 /** Keeps fixed app roots inside the visible WebView while the software keyboard is open. */
 export function installMobileViewportMetrics(): () => void {
   const viewport = globalThis.window?.visualViewport;

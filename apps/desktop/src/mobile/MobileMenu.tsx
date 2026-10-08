@@ -10,6 +10,7 @@ import type { HubMenuTrigger, HubMenuTriggerProps, HubContextMenuTargetProps } f
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../shared/ui/overlay/useLayerRoot";
 import "./MobileMenu.css";
+import { settleMobileSpring } from "./mobileSpring";
 
 /** The existing menu model presented as touch controls, without replacing feature actions. */
 export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, id: suppliedId }: {
@@ -29,6 +30,9 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
   const generation = useRef(0);
   const dragging = useRef<{ id: number; y: number; time: number; lastY: number; velocity: number; distance: number; height: number } | null>(null);
   const suppressHandleClick = useRef(0);
+  const settle = useRef<{ stop(): void } | null>(null);
+  const sheetOffset = useRef(0);
+  useEffect(() => () => settle.current?.stop(), []);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   // Read submenu entries from the current model, so checked values and async feature state stay live.
@@ -95,8 +99,10 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
   }
   function dragStart(event: PointerEvent<HTMLButtonElement>) {
     if (!event.isPrimary || event.button !== 0) return;
+    settle.current?.stop();
+    surface.current?.removeAttribute("data-settling");
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragging.current = { id: event.pointerId, y: event.clientY, lastY: event.clientY, time: performance.now(), velocity: 0,
+    dragging.current = { id: event.pointerId, y: event.clientY - sheetOffset.current, lastY: event.clientY, time: performance.now(), velocity: 0,
       distance: 0, height: surface.current?.getBoundingClientRect().height ?? window.innerHeight };
     surface.current?.setAttribute("data-dragging", "");
   }
@@ -110,6 +116,7 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     drag.distance = event.clientY - drag.y;
     const offset = drag.distance < 0 ? -Math.sqrt(-drag.distance) * 2
       : drag.distance > drag.height ? drag.height + Math.sqrt(drag.distance - drag.height) * 2 : drag.distance;
+    sheetOffset.current = offset;
     surface.current?.style.setProperty("--sheet-drag", `${offset}px`);
   }
   function dragEnd(cancelled = false) {
@@ -117,8 +124,15 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     dragging.current = null;
     suppressHandleClick.current = performance.now() + 300;
     surface.current?.removeAttribute("data-dragging");
-    surface.current?.style.setProperty("--sheet-drag", "0px");
-    if (!cancelled && drag !== null && (drag.distance > 96 || (drag.distance > 32 && performance.now() - drag.time < 100 && drag.velocity > .65))) close();
+    if (drag === null || surface.current === null) return;
+    const dismiss = !cancelled && (drag.distance > 96 || (drag.distance > 32 && performance.now() - drag.time < 100 && drag.velocity > .65));
+    const target = surface.current;
+    target.setAttribute("data-settling", "true");
+    settle.current = settleMobileSpring(sheetOffset.current, dismiss ? drag.height + 24 : 0,
+      performance.now() - drag.time < 100 ? drag.velocity : 0, offset => {
+        sheetOffset.current = offset;
+        target.style.setProperty("--sheet-drag", `${offset}px`);
+      }, () => { target.removeAttribute("data-settling"); if (dismiss) close(); });
   }
   function row(key: string, disabled: boolean, action: () => void, body: ReactNode, checked?: boolean, role?: "menuitemcheckbox" | "menuitemradio", tone?: string, shortcut?: string, submenu = false) {
     return <button key={key} type="button" className="mobile-menu-row" role={role ?? "menuitem"}

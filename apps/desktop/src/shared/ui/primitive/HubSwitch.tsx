@@ -1,5 +1,6 @@
 import { anatomyClass } from "../anatomy";
 import { useId, type ReactNode } from "react";
+import { mobileHaptic } from "../../../mobile/mobileHaptic";
 
 import { HubSpinner } from "./HubSpinner";
 
@@ -67,7 +68,7 @@ export function HubSwitch({
         onChange={(event) => {
           // Busy: the value is controlled, so ignoring the change lets React
           // restore it; the input keeps focus (native disabled would drop it).
-          if (!busy) onCheckedChange(event.target.checked);
+          if (!busy) { mobileHaptic("toggle"); onCheckedChange(event.target.checked); }
         }} className="hub-has-scope hub-scope-switch hub-has-part hub-part-input"
       />
       <span data-scope="switch" data-part="track" data-state={state} aria-hidden="true" className="hub-has-scope hub-scope-switch hub-has-part hub-part-track">

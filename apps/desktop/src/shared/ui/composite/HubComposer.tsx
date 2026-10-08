@@ -1,5 +1,6 @@
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { MobileAttachmentButton } from "../../../mobile/MobileAttachmentButton";
+import { mobileHaptic } from "../../../mobile/mobileHaptic";
 // Composer (design-system 6.50, 8.2 B and C): a form with a multi-line input
 // that grows from one to eight rows, a fixed square send box that morphs
 // through its phases, a context strip for editing a message, a feedback
@@ -264,7 +265,7 @@ export function HubComposer({
   const determinate = sending && sendProgress !== undefined && sendProgress !== null;
 
   function submit() {
-    if (activatable) onSubmit();
+    if (activatable) { mobileHaptic("send"); onSubmit(); }
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {

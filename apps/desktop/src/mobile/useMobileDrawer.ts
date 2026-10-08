@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { layerStack, useLayer } from "../shared/ui/overlay/layerStack";
+import { settleMobileSpring } from "./mobileSpring";
 
 export type MobileDrawerSide = "left" | "right";
 type Drag = {
@@ -16,23 +17,40 @@ export function useMobileDrawer(enabled = true) {
   const drag = useRef<Drag | null>(null);
   const frame = useRef(0);
   const suppressClick = useRef(false);
+  const positions = useRef({ left: 0, right: 0 });
+  const settling = useRef<Partial<Record<MobileDrawerSide, { stop(): void }>>>({});
+  const release = useRef<{ side: MobileDrawerSide; velocity: number } | null>(null);
   const element = (which: MobileDrawerSide) => which === "left" ? leftRef.current : rightRef.current;
 
   function paint(which: MobileDrawerSide, offset: number, width: number, moving: boolean) {
     const target = element(which);
     if (!target) return;
+    positions.current[which] = offset;
     target.dataset.dragging = moving ? "true" : "false";
     target.dataset.exposed = moving || offset > 0 ? "true" : "false";
     target.style.transform = `translate3d(${(which === "left" ? 1 : -1) * (offset - width)}px,0,0)`;
     if (scrimRef.current) {
       scrimRef.current.dataset.dragging = moving ? "true" : "false";
-      scrimRef.current.style.opacity = String(Math.min(1, offset / width));
+      const leftWidth = leftRef.current?.getBoundingClientRect().width ?? width;
+      const rightWidth = rightRef.current?.getBoundingClientRect().width ?? width;
+      scrimRef.current.style.opacity = String(Math.max(0, Math.min(1,
+        Math.max(positions.current.left / Math.max(1, leftWidth), positions.current.right / Math.max(1, rightWidth)))));
     }
   }
 
-  function settle(which: MobileDrawerSide, open: boolean) {
+  function settle(which: MobileDrawerSide, open: boolean, velocity = 0) {
     const target = element(which);
-    if (target) paint(which, open ? target.getBoundingClientRect().width : 0, target.getBoundingClientRect().width, false);
+    if (!target) return;
+    settling.current[which]?.stop();
+    const width = target.getBoundingClientRect().width;
+    target.dataset.settling = "true";
+    if (scrimRef.current) scrimRef.current.dataset.settling = "true";
+    settling.current[which] = settleMobileSpring(positions.current[which], open ? width : 0, velocity,
+      offset => paint(which, offset, width, false), () => {
+        target.dataset.settling = "false";
+        if (!open) target.dataset.exposed = "false";
+        if (leftRef.current?.dataset.settling !== "true" && rightRef.current?.dataset.settling !== "true" && scrimRef.current) scrimRef.current.dataset.settling = "false";
+      });
   }
 
   const layer = useLayer(side !== null, {
@@ -40,11 +58,14 @@ export function useMobileDrawer(enabled = true) {
     onDismiss: () => setSide(null), returnFocus: true, dismissOnOutsidePress: false,
   });
   useLayoutEffect(() => {
-    for (const which of ["left", "right"] as const) settle(which, which === side);
-    if (scrimRef.current) scrimRef.current.style.opacity = side === null ? "0" : "1";
+    for (const which of ["left", "right"] as const) settle(which, which === side, release.current?.side === which ? release.current.velocity : 0);
+    release.current = null;
     if (side) element(side)?.querySelector<HTMLElement>('button,a[href],[tabindex="0"]')?.focus({ preventScroll: true });
   }, [side]);
-  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
+  useEffect(() => () => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    settling.current.left?.stop(); settling.current.right?.stop();
+  }, []);
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
     if (event.isPrimary) suppressClick.current = false;
@@ -72,6 +93,15 @@ export function useMobileDrawer(enabled = true) {
       if (!target) return;
       current.width = target.getBoundingClientRect().width;
       if (current.width === 0) return;
+      settling.current.left?.stop(); settling.current.right?.stop();
+      if (leftRef.current) leftRef.current.dataset.settling = "false";
+      if (rightRef.current) rightRef.current.dataset.settling = "false";
+      if (scrimRef.current) scrimRef.current.dataset.settling = "false";
+      target.dataset.settling = "false";
+      const other = current.side === "left" ? "right" : "left";
+      const otherTarget = element(other);
+      if (otherTarget) paint(other, 0, otherTarget.getBoundingClientRect().width, false);
+      current.start = positions.current[current.side];
       current.captured = true;
       window.dispatchEvent(new Event("hub:mobile-swipe-start"));
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -105,8 +135,9 @@ export function useMobileDrawer(enabled = true) {
     const velocity = event.timeStamp - current.time < 100 ? current.velocity * direction : 0;
     const open = cancelled ? side === current.side : Math.abs(velocity) > 0.45
       ? velocity > 0 : current.offset > current.width * (current.start > 0 ? 0.6 : 0.4);
-    settle(current.side, open);
-    setSide(open ? current.side : null);
+    const nextSide = open ? current.side : null;
+    if (nextSide === side) settle(current.side, open, velocity);
+    else { release.current = { side: current.side, velocity }; setSide(nextSide); }
   }
 
   return { side, setSide, leftRef, rightRef, scrimRef, gestureProps: {

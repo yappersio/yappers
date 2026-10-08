@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 
-type Entry = { id: number; close: () => boolean | void; active: boolean; committed: boolean };
+type Entry = { id: number; close: () => boolean | void; active: boolean; committed: boolean; kind: "layer" | "route" };
 const entries: Entry[] = [];
 let nextId = 0;
 let installed = false;
@@ -51,9 +51,9 @@ function commit(entry: Entry) {
   window.history.pushState({ ...window.history.state, [KEY]: entry.id }, "");
 }
 
-function push(close: () => boolean | void): Entry {
+function push(close: () => boolean | void, kind: Entry["kind"] = "layer"): Entry {
   install();
-  const entry = { id: ++nextId, close, active: true, committed: false };
+  const entry = { id: ++nextId, close, active: true, committed: false, kind };
   entries.push(entry);
   // Keep session callbacks bounded even when the user switches routes for a long time.
   while (entries.length > 32) entries.shift()!.active = false;
@@ -95,10 +95,24 @@ export function useMobileRouteHistory(pathname: string, restore: (path: string) 
       restoring.current = false;
       return;
     }
+    // Switching top-level tabs starts a destination, rather than adding an endless Back chain.
+    if (["/home", "/messages", "/messages/classic", "/activity", "/you"].includes(pathname)) {
+      for (const entry of entries.filter(item => item.kind === "route")) {
+        entry.active = false;
+        entries.splice(entries.indexOf(entry), 1);
+      }
+      publish();
+      return;
+    }
     push(() => {
       restoring.current = true;
       callback.current(before);
-    });
+    }, "route");
+    for (const entry of entries.filter(item => item.kind === "route").slice(0, -16)) {
+      entry.active = false;
+      entries.splice(entries.indexOf(entry), 1);
+    }
+    publish();
   }, [pathname]);
   const mounted = useRef(false);
   useLayoutEffect(() => {

@@ -9,6 +9,7 @@ import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
 import "./mobile/MobileSurfaces.css";
+import "./mobile/MobileFeel.css";
 import { installMobileNativeMetrics } from "./mobile/nativeMetrics";
 
 if (isMobileRuntime()) {
