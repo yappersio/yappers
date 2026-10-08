@@ -29,7 +29,7 @@ use super::{
     artifact_authority::{
         InboundArtifactAuthority, OutboundArtifactAuthority, invalid_artifact_authority,
     },
-    connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool},
+    connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool, PooledRequest},
     friend_request::{FriendReceipt, PreparedFriendReceipt},
 };
 
@@ -114,8 +114,7 @@ impl FriendPacketClient {
         };
         drop(authority_admission);
         // Every request on a pooled connection settles, so the pool can close it once idle.
-        self.connections
-            .settle(endpoint.id(), &connection, result.is_ok());
+        connection.finish(result.is_ok());
         result
     }
 
@@ -125,18 +124,37 @@ impl FriendPacketClient {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-    ) -> Result<(Arc<HubConnection>, HubBiStream), FriendPacketClientError> {
+    ) -> Result<(PooledRequest, HubBiStream), FriendPacketClientError> {
         let local = endpoint.id();
         timeout(self.dialer.limits().post_alpn_accept_timeout, async {
-            if let Some(connection) = self.connections.checkout(local, destination.id) {
+            if let Some(connection) =
+                self.connections
+                    .checkout(local, destination.id, HubProtocol::FriendPacket)
+            {
                 match connection.open_bi().await {
                     Ok(stream) => return Ok((connection, stream)),
-                    Err(_) => self.connections.settle(local, &connection, false),
+                    Err(_) => connection.finish(false),
+                }
+            }
+            let _dial = self
+                .connections
+                .dial_guard(local, destination.id, HubProtocol::FriendPacket)
+                .await
+                .map_err(HubConnectError::from)?;
+            if let Some(connection) =
+                self.connections
+                    .checkout(local, destination.id, HubProtocol::FriendPacket)
+            {
+                match connection.open_bi().await {
+                    Ok(stream) => return Ok((connection, stream)),
+                    Err(_) => connection.finish(false),
                 }
             }
             let connection = Arc::new(self.dialer.connect(endpoint, destination).await?);
+            let connection = self
+                .connections
+                .insert(local, HubProtocol::FriendPacket, connection);
             let stream = connection.open_bi().await?;
-            self.connections.insert(local, Arc::clone(&connection));
             Ok((connection, stream))
         })
         .await

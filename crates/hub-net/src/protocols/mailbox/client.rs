@@ -20,7 +20,7 @@ use hub_core::{
     wire::{MailboxItemKind, MailboxOperation, MailboxRecordRole},
 };
 
-use super::super::connection_pool::ConnectionPool;
+use super::super::connection_pool::{ConnectionPool, PooledRequest};
 use super::{
     FINISH_TIMEOUT, MailboxFetchFrames, MailboxItemFrame, MailboxProtocolRequest,
     MailboxProtocolResponse, ResponseExpectation, UnverifiedMailboxFetchFrame,
@@ -28,10 +28,10 @@ use super::{
 };
 use crate::{
     AuthorityExchangeDeadline, AuthorityExchangeFrameBudget, AuthorityExchangePolicy,
-    AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnectError, HubConnection,
-    HubConnectionEvents, HubDialer, HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame_with_authority_exchange_admission,
-    read_frame_with_authority_exchange_budget, write_wire_body,
+    AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnectError, HubConnectionEvents,
+    HubDialer, HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits,
+    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
+    write_wire_body,
 };
 
 /// A mailbox client. Clones share one connection per local endpoint and
@@ -41,12 +41,21 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct MailboxClient {
     dialer: HubDialer,
+    protocol: HubProtocol,
     fetch_response_byte_limit: usize,
     deadline_policy: AuthorityExchangePolicy,
     connections: ConnectionPool,
 }
 
 impl MailboxClient {
+    #[must_use]
+    pub fn new_friend_recovery() -> Self {
+        Self {
+            dialer: HubDialer::new(HubProtocol::FriendRecovery),
+            protocol: HubProtocol::FriendRecovery,
+            ..Self::new()
+        }
+    }
     /// Fetch one immutable root-authorized history. This returns authenticated
     /// framing and root signatures; Store/App still validate full folded authority.
     pub async fn fetch_recovery_closure(
@@ -105,14 +114,14 @@ impl MailboxClient {
             stream.require_response_end(FINISH_TIMEOUT).await.map_err(|_|Error::Incomplete)?;
             reader.finish()
         }).await.unwrap_or(Err(Error::Unavailable));
-        self.connections
-            .settle(endpoint.id(), &connection, result.is_ok());
+        connection.finish(result.is_ok());
         result
     }
     #[must_use]
     pub fn new() -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::Mailbox),
+            protocol: HubProtocol::Mailbox,
             fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
             deadline_policy: mailbox_deadline_policy(),
             connections: ConnectionPool::default(),
@@ -123,10 +132,18 @@ impl MailboxClient {
     pub fn with_connection_events(connection_events: HubConnectionEvents) -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::Mailbox).with_connection_events(connection_events),
+            protocol: HubProtocol::Mailbox,
             fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
             deadline_policy: mailbox_deadline_policy(),
             connections: ConnectionPool::default(),
         }
+    }
+
+    /// Shares reusable transport while keeping protocol keys distinct.
+    #[must_use]
+    pub fn with_connection_pool(mut self, connections: ConnectionPool) -> Self {
+        self.connections = connections;
+        self
     }
 
     /// Applies a stricter local cap to one fetch response. It can never exceed
@@ -215,7 +232,7 @@ impl MailboxClient {
         let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
             Ok(deadline) => deadline,
             Err(error) => {
-                self.connections.settle(endpoint.id(), &connection, false);
+                connection.finish(false);
                 return Err(FrameIoError::from(error).into());
             }
         };
@@ -236,8 +253,7 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        self.connections
-            .settle(endpoint.id(), &connection, result.is_ok());
+        connection.finish(result.is_ok());
         result
     }
 
@@ -378,7 +394,7 @@ impl MailboxClient {
         let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
             Ok(deadline) => deadline,
             Err(error) => {
-                self.connections.settle(endpoint.id(), &connection, false);
+                connection.finish(false);
                 return Err(FrameIoError::from(error).into());
             }
         };
@@ -393,8 +409,7 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        self.connections
-            .settle(endpoint.id(), &connection, result.is_ok());
+        connection.finish(result.is_ok());
         result
     }
 
@@ -413,7 +428,7 @@ impl MailboxClient {
         let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
             Ok(deadline) => deadline,
             Err(error) => {
-                self.connections.settle(endpoint.id(), &connection, false);
+                connection.finish(false);
                 return Err(FrameIoError::from(error).into());
             }
         };
@@ -434,8 +449,7 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        self.connections
-            .settle(endpoint.id(), &connection, result.is_ok());
+        connection.finish(result.is_ok());
         result
     }
 
@@ -445,19 +459,36 @@ impl MailboxClient {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-    ) -> Result<(Arc<HubConnection>, HubBiStream), MailboxClientError> {
+    ) -> Result<(PooledRequest, HubBiStream), MailboxClientError> {
         let local = endpoint.id();
         let deadline = self.dialer.limits().post_alpn_accept_timeout;
         tokio::time::timeout(deadline, async {
-            if let Some(connection) = self.connections.checkout(local, destination.id) {
+            if let Some(connection) =
+                self.connections
+                    .checkout(local, destination.id, self.protocol)
+            {
                 match connection.open_bi().await {
                     Ok(stream) => return Ok((connection, stream)),
-                    Err(_) => self.connections.settle(local, &connection, false),
+                    Err(_) => connection.finish(false),
+                }
+            }
+            let _dial = self
+                .connections
+                .dial_guard(local, destination.id, self.protocol)
+                .await
+                .map_err(HubConnectError::from)?;
+            if let Some(connection) =
+                self.connections
+                    .checkout(local, destination.id, self.protocol)
+            {
+                match connection.open_bi().await {
+                    Ok(stream) => return Ok((connection, stream)),
+                    Err(_) => connection.finish(false),
                 }
             }
             let connection = Arc::new(self.dialer.connect(endpoint, destination).await?);
+            let connection = self.connections.insert(local, self.protocol, connection);
             let stream = connection.open_bi().await?;
-            self.connections.insert(local, Arc::clone(&connection));
             Ok((connection, stream))
         })
         .await
@@ -1514,5 +1545,303 @@ mod deadline_tests {
             response_header_deadline(exchange, phase_after_hard),
             exchange.hard_deadline()
         );
+    }
+}
+
+#[cfg(test)]
+mod pool_cancellation_tests {
+    use super::*;
+    use crate::{EndpointConfig, EndpointMode, HubProtocolHandler, HubRouterBuilder};
+    use hub_core::wire::{FriendSubmissionSecret, MailboxOutcome, WireVersion};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    #[derive(Clone, Debug)]
+    struct RetainingPeer {
+        accepted: Arc<AtomicUsize>,
+        requests: tokio::sync::mpsc::UnboundedSender<u8>,
+        release: Arc<tokio::sync::Notify>,
+        protocol: HubProtocol,
+    }
+    impl HubProtocolHandler for RetainingPeer {
+        async fn accept(
+            &self,
+            connection: crate::HubConnection,
+        ) -> Result<(), iroh::protocol::AcceptError> {
+            self.accepted.fetch_add(1, Ordering::AcqRel);
+            let mut tasks = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    incoming = connection.accept_bi() => {
+                        let Ok(mut stream) = incoming else { break; };
+                        let requests = self.requests.clone();
+                        let release = Arc::clone(&self.release);
+                        let protocol = self.protocol;
+                        tasks.spawn(async move {
+                            if protocol == HubProtocol::FriendPacket {
+                                let mut byte=[0];
+                                let _=stream.recv_mut().read_exact(&mut byte).await;
+                                let _=stream.finish_response(Duration::from_secs(2)).await;
+                                return;
+                            }
+                            let Ok(command) = crate::read_wire_body::<MailboxCommand>(stream.recv_mut(), Duration::from_secs(2)).await else {return;};
+                            let Ok(record) = command.decode_record() else {return;};
+                            if stream.require_request_end(Duration::from_secs(2)).await.is_err() {return;}
+                            let marker = record.request_id.as_bytes()[0];
+                            let notified = release.notified();
+                            tokio::pin!(notified);
+                            notified.as_mut().enable();
+                            let _=requests.send(marker);
+                            if marker==20 || marker==10 {notified.await;}
+                            let response=MailboxResolveResponse {version:WireVersion::new(),outcome:MailboxOutcome::NOT_FOUND,manifest_proof:None};
+                            let Ok(record)=MailboxRecord::from_selected(MailboxRecordRole::RESPONSE,MailboxOperation::RESOLVE,record.request_id,&response) else{return;};
+                            let Ok(carrier)=MailboxCommand::from_record(&record) else{return;};
+                            let _=crate::write_wire_body(stream.send_mut(),&carrier,Duration::from_secs(2)).await;
+                            let _=stream.finish_response(Duration::from_secs(2)).await;
+                            // A reset stream never closes this connection: unlike the
+                            // standard handler this peer deliberately keeps serving.
+                        });
+                    }
+                    _=tasks.join_next(), if !tasks.is_empty()=>{},
+                }
+            }
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
+            Ok(())
+        }
+    }
+
+    fn request(marker: u8) -> (MailboxRequestId, MailboxResolveRequest) {
+        (
+            MailboxRequestId::from_bytes([marker; 16]),
+            MailboxResolveRequest::any_current(FriendSubmissionSecret::from_bytes([7; 16])),
+        )
+    }
+
+    #[tokio::test]
+    async fn pooled_cancellation_single_flight_replacement_and_protocol_isolation_use_real_connections()
+     {
+        let server = EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[111; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let endpoint = EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[112; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let friend_accepted = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let router = HubRouterBuilder::new(server)
+            .accept_handler(
+                HubProtocol::Mailbox,
+                RetainingPeer {
+                    accepted: Arc::clone(&accepted),
+                    requests: tx.clone(),
+                    release: Arc::clone(&release),
+                    protocol: HubProtocol::Mailbox,
+                },
+            )
+            .unwrap()
+            .accept_handler(
+                HubProtocol::FriendPacket,
+                RetainingPeer {
+                    accepted: Arc::clone(&friend_accepted),
+                    requests: tx.clone(),
+                    release: Arc::clone(&release),
+                    protocol: HubProtocol::FriendPacket,
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let pool = ConnectionPool::with_max_idle(Duration::from_secs(1));
+        let client = MailboxClient::new().with_connection_pool(pool.clone());
+        let destination = router.endpoint().addr();
+        let barrier = Arc::new(tokio::sync::Barrier::new(5));
+        let mut requests = Vec::new();
+        for _ in 0..4 {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            let destination = destination.clone();
+            let barrier = Arc::clone(&barrier);
+            requests.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let (id, body) = request(10);
+                client.resolve(&endpoint, destination, id, &body).await
+            }));
+        }
+        barrier.wait().await;
+        for _ in 0..4 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(10)
+            );
+        }
+        assert_eq!(
+            accepted.load(Ordering::Acquire),
+            1,
+            "empty-pool requests dialed duplicate connections"
+        );
+        release.notify_waiters();
+        for task in requests {
+            assert!(task.await.unwrap().is_ok());
+        }
+        assert_eq!(pool.len(), 1);
+
+        // Two cancelled requests on one retained connection. The first removes
+        // it; the second must not remove the successfully registered replacement.
+        let mut cancelled = Vec::new();
+        for _ in 0..2 {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            let destination = destination.clone();
+            cancelled.push(tokio::spawn(async move {
+                let (id, body) = request(20);
+                client.resolve(&endpoint, destination, id, &body).await
+            }));
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(20)
+            );
+        }
+        let first = cancelled.remove(0);
+        first.abort();
+        assert!(matches!(first.await, Err(error) if error.is_cancelled()));
+        assert!(
+            pool.is_empty(),
+            "cancelled exchange retained in-flight accounting"
+        );
+        let (id, body) = request(1);
+        assert!(
+            client
+                .resolve(&endpoint, destination.clone(), id, &body)
+                .await
+                .is_ok()
+        );
+        assert_eq!(pool.len(), 1);
+        let second = cancelled.remove(0);
+        second.abort();
+        assert!(matches!(second.await, Err(error) if error.is_cancelled()));
+        assert_eq!(
+            pool.len(),
+            1,
+            "old connection lease removed a newer pool entry"
+        );
+        release.notify_waiters();
+        // Drain the successful replacement's observation.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap(),
+            Some(1)
+        );
+
+        assert!(
+            pool.checkout(endpoint.id(), destination.id, HubProtocol::FriendPacket)
+                .is_none()
+        );
+        let connection = Arc::new(
+            HubDialer::new(HubProtocol::FriendPacket)
+                .connect(&endpoint, destination.clone())
+                .await
+                .unwrap(),
+        );
+        let lease = pool.insert(endpoint.id(), HubProtocol::FriendPacket, connection);
+        let mut stream = lease.open_bi().await.unwrap();
+        stream.send_mut().write_all(&[1]).await.unwrap();
+        stream.finish_request().unwrap();
+        stream
+            .require_response_end(Duration::from_secs(2))
+            .await
+            .unwrap();
+        lease.finish(true);
+        assert_eq!(friend_accepted.load(Ordering::Acquire), 1);
+        assert_eq!(pool.len(), 2, "shared pool lost ALPN isolation");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !pool.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Park the real TLS incoming before accept. Cancelling the dial leader
+        // must release its key so an existing waiter can connect once served.
+        let parked = EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[113; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        parked.set_alpns(vec![HubProtocol::Mailbox.alpn().to_vec()]);
+        let parked_addr = parked.addr();
+        let leader = {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            let destination = parked_addr.clone();
+            tokio::spawn(async move {
+                let (id, body) = request(1);
+                client.resolve(&endpoint, destination, id, &body).await
+            })
+        };
+        let incoming = tokio::time::timeout(Duration::from_secs(5), parked.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!leader.is_finished());
+        let waiter = {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            let destination = parked_addr;
+            tokio::spawn(async move {
+                let (id, body) = request(1);
+                client.resolve(&endpoint, destination, id, &body).await
+            })
+        };
+        tokio::task::yield_now().await;
+        leader.abort();
+        assert!(matches!(leader.await, Err(error) if error.is_cancelled()));
+        drop(incoming);
+        let final_router = HubRouterBuilder::new(parked)
+            .accept_handler(
+                HubProtocol::Mailbox,
+                RetainingPeer {
+                    accepted: Arc::clone(&accepted),
+                    requests: tx,
+                    release,
+                    protocol: HubProtocol::Mailbox,
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), waiter)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(pool.len(), 1);
+        endpoint.close().await;
+        final_router.shutdown().await.unwrap();
+        router.shutdown().await.unwrap();
     }
 }
