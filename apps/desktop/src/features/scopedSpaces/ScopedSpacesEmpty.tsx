@@ -1,5 +1,7 @@
 import { ArrowLeft, Link2, Plus, RotateCcw } from "lucide-react";
 import { useNavigate } from "react-router";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileSpacesDashboard.css";
 
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -103,7 +105,7 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
             size="page"
             title={text.railEmptyTitle}
             description={text.railEmptyDescription}
-            actions={
+            actions={isMobileRuntime() ? undefined :
               <>
                 <HubButton variant="primary" icon={<Plus aria-hidden="true" size={16} />} onClick={edge.onCreate}>
                   {text.createSpace}
