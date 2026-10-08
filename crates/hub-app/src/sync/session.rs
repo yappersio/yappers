@@ -45,6 +45,12 @@ pub struct DocumentSyncSession<'app> {
 }
 
 impl<'app> DocumentSyncSession<'app> {
+    pub(super) fn revalidate_turn(&mut self) -> Result<(), DocumentSyncSessionError> {
+        self.ensure_active()?;
+        self.ensure_time_budget()?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        Ok(())
+    }
     pub(crate) fn open(
         app: &'app HubApp,
         context: AuthorizedPeerContext,
@@ -72,9 +78,16 @@ impl<'app> DocumentSyncSession<'app> {
                 .lock()
                 .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
             app.revalidate_sync_peer(&context)?;
-            let registry = DocumentRegistry::new(app.store());
-            let (_, stored_state) =
-                registry.load_for_peer(descriptor.clone(), actor.clone(), limits, peer_key)?;
+            let registry = DocumentRegistry::cached(app.store(), &app.document_cache);
+            let stored_state = if let Some(state) =
+                registry.peer_state_from_cache(&descriptor, &actor, limits, peer_key)?
+            {
+                state
+            } else {
+                registry
+                    .load_for_peer(descriptor.clone(), actor.clone(), limits, peer_key)?
+                    .1
+            };
             load_peer_state(stored_state)?
         };
         Ok(Self {
@@ -116,21 +129,31 @@ impl<'app> DocumentSyncSession<'app> {
             .lock()
             .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
         self.app.revalidate_sync_peer(&self.context)?;
-        let registry = DocumentRegistry::new(self.app.store());
-        let (mut persisted, stored_state) = registry.load_for_peer(
-            self.descriptor.clone(),
-            self.actor.clone(),
-            self.limits,
-            self.peer_key,
-        )?;
-        self.ensure_peer_revision(stored_state.as_ref())?;
-
+        let registry = DocumentRegistry::cached(self.app.store(), &self.app.document_cache);
         let mut candidate_state = self.peer_state.clone();
         let sent_before = candidate_state.sent_hashes.clone();
-        let Some(message) = persisted
-            .document_mut()
-            .generate_sync_message(&mut candidate_state)
-        else {
+        let message = if let Some((message, stored_state)) = registry.generate_from_cache(
+            &self.descriptor,
+            &self.actor,
+            self.limits,
+            self.peer_key,
+            &mut candidate_state,
+        )? {
+            self.ensure_peer_revision(stored_state.as_ref())?;
+            message
+        } else {
+            let (mut persisted, stored_state) = registry.load_for_peer(
+                self.descriptor.clone(),
+                self.actor.clone(),
+                self.limits,
+                self.peer_key,
+            )?;
+            self.ensure_peer_revision(stored_state.as_ref())?;
+            persisted
+                .document_mut()
+                .generate_sync_message(&mut candidate_state)
+        };
+        let Some(message) = message else {
             self.peer_state = candidate_state;
             return Ok(None);
         };
@@ -156,6 +179,14 @@ impl<'app> DocumentSyncSession<'app> {
         &mut self,
         incoming: &AutomergeSyncMessage,
     ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
+        let prepared = self.prepare_receive(incoming)?;
+        self.commit_receive(prepared)
+    }
+
+    pub(super) fn prepare_receive(
+        &mut self,
+        incoming: &AutomergeSyncMessage,
+    ) -> Result<PreparedDocumentReceive, DocumentSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;
         self.app.revalidate_sync_peer(&self.context)?;
@@ -165,12 +196,28 @@ impl<'app> DocumentSyncSession<'app> {
         let wire_changes = message.changes.len();
         self.ensure_incoming_change_capacity(wire_changes)?;
 
-        let owner = Arc::clone(&self.owner);
-        let _guard = owner
-            .lock()
-            .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
         self.app.revalidate_sync_peer(&self.context)?;
-        let registry = DocumentRegistry::new(self.app.store());
+        let registry = DocumentRegistry::cached(self.app.store(), &self.app.document_cache);
+        let mut state_only = self.peer_state.clone();
+        if let Some((summary, stored_state, metrics)) = registry.receive_state_only_from_cache(
+            &self.descriptor,
+            &self.actor,
+            self.limits,
+            self.peer_key,
+            &mut state_only,
+            &message,
+        )? {
+            self.ensure_peer_revision(stored_state.as_ref())?;
+            state_only.their_capabilities = Some(vec![Capability::MessageV1]);
+            let bytes = encode_state_checked(&state_only)?;
+            self.ensure_time_budget()?;
+            return Ok(PreparedDocumentReceive::StateOnly {
+                summary,
+                metrics,
+                state: state_only,
+                bytes,
+            });
+        }
         let (mut persisted, stored_state) = registry.load_for_peer(
             self.descriptor.clone(),
             self.actor.clone(),
@@ -180,7 +227,11 @@ impl<'app> DocumentSyncSession<'app> {
         self.ensure_peer_revision(stored_state.as_ref())?;
         let mut candidate = persisted.document_mut().fork_candidate();
         let mut candidate_state = self.peer_state.clone();
-        let received = match candidate.receive_sync_message(&mut candidate_state, message) {
+        let received = match candidate.receive_sync_message(
+            &mut candidate_state,
+            message,
+            persisted.revision().is_some() && self.app.document_cache.enabled(),
+        ) {
             Ok(received) => received,
             Err(error) => {
                 self.schema_rejected_messages = self.schema_rejected_messages.saturating_add(1);
@@ -189,12 +240,70 @@ impl<'app> DocumentSyncSession<'app> {
             }
         };
         let applied_changes = received.processed_changes;
-        let document_changed = received.document_changed;
+        self.app
+            .document_cache
+            .candidate_work(received.full_extracted_changes, received.serialized_bytes);
         self.charge_incoming_changes(wire_changes.max(applied_changes))?;
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
         let state_bytes = encode_state_checked(&candidate_state)?;
         self.ensure_time_budget()?;
+        Ok(PreparedDocumentReceive::Candidate {
+            persisted,
+            candidate,
+            received,
+            state: candidate_state,
+            state_bytes,
+        })
+    }
+
+    pub(super) fn commit_receive(
+        &mut self,
+        prepared: PreparedDocumentReceive,
+    ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
+        let owner = Arc::clone(&self.owner);
+        let _guard = owner
+            .lock()
+            .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
+        self.revalidate_turn()?;
+        let registry = DocumentRegistry::cached(self.app.store(), &self.app.document_cache);
         let expected_authority = self.app.validated_sync_frontier(&self.context)?;
+        let PreparedDocumentReceive::Candidate {
+            mut persisted,
+            candidate,
+            received,
+            state: candidate_state,
+            state_bytes,
+        } = prepared
+        else {
+            let PreparedDocumentReceive::StateOnly {
+                summary,
+                metrics,
+                state,
+                bytes,
+            } = prepared
+            else {
+                unreachable!()
+            };
+            let committed = registry.commit_cached_peer_state(
+                &summary,
+                &expected_authority,
+                &PeerSyncStateUpdate {
+                    key: self.peer_key,
+                    expected_revision: self.peer_state_revision,
+                    bytes,
+                },
+            )?;
+            self.peer_state = state;
+            self.peer_state_revision = Some(committed.revision);
+            return Ok(DocumentSyncReceive {
+                applied_changes: 0,
+                document_revision: summary.revision,
+                heads: summary.heads,
+                metrics,
+            });
+        };
+        let applied_changes = received.processed_changes;
+        let document_changed = received.document_changed;
         let peer_update = PeerSyncStateUpdate {
             key: self.peer_key,
             expected_revision: self.peer_state_revision,
@@ -203,7 +312,7 @@ impl<'app> DocumentSyncSession<'app> {
         let close_intent = (document_changed
             && self.descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
             && self.account_close_intent.is_none())
-        .then(|| begin_account_core_close(self.app, self.descriptor.account_id));
+        .then(|| begin_account_core_close(&self.app, self.descriptor.account_id));
         let committed_state = if !document_changed && persisted.revision().is_some() {
             registry.commit_peer_state_only(&mut persisted, &expected_authority, peer_update)?
         } else {
@@ -435,6 +544,22 @@ pub struct DocumentSyncReceive {
     pub document_revision: u64,
     pub heads: Vec<[u8; 32]>,
     pub metrics: super::DocumentMetrics,
+}
+
+pub(super) enum PreparedDocumentReceive {
+    StateOnly {
+        summary: hub_store::DocumentSummary,
+        metrics: super::DocumentMetrics,
+        state: State,
+        bytes: Vec<u8>,
+    },
+    Candidate {
+        persisted: super::PersistedSignedOpDocument,
+        candidate: super::SignedOpDocument,
+        received: super::document::CandidateReceive,
+        state: State,
+        state_bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]

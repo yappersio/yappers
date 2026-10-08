@@ -338,6 +338,59 @@ impl<'store> DocumentRepository<'store> {
         })
     }
 
+    /// One MVCC snapshot of strictly decoded document metadata and peer state.
+    /// The borrowed document value is never copied or history-decoded here.
+    /// A revision cache may reuse schema validation only for this exact summary;
+    /// this metadata conveys no current peer or manifest authorization.
+    pub fn summary_with_peer_sync_state(
+        &self,
+        account_id: AccountId,
+        document_id: DocumentId,
+        peer_key: PeerSyncKey,
+    ) -> Result<(Option<DocumentSummary>, Option<PeerSyncStateSnapshot>), DocumentStoreError> {
+        validate_peer_key(peer_key)?;
+        if peer_key.account_id != account_id || peer_key.document_id != document_id {
+            return Err(DocumentStoreError::PeerSyncScopeMismatch);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let key = document_key(account_id, document_id);
+        let document = read
+            .open_table(schema::DOCUMENTS)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| -> Result<DocumentSummary, DocumentStoreError> {
+                let metadata =
+                    decode_stored_document_metadata(account_id, document_id, value.value())?;
+                Ok(DocumentSummary {
+                    descriptor: DocumentDescriptor {
+                        account_id,
+                        document_id,
+                        id_body: metadata
+                            .descriptor
+                            .account
+                            .ok_or(DocumentStoreError::DescriptorConflict)?,
+                    },
+                    revision: metadata.revision,
+                    heads: metadata.heads,
+                    byte_len: value.value().len() - metadata.payload_offset,
+                })
+            })
+            .transpose()?;
+        let peer_state = read
+            .open_table(schema::PEER_SYNC_STATES)
+            .map_err(StoreError::from)?
+            .get(peer_state::encode_key(peer_key).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| peer_state::decode_value(peer_key, value.value()))
+            .transpose()?;
+        Ok((document, peer_state))
+    }
+
     pub fn get_relationship_with_peer_sync_state(
         &self,
         descriptor: &RelationshipDocumentDescriptor,
@@ -476,6 +529,76 @@ impl<'store> DocumentRepository<'store> {
             document: current,
             peer_states,
         })
+    }
+
+    /// Peer-state-only CAS with bounded borrowed document metadata. The
+    /// document payload is unchanged and is neither copied nor returned.
+    pub fn commit_peer_state_only_summary(
+        &self,
+        expected: &DocumentSummary,
+        expected_authority: &PeerCommitAuthority,
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<PeerSyncStateSnapshot, DocumentStoreError> {
+        let descriptor = &expected.descriptor;
+        validate_descriptor(descriptor)?;
+        validate_peer_updates(
+            descriptor.account_id,
+            descriptor.document_id,
+            std::slice::from_ref(peer_update),
+        )?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        enforce_governance_frontier(
+            &write,
+            descriptor.account_id,
+            &expected_authority.governance_frontier,
+        )?;
+        {
+            let table = write
+                .open_table(schema::DOCUMENTS)
+                .map_err(StoreError::from)?;
+            let key = document_key(descriptor.account_id, descriptor.document_id);
+            let row = table
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(DocumentStoreError::DocumentNotFound)?;
+            let metadata = decode_stored_document_metadata(
+                descriptor.account_id,
+                descriptor.document_id,
+                row.value(),
+            )?;
+            if metadata.revision != expected.revision {
+                return Err(DocumentStoreError::DocumentConflict {
+                    expected: Some(expected.revision),
+                    actual: Some(metadata.revision),
+                });
+            }
+            if metadata.descriptor.account.as_ref() != Some(&descriptor.id_body)
+                || metadata.heads != expected.heads
+                || row.value().len() - metadata.payload_offset != expected.byte_len
+            {
+                return Err(DocumentStoreError::DescriptorConflict);
+            }
+        }
+        let peer_states = prepare_merged_peer_update(
+            &write,
+            descriptor.account_id,
+            descriptor.document_id,
+            peer_update,
+        )?;
+        let committed = peer_states
+            .iter()
+            .find(|state| state.key == peer_update.key)
+            .cloned()
+            .ok_or(DocumentStoreError::PeerSyncScopeMismatch)?;
+        remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        persist_peer_states(&write, &peer_states)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(committed)
     }
 
     pub fn compare_and_replace_relationship_with_peer_state(

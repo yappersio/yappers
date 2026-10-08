@@ -1,5 +1,6 @@
 mod account;
 mod authorization;
+mod cache;
 mod catch_up;
 mod document;
 mod network;
@@ -12,6 +13,9 @@ mod session;
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
 pub(crate) use authorization::AccountAuthorityOwner;
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
+#[cfg(feature = "scale-lab")]
+pub use cache::DocumentSchemaCacheWork;
+pub(crate) use cache::VerifiedDocumentCache;
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
 pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,

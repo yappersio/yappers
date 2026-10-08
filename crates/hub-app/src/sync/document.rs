@@ -237,6 +237,15 @@ impl SignedOpDocument {
         self.metrics
     }
 
+    pub(super) fn cache_actor_count(&mut self) -> usize {
+        self.document
+            .get_changes_meta(&[])
+            .iter()
+            .map(|change| change.actor.as_ref())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
+
     pub(super) fn fork_candidate(&mut self) -> Self {
         Self {
             descriptor: self.descriptor.clone(),
@@ -255,7 +264,28 @@ impl SignedOpDocument {
         &mut self,
         state: &mut State,
         message: Message,
+        allow_state_only: bool,
     ) -> Result<CandidateReceive, CandidateReceiveError> {
+        // Pinned Automerge V1 applies document changes only when the change
+        // list is nonempty. Head advertisements alone update peer state, not
+        // retained orphan bytes. Never infer this merely from equal heads.
+        if allow_state_only && message.changes.is_empty() {
+            self.document
+                .sync()
+                .receive_sync_message(state, message)
+                .map_err(|error| CandidateReceiveError {
+                    processed_changes: 0,
+                    error: Box::new(DocumentError::Automerge(error)),
+                })?;
+            return Ok(CandidateReceive {
+                processed_changes: 0,
+                document_changed: false,
+                metrics: self.metrics,
+                bytes: Vec::new(),
+                serialized_bytes: 0,
+                full_extracted_changes: None,
+            });
+        }
         let before_bytes = self.document.save_nocompress();
         let mut candidate = self.fork_document();
         let before_changes = candidate.get_changes_meta(&[]).len();
@@ -277,6 +307,8 @@ impl SignedOpDocument {
         Ok(CandidateReceive {
             processed_changes,
             document_changed: before_bytes != validated.bytes,
+            serialized_bytes: before_bytes.len().saturating_add(validated.bytes.len()),
+            full_extracted_changes: Some(validated.metrics.change_count),
             metrics: validated.metrics,
             bytes: validated.bytes,
         })
@@ -326,6 +358,8 @@ pub(super) struct CandidateReceiveError {
 }
 
 pub(super) struct CandidateReceive {
+    pub(super) full_extracted_changes: Option<usize>,
+    pub(super) serialized_bytes: usize,
     pub(super) processed_changes: usize,
     pub(super) document_changed: bool,
     pub(super) metrics: DocumentMetrics,
