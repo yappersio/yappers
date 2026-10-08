@@ -39,11 +39,9 @@
 //! [`MemoryShortCodeRegistry`] keeps the same signed packets in memory, for
 //! tests and for devices on a local-only network.
 //!
-//! A relay answers a lookup of a key it holds nothing for with an HTTP
-//! error status, which iroh's client reports only as "Error resolving http
-//! request" in its error chain; [`PkarrShortCodeRegistry`] reads that as the
-//! relay holding no record, and any other failure as the relay being
-//! unreachable.
+//! Only a typed HTTP 404 means that a relay holds no record. Other HTTP
+//! failures, including rate limits and server errors, keep the lookup
+//! retryable; an error's display text never establishes absence.
 
 use std::{
     collections::HashMap,
@@ -562,7 +560,9 @@ fn is_rate_limited(error: &PkarrError) -> bool {
 fn relay_answered_without_record(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(error);
     while let Some(error) = current {
-        if error.to_string().contains("Error resolving http request") {
+        if matches!(error.downcast_ref::<PkarrError>(),
+            Some(PkarrError::HttpRequest { status, .. }) if status.as_u16() == 404)
+        {
             return true;
         }
         current = error.source();
@@ -774,7 +774,10 @@ mod tests {
     #[test]
     fn a_relay_answer_without_a_record_is_told_from_a_failure() {
         let missing = std::io::Error::other("Error resolving http request");
-        assert!(relay_answered_without_record(&missing));
+        assert!(
+            !relay_answered_without_record(&missing),
+            "a display label shared by all HTTP errors is not proof of absence"
+        );
         let down = std::io::Error::other("Error sending http request");
         assert!(!relay_answered_without_record(&down));
     }
@@ -1268,8 +1271,7 @@ mod tests {
         let report = registry.publish(&seed(10), b"over http").await.unwrap();
         assert_eq!(report.failed_relays, vec![dead.to_string()]);
 
-        // An HTTP error status reads as no record, a refused connection as an
-        // unreachable relay.
+        // Only the real missing-record response reads as absence.
         let live = PkarrShortCodeRegistry::with_relays(&endpoint, &relays[..1]).unwrap();
         assert_eq!(live.resolve(&seed(10)).await.unwrap(), None);
         let down = PkarrShortCodeRegistry::with_relays(&endpoint, &relays[1..2]).unwrap();
@@ -1277,6 +1279,71 @@ mod tests {
             down.resolve(&seed(10)).await.unwrap_err(),
             ShortCodeRegistryError::Unreachable
         );
+        // Exercise the real client's wrapped typed HTTP errors and signed
+        // payloads. Neither an outage nor throttling is a missing code.
+        async fn response_relay(status: u16, body: Vec<u8>) -> (Url, tokio::task::JoinHandle<()>) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/pkarr", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let task = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut request = [0_u8; 4096];
+                    stream.read(&mut request).await.unwrap();
+                    let header = format!(
+                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(header.as_bytes()).await.unwrap();
+                    stream.write_all(&body).await.unwrap();
+                }
+            });
+            (url, task)
+        }
+        let (missing, missing_task) = response_relay(404, vec![]).await;
+        let (limited, limited_task) = response_relay(429, vec![]).await;
+        let (broken, broken_task) = response_relay(500, vec![]).await;
+        let (unavailable, unavailable_task) = response_relay(503, vec![]).await;
+        let (valid, valid_task) = response_relay(
+            200,
+            short_code_packet(&seed(10), b"still available")
+                .unwrap()
+                .to_relay_payload(),
+        )
+        .await;
+        for (urls, expected) in [
+            (vec![missing.clone(), missing.clone()], Ok(None)),
+            (
+                vec![missing.clone(), unavailable.clone()],
+                Err(ShortCodeRegistryError::Unreachable),
+            ),
+            (
+                vec![limited, unavailable.clone()],
+                Err(ShortCodeRegistryError::Unreachable),
+            ),
+            (
+                vec![broken, unavailable.clone()],
+                Err(ShortCodeRegistryError::Unreachable),
+            ),
+            (
+                vec![valid, unavailable],
+                Ok(Some(b"still available".to_vec())),
+            ),
+        ] {
+            let registry = PkarrShortCodeRegistry::with_relays(&endpoint, &urls).unwrap();
+            assert_eq!(registry.resolve(&seed(10)).await, expected, "{urls:?}");
+        }
+        for task in [
+            missing_task,
+            limited_task,
+            broken_task,
+            unavailable_task,
+            valid_task,
+        ] {
+            task.abort();
+            let _ = task.await;
+        }
         assert!(PkarrShortCodeRegistry::with_relays(&endpoint, &[]).is_err());
         endpoint.close().await;
     }
