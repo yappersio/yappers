@@ -1,4 +1,5 @@
 import { useMobileMessagePress } from "../../../mobile/useMobileMessagePress";
+import { MobileChatRow } from "../../../mobile/MobileChatMessages";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { anatomyProps } from "../anatomy";
 // Message row (design-system 6.47): one message inside a group. The body is
@@ -105,11 +106,23 @@ export function HubMessageRow({
     (id): id is string => id !== undefined,
   );
   const inlineMeta =
-    metaPlacement === "inline" && tick !== undefined && tick !== null ? (
+    (metaPlacement === "inline" || isMobileRuntime()) && tick !== undefined && tick !== null ? (
       <span id={metaId} data-scope="message-row" data-part="meta" data-placement="inline" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
+        {isMobileRuntime() && time && <time className="mobile-inline-message-time" dateTime={time.dateTime}>{time.label}</time>}
         {tick}
       </span>
     ) : null;
+  if (isMobileRuntime()) return <MobileChatRow {...mobilePress} {...articleProps} tabIndex={0} time={time} timeId={timeId}
+    aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
+    aria-describedby={tick === undefined || tick === null ? mainId : `${mainId} ${metaId}`}
+    data-scope="message-row" data-part="row" data-key={messageKey} data-kind={content.kind}
+    data-own={own || undefined} data-editing={editing || undefined} data-highlighted={highlighted || undefined}
+    data-actions-open={actionsOpen || undefined} data-mentioned={mentioned || undefined}>
+    <div id={mainId}>
+      {marker && <p data-type="caption">{marker}</p>}{reply}
+      <MessageRowBody content={content} edited={edited} inlineMeta={inlineMeta} />{reactions}
+    </div>
+  </MobileChatRow>;
   return (
     <article
       {...mobilePress}

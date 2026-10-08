@@ -25,7 +25,6 @@ import "../../../mobile/MobileComposer.css";
 // cancels an edit.
 
 import { Check, Paperclip, Pencil, Reply, SendHorizontal } from "lucide-react";
-import { MobileVoiceBar } from "../../../mobile/MobileVoiceBar";
 import { AlertIcon, CloseIcon } from "../icons/HubIcons";
 import {
   useCallback,
@@ -245,16 +244,17 @@ export function HubComposer({
       const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
       const visible = Number.parseFloat(document.documentElement.style.getPropertyValue("--hub-mobile-viewport-height"));
       const viewport = Math.min(window.visualViewport?.height ?? window.innerHeight, Number.isFinite(visible) && visible > 0 ? visible : Number.POSITIVE_INFINITY);
-      const maximum = Math.max(48, Math.min(5 * line + padding + border, viewport * .28));
+      const minimum = Math.max(48, line + padding + border);
+      const maximum = Math.max(minimum, Math.min(5 * line + padding + border, viewport * .28));
       // Measure from zero, including padding once. Never let the textarea's previous
       // intrinsic/min height feed its next measurement when the Android IME resizes.
       element.style.minBlockSize = "0px";
       element.style.maxBlockSize = "none";
       element.style.blockSize = "0px";
       const measured = element.scrollHeight + border;
-      element.style.minBlockSize = "48px";
+      element.style.minBlockSize = `${minimum}px`;
       element.style.maxBlockSize = `${maximum}px`;
-      element.style.blockSize = `${Math.max(48, Math.min(maximum, measured))}px`;
+      element.style.blockSize = `${Math.max(minimum, Math.min(maximum, measured))}px`;
       element.style.overflowY = measured > maximum ? "auto" : "hidden";
       return;
     }
@@ -287,6 +287,7 @@ export function HubComposer({
   }, [editing]);
 
   const count = counterView(value, maxLength, counter);
+  const counterVisible = count.visible && (!isMobileRuntime() || count.value >= Math.floor(count.max * .8));
   const hasAttachments = attachments !== undefined && attachments !== null;
   const phase = sendPhase({
     sendState,
@@ -302,7 +303,12 @@ export function HubComposer({
   const determinate = sending && sendProgress !== undefined && sendProgress !== null;
 
   function submit() {
-    if (activatable) { mobileHaptic("send"); onSubmit(); }
+    if (activatable) {
+      const field = input.current;
+      const keepFocus = isMobileRuntime() && field !== null && document.activeElement === field;
+      mobileHaptic("send"); onSubmit();
+      if (keepFocus && field.isConnected && input.current === field) field.focus({ preventScroll: true });
+    }
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -338,12 +344,12 @@ export function HubComposer({
 
   const counterText = labels.counter ?? defaultCounter;
 
-  const describedBy = [feedback === null ? null : feedbackId, count.visible ? counterId : null]
+  const describedBy = [feedback === null ? null : feedbackId, counterVisible ? counterId : null]
     .filter((id): id is string => id !== null)
     .join(" ");
 
   return (
-    <><MobileVoiceBar /><form
+    <><form
       noValidate
       data-scope="composer"
       data-part="root"
@@ -351,6 +357,7 @@ export function HubComposer({
       data-readonly={readOnly ? "" : undefined}
       data-editing={editing ? "" : undefined}
       data-replying={open && !editing ? "" : undefined}
+      data-counter-near={counterVisible ? "" : undefined}
       aria-busy={sending || undefined}
       onSubmit={handleSubmit}
       onKeyDown={handleFormKeyDown} className="hub-has-scope hub-scope-composer hub-has-part hub-part-root"
@@ -457,6 +464,7 @@ export function HubComposer({
         <span data-scope="composer" data-part="send-slot" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-slot">
           <button
             type="submit"
+            onPointerDown={(event) => { if (isMobileRuntime()) event.preventDefault(); }}
             data-scope="composer"
             data-part="send"
             data-phase={phase}
@@ -507,11 +515,11 @@ export function HubComposer({
           data-scope="composer"
           data-part="counter"
           data-numeric=""
-          data-visible={count.visible ? "" : undefined}
+          data-visible={counterVisible ? "" : undefined}
           data-invalid={count.over ? "" : undefined}
-          aria-hidden={count.visible ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-counter"
+          aria-hidden={counterVisible ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-counter"
         >
-          {count.visible ? counterText(count.value, count.max) : null}
+          {counterVisible ? counterText(count.value, count.max) : null}
         </span>
       </div>
     </form></>

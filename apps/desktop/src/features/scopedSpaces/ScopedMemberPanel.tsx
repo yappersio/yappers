@@ -1,4 +1,7 @@
 import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
+import { MobileMembers } from "../../mobile/MobileMembers";
+import { memberMenuItems } from "./memberRowActions";
+import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, Zap } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
@@ -55,7 +58,8 @@ import { fetchScopedSpaceMembers, loadMoreScopedSpaceMembers } from "./scopedSpa
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
-import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { scopedAuthor, scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { unbanScopedMemberAction } from "./scopedModerationActions";
 import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
@@ -134,6 +138,7 @@ export function ScopedMemberPanel({
   const admin = messages.spaceAdmin;
   const effective = useStore(appliedAppearanceStore, (state) => state.effective);
   const experience = effective.experience;
+  const mobile = isMobileRuntime();
   const dialect = MEMBER_DIALECTS[experience];
   const metrics = isMobileRuntime() ? MOBILE_MEMBER_METRICS : MEMBER_METRICS[experience];
   const accountId = useCanonicalStore((state) =>
@@ -176,6 +181,7 @@ export function ScopedMemberPanel({
   const [meshOpen, setMeshOpen] = useState(false);
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
+  const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
 
   const data = entry?.kind === "members" ? entry : null;
   const members = data?.members ?? NO_MEMBERS;
@@ -284,6 +290,26 @@ export function ScopedMemberPanel({
     dialect.action === "invite" && !scopedSpaceCapabilities({ isOwner, permissions }).invite
       ? "close"
       : dialect.action;
+
+  const mobileItems = useMemo(() => memberListItems(memberSections(filterMemberViews(views, query), "presence", localeTag, roles))
+    .filter(item => item.kind !== "head" || item.section !== "all"), [views, query, localeTag, roles]);
+  if (mobile) return <>
+    <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
+      query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
+      onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
+      bans={moderation?.canUnban ? moderation.bans.map(ban => { const author = scopedAuthor(ban.accountId, naming); return {
+        accountId: ban.accountId, name: author.kind === "id" ? messages.messages.mobileNameUnavailable : author.name,
+      }; }) : []} onUnban={accountId => unbanScopedMemberAction(scopedSpaceQueryStore, spaceId, accountId)}
+      actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, text, viewRoles)}
+      onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
+      notice={<>{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
+        {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
+          actions={<HubButton variant="quiet" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
+          {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}
+      after={!query.trim() && members.length === 1 ? <p>{admin.onlyYou}</p> : undefined} />
+    <ScopedInviteDialog spaceId={spaceId} spaceName={spaceName} contacts={contacts} open={mobileInviteOpen} onClose={() => setMobileInviteOpen(false)} />
+    {transfer.dialog}
+  </>;
 
   return (
     <section

@@ -10,4 +10,7 @@
     font: var(--mobile-body, var(--hub-type-body)); resize: none; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-attachments { max-block-size: min(120px, 24dvh); overflow-y: auto; }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-footer { display: flex; justify-content: end; min-block-size: 24px; padding: var(--hub-space-1) var(--hub-space-2); }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-counter { display: inline; font: var(--mobile-caption); }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-hint { display: none; }
 }
