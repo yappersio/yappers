@@ -96,7 +96,7 @@ export function useMobileRouteHistory(pathname: string, restore: (path: string) 
       return;
     }
     // Switching top-level tabs starts a destination, rather than adding an endless Back chain.
-    if (["/home", "/messages", "/messages/classic", "/activity", "/you"].includes(pathname)) {
+    if (["/home", "/messages", "/messages/classic", "/spaces", "/activity"].includes(pathname)) {
       for (const entry of entries.filter(item => item.kind === "route")) {
         entry.active = false;
         entries.splice(entries.indexOf(entry), 1);

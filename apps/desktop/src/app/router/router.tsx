@@ -1,8 +1,6 @@
-import { Navigate, createMemoryRouter, type RouteObject } from "react-router";
+import { Navigate, createMemoryRouter, useLocation, type RouteObject } from "react-router";
 
 import { DesktopShell } from "../shell/DesktopShell";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { MobileYou } from "../../mobile/MobileYou";
 import { RouteError } from "./RouteError";
 import {
   productLocationState,
@@ -24,6 +22,12 @@ import {
 
 const retiredSettings = Object.keys(settingsRedirects) as RetiredSettingsSection[];
 
+/** Retired mobile landing keeps the current account binding and replaces its route. */
+function LegacyYouRedirect() {
+  const location = useLocation();
+  return <Navigate to={productRoutePaths.home} replace state={location.state} />;
+}
+
 /**
  * The routed views inside the shell. A view that throws shows the route
  * error in the stage (design-system 10.18) while the shell stays; only a
@@ -32,7 +36,7 @@ const retiredSettings = Object.keys(settingsRedirects) as RetiredSettingsSection
 const productRoutes: RouteObject[] = [
   {
     path: "you",
-    element: isMobileRuntime() ? <MobileYou /> : <Navigate to={productRoutePaths.home} replace />,
+    element: <LegacyYouRedirect />,
   },
   {
     index: true,

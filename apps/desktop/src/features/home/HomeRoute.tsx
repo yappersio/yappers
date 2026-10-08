@@ -27,7 +27,7 @@ import { HomeAttention } from "./HomeAttention";
 import { HomeDevices } from "./HomeDevices";
 import { HomeNav } from "./HomeNav";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { MobileHome } from "../../mobile/MobileHome";
+import "../../mobile/MobileLanding.css";
 import { HomePanel } from "./HomePanel";
 import { deriveHomeAttention } from "./homeModel";
 
@@ -68,6 +68,7 @@ export function HomeRoute({
 }) {
   const { messages } = useI18n();
   const text = messages.home;
+  const mobile = isMobileRuntime();
   const HomeHero = useDecor("HomeHero");
   const openModal = useUtilityStore((state) => state.openModal);
   const [period] = useState(() => greetingPeriod(new Date().getHours()));
@@ -173,12 +174,11 @@ export function HomeRoute({
         </HomeHero>
         {/* Needs attention leads the row (owner 2026-09-29: the call, requests and unread Spaces
             come first); with something to show it takes the whole row (styles/features/home.css). */}
-        {isMobileRuntime() && <MobileHome accountId={accountId} canAddFriend={profile !== null} />}
         <div data-scope="home" data-part="panels"
           className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"
         >
-          <HomeAttention accountId={accountId} items={attention} />
-          <HomePanel
+          {(!mobile || attention.length > 0) && <HomeAttention accountId={accountId} items={attention} />}
+          {!mobile && <HomePanel
             id="home-code-title"
             panel="code"
             icon={<UserPlus size={16} />}
@@ -187,7 +187,7 @@ export function HomeRoute({
             {/* The short friend code (plan slice FF1) is the way to add friends: Copy,
              * Show QR and Change code, exactly as on People's own nav. */}
             <FriendCodeCard accountId={accountId} showTitle={false} />
-          </HomePanel>
+          </HomePanel>}
           <HomeDevices accountId={accountId} devices={devices} />
         </div>
       </section>
