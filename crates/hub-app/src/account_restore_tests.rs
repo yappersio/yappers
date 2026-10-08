@@ -379,7 +379,19 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
                         .await
                         .is_ok()
                         {
-                            let _ = stream.finish_request();
+                            // Keep the authenticated connection alive until the
+                            // receiver has consumed the complete hint and queued
+                            // its candidate, exactly as the production dial-back.
+                            if stream.finish_request().is_ok() {
+                                let _ = stream
+                                    .require_response_end(
+                                        hub_net::ProtocolLimits::for_protocol(
+                                            HubProtocol::RestoreRendezvous,
+                                        )
+                                        .frame_read_timeout,
+                                    )
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -388,7 +400,12 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|error| {
+        panic!(
+            "friend-held authority did not install: {error}; status={:?}",
+            runtime.status()
+        )
+    });
     let installed = restored.store().local_identity().unwrap().unwrap();
     assert_eq!(installed.account_id(), old_identity.account_id());
     assert_eq!(installed.device_id(), staged.device_id);

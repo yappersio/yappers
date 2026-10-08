@@ -496,33 +496,53 @@ async fn attempt(
                 }
             }
         }
-        let fetched = MailboxClient::new()
-            .fetch_recovery_closure(&endpoint, destination, &request)
-            .await;
-        let fetched = match fetched {
-            Ok(history) => Ok(history),
-            Err(mailbox_error) => {
-                let mut active = tokio::task::JoinSet::new();
-                let mut seen = std::collections::BTreeSet::new();
-                let until = tokio::time::Instant::now() + Duration::from_secs(10);
-                let mut recovered = None;
-                loop {
-                    tokio::select! {
-                        candidate=candidates.recv(),if active.len()<4=>{
-                            let Some(candidate)=candidate else{break;};if seen.len()>=32||!seen.insert(candidate.id) {continue;}
-                            let body=RecoveryReadUnsigned{version:WireVersion::new(),request_id:request.unsigned.request_id,account_id:status.account_id,service_endpoint_id:IrohEndpointId::from_bytes(*candidate.id.as_bytes()),claimant_endpoint_id:status.endpoint_id,nonce,expected:None,after:None,limit:512,ext:Default::default()};
-                            let signed=keys.root.root().sign_recovery_read(body).map_err(|_|Reason::InvalidHistory)?;let endpoint=endpoint.clone();
-                            active.spawn(async move{MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate,&signed).await});
-                        },
-                        result=active.join_next(),if !active.is_empty()=>{if let Some(Ok(Ok(history)))=result{recovered=Some(history);break;}},
-                        _=tokio::time::sleep_until(until)=>break,
-                    }
+        // A known friend can answer while an unreachable hosted endpoint is
+        // still dialing. Candidate processing must not wait behind that dial.
+        // Both sources retain their independent proof/endpoints and bounds.
+        let fetched = {
+            let mailbox_client = MailboxClient::new();
+            let mailbox_read =
+                mailbox_client.fetch_recovery_closure(&endpoint, destination, &request);
+            tokio::pin!(mailbox_read);
+            let mut active = tokio::task::JoinSet::new();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut mailbox_error = None;
+            let mut fallback_end = None;
+            let mut candidates_closed = false;
+            let result = loop {
+                if candidates_closed && active.is_empty() && mailbox_error.is_some() {
+                    break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
                 }
-                active.abort_all();
-                while active.join_next().await.is_some() {}
-                recovered.ok_or(mailbox_error)
-            }
-        };
+                let end = fallback_end;
+                tokio::select! {
+                    result=&mut mailbox_read,if mailbox_error.is_none()=>match result {
+                        Ok(history)=>break Ok(history),
+                        Err(error)=>{ mailbox_error=Some(error); fallback_end=Some(tokio::time::Instant::now()+Duration::from_secs(10)); }
+                    },
+                    candidate=candidates.recv(),if !candidates_closed && active.len()+usize::from(mailbox_error.is_none())<4=>{
+                        let Some(candidate)=candidate else { candidates_closed=true; continue; };
+                        if seen.len()>=32 || !seen.insert(candidate.id) { continue; }
+                        let body=RecoveryReadUnsigned{version:WireVersion::new(),request_id:request.unsigned.request_id,account_id:status.account_id,service_endpoint_id:IrohEndpointId::from_bytes(*candidate.id.as_bytes()),claimant_endpoint_id:status.endpoint_id,nonce,expected:None,after:None,limit:512,ext:Default::default()};
+                        let signed=keys.root.root().sign_recovery_read(body).map_err(|_|Reason::InvalidHistory)?;
+                        let endpoint=endpoint.clone();
+                        active.spawn(async move { MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate,&signed).await });
+                    },
+                    result=active.join_next(),if !active.is_empty()=>{
+                        match result {
+                            Some(Ok(Ok(history)))=>break Ok(history),
+                            Some(Ok(Err(error)))=>tracing::debug!(?error,"friend recovery history was not usable"),
+                            _=>{},
+                        }
+                    },
+                    _=async move { match end { Some(until)=>tokio::time::sleep_until(until).await, None=>std::future::pending::<()>().await } }=>{
+                        break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
+                    },
+                }
+            };
+            active.abort_all();
+            while active.join_next().await.is_some() {}
+            result
+        }; // Dropping the losing read settles its owned request lease first.
         let listener = router.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(listener) = listener {
             let _ = listener.shutdown().await;
