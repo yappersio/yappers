@@ -1467,7 +1467,10 @@ mod tests {
         device: &[u8],
         authorization: &[u8],
     ) {
-        assert_eq!(store.schema_version().unwrap(), 101);
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::schema_init::CURRENT_SCHEMA_VERSION
+        );
         assert!(store.pending_account_restore().unwrap().is_none());
         let identity = store.local_identity().unwrap().unwrap();
         assert_eq!(identity.account_id(), account);
@@ -1504,7 +1507,7 @@ mod tests {
         );
     }
     #[test]
-    fn schema_100_to_101_keeps_initialized_identity_credentials_and_governance() {
+    fn schema_100_to_current_keeps_initialized_identity_credentials_and_governance() {
         let (dir, account, root, device, authorization) = initialized_schema_100_store();
         let store = Store::open(Some(dir.path())).unwrap();
         assert_initialized_upgrade(&store, account, &root, &device, &authorization);
