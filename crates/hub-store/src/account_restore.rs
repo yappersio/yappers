@@ -555,6 +555,18 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Incomplete is a retryable activation state even after installation.
+        // Its journal must never authorize a second install over the marker;
+        // later verified history uses the explicit union-repair path instead.
+        let installed = self.database().begin_read()?;
+        if installed
+            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+            .get(INSTALLED_KEY)?
+            .is_some()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        drop(installed);
         let mut pending = self
             .pending_restore_material()?
             .ok_or(StoreError::IdentityInitConflict)?;
@@ -1312,6 +1324,52 @@ mod tests {
                 .as_slice(),
             union_heads.as_slice()
         );
+        let retry_dir = tempfile::tempdir().unwrap();
+        let retry_store = Store::open(Some(retry_dir.path())).unwrap();
+        retry_store.stage_account_restore(&pending).unwrap();
+        let finalized = retry_store
+            .finalize_account_restore(1, &verified, &child, device_binding, 100)
+            .unwrap();
+        let incomplete = retry_store
+            .update_account_restore(
+                finalized.status.attempt_generation,
+                AccountRestoreJournalPhase::Incomplete,
+                Some(AccountRestoreJournalReason::MailboxUnavailable),
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(
+            retry_store
+                .finalize_account_restore(
+                    incomplete.attempt_generation,
+                    &verified,
+                    &child,
+                    device_binding,
+                    101
+                )
+                .is_err(),
+            "activation retry cannot install authority over its historical marker"
+        );
+        assert_eq!(
+            retry_store.local_identity().unwrap(),
+            Some(finalized.identity)
+        );
+        assert_eq!(
+            retry_store.pending_account_restore().unwrap(),
+            Some(incomplete.clone())
+        );
+        drop(retry_store);
+        let retry_store = Store::open(Some(retry_dir.path())).unwrap();
+        assert_eq!(
+            retry_store.local_identity().unwrap(),
+            Some(finalized.identity)
+        );
+        assert_eq!(
+            retry_store.pending_account_restore().unwrap(),
+            Some(incomplete)
+        );
+
         FAIL_AFTER_INSTALL.with(|fail| fail.set(true));
         assert!(
             store

@@ -23,6 +23,215 @@ const WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 #[tokio::test]
+async fn installed_word_restore_merges_a_concurrent_published_child_before_retrying_activation() {
+    use hub_app::{
+        AccountRestorePhase, AccountRestoreRuntime, DefaultMailboxRoute, HubApp,
+        InitialVaultProtector,
+    };
+    use hub_crypto::{VaultPassword, VaultRecordKind};
+    use std::sync::Arc;
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let service = MailboxService::start(
+        MailboxServiceConfig::load_or_create(Some(service_dir.path()), EndpointMode::LocalOnly)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let address = service.endpoint_addr();
+    let words = AccountMnemonic::import(WORDS).unwrap();
+    let root = words.derive_root_signing_key().unwrap();
+    let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+    let fixture = ResolverFixture::new(WORDS, 1, inbox);
+    let secret = FriendSubmissionSecret::from_bytes([71; 16]);
+    let old = fixture.c20_validated_for_mailbox_addr(0, 7, secret, &address);
+    service.store().put_resolver(&old).unwrap();
+    let route = DefaultMailboxRoute::from_endpoint_addr(address.clone()).unwrap();
+    let password_text = "concurrent-word-restore";
+    let first_dir = tempfile::tempdir().unwrap();
+    let first = Arc::new(HubApp::open(Some(first_dir.path())).unwrap());
+    let password = VaultPassword::new(password_text);
+    first
+        .import_account(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap();
+    let pending = first.store().pending_restore_material().unwrap().unwrap();
+    let device = first
+        .store()
+        .vault()
+        .unlock_device_password(
+            hub_store::VaultKey::new(root.account_id(), VaultRecordKind::Device),
+            &password,
+            1,
+        )
+        .unwrap();
+    let endpoint = EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&device.iroh_endpoint_secret().to_bytes()),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let request = root
+        .sign_recovery_read(RecoveryReadUnsigned {
+            version: WireVersion::new(),
+            request_id: MailboxRequestId::from_bytes([72; 16]),
+            account_id: root.account_id(),
+            service_endpoint_id: IrohEndpointId::from_bytes(*address.id.as_bytes()),
+            claimant_endpoint_id: pending.status().endpoint_id,
+            nonce: pending.nonce(),
+            expected: None,
+            after: None,
+            limit: 512,
+            ext: Default::default(),
+        })
+        .unwrap();
+    let fetched = MailboxClient::new()
+        .fetch_recovery_closure(&endpoint, address.clone(), &request)
+        .await
+        .unwrap();
+    let verified = first
+        .store()
+        .prepare_account_restore_history(fetched.snapshot(), fetched.governance())
+        .unwrap();
+    let height = fetched
+        .governance()
+        .iter()
+        .map(|op| op.unsigned.id_body.logical_height)
+        .max()
+        .unwrap()
+        + 1;
+    let first_child = root
+        .authorize_device(
+            device.device(),
+            pending.status().endpoint_id,
+            inbox,
+            fetched
+                .snapshot()
+                .commitment
+                .target_governance_heads
+                .clone(),
+            height,
+        )
+        .unwrap();
+    first
+        .store()
+        .finalize_account_restore(
+            pending.status().attempt_generation,
+            &verified,
+            &first_child,
+            device.opened_binding().unwrap(),
+            1,
+        )
+        .unwrap();
+    endpoint.close().await;
+    drop(device);
+
+    // Deterministic lost publish race: the first child is durable locally,
+    // while another real restoring device publishes under the same old heads.
+    let second_dir = tempfile::tempdir().unwrap();
+    let second = Arc::new(HubApp::open(Some(second_dir.path())).unwrap());
+    let password = VaultPassword::new(password_text);
+    second
+        .import_account(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap();
+    let second_runtime = AccountRestoreRuntime::start_with_password(
+        Arc::clone(&second),
+        EndpointMode::LocalOnly,
+        &route,
+        password,
+        2,
+    )
+    .await
+    .unwrap();
+    let mut second_status = second_runtime.subscribe();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while second_status.borrow().phase != AccountRestorePhase::Ready {
+            second_status.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the competing real restore publishes first");
+    second_runtime.shutdown().await.unwrap();
+    let competing = service
+        .store()
+        .current_resolver(root.account_id())
+        .unwrap()
+        .unwrap();
+    let competing_heads = competing.manifest().id_body.governance_heads.clone();
+    assert!(
+        !competing_heads
+            .as_slice()
+            .contains(&first_child.unsigned.governance_op_id)
+    );
+
+    let first_runtime = AccountRestoreRuntime::start_with_password(
+        Arc::clone(&first),
+        EndpointMode::LocalOnly,
+        &route,
+        VaultPassword::new(password_text),
+        3,
+    )
+    .await
+    .unwrap();
+    let mut first_status = first_runtime.subscribe();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while first_status.borrow().phase != AccountRestorePhase::Ready {
+            first_status.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("resolver rejection must refresh and merge, not retry the stale child forever");
+    first_runtime.shutdown().await.unwrap();
+    let identity = first.store().local_identity().unwrap().unwrap();
+    assert_eq!(
+        identity.governance_op_id(),
+        first_child.unsigned.governance_op_id,
+        "the historical installed marker is not replaced"
+    );
+    let resolver = service
+        .store()
+        .current_resolver(root.account_id())
+        .unwrap()
+        .unwrap();
+    assert!(resolver.manifest().id_body.generation > competing.manifest().id_body.generation);
+    assert_eq!(
+        resolver.card().unsigned.signer_device_id,
+        identity.device_id()
+    );
+    assert_eq!(resolver.card().unsigned.mailbox_inbox_id, inbox);
+    assert_eq!(resolver.card().unsigned.friend_submission_secret, secret);
+    let frontier = first
+        .store()
+        .governance()
+        .frontier(root.account_id())
+        .unwrap();
+    assert_eq!(frontier.len(), 1);
+    let merged = first
+        .store()
+        .governance()
+        .get(root.account_id(), frontier[0])
+        .unwrap()
+        .unwrap();
+    let mut expected = competing_heads.into_inner();
+    expected.push(first_child.unsigned.governance_op_id);
+    expected.sort();
+    expected.dedup();
+    assert_eq!(
+        merged.unsigned.id_body.parents.as_slice(),
+        expected.as_slice()
+    );
+    assert_eq!(
+        first.account_restore_status().unwrap().unwrap().phase,
+        AccountRestorePhase::Ready
+    );
+    assert!(first.store().pending_restore_material().unwrap().is_none());
+    drop(first);
+    let reopened = HubApp::open(Some(first_dir.path())).unwrap();
+    assert_eq!(reopened.store().local_identity().unwrap(), Some(identity));
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn real_mailbox_recovers_retained_history_and_rejects_raw_wrong_root_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let config =

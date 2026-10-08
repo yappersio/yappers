@@ -656,9 +656,37 @@ async fn attempt(
         let prepared = node
             .prepare_local_hub_card(app, mailbox, now())
             .map_err(|_| Reason::ActivationFailed)?;
-        node.publish_local_hub_card(app, mailbox, &prepared, now())
+        if let Err(error) = node
+            .publish_local_hub_card(app, mailbox, &prepared, now())
             .await
-            .map_err(|_| Reason::MailboxUnavailable)?;
+        {
+            if matches!(
+                error,
+                crate::LocalHubCardError::ResolverRejected(
+                    hub_core::wire::MailboxOutcome::REJECTED
+                )
+            ) {
+                super::legacy::refresh_initialized_history(
+                    app,
+                    keys,
+                    identity,
+                    node.endpoint(),
+                    mailbox,
+                    owner,
+                    cancel,
+                )
+                .await
+                .map_err(|reason| match reason {
+                    AccountRestoreReason::InvalidHistory => Reason::InvalidHistory,
+                    AccountRestoreReason::HistoryNotFound => Reason::HistoryNotFound,
+                    AccountRestoreReason::Unsupported => Reason::Unsupported,
+                    AccountRestoreReason::DiscoveryUnavailable => Reason::DiscoveryUnavailable,
+                    AccountRestoreReason::ActivationFailed => Reason::ActivationFailed,
+                    AccountRestoreReason::MailboxUnavailable => Reason::MailboxUnavailable,
+                })?;
+            }
+            return Err(Reason::MailboxUnavailable);
+        }
         let authority = app
             .current_manifest_authority(status.account_id)
             .map_err(|_| Reason::ActivationFailed)?;
