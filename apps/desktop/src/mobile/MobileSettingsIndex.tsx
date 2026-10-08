@@ -14,7 +14,7 @@ export function MobileSettingsIndex({ accountId }: { accountId: string }) {
       <h2>{groupLabel(group, messages.settings)}</h2>
       {settingsSectionsOf(group).map(({ id, icon: Icon }) => <button key={id} type="button"
         onClick={() => void navigate(buildSettingsRoute(id), { state: productLocationState(accountId) })}>
-        <Icon size={22} aria-hidden="true" /><span>{sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section)}</span><ChevronRight size={20} aria-hidden="true" />
+        <Icon size={22} aria-hidden="true" /><span>{id === "contribution" ? messages.settings.mobileDataStorage : sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section)}</span><ChevronRight size={20} aria-hidden="true" />
       </button>)}
     </section>)}
   </div>;

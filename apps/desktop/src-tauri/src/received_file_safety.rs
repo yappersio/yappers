@@ -7,6 +7,37 @@ use std::{io, path::Path};
 
 static SAVED_ATTACHMENTS: Mutex<VecDeque<(AccountId, PathBuf)>> = Mutex::new(VecDeque::new());
 
+/// A fresh private destination for Android's document/handler handoff. The existing
+/// authenticated export writes here; the trusted native engine owns OS URI grants.
+#[cfg(target_os = "android")]
+pub(crate) fn mobile_export_destination(
+    app: &tauri::AppHandle,
+) -> Result<PathBuf, crate::state::DesktopStateError> {
+    use hub_crypto::{EntropySource, OsEntropy};
+    use tauri::Manager;
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+    let root = cache.join("mobile-exports");
+    std::fs::create_dir_all(&root)
+        .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+    let root = root
+        .canonicalize()
+        .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+    let mut nonce = [0u8; 16];
+    OsEntropy
+        .fill(&mut nonce)
+        .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+    if nonce == [0; 16] {
+        return Err(crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable);
+    }
+    let folder = root.join(data_encoding::HEXLOWER.encode(&nonce));
+    std::fs::create_dir(&folder)
+        .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+    Ok(folder)
+}
+
 pub(crate) fn record_saved_attachment(
     account: AccountId,
     destination: &Path,

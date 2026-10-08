@@ -27,7 +27,19 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="iroh-hub" />
+                <data android:scheme="hubjoin1" />
+            </intent-filter>
         </activity>
+
+        <provider android:name=".MobileExportFileProvider"
+          android:authorities="${applicationId}.mobileexports" android:exported="false" android:grantUriPermissions="true">
+          <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/mobile_file_paths" />
+        </provider>
 
         <provider
           android:name="androidx.core.content.FileProvider"

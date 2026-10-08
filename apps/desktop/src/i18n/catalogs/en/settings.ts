@@ -2,6 +2,10 @@ import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
   routeTitle: "Settings",
+  mobileMediaTitle: "Media downloads",
+  mobileCellularMedia: "Download media on cellular data",
+  mobileCellularMediaDetail: "Off by default: automatic media downloads use Wi-Fi. You can still tap a file to download it on any connection.",
+  mobileDataStorage: "Data & storage",
   changeSection: "Change settings section",
   groupAccount: "Account",
   groupExperience: "Experience",
@@ -119,6 +123,8 @@ export const settingsMessages = {
   voiceDescription:
     "The microphone and speaker Space voice uses, and how you talk. Kept on this device only.",
   voiceKeyboardTitle: "Keyboard",
+  voiceDesktopOnly: "Keyboard shortcuts and push to talk are available on desktop.",
+  advancedSecurityDesktopOnly: "Panic shortcuts, duress password and inactivity wipe are available on desktop in mobile v1.",
   aboutTitle: "About & diagnostics",
   schemaVersion: "Data format version",
   supportedSchemaVersion: "Newest data format this app reads",

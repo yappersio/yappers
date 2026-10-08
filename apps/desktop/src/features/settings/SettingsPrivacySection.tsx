@@ -31,7 +31,12 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <SettingsPresenceGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
-      {!mobile ? <DeadhandGroups /> : null}
+      {!mobile ? <DeadhandGroups /> : (
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
+          {text.advancedSecurityDesktopOnly}
+        </p>
+      )}
       <div data-scope="settings-page" data-part="callout-list"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-callout-list"
       >

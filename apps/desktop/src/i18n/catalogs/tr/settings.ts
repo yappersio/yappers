@@ -3,6 +3,10 @@ import type { MessageCatalog } from "../../types";
 
 export const settingsMessages: MessageCatalog["settings"] = {
   routeTitle: "Ayarlar",
+  mobileMediaTitle: "Medya indirmeleri",
+  mobileCellularMedia: "Hücresel veride medya indir",
+  mobileCellularMediaDetail: "Varsayılan olarak kapalı: otomatik medya indirmeleri Wi-Fi kullanır. Her bağlantıda dosyaya dokunarak indirmeyi başlatabilirsin.",
+  mobileDataStorage: "Veri ve depolama",
   changeSection: "Ayarlar bölümünü değiştir",
   groupAccount: "Hesap",
   groupExperience: "Deneyim",
@@ -117,6 +121,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   voiceDescription:
     "Space ses kanallarının kullandığı mikrofon ve hoparlör ile nasıl konuştuğun. Yalnızca bu cihazda saklanır.",
   voiceKeyboardTitle: "Klavye",
+  voiceDesktopOnly: "Klavye kısayolları ve bas konuş masaüstünde kullanılabilir.",
+  advancedSecurityDesktopOnly: "Mobil v1'de panik kısayolları, baskı altında kullanılan parola ve hareketsizlik temizliği masaüstünde kullanılabilir.",
   aboutTitle: "Hakkında",
   schemaVersion: "Veri biçimi sürümü",
   supportedSchemaVersion: "Bu uygulamanın okuduğu en yeni veri biçimi",

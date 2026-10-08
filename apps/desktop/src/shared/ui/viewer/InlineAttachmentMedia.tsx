@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { canAutomaticallyDownloadMedia, subscribeMobileMediaPolicy } from "../../../mobile/mobileMediaPolicy";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { displayFileName } from "../../files/fileKind";
@@ -77,7 +78,9 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
 }) {
   const identity = `${sourceIdentity}:${attachmentMetadataKey(source)}`;
   const { reduced } = useAppearance();
+  const automaticDownloads = useSyncExternalStore(subscribeMobileMediaPolicy, canAutomaticallyDownloadMedia, () => false);
   const kind = inlineAttachmentKind(source);
+  const eligibleForAutomaticPreview = kind !== "image" || available || automaticDownloads;
   const imageReducedMotion = kind === "image" && gifImage(source) && reduced.motion;
   const root = useRef<HTMLDivElement>(null);
   const observed = useRef(false);
@@ -127,13 +130,14 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
   useEffect(() => {
     setPreview(null);
     if (!visible || !observed.current || kind === null || (kind === "audio" && !requested) || network.current.failed ||
-      (!available && !downloadable)) return undefined;
+      (!available && !downloadable) || !eligibleForAutomaticPreview) return undefined;
     let live = true;
     let held: InlineAttachmentResult = null;
     const current = facts.current;
     const networkState = network.current;
     const epoch = networkState.epoch;
     const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
+      if (purpose === "automatic" && !canAutomaticallyDownloadMedia()) return false;
       if (networkState.pending !== null) return networkState.pending;
       if (!current.downloadable || networkState.attempted) return false;
       networkState.attempted = true;
@@ -164,7 +168,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
       releaseInlinePreview(held);
       setPreview(null);
     };
-  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion]);
+  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview]);
 
   if (kind === null) return <>{children}</>;
   return (
