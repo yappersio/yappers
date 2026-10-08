@@ -8,6 +8,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedSharedContent } from "../../../bridge/dmAttachmentsBridge";
+import { scopedExportAttachment } from "../../../bridge/scopedAttachmentsBridge";
+import { androidAttachmentRuntime, viewAndroidExport } from "../../../mobile/androidAttachmentActions";
 import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../../i18n/format";
@@ -194,12 +196,14 @@ export function ScopedSharedContent({
     row: ScopedSharedFileRow,
     expected: ExpectedAttachmentMetadata,
   ): Promise<AttachmentSaveResult> {
+    const source = sourceFor(row);
     const result = await saveScopedAttachment(
       spaceId,
       channelId,
       row.origin.createOperationId,
       row.origin.attachment.originOperationId,
       expected,
+      () => source.actionTarget?.isCurrent() !== false,
     );
     return result.ok ? result : { ok: false, message: attachmentSaveError(result.errorCode, messages.scopedSpaces.errorMessage(result.errorCode), messages.viewer.safety) };
   }
@@ -271,7 +275,7 @@ export function ScopedSharedContent({
                 if (!result.ok) {
                   toast.show({ tone: "danger", title: result.message });
                 } else if (result.destination !== null) {
-                  toast.show({ tone: "positive", title: files.saved(result.destination),
+                  toast.show({ tone: "positive", title: androidAttachmentRuntime() ? messages.viewer.mobileSaved : files.saved(result.destination),
                     description: row.origin.authorAccountId !== naming.localAccountId ? messages.viewer.safety.trust : undefined });
                 }
               }}
@@ -293,6 +297,9 @@ export function ScopedSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
+          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(() => scopedExportAttachment(
+            spaceId, channelId, viewing.row.origin.createOperationId, viewing.row.origin.attachment.originOperationId, expected),
+            expected, () => viewerSource.actionTarget?.isCurrent() !== false) : undefined}
           received={viewing.row.origin.authorAccountId !== naming.localAccountId}
           onSave={async (expected) => {
             const result = await save(viewing.row, expected);

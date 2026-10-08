@@ -17,6 +17,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type RefObject,
+  type PointerEvent,
 } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -32,6 +33,10 @@ import {
   type VolumeGlyph,
 } from "./mediaModel";
 import { useFocusWhenIdle } from "./useFocusWhenIdle";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { setMobileLandscape } from "../../../mobile/nativeMetrics";
+import { useLayer } from "../overlay/layerStack";
+import { useAppearance } from "../../theme/useAppearance";
 
 export interface MediaPlayerProps {
   kind: "audio" | "video";
@@ -47,6 +52,7 @@ export interface MediaPlayerProps {
   focusOnMount?: boolean;
   /** Only set after the reader explicitly presses Play. */
   startPlaying?: boolean;
+  onDismiss?(): void;
 }
 
 interface Snapshot {
@@ -137,7 +143,7 @@ const VOLUME_ICONS: Readonly<Record<VolumeGlyph, ReactElement>> = {
 };
 
 export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, focusOnMount = true,
-  startPlaying = false }: MediaPlayerProps) {
+  startPlaying = false, onDismiss }: MediaPlayerProps) {
   const { messages } = useI18n();
   const text = messages.viewer.player;
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -150,6 +156,56 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
   const { playing, time, duration, volume, muted } = snapshot;
   const video = kind === "video";
   const expanded = fullscreen || filled;
+  const mobile = isMobileRuntime();
+  const { reduced } = useAppearance();
+  const swipe = useRef<{ id: number; x: number; y: number; time: number; distance: number } | null>(null);
+  const suppressClick = useRef(0);
+  useLayer(mobile && video && filled, { kind: "inspector", modal: false, dismissOnOutsidePress: false,
+    element: () => stageRef.current, onDismiss: () => onFill(false), returnFocus: false });
+  useEffect(() => {
+    if (!mobile || !video || !expanded) return;
+    setMobileLandscape(true);
+    return () => setMobileLandscape(false);
+  }, [mobile, video, expanded]);
+
+  function swipeStart(event: PointerEvent<HTMLDivElement>) {
+    if (!mobile || !onDismiss || !video || event.pointerType === "mouse") return;
+    if (!event.isPrimary) { swipe.current = null; event.currentTarget.style.removeProperty("transform"); event.currentTarget.style.removeProperty("opacity"); return; }
+    if (event.target instanceof Element && event.target.closest('button, [role="slider"], input, a')) return;
+    swipe.current = { id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now(), distance: 0 };
+    event.currentTarget.removeAttribute("data-settling");
+  }
+  function swipeMove(event: PointerEvent<HTMLDivElement>) {
+    wake();
+    const current = swipe.current;
+    if (!current || current.id !== event.pointerId) return;
+    const x = event.clientX - current.x, y = event.clientY - current.y;
+    if (Math.abs(x) > 12 && Math.abs(x) > Math.abs(y)) {
+      swipe.current = null;
+      event.currentTarget.style.removeProperty("transform"); event.currentTarget.style.removeProperty("opacity");
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      return;
+    }
+    current.distance = Math.max(0, y);
+    if (y > 10) {
+      if (!event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.setPointerCapture(event.pointerId);
+      suppressClick.current = performance.now() + 800;
+      event.currentTarget.style.transform = `translate3d(0,${y}px,0)`;
+      event.currentTarget.style.opacity = `${Math.max(0.35, 1 - y / Math.max(1, event.currentTarget.clientHeight))}`;
+    } else { event.currentTarget.style.removeProperty("transform"); event.currentTarget.style.removeProperty("opacity"); }
+  }
+  function swipeEnd(event: PointerEvent<HTMLDivElement>) {
+    const current = swipe.current;
+    if (!current || current.id !== event.pointerId) return;
+    swipe.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    const duration = Math.max(1, performance.now() - current.time);
+    if (!reduced.motion) event.currentTarget.setAttribute("data-settling", "");
+    event.currentTarget.style.removeProperty("transform"); event.currentTarget.style.removeProperty("opacity");
+    if (event.type === "pointerup" && (current.distance > 120 || (current.distance > 48 && current.distance / duration > 0.6))) {
+      if (filled) onFill(false); else onDismiss?.();
+    }
+  }
 
   useEffect(() => {
     if (startPlaying) void mediaRef.current?.play().catch(() => undefined);
@@ -201,6 +257,7 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
   const toggleFullscreen = useCallback(async () => {
     const stage = stageRef.current;
     if (stage === null) return;
+    if (mobile) { onFill(!filled); return; }
     if (document.fullscreenElement === stage) {
       await document.exitFullscreen().catch(() => undefined);
       return;
@@ -215,13 +272,17 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
     } catch {
       onFill(true);
     }
-  }, [filled, onFill]);
+  }, [filled, mobile, onFill]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return;
     const media = mediaRef.current;
     if (media === null) return;
     switch (event.key) {
+      case "Escape":
+        if (!mobile || !filled) return;
+        onFill(false);
+        break;
       case " ":
       case "k":
       case "K":
@@ -279,7 +340,12 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
         data-playing={playing ? "" : undefined}
         data-idle={idle ? "" : undefined}
         data-expanded={expanded ? "" : undefined}
-        onPointerMove={wake}
+        onPointerDown={swipeStart}
+        onPointerMove={swipeMove}
+        onPointerUp={swipeEnd}
+        onPointerCancel={swipeEnd}
+        onLostPointerCapture={swipeEnd}
+        onClickCapture={(event) => { if (performance.now() < suppressClick.current) { event.preventDefault(); event.stopPropagation(); } }}
         onFocus={wake}
         onKeyDown={handleKeyDown}
         className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-stage"

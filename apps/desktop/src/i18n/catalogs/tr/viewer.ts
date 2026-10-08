@@ -2,8 +2,12 @@
 export const viewerMessages = {
   open: (fileName: string) => `${fileName} dosyasını önizle`,
   save: "Kaydet",
+  openSystem: "Başka uygulamayla aç",
+  openSystemFailed: "Dosya başka bir uygulamayla açılamadı.",
+  openSystemTitle: (name: string, sender: string) => `${sender} tarafından gönderilen ${name} başka bir uygulamayla açılsın mı?`,
   saving: "Kaydediliyor…",
   saved: (destination: string) => `${destination} konumuna kaydedildi`,
+  mobileSaved: "Seçtiğiniz konuma kaydedildi",
   opening: "Önizleme açılıyor…",
   retry: "Yeniden dene",
   safety: {

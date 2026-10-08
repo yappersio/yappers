@@ -1,7 +1,8 @@
 import { Download, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
+import { dmExportAttachment, previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
+import { androidAttachmentRuntime, viewAndroidExport } from "../../mobile/androidAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../i18n/format";
@@ -130,13 +131,14 @@ export function DmAttachmentView({
     setSaving(false);
     if (!outcome.ok) setNote({ tone: "danger", text: outcome.message });
     else if (outcome.destination !== null) {
-      setNote({ tone: "positive", text: text.saved(outcome.destination) });
-      if (received) toast.show({ tone: "positive", title: text.saved(outcome.destination), description: messages.viewer.safety.trust });
+      const savedLabel = androidAttachmentRuntime() ? messages.viewer.mobileSaved : text.saved(outcome.destination);
+      setNote({ tone: "positive", text: savedLabel });
+      if (received) toast.show({ tone: "positive", title: savedLabel, description: messages.viewer.safety.trust });
     }
   }
 
   async function saveFromViewer(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult> {
-    const outcome = await dmTransfers.save(target, expected);
+    const outcome = await dmTransfers.save(target, expected, actionTarget.isCurrent);
     if (outcome.kind === "failed") return { ok: false, message: attachmentSaveError(outcome.code, text.errorMessage(outcome.code), messages.viewer.safety) };
     return { ok: true, destination: outcome.kind === "saved" ? outcome.destination : null };
   }
@@ -261,6 +263,8 @@ export function DmAttachmentView({
           source={viewerSource}
           received={received}
           onSave={saveFromViewer}
+          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(
+            () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent) : undefined}
           focusFallback={() => openRef.current}
         />
       )}

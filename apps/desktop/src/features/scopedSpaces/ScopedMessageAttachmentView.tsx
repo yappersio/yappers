@@ -1,7 +1,8 @@
 import { Download } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { scopedExportAttachment, previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { androidAttachmentRuntime, viewAndroidExport } from "../../mobile/androidAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
@@ -153,14 +154,15 @@ export function ScopedMessageAttachmentView({
     setBusy("idle");
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
-      setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
-      if (received) toast.show({ tone: "positive", title: text.attachmentSaved(result.destination), description: messages.viewer.safety.trust });
+      const savedLabel = androidAttachmentRuntime() ? messages.viewer.mobileSaved : text.attachmentSaved(result.destination);
+      setNote({ tone: "positive", text: savedLabel });
+      if (received) toast.show({ tone: "positive", title: savedLabel, description: messages.viewer.safety.trust });
     }
     return result.ok;
   }
 
   async function saveFromViewer(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult> {
-    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected);
+    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected, actionTarget.isCurrent);
     return result.ok
       ? { ok: true, destination: result.destination }
       : { ok: false, message: attachmentSaveError(result.errorCode, text.errorMessage(result.errorCode), messages.viewer.safety) };
@@ -266,6 +268,8 @@ export function ScopedMessageAttachmentView({
           source={viewerSource}
           received={received}
           onSave={saveFromViewer}
+          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(
+            () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent) : undefined}
           focusFallback={() => openRef.current}
         />
       )}

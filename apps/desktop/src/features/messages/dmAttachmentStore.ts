@@ -11,6 +11,7 @@
 // coming back finds the result.
 
 import { useStore } from "zustand";
+import { saveAndroidExport } from "../../mobile/androidAttachmentActions";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { uiSound } from "../../app/sounds/uiSounds";
@@ -67,7 +68,7 @@ export interface DmTransfers {
   store: StoreApi<DmTransfersState>;
   download(target: DmFileTarget, purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<DmDownloadOutcome>;
   /** Saves a downloaded file into a folder the user picks. */
-  save(target: DmFileTarget, expected: ExpectedAttachmentMetadata): Promise<DmSaveOutcome>;
+  save(target: DmFileTarget, expected: ExpectedAttachmentMetadata, isCurrent?: () => boolean): Promise<DmSaveOutcome>;
   /** Drops what the session knows of a file, so the page's own state speaks again. */
   forget(target: DmFileTarget, expected: ExpectedAttachmentMetadata): void;
 }
@@ -122,11 +123,11 @@ export function createDmTransfers(dependencies: DmTransferDependencies): DmTrans
       dependencies.settled(request.accountId, request.peerAccountId);
       return outcome;
     },
-    async save(target, expected) {
+    async save(target, expected, isCurrent = () => true) {
       const request = Object.freeze({ ...target });
       const metadata = attachmentMetadataSnapshot(expected);
       try {
-        const saved = await dependencies.export(request.peerAccountId, request.deliveryId, request.contentId, metadata);
+        const saved = await saveAndroidExport(() => dependencies.export(request.peerAccountId, request.deliveryId, request.contentId, metadata), metadata, isCurrent);
         return saved === null ? { kind: "cancelled" } : { kind: "saved", destination: saved.destination };
       } catch (error) {
         const code = commandErrorCode(error);

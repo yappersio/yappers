@@ -2,8 +2,12 @@
 export const viewerMessages = {
   open: (fileName: string) => `Preview ${fileName}`,
   save: "Save",
+  openSystem: "Open with another app",
+  openSystemFailed: "The file couldn't be opened with another app.",
+  openSystemTitle: (name: string, sender: string) => `Open ${name} from ${sender} with another app?`,
   saving: "Saving…",
   saved: (destination: string) => `Saved to ${destination}`,
+  mobileSaved: "Saved to your selected location",
   opening: "Opening the preview…",
   retry: "Try again",
   safety: {
