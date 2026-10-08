@@ -16,6 +16,8 @@ pub use hub_viewbase::{
 use hub_viewbase::{
     account_document_operation_key, ensure_no_account_document_schema_rejections,
     extract_account_document_history, extract_saved_account_document,
+    account_document::extract_account_document_history_with_catalog,
+    DocumentCatalog,
 };
 
 #[cfg(test)]
@@ -77,6 +79,8 @@ pub struct SignedOpDocument {
     limits: DocumentLimits,
     document: AutoCommit,
     metrics: DocumentMetrics,
+    // Explicit preparation only; ordinary load/create/registry paths remain legacy.
+    origin_catalog: Option<DocumentCatalog>,
 }
 
 impl SignedOpDocument {
@@ -104,6 +108,7 @@ impl SignedOpDocument {
             limits,
             document,
             metrics: DocumentMetrics::empty(document_bytes),
+            origin_catalog: None,
         })
     }
 
@@ -112,6 +117,43 @@ impl SignedOpDocument {
         actor: DocumentActor,
         bytes: &[u8],
         limits: DocumentLimits,
+    ) -> Result<Self, DocumentError> {
+        Self::load_inner(descriptor, actor, bytes, limits, None)
+    }
+
+    /// Shape validation only, for an in-memory staged generation. This grants no
+    /// authority; rotation_preparation must accept its signed checkpoint before use.
+    #[allow(dead_code)]
+    pub(crate) fn create_with_catalog(
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        catalog: DocumentCatalog,
+    ) -> Result<Self, DocumentError> {
+        validate_rotation_catalog(&descriptor, &catalog)?;
+        let mut staged = Self::create(descriptor, actor, limits)?;
+        staged.origin_catalog = Some(catalog);
+        Ok(staged)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn load_with_catalog(
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        bytes: &[u8],
+        limits: DocumentLimits,
+        catalog: DocumentCatalog,
+    ) -> Result<Self, DocumentError> {
+        validate_rotation_catalog(&descriptor, &catalog)?;
+        Self::load_inner(descriptor, actor, bytes, limits, Some(catalog))
+    }
+
+    fn load_inner(
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        bytes: &[u8],
+        limits: DocumentLimits,
+        origin_catalog: Option<DocumentCatalog>,
     ) -> Result<Self, DocumentError> {
         descriptor.validate()?;
         limits.validate_hard_caps()?;
@@ -129,6 +171,7 @@ impl SignedOpDocument {
             limits,
             document,
             metrics: DocumentMetrics::empty(bytes.len()),
+            origin_catalog,
         };
         let extracted = loaded.extract()?;
         ensure_no_account_document_schema_rejections(&extracted)?;
@@ -229,7 +272,8 @@ impl SignedOpDocument {
     }
 
     pub fn extract(&mut self) -> Result<ExtractedDocument, DocumentError> {
-        extract_account_document_history(&mut self.document, &self.descriptor, self.limits)
+        extract_with_catalog(&mut self.document, &self.descriptor, self.limits,
+            self.origin_catalog.as_ref())
     }
 
     #[must_use]
@@ -253,6 +297,7 @@ impl SignedOpDocument {
             limits: self.limits,
             document: self.fork_document(),
             metrics: self.metrics,
+            origin_catalog: self.origin_catalog.clone(),
         }
     }
 
@@ -324,8 +369,8 @@ impl SignedOpDocument {
         &mut self,
         mut candidate: AutoCommit,
     ) -> Result<ValidatedCandidate, DocumentError> {
-        let extracted =
-            extract_account_document_history(&mut candidate, &self.descriptor, self.limits)?;
+        let extracted = extract_with_catalog(&mut candidate, &self.descriptor, self.limits,
+            self.origin_catalog.as_ref())?;
         ensure_no_account_document_schema_rejections(&extracted)?;
         let bytes = candidate.save_nocompress();
         if bytes.len() > self.limits.max_document_bytes() {
@@ -342,13 +387,44 @@ impl SignedOpDocument {
 
     fn validate_operation_descriptor(&self, operation: &SignedOp) -> Result<(), DocumentError> {
         let body = &operation.unsigned.id_body;
+        let carried = self.origin_catalog.as_ref().is_some_and(|catalog| {
+            catalog.descriptor(body.document_id).is_some_and(|origin| {
+                origin.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+                    && origin.partition == 0 && origin.scope_id == self.descriptor.body.scope_id
+                    && origin.generation > 0 && origin.generation <= self.descriptor.body.generation
+            })
+        });
         if body.account_id != self.descriptor.account_id
-            || body.document_id != self.descriptor.document_id
+            || (body.document_id != self.descriptor.document_id && !carried)
             || body.scope_id != self.descriptor.body.scope_id
         {
             return Err(DocumentError::OperationDescriptorMismatch);
         }
         Ok(())
+    }
+}
+
+fn validate_rotation_catalog(
+    descriptor: &AccountDocumentDescriptor, catalog: &DocumentCatalog,
+) -> Result<(), DocumentError> {
+    descriptor.validate()?;
+    if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE
+        || descriptor.body.partition != 0 || descriptor.body.generation < 2
+        || catalog.account_id() != descriptor.account_id
+        || catalog.descriptor(descriptor.document_id) != Some(&descriptor.body)
+    {
+        return Err(DocumentError::OperationDescriptorMismatch);
+    }
+    Ok(())
+}
+
+fn extract_with_catalog(
+    document: &mut AutoCommit, descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits, catalog: Option<&DocumentCatalog>,
+) -> Result<ExtractedDocument, DocumentError> {
+    match catalog {
+        Some(catalog) => extract_account_document_history_with_catalog(document, descriptor, limits, catalog),
+        None => extract_account_document_history(document, descriptor, limits),
     }
 }
 
