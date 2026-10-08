@@ -277,6 +277,11 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 let published = finalize_account_view(store, local_account, packet_id)?;
                 self.app
                     .remember_network_route_projection(published.projection, published.receipt);
+                reconcile_peer_retirement(
+                    self.app,
+                    candidate.marker.local_account,
+                    published.peer,
+                )?;
                 self.app
                     .notify_peer_account_state_changed(local_account, published.peer);
                 Ok(RelationshipPublicationRecoveryOutcome::PublishedCompleted)
@@ -400,6 +405,11 @@ pub(crate) fn publish_staged_relationship(
         };
         let projection = finalize_account_view(store, local_account, packet_id)?;
         app.remember_network_route_projection(projection.projection, projection.receipt);
+        reconcile_peer_retirement(
+            app,
+            local_account,
+            recovery.document.descriptor.id_body.peer_account,
+        )?;
         let published = PublishedRelationshipPublication {
             marker: recovery.marker,
             document: recovery.document,
@@ -442,11 +452,50 @@ pub(crate) fn publish_staged_relationship(
         .map_err(RelationshipPublicationError::from)?;
     let projection = finalize_account_view(store, local_account, packet_id)?;
     app.remember_network_route_projection(projection.projection, projection.receipt);
+    reconcile_peer_retirement(
+        app,
+        local_account,
+        published.document.descriptor.id_body.peer_account,
+    )?;
     app.notify_peer_account_state_changed(
         local_account,
         published.document.descriptor.id_body.peer_account,
     );
     Ok(Some(published))
+}
+
+/// A normal peer event pays one derived flag lookup. Full trusted evidence is
+/// needed only for a genuinely retired peer whose new public heads supersede
+/// its old retirement; unrelated peers never trigger a history reduction.
+fn reconcile_peer_retirement(
+    app: &crate::HubApp,
+    account: AccountId,
+    peer: AccountId,
+) -> Result<(), RelationshipPublicationError> {
+    if !app.store().relationships().peer_is_retired(account, peer)? {
+        return Ok(());
+    }
+    let prepared = prepare_rebuilt_account_view(app.store(), account)?;
+    if prepared.checkpoint.retirements().contains_key(&peer) {
+        return Ok(());
+    }
+    let proof = app.store().relationships().prepare_retirement(
+        &prepared.evidence,
+        &prepared.checkpoint,
+        peer,
+    )?;
+    if matches!(
+        app.store().relationships().apply_retirement(&proof)?,
+        hub_store::RelationshipRetirementOutcome::Reactivated
+    ) {
+        let refreshed = prepare_rebuilt_account_view(app.store(), account)?;
+        let receipt = app
+            .store()
+            .account_views()
+            .publish_rebuilt_checkpoint_with_receipt(&refreshed.evidence, &refreshed.checkpoint)?;
+        app.remember_network_route_projection(refreshed.checkpoint, receipt);
+    }
+    Ok(())
 }
 
 fn reconstruct_current_lane(

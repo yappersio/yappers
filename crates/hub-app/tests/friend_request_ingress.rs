@@ -2416,12 +2416,49 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
         .load_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
-    let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
-    assert_eq!(contact.state, hub_core::wire::ContactState::IGNORED);
-    assert_eq!(
-        contact.private_policy_operation_id,
-        Some(inserted.operation_id)
+    assert!(
+        checkpoint.snapshot.id_body.contacts.is_empty(),
+        "ignored retired tab disappears"
     );
+    assert!(
+        app.store()
+            .relationships()
+            .peer_is_retired(receiver_account, sender_account)
+            .unwrap()
+    );
+    let sources = app
+        .store()
+        .local_sources()
+        .load_page(
+            hub_store::SourceSelector {
+                account_id: receiver_account,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            1,
+            64,
+        )
+        .unwrap();
+    assert!(
+        sources
+            .operations
+            .iter()
+            .any(|operation| operation.unsigned.operation_id == inserted.operation_id)
+    );
+    let retirement = sources
+        .operations
+        .iter()
+        .find(|operation| {
+            hub_core::codec::decode_canonical_body::<
+                hub_core::relationship_policy::PrivateRelationshipPolicyPayload,
+            >(operation.unsigned.id_body.payload.as_slice())
+            .is_ok_and(|policy| {
+                policy.policy_kind == hub_core::wire::PrivateRelationshipPolicyCode::RETIRE
+            })
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
@@ -2431,16 +2468,47 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
         .load_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
-    let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
-    assert_eq!(contact.state, hub_core::wire::ContactState::IGNORED);
+    assert!(checkpoint.snapshot.id_body.contacts.is_empty());
+    assert!(
+        reopened
+            .store()
+            .relationships()
+            .peer_is_retired(receiver_account, sender_account)
+            .unwrap()
+    );
+    let repeated = reopened
+        .friend_private_decisions()
+        .ignore(&device, sender_account, request_id, 2_700)
+        .unwrap();
+    assert_eq!(repeated.write, FriendPrivateDecisionWrite::AlreadyApplied);
+    assert_eq!(repeated.operation_id, inserted.operation_id);
+    let retained = reopened
+        .store()
+        .local_sources()
+        .load_page(
+            hub_store::SourceSelector {
+                account_id: receiver_account,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            1,
+            64,
+        )
+        .unwrap();
     assert_eq!(
-        contact.private_policy_operation_id,
-        Some(inserted.operation_id)
+        retained.operations, sources.operations,
+        "retry must not sign another IGNORE or RETIRE"
+    );
+    assert!(
+        retained
+            .operations
+            .iter()
+            .any(|operation| operation.unsigned.operation_id == retirement)
     );
 }
 
 #[test]
-fn full_pending_inbound_window_retains_first_admissions_regardless_of_sender_time() {
+fn full_pending_inbound_window_retires_oldest_local_admission_regardless_of_sender_time() {
     use hub_core::wire::ContactState;
 
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
@@ -2531,15 +2599,30 @@ fn full_pending_inbound_window_retains_first_admissions_regardless_of_sender_tim
         contacts
             .iter()
             .filter(|contact| contact.state == ContactState::PENDING)
-            .all(|contact| peers
-                .iter()
-                .any(|(peer, _)| peer.root.account_id() == contact.peer_account))
+            .all(|contact| contact.peer_account == sender.root.account_id()
+                || peers[1..]
+                    .iter()
+                    .any(|(peer, _)| peer.root.account_id() == contact.peer_account))
+    );
+    assert!(
+        contacts
+            .iter()
+            .any(|contact| contact.peer_account == sender.root.account_id())
     );
     assert!(
         !contacts
             .iter()
-            .any(|contact| contact.peer_account == sender.root.account_id())
+            .any(|contact| contact.peer_account == peers[0].0.root.account_id())
     );
+    assert!(
+        app.store()
+            .relationships()
+            .peer_is_retired(account, peers[0].0.root.account_id())
+            .unwrap()
+    );
+    let usage = app.store().relationships().usage(account).unwrap();
+    assert_eq!(usage.retired_peer_reservation_count, 1);
+    assert_eq!(usage.retained_peer_reservation_count, 129);
     assert_eq!(
         app.store()
             .relationships()
@@ -2565,7 +2648,7 @@ fn full_pending_inbound_window_retains_first_admissions_regardless_of_sender_tim
 }
 
 #[test]
-fn eleven_hundred_strangers_do_not_exhaust_peer_reservations() {
+fn eleven_hundred_strangers_use_only_the_bounded_eviction_burst_and_live_pending_window() {
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
@@ -2618,10 +2701,28 @@ fn eleven_hundred_strangers_do_not_exhaust_peer_reservations() {
             .peer_reservation_count,
         128
     );
+    let usage = app.store().relationships().usage(account).unwrap();
+    assert_eq!(usage.retired_peer_reservation_count, 32);
+    assert_eq!(usage.retained_peer_reservation_count, 160);
+    assert!(
+        app.store()
+            .relationships()
+            .peer_is_retired(account, first_peer.unwrap())
+            .unwrap()
+    );
+    // The burst is exhausted: further strangers were refused. Explicitly
+    // ignoring one currently pending request frees one real slot anyway.
+    let current = app
+        .store()
+        .relationships()
+        .oldest_pending_inbound(account, None, 1)
+        .unwrap()
+        .entries[0]
+        .peer_account;
     app.friend_private_decisions()
         .ignore(
             &device,
-            first_peer.unwrap(),
+            current,
             FriendRequestId::from_bytes([41; 16]),
             2_000,
         )
@@ -2655,12 +2756,12 @@ fn eleven_hundred_strangers_do_not_exhaust_peer_reservations() {
             .usage(account)
             .unwrap()
             .peer_reservation_count,
-        129
+        128
     );
 }
 
 #[test]
-fn concurrent_ingress_instances_admit_only_one_request_into_the_last_pending_slot() {
+fn concurrent_ingress_instances_fill_the_last_slot_and_retire_one_oldest_request_atomically() {
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
@@ -2744,7 +2845,7 @@ fn concurrent_ingress_instances_admit_only_one_request_into_the_last_pending_slo
             .iter()
             .filter(|contact| contenders.contains(&contact.peer_account))
             .count(),
-        1
+        2
     );
     assert_eq!(
         app.store()
@@ -2764,15 +2865,18 @@ fn concurrent_ingress_instances_admit_only_one_request_into_the_last_pending_slo
             .iter()
             .filter(|record| record.observation.outcome == LocalDiagnosticOutcome::Accepted)
             .count(),
-        1
+        2
     );
     assert_eq!(
         outcomes
             .iter()
             .filter(|record| record.observation.outcome == LocalDiagnosticOutcome::RateLimited)
             .count(),
-        1
+        0
     );
+    let usage = app.store().relationships().usage(account).unwrap();
+    assert_eq!(usage.retired_peer_reservation_count, 1);
+    assert_eq!(usage.retained_peer_reservation_count, 129);
 }
 
 #[tokio::test]

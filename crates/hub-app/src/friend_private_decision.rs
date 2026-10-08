@@ -2,14 +2,15 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::LimitError,
-    codec::{CanonicalWireError, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     limits::RELATIONSHIP_CAUSAL_PARENTS,
     relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
-        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RequestIgnored,
+        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
+        RequestIgnored,
     },
     wire::{
         ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind,
@@ -96,13 +97,54 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         request_id: FriendRequestId,
         created_at_ms: u64,
     ) -> Result<FriendPrivateDecisionOutcome, FriendPrivateDecisionError> {
-        self.apply(
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
+        }
+        let (view, _) = self.app.action_projection(identity.account_id())?;
+        if view.retirements().contains_key(&peer_account) {
+            let retained = self
+                .app
+                .prepare_rebuilt_account_view(identity.account_id())?;
+            validate_device(
+                &retained.checkpoint.checkpoint().snapshot.id_body.manifest,
+                device,
+            )?;
+            if let Some(operation_id) = retained
+                .relationships
+                .iter()
+                .filter(|pair| pair.retired().is_some())
+                .filter_map(|pair| pair.contact())
+                .find(|contact| {
+                    contact.peer_account == peer_account
+                        && contact.state == ContactState::IGNORED
+                        && contact.request_id == Some(request_id)
+                })
+                .and_then(|contact| contact.private_policy_operation_id)
+            {
+                return Ok(FriendPrivateDecisionOutcome {
+                    peer_account,
+                    operation_id,
+                    kind: FriendPrivateDecisionKind::Ignored,
+                    write: FriendPrivateDecisionWrite::AlreadyApplied,
+                });
+            }
+        }
+        let outcome = self.apply(
             device,
             peer_account,
             Some(request_id),
             FriendPrivateDecisionKind::Ignored,
             created_at_ms,
-        )
+        )?;
+        self.retire_ended_best_effort(device, peer_account, created_at_ms);
+        Ok(outcome)
     }
 
     /// Blocks `peer_account`: a signed private policy published into the
@@ -120,13 +162,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<FriendPrivateDecisionOutcome, FriendPrivateDecisionError> {
-        self.apply(
+        let outcome = self.apply(
             device,
             peer_account,
             None,
             FriendPrivateDecisionKind::Blocked,
             created_at_ms,
-        )
+        )?;
+        self.retire_ended_best_effort(device, peer_account, created_at_ms);
+        Ok(outcome)
     }
 
     /// Plan slice S40c: blocks `peer_account` as [`Self::block`] does and,
@@ -170,7 +214,265 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         if ended.is_empty() {
             return Err(FriendPrivateDecisionError::NotFriends);
         }
+        self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(ended)
+    }
+
+    /// CF2-lite keeps every event, source chain and document. A standing
+    /// former-friend block is intentionally ineligible; only the reducer and
+    /// Store's same-write proof can authorize the derived retired flag.
+    pub(crate) fn retire_ended(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+        created_at_ms: u64,
+    ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
+        }
+        let account = identity.account_id();
+        for _ in 0..MAX_SOURCE_HEAD_RETRIES {
+            let prepared = self.app.prepare_rebuilt_account_view(account)?;
+            let view = &prepared.checkpoint;
+            validate_device(&view.checkpoint().snapshot.id_body.manifest, device)?;
+            if let Some(&operation) = view.retirements().get(&peer) {
+                let proof = self.app.store().relationships().prepare_retirement(
+                    &prepared.evidence,
+                    view,
+                    peer,
+                )?;
+                let outcome = self.app.store().relationships().apply_retirement(&proof)?;
+                return Ok(match outcome {
+                    hub_store::RelationshipRetirementOutcome::Applied
+                    | hub_store::RelationshipRetirementOutcome::AlreadyRetired => Some(operation),
+                    hub_store::RelationshipRetirementOutcome::NotRetirable
+                    | hub_store::RelationshipRetirementOutcome::NotReserved
+                    | hub_store::RelationshipRetirementOutcome::Reactivated
+                    | hub_store::RelationshipRetirementOutcome::Unchanged => None,
+                });
+            }
+            let checkpoint = view.checkpoint();
+            let contact = checkpoint
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .find(|contact| contact.peer_account == peer);
+            let eligible = match contact {
+                None => true,
+                Some(contact) if contact.state == ContactState::IGNORED => true,
+                Some(contact) if contact.state == ContactState::BLOCKED => prepared
+                    .evidence
+                    .sources()
+                    .iter()
+                    .flat_map(|source| &source.operations)
+                    .filter(|operation| {
+                        Some(operation.unsigned.operation_id) == contact.private_policy_operation_id
+                    })
+                    .any(|operation| {
+                        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+                            operation.unsigned.id_body.payload.as_slice(),
+                        )
+                        .is_ok_and(|policy| {
+                            policy.policy_kind == PrivateRelationshipPolicyCode::BLOCK
+                                && policy.relationship_parents.is_empty()
+                        })
+                    }),
+                Some(_) => false,
+            };
+            if !eligible {
+                return Ok(None);
+            }
+            let mut heads = checkpoint
+                .snapshot
+                .id_body
+                .relationship_heads
+                .as_slice()
+                .iter()
+                .filter(|head| {
+                    (head.event_account == account && head.peer_account == peer)
+                        || (head.event_account == peer && head.peer_account == account)
+                })
+                .map(|head| head.event_id)
+                .collect::<Vec<_>>();
+            heads.sort();
+            heads.dedup();
+            if heads.is_empty() || heads.len() > 32 {
+                return Ok(None);
+            }
+            let manifest = &checkpoint.snapshot.id_body.manifest;
+            let descriptor = AccountDocumentDescriptor::account_core(account)?;
+            let selector = SourceSelector {
+                account_id: account,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            };
+            let head = self.app.store().local_sources().head(selector)?;
+            let payload = PrivateRelationshipPolicyPayload {
+                version: WireVersion::new(),
+                policy_kind: PrivateRelationshipPolicyCode::RETIRE,
+                operation_parents: PrivateOperationParents::new(Vec::new())?,
+                relationship_parents: PrivateRelationshipParents::new(heads)?,
+                body: PrivateRelationshipPolicyBody::new(encode_canonical_body(
+                    &RelationshipRetired {
+                        version: WireVersion::new(),
+                        peer_account: peer,
+                        ext: Default::default(),
+                    },
+                )?)?,
+            };
+            let operation = sign_policy_operation(
+                device,
+                manifest.manifest_id,
+                &descriptor,
+                head,
+                &payload,
+                created_at_ms,
+            )?;
+            let local = device.prove_locally_authored(&operation)?;
+            let proof = self
+                .app
+                .store()
+                .relationships()
+                .prepare_authored_retirement(&prepared.evidence, view, &local, peer)?;
+            match self.app.local_documents().publish_retirement(
+                &local,
+                head,
+                manifest.id_body.governance_heads.as_slice(),
+                descriptor,
+                DocumentActor::new(device.device_id(), device.generation())?,
+                DocumentLimits::production(),
+                &proof,
+            ) {
+                Ok(_) => {
+                    let rebuilt = self.app.prepare_rebuilt_account_view(account)?;
+                    if rebuilt.checkpoint.retirements().get(&peer)
+                        != Some(&operation.unsigned.operation_id)
+                    {
+                        return Err(FriendPrivateDecisionError::OperationRejected);
+                    }
+                    self.app.rebuild_account_view(account)?;
+                    self.app.notify_peer_account_state_changed(account, peer);
+                    return Ok(Some(operation.unsigned.operation_id));
+                }
+                Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
+                Err(error) => return Err(FriendPrivateDecisionError::Publication(Box::new(error))),
+            }
+        }
+        Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
+    }
+
+    pub(crate) fn retire_ended_best_effort(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+        now_ms: u64,
+    ) {
+        if let Err(error) = self.retire_ended(device, peer, now_ms) {
+            tracing::debug!(
+                ?error,
+                ?peer,
+                "relationship retirement deferred; signed history retained"
+            );
+        }
+    }
+
+    /// R4 admits one replacement only after an actual local IGNORE+RETIRE.
+    /// Arrival order is Store-owned; remote timestamps never choose a victim.
+    pub(crate) fn evict_oldest_pending(
+        &self,
+        device: &DeviceKeyBundle,
+        exclude: AccountId,
+        now_ms: u64,
+    ) -> Result<bool, FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        let account = identity.account_id();
+        let Some((mut budget, after)) = self.app.action_slots.reserve_eviction(account, now_ms)
+        else {
+            return Ok(false);
+        };
+        let (view, receipt) = self.app.action_projection(account)?;
+        let page = self
+            .app
+            .store()
+            .relationships()
+            .oldest_pending_inbound(account, after, 128)?;
+        if page.evidence_revision != receipt.revision() {
+            return Ok(false);
+        }
+        let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
+        let select = |peer| {
+            if peer == exclude {
+                return None;
+            }
+            contacts
+                .binary_search_by_key(&peer, |contact| contact.peer_account)
+                .ok()
+                .map(|index| &contacts[index])
+                .filter(|contact| {
+                    contact.state == ContactState::PENDING
+                        && contact
+                            .requested
+                            .as_ref()
+                            .is_some_and(|request| request.event_account != account)
+                })
+                .and_then(|contact| contact.request_id.map(|request| (peer, request)))
+        };
+        let mut oldest = page
+            .entries
+            .iter()
+            .find_map(|entry| select(entry.peer_account));
+        if oldest.is_none() && page.next_sequence.is_none() {
+            // Pre-migration rows have no authentic arrival sequence. The
+            // explicitly separate compatibility page uses reservation order;
+            // it never fabricates a historical local timestamp or sequence.
+            let legacy = self.app.store().relationships().legacy_inbound_order(
+                account,
+                self.app.action_slots.legacy_eviction_cursor(account),
+                128,
+            )?;
+            if legacy.evidence_revision != receipt.revision() {
+                return Ok(false);
+            }
+            oldest = legacy.peer_accounts.iter().find_map(|peer| select(*peer));
+            self.app
+                .action_slots
+                .set_legacy_eviction_cursor(account, legacy.next_document_id);
+        }
+        let Some((peer, request)) = oldest else {
+            self.app
+                .action_slots
+                .eviction_cursor(account, page.next_sequence);
+            return Ok(false);
+        };
+        // A signed IGNORE is a real mutation even if a racing metadata quota
+        // later prevents RETIRE; charge it and refuse the replacement honestly.
+        self.apply(
+            device,
+            peer,
+            Some(request),
+            FriendPrivateDecisionKind::Ignored,
+            now_ms,
+        )?;
+        budget.spend();
+        let retired = self.retire_ended(device, peer, now_ms)?.is_some();
+        self.app.action_slots.eviction_cursor(account, None);
+        self.app
+            .action_slots
+            .set_legacy_eviction_cursor(account, None);
+        Ok(retired)
     }
 
     /// Ends every friendship the local account still holds with

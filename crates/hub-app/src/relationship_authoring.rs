@@ -111,12 +111,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         let _slot = self
             .app
             .reserve_friend_action(local_account, peer_account)?;
-        let (growth_view, growth_receipt) = self.app.action_projection(local_account)?;
-        let growth = self
-            .app
-            .store()
-            .relationships()
-            .prepare_growth_admission_for_current(&growth_receipt, &growth_view, peer_account)?;
+        let growth = self.prepare_growth(device, local_account, peer_account, created_at_ms)?;
         let previous = lane_events
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
@@ -430,12 +425,7 @@ impl<'app> FriendRequestAuthoring<'app> {
     ) -> Result<(SignedRelationshipEvent, OutboxDelivery), AcceptFriendRequestError> {
         let local_account = local.manifest.id_body.account_id;
         let peer_account = draft.peer_account;
-        let (growth_view, growth_receipt) = self.app.action_projection(local_account)?;
-        let growth = self
-            .app
-            .store()
-            .relationships()
-            .prepare_growth_admission_for_current(&growth_receipt, &growth_view, peer_account)?;
+        let growth = self.prepare_growth(device, local_account, peer_account, created_at_ms)?;
         let selector = RelationshipLaneSelector {
             event_account: local_account,
             peer_account,
@@ -719,6 +709,52 @@ impl<'app> FriendRequestAuthoring<'app> {
             }
         }
         Err(AcceptFriendRequestError::PendingRequestUnavailable)
+    }
+
+    fn prepare_growth(
+        &self,
+        device: &DeviceKeyBundle,
+        local: AccountId,
+        peer: AccountId,
+        now_ms: u64,
+    ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, AcceptFriendRequestError> {
+        for attempt in 0..2 {
+            let (view, receipt) = self.app.action_projection(local)?;
+            match self
+                .app
+                .store()
+                .relationships()
+                .prepare_growth_admission_for_current(&receipt, &view, peer)
+            {
+                Ok(proof) => return Ok(proof),
+                Err(error) => {
+                    if attempt == 0
+                        && self
+                            .app
+                            .store()
+                            .relationships()
+                            .usage(local)?
+                            .peer_reservation_count
+                            >= hub_core::limits::MAX_RELATIONSHIP_PEERS as u32
+                    {
+                        match self
+                            .app
+                            .friend_private_decisions()
+                            .evict_oldest_pending(device, peer, now_ms)
+                        {
+                            Ok(true) => continue,
+                            Ok(false) => {}
+                            Err(reason) => tracing::debug!(
+                                ?reason,
+                                "hard relationship capacity replacement deferred"
+                            ),
+                        }
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+        Err(AcceptFriendRequestError::RequestCoordinationUnavailable)
     }
 }
 

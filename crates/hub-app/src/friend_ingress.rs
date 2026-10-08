@@ -24,7 +24,7 @@ use hub_core::{
     },
     relationship_smt::RelationshipLaneFreezeOpening,
     sender_authority::FinalizedArtifactAuthorityEvidence,
-    wire::{ContactState, ReceiptStatus, WireVersion},
+    wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, decrypt_verified_packet, verify_governance_operation_crypto,
@@ -273,6 +273,8 @@ impl FriendRequestIngress {
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
+        now_ms: u64,
+        allow_eviction: bool,
     ) -> Result<bool, FriendIngressError> {
         if self
             .app
@@ -282,32 +284,52 @@ impl FriendRequestIngress {
         {
             return Ok(false);
         }
-        Ok(!self.pending_inbound_window_full(local_account)?)
+        let (view, _) = self
+            .app
+            .action_projection(local_account)
+            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
+        let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
+        if contacts
+            .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+            .ok()
+            .is_some_and(|index| {
+                matches!(
+                    contacts[index].state,
+                    hub_core::wire::ContactState::PENDING | hub_core::wire::ContactState::ACCEPTED
+                )
+            })
+        {
+            return Ok(true);
+        }
+        if view.pending_inbound_slots() < MAX_PENDING_INBOUND_REQUESTS {
+            return Ok(true);
+        }
+        if !allow_eviction {
+            return Ok(false);
+        }
+        match self.app.friend_private_decisions().evict_oldest_pending(
+            &self.recipient,
+            peer_account,
+            now_ms,
+        ) {
+            Ok(true) => Ok(!self.pending_inbound_window_full(local_account)?),
+            Ok(false) => Ok(false),
+            Err(error) => {
+                tracing::debug!(?error, "pending inbound replacement deferred");
+                Ok(false)
+            }
+        }
     }
 
     fn pending_inbound_window_full(
         &self,
         local_account: hub_core::ids::AccountId,
     ) -> Result<bool, FriendIngressError> {
-        let view = self
+        let (view, _) = self
             .app
-            .current_account_view(local_account)
+            .action_projection(local_account)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
-        Ok(view
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .filter(|contact| {
-                contact.state == ContactState::PENDING
-                    && contact
-                        .requested
-                        .as_ref()
-                        .is_some_and(|requested| requested.event_account != local_account)
-            })
-            .count()
-            >= MAX_PENDING_INBOUND_REQUESTS)
+        Ok(view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS)
     }
 
     fn receive_inner(
@@ -449,8 +471,12 @@ impl FriendRequestIngress {
             historical_governance,
         )?;
 
-        let admit_new_relationship =
-            self.admits_new_relationship(envelope.to_account, envelope.from_account)?;
+        let admit_new_relationship = self.admits_new_relationship(
+            envelope.to_account,
+            envelope.from_account,
+            now_ms,
+            payload_kind == PayloadKind::Request,
+        )?;
         let (growth_view, growth_receipt) = self
             .app
             .action_projection(envelope.to_account)

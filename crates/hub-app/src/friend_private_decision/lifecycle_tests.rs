@@ -218,8 +218,240 @@ pub(crate) struct AcceptedFixture {
     _directory: tempfile::TempDir,
 }
 
+#[test]
+fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reactivates_it() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let (view, _) = pending.app.action_projection(account).unwrap();
+    assert_eq!(view.pending_inbound_slots(), 1);
+    let request = view
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap()
+        .request_id
+        .unwrap();
+    let before_ignore = pending.app.store().relationships().usage(account).unwrap();
+    let ignored = pending
+        .app
+        .friend_private_decisions()
+        .ignore(pending.local.device(0), peer, request, 2_600)
+        .unwrap();
+    let after_ignore = pending.app.prepare_rebuilt_account_view(account).unwrap();
+    assert_eq!(after_ignore.checkpoint.pending_inbound_slots(), 0);
+    assert!(after_ignore.checkpoint.retirements().contains_key(&peer));
+    let usage = pending.app.store().relationships().usage(account).unwrap();
+    assert_eq!(usage.peer_reservation_count, 0);
+    assert_eq!(
+        usage.retained_peer_reservation_count,
+        before_ignore.retained_peer_reservation_count
+    );
+    assert_eq!(usage.event_count, before_ignore.event_count);
+    assert!(
+        after_ignore
+            .sources
+            .iter()
+            .flat_map(|source| source.accepted())
+            .any(|operation| operation.operation().unsigned.operation_id == ignored.operation_id)
+    );
+    // The R4 path uses the same actual IGNORE+RETIRE with local admission order.
+    let oldest = AcceptedFixture::with_pending_request(true);
+    assert!(
+        oldest
+            .app
+            .friend_private_decisions()
+            .evict_oldest_pending(
+                oldest.local.device(0),
+                AccountId::from_bytes([0xF3; 32]),
+                2_700
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        oldest
+            .app
+            .action_projection(oldest.local.account_id())
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        0
+    );
+    assert_eq!(
+        oldest
+            .app
+            .store()
+            .relationships()
+            .usage(oldest.local.account_id())
+            .unwrap()
+            .retired_peer_reservation_count,
+        1
+    );
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    let before = fixture.app.store().relationships().usage(account).unwrap();
+    assert_eq!(
+        fixture
+            .app
+            .friend_private_decisions()
+            .retire_ended(fixture.local.device(0), peer, 2_900)
+            .unwrap(),
+        None,
+        "a live friendship cannot be retired"
+    );
+    assert!(matches!(
+        fixture
+            .app
+            .friend_private_decisions()
+            .retire_ended(fixture.local.device(1), peer, 2_901),
+        Err(FriendPrivateDecisionError::LocalDeviceMismatch)
+    ));
+    assert_eq!(
+        fixture.app.store().relationships().usage(account).unwrap(),
+        before
+    );
+    let ended = fixture
+        .app
+        .friend_private_decisions()
+        .remove_friend(fixture.local.device(0), peer, 3_000)
+        .unwrap();
+    assert!(!ended.is_empty());
+    // A queued removal remains owed; private retirement cannot suppress it.
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .retired_peer_reservation_count,
+        0
+    );
+    for removal in &ended {
+        fixture
+            .app
+            .deliveries()
+            .cancel(removal.delivery.envelope.delivery_id, 3_010)
+            .unwrap();
+    }
+    let public = fixture.app.store().relationships().usage(account).unwrap();
+    let retired = fixture
+        .app
+        .friend_private_decisions()
+        .retire_ended(fixture.local.device(0), peer, 3_020)
+        .unwrap()
+        .unwrap();
+    let prepared = fixture.app.prepare_rebuilt_account_view(account).unwrap();
+    assert_eq!(prepared.checkpoint.retirements().get(&peer), Some(&retired));
+    assert!(
+        !prepared
+            .checkpoint
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == peer)
+    );
+    let after = fixture.app.store().relationships().usage(account).unwrap();
+    assert_eq!(
+        after.peer_reservation_count,
+        before.peer_reservation_count - 1
+    );
+    assert_eq!(after.retired_peer_reservation_count, 1);
+    assert_eq!(
+        after.retained_peer_reservation_count,
+        public.retained_peer_reservation_count
+    );
+    assert_eq!(after.event_count, public.event_count);
+    assert_eq!(
+        after.materialized_document_count,
+        public.materialized_document_count
+    );
+    assert_eq!(after.record_count, public.record_count);
+    let stale = fixture
+        .app
+        .store()
+        .relationships()
+        .prepare_retirement(&prepared.evidence, &prepared.checkpoint, peer)
+        .unwrap();
+    let authority = fixture.app.current_manifest_authority(account).unwrap();
+    fixture
+        .app
+        .friend_authoring()
+        .request(
+            fixture.local.device(0),
+            authority,
+            &fixture.local.card(),
+            &fixture.peer.card(),
+            hub_core::friend::FriendDisplayName::new("New request".to_owned()).unwrap(),
+            None,
+            3_030,
+            &mut PatternEntropy(151),
+        )
+        .unwrap();
+    let current = fixture.app.prepare_rebuilt_account_view(account).unwrap();
+    assert!(!current.checkpoint.retirements().contains_key(&peer));
+    let revived = fixture
+        .app
+        .store()
+        .relationships()
+        .prepare_retirement(&current.evidence, &current.checkpoint, peer)
+        .unwrap();
+    fixture
+        .app
+        .store()
+        .relationships()
+        .apply_retirement(&revived)
+        .unwrap();
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .peer_reservation_count,
+        before.peer_reservation_count
+    );
+    assert!(matches!(
+        fixture.app.store().relationships().apply_retirement(&stale),
+        Err(hub_store::RelationshipStoreError::RetirementCasConflict)
+    ));
+    let source = fixture
+        .app
+        .store()
+        .local_sources()
+        .load_page(
+            SourceSelector {
+                account_id: account,
+                device_id: fixture.local.device(0).device_id(),
+                device_generation: fixture.local.device(0).generation(),
+            },
+            1,
+            64,
+        )
+        .unwrap();
+    assert!(
+        source
+            .operations
+            .iter()
+            .any(|operation| operation.unsigned.operation_id == retired)
+    );
+}
+
 impl AcceptedFixture {
     pub(crate) fn new() -> Self {
+        Self::with_pending_request(false)
+    }
+
+    fn with_pending_request(pending: bool) -> Self {
         let local = AccountFixture::new(LOCAL_MNEMONIC, 101, 2);
         let peer = AccountFixture::new(PEER_MNEMONIC, 81, 1);
         let directory = tempfile::tempdir().unwrap();
@@ -242,6 +474,15 @@ impl AcceptedFixture {
             &request_authority,
         )
         .unwrap();
+        if pending {
+            return Self {
+                app,
+                local,
+                peer,
+                descriptor,
+                _directory: directory,
+            };
+        }
         let authority = app.current_manifest_authority(local.account_id()).unwrap();
         let accepted = app
             .friend_authoring()

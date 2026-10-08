@@ -526,6 +526,28 @@ async fn reconcile_inner(
                 route: planned.0,
             },
         );
+        // Route installation/removal is complete and no book/close/registry
+        // guard is held here. Only an ended known peer with a completed bounded
+        // pending-control scan can trigger private terminal retirement.
+        if !ordinary
+            && !removal_only
+            && contact.is_none_or(|contact| contact.state != ContactState::BLOCKED)
+            && runtime.route_reconcile.known.contains(&peer)
+            && !projection.retirements().contains_key(&peer)
+            && runtime.app.network_route_changes.peer_epoch(local, peer) == epoch
+            && runtime
+                .app
+                .store()
+                .account_views()
+                .receipt_is_current(&receipt)
+                .map_err(hub_store::AccountViewCheckpointStoreError::from)
+                .map_err(crate::RebuildAccountViewError::from)?
+        {
+            runtime
+                .app
+                .friend_private_decisions()
+                .retire_ended_best_effort(&runtime.server.signing_device(), peer, now);
+        }
     }
     result.routes = runtime.route_report;
     Ok(result)

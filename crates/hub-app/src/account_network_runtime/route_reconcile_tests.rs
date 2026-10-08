@@ -685,6 +685,24 @@ async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving
     assert!(!runtime.delivery_peers.contains(&peer));
     assert!(runtime.route_reconcile.states[&peer].route.is_none());
     assert!(!fixture.app.network_route_changes.owns_removal(local, peer));
+    assert!(
+        fixture
+            .app
+            .store()
+            .relationships()
+            .peer_is_retired(local, peer)
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .app
+            .network_route_changes
+            .published(local)
+            .unwrap()
+            .0
+            .retirements()
+            .contains_key(&peer)
+    );
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }

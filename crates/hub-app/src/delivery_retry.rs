@@ -1527,6 +1527,29 @@ impl<'app> DeliveryRetry<'app> {
             drop(guard);
         }
         debug_assert!(exact_lane.is_none() || report.exact_outcome.is_some());
+        if report.delivered > 0 {
+            // Settlement releases the owned-control guard. Ordinary accepted
+            // contacts take only a cached point lookup here; ended pairs can
+            // now publish their private retirement without suppressing delivery.
+            if let Ok((view, _)) = self.app.action_projection(local_account) {
+                let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
+                let live = contacts
+                    .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+                    .ok()
+                    .is_some_and(|index| {
+                        matches!(
+                            contacts[index].state,
+                            hub_core::wire::ContactState::ACCEPTED
+                                | hub_core::wire::ContactState::PENDING
+                        )
+                    });
+                if !live && !view.retirements().contains_key(&peer_account) {
+                    self.app
+                        .friend_private_decisions()
+                        .retire_ended_best_effort(local_device, peer_account, now_ms);
+                }
+            }
+        }
         Ok(report)
     }
 

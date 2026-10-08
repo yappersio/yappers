@@ -27,6 +27,39 @@ pub(crate) struct ActionSlots {
 struct State {
     accounts: BTreeMap<AccountId, AccountSlots>,
     serial: u64,
+    evictions: BTreeMap<AccountId, EvictionState>,
+}
+struct EvictionState {
+    tokens: u32,
+    refilled_at_ms: u64,
+    active: bool,
+    after: Option<u64>,
+    legacy_after: Option<hub_core::ids::DocumentId>,
+}
+pub(crate) struct EvictionReservation {
+    book: Arc<ActionSlots>,
+    account: AccountId,
+    spent: bool,
+}
+impl EvictionReservation {
+    pub(crate) fn spend(&mut self) {
+        self.spent = true;
+    }
+}
+impl Drop for EvictionReservation {
+    fn drop(&mut self) {
+        let mut state = self
+            .book
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(eviction) = state.evictions.get_mut(&self.account) {
+            eviction.active = false;
+            if !self.spent {
+                eviction.tokens = (eviction.tokens + 1).min(32);
+            }
+        }
+    }
 }
 #[derive(Default)]
 struct AccountSlots {
@@ -37,6 +70,7 @@ struct AccountSlots {
     facts: BTreeMap<RoomId, (u64, bool)>,
     pending_rooms: BTreeMap<RoomId, usize>,
     pending_friends: BTreeMap<AccountId, usize>,
+    retirement_after: Option<hub_core::ids::DocumentId>,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -84,6 +118,102 @@ impl Drop for ActionReservation {
     }
 }
 impl ActionSlots {
+    pub(crate) fn retirement_cursor(
+        &self,
+        account: AccountId,
+    ) -> Option<hub_core::ids::DocumentId> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .accounts
+            .get(&account)
+            .and_then(|slots| slots.retirement_after)
+    }
+    pub(crate) fn set_retirement_cursor(
+        &self,
+        account: AccountId,
+        after: Option<hub_core::ids::DocumentId>,
+    ) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .accounts
+            .entry(account)
+            .or_default()
+            .retirement_after = after;
+    }
+    pub(crate) fn reserve_eviction(
+        self: &Arc<Self>,
+        account: AccountId,
+        now_ms: u64,
+    ) -> Option<(EvictionReservation, Option<u64>)> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let eviction = state.evictions.entry(account).or_insert(EvictionState {
+            tokens: 32,
+            refilled_at_ms: now_ms,
+            active: false,
+            after: None,
+            legacy_after: None,
+        });
+        let minutes = now_ms.saturating_sub(eviction.refilled_at_ms) / 60_000;
+        if minutes != 0 {
+            eviction.tokens = eviction
+                .tokens
+                .saturating_add(minutes.min(32) as u32)
+                .min(32);
+            eviction.refilled_at_ms = eviction.refilled_at_ms.saturating_add(minutes * 60_000);
+        }
+        if eviction.active || eviction.tokens == 0 {
+            return None;
+        }
+        eviction.active = true;
+        eviction.tokens -= 1;
+        Some((
+            EvictionReservation {
+                book: Arc::clone(self),
+                account,
+                spent: false,
+            },
+            eviction.after,
+        ))
+    }
+    pub(crate) fn eviction_cursor(&self, account: AccountId, after: Option<u64>) {
+        if let Some(eviction) = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .evictions
+            .get_mut(&account)
+        {
+            eviction.after = after;
+        }
+    }
+    pub(crate) fn legacy_eviction_cursor(
+        &self,
+        account: AccountId,
+    ) -> Option<hub_core::ids::DocumentId> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .evictions
+            .get(&account)
+            .and_then(|state| state.legacy_after)
+    }
+    pub(crate) fn set_legacy_eviction_cursor(
+        &self,
+        account: AccountId,
+        after: Option<hub_core::ids::DocumentId>,
+    ) {
+        if let Some(state) = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .evictions
+            .get_mut(&account)
+        {
+            state.legacy_after = after;
+        }
+    }
     pub(crate) fn space_initialized(&self, account: AccountId) -> bool {
         self.state
             .lock()

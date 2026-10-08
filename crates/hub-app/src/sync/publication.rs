@@ -22,6 +22,46 @@ impl<'store> LocalDocumentPublisher<'store> {
         Self { store }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_retirement(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_source_head: Option<SourceHead>,
+        expected_governance_frontier: &[GovernanceOpId],
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        retirement: &hub_store::PreparedRelationshipRetirement,
+    ) -> Result<LocalPublishOutcome, PublicationError> {
+        let registry = DocumentRegistry::new(self.store);
+        let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
+        persisted
+            .document()
+            .validate_operation(local_operation.operation())?;
+        let document_append = persisted
+            .document_mut()
+            .append(local_operation.operation())?;
+        let descriptor = to_store_descriptor(persisted.document().descriptor())?;
+        let heads = canonical_heads(persisted.document_mut().heads());
+        let bytes = persisted.document_mut().save()?;
+        let commit = self.store.local_sources().append_with_retirement_document(
+            local_operation,
+            expected_source_head,
+            expected_governance_frontier,
+            &descriptor,
+            persisted.revision(),
+            &heads,
+            &bytes,
+            retirement,
+        )?;
+        Ok(LocalPublishOutcome {
+            source_head: commit.source.head(),
+            source_append: commit.source,
+            document_revision: commit.document.revision,
+            document_append,
+        })
+    }
+
     pub(crate) fn publish(
         &self,
         local_operation: &LocallyAuthoredSourceOperation,
@@ -168,6 +208,36 @@ pub struct LocalDocumentUseCases<'app> {
 impl<'app> LocalDocumentUseCases<'app> {
     pub(crate) const fn new(app: &'app HubApp) -> Self {
         Self { app }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_retirement(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_source_head: Option<SourceHead>,
+        expected_governance_frontier: &[GovernanceOpId],
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        retirement: &hub_store::PreparedRelationshipRetirement,
+    ) -> Result<LocalPublishOutcome, PublicationError> {
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        LocalDocumentPublisher::new(self.app.store()).publish_retirement(
+            local_operation,
+            expected_source_head,
+            expected_governance_frontier,
+            descriptor,
+            actor,
+            limits,
+            retirement,
+        )
     }
 
     pub fn publish(

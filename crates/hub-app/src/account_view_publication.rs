@@ -52,6 +52,7 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: Arc<ValidatedAccountViewCheckpoint>,
     pub(crate) base: hub_viewbase::AccountReduction,
+    pub(crate) relationships: Vec<AccountRelationshipView>,
     /// The account's source chains as the view reduced them, and the account checkpoint they
     /// reduced under (P-ACCOUNT-LOG AL5).
     pub(crate) sources: Vec<SourceReduction>,
@@ -212,13 +213,80 @@ impl HubApp {
     /// Publishes a rebuilt checkpoint and returns its preparation.
     fn publish_rebuilt_account_view(
         &self,
-        prepared: PreparedAccountViewPublication,
+        mut prepared: PreparedAccountViewPublication,
     ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
         let receipt = self
             .store()
             .account_views()
             .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
         self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
+        // Derived CF2-lite flags follow a successful trusted publication. At
+        // most 64 rows are examined, with a persistent in-process cursor. A
+        // changed batch invalidates that publication, so refresh once without
+        // recursively running another maintenance batch.
+        let reservations = prepared.evidence.reservations();
+        let account = prepared.evidence.account_id();
+        let after = self.action_slots.retirement_cursor(account);
+        let start = after.map_or(0, |after| {
+            reservations.partition_point(|row| row.document_id <= after)
+        });
+        let end = start.saturating_add(64).min(reservations.len());
+        let selected = &reservations[start..end];
+        let next_cursor = if end < reservations.len() {
+            selected.last().map(|row| row.document_id)
+        } else {
+            None
+        };
+        let peers = selected
+            .iter()
+            .filter(|row| {
+                row.retired
+                    != prepared
+                        .checkpoint
+                        .retirements()
+                        .contains_key(&row.descriptor.peer_account)
+            })
+            .map(|row| row.descriptor.peer_account)
+            .collect::<Vec<_>>();
+        if !peers.is_empty() {
+            let proofs = self
+                .store()
+                .relationships()
+                .prepare_retirement_batch(&prepared.evidence, &prepared.checkpoint, &peers)
+                .map_err(|error| {
+                    AccountViewPublicationError::Store(AccountViewEvidenceStoreError::Relationship(
+                        error,
+                    ))
+                })?;
+            let outcomes = self
+                .store()
+                .relationships()
+                .apply_retirement_batch(&proofs)
+                .map_err(|error| {
+                    AccountViewPublicationError::Store(AccountViewEvidenceStoreError::Relationship(
+                        error,
+                    ))
+                })?;
+            if outcomes.iter().any(|(_, outcome)| {
+                matches!(
+                    outcome,
+                    hub_store::RelationshipRetirementOutcome::Applied
+                        | hub_store::RelationshipRetirementOutcome::Reactivated
+                )
+            }) {
+                prepared = self.prepare_rebuilt_account_view(account)?;
+                let receipt = self
+                    .store()
+                    .account_views()
+                    .publish_rebuilt_checkpoint_with_receipt(
+                        &prepared.evidence,
+                        &prepared.checkpoint,
+                    )?;
+                self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
+            }
+        }
+        self.action_slots
+            .set_retirement_cursor(account, next_cursor);
         self.remember_profile_banner(&prepared.base);
         Ok(prepared)
     }
@@ -527,6 +595,7 @@ fn prepare_account_view_from_evidence(
         evidence,
         checkpoint: Arc::new(checkpoint),
         base,
+        relationships,
         sources: source_reductions,
         applied_checkpoint,
         #[cfg(test)]
