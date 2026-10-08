@@ -1958,6 +1958,8 @@ async fn run_scoped_sync_loop_body(
                 } else {
                     peer.opening.clear_refresh();
                 }
+                compare_received_opening(app, room_id, gossip, &mut peer)?;
+                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 if before != peer.opening.status() {
                     app.scoped_room_runtime
                         .runtime_events()
@@ -2166,9 +2168,8 @@ async fn handle_inbound_frame(
             if let Some(catalog) = &ext.opening_catalog {
                 let before = peer.opening.status();
                 if !peer.opening.page(catalog) { return Err(ScopedSyncError::Protocol("invalid opening catalog sequence")); }
-                for entry in catalog.entries.as_slice() {
-                    if gossip.heads_digest(app.store(), room_id, entry.topic)? == entry.digest { peer.opening.matched(entry.topic, entry.digest); }
-                }
+                compare_opening_entries(app, room_id, gossip, peer,
+                    catalog.entries.as_slice().iter().map(|entry| (entry.topic, entry.digest)))?;
                 // Coalesce with any data received before the catalog; compare
                 // the actual store once before acknowledging this round.
                 peer.opening.request_refresh();
@@ -3260,6 +3261,39 @@ async fn send_all_heads(
 /// whose state does not show its own account a member -- would otherwise
 /// never write, and the peer would never see the session start, its accept
 /// timing out while this side waits for frames.
+/// Receiving a catalog is not coverage: compare the actual current store,
+/// or earn coverage through the existing bounded, authorized topic pull.
+/// A local superset need not have an equal digest but can complete that pull.
+fn compare_received_opening(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    gossip: &gossip::SessionGossip,
+    peer: &mut PeerKnowledge,
+) -> Result<(), ScopedSyncError> {
+    let entries = peer.opening.uncovered_entries();
+    compare_opening_entries(app, room_id, gossip, peer, entries)
+}
+
+fn compare_opening_entries(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    gossip: &gossip::SessionGossip,
+    peer: &mut PeerKnowledge,
+    entries: impl IntoIterator<Item = (RoomScopeId, RoomScopedHeadsDigest)>,
+) -> Result<(), ScopedSyncError> {
+    for (topic, digest) in entries {
+        if !gossip.peer_may_read(&topic) {
+            continue;
+        }
+        if topic_heads_digest(app.store(), room_id, topic)? == digest {
+            peer.opening.matched(topic, digest);
+        } else if !peer.pulls.contains_key(&topic) && !peer.wanted_pulls.contains_key(&topic) {
+            peer.want_pull(topic, RoomScopedTopicPullPart::ALL);
+        }
+    }
+    Ok(())
+}
+
 fn send_opening_ack(queue: &WriterQueue, peer: &PeerKnowledge) -> Result<(), ScopedSyncError> {
     if let Some(round) = peer.opening.acknowledgement() {
         if queue.enqueue_required(RoomScopedFrame {
@@ -4082,7 +4116,7 @@ fn advance_pulls(
                         complete: false,
                         progressed: now,
                         drops: app.scoped_room_runtime.pending_drops(room_id),
-                        opening_advertised: peer.opening.advertises(topic),
+                        opening_round: peer.opening.round_for_topic(topic),
                     },
                 );
             }
@@ -4411,19 +4445,33 @@ fn handle_topic_pull_end(
     if !pull.windows.is_empty() || !pull.complete {
         return;
     }
-    let (part, drops, opening_advertised) = (pull.part, pull.drops, pull.opening_advertised);
+    let (part, drops, opening_round) = (pull.part, pull.drops, pull.opening_round);
     peer.pulls.remove(&topic);
     repair.release_pull(&topic);
     if part == RoomScopedTopicPullPart::OBJECTS {
         peer.want_pull(topic, RoomScopedTopicPullPart::OBJECTS);
+        if peer.opening.advertises(topic) {
+            peer.opening.request_refresh();
+        }
         return;
     }
     peer.unknown_heads.remove(&topic);
     if pull_caught_up(app, room_id, topic, drops) {
         let before = peer.opening.status();
-        if opening_advertised {
-            peer.opening.pulled(topic);
-            let _ = send_opening_ack(queue, peer);
+        if let Some(round) = opening_round {
+            if peer.opening.pulled_in_round(topic, round) {
+                // Even a zero-operation complete pull frees a bounded queue
+                // slot. Refill remaining catalog work on the coalesced turn,
+                // never by scanning the whole catalog on each pull frame.
+                peer.opening.request_refresh();
+                let _ = send_opening_ack(queue, peer);
+            } else {
+                // A catalog received while this pull ran needs its own
+                // comparison/pull; old completion cannot authorize its ACK.
+                peer.opening.request_refresh();
+            }
+        } else if peer.opening.advertises(topic) {
+            peer.opening.request_refresh();
         }
         if peer.opening.status() != before {
             app.scoped_room_runtime
@@ -6877,8 +6925,8 @@ struct PeerKnowledge {
 /// (see the module doc's "Topic pulls").
 struct OutgoingPull {
     part: RoomScopedTopicPullPart,
-    /// A pull started before this topic's catalog cannot prove that newer snapshot.
-    opening_advertised: bool,
+    /// Exactly the peer catalog round this pull may cover on completion.
+    opening_round: Option<RoomScopedAuthorityRequestNonce>,
     /// The size of each window asked for and not ended yet, oldest first.
     windows: VecDeque<u16>,
     /// An end said nothing of the pull remains; once the windows still in

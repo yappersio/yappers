@@ -102,13 +102,58 @@ mod tests {
             OpeningStatus::Complete,
             "new peer catalog requires fresh evidence"
         );
+        assert!(
+            !opening.pulled_in_round(b, page.round),
+            "a completed pull of the superseded catalog cannot cover the new peer round"
+        );
+        assert!(
+            opening
+                .uncovered_entries()
+                .iter()
+                .any(|(topic, _)| *topic == b)
+        );
         opening.matched(a, digest);
-        opening.pulled(b);
+        assert!(opening.pulled_in_round(b, fresh_peer.round));
         opening.work_pending(false);
         assert!(opening.acknowledge(fresh_local));
         assert_eq!(opening.status(), OpeningStatus::Complete);
         assert!(!opening.page(&page));
         assert_eq!(opening.status(), OpeningStatus::Invalid);
+        // One more topic than the pending pull queue: prefix coverage must
+        // never authorize the whole-catalog ACK when a slot becomes free.
+        let many = Opening::default();
+        let many_entries = (1..=65_u16)
+            .map(|index| {
+                let mut bytes = [0; 32];
+                bytes[..2].copy_from_slice(&index.to_be_bytes());
+                RoomScopedOpeningEntry {
+                    topic: RoomScopeId::from_bytes(bytes),
+                    digest,
+                }
+            })
+            .collect::<Vec<_>>();
+        for (index, entries) in many_entries
+            .chunks(hub_core::room_scoped_session::ROOM_SCOPED_OPENING_PAGE_ENTRIES)
+            .enumerate()
+        {
+            let mut many_page = page.clone();
+            many_page.page = u16::try_from(index).unwrap();
+            many_page.last = index == 8;
+            many_page.entries = BoundedVec::new(entries.to_vec()).unwrap();
+            assert!(many.page(&many_page));
+        }
+        assert!(many.local_round(page.round, &many_entries));
+        many.work_pending(false);
+        assert!(many.acknowledge(page.round));
+        for entry in &many_entries[..64] {
+            assert!(many.pulled_in_round(entry.topic, page.round));
+        }
+        assert_eq!(many.status(), OpeningStatus::Advertised);
+        assert_eq!(many.acknowledgement(), None);
+        assert_eq!(many.uncovered_entries().len(), 1);
+        assert!(many.pulled_in_round(many_entries[64].topic, page.round));
+        assert_eq!(many.acknowledgement(), Some(page.round));
+        assert_eq!(many.status(), OpeningStatus::Complete);
         let partial = Opening::default();
         let mut gap = page.clone();
         gap.page = 1;
@@ -464,6 +509,7 @@ impl Opening {
             state.matched.insert(topic, digest);
         }
     }
+    #[cfg(test)]
     pub(super) fn pulled(&self, topic: RoomScopeId) {
         let mut state = self
             .0
@@ -479,6 +525,53 @@ impl Opening {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .catalog
             .contains_key(&topic)
+    }
+    pub(super) fn round_for_topic(
+        &self,
+        topic: RoomScopeId,
+    ) -> Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce> {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .catalog
+            .contains_key(&topic)
+            .then_some(state.round)
+            .flatten()
+    }
+    pub(super) fn pulled_in_round(
+        &self,
+        topic: RoomScopeId,
+        round: hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce,
+    ) -> bool {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.invalid || state.round != Some(round) || !state.catalog.contains_key(&topic) {
+            return false;
+        }
+        state.pulled.insert(topic);
+        true
+    }
+    /// Bounded by the admitted whole-catalog topic limit; no historical rows.
+    pub(super) fn uncovered_entries(&self) -> Vec<(RoomScopeId, RoomScopedHeadsDigest)> {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.invalid {
+            return Vec::new();
+        }
+        state
+            .catalog
+            .iter()
+            .filter(|(topic, digest)| {
+                state.matched.get(*topic) != Some(*digest) && !state.pulled.contains(*topic)
+            })
+            .map(|(topic, digest)| (*topic, *digest))
+            .collect()
     }
     pub(super) fn status(&self) -> OpeningStatus {
         let state = self
