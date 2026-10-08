@@ -2,6 +2,10 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { Ban, Eraser, UserMinus } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useNavigate } from "react-router";
+import { useState, type ReactNode } from "react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import "../../mobile/MobilePersonProfile.css";
 
 import { blockContact, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -190,7 +194,7 @@ export function ConversationProfileDrawer({
               <dt data-type="section-label">{text.profileRelationship}</dt>
               <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
             </div>
-            <div data-scope="messages-profile" data-part="field" data-field="account"
+            {!isMobileRuntime() && <div data-scope="messages-profile" data-part="field" data-field="account"
               className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
             >
               <dt data-type="section-label">{text.profileAccountId}</dt>
@@ -204,10 +208,11 @@ export function ConversationProfileDrawer({
                   format="middle"
                 />
               </dd>
-            </div>
+            </div>}
           </>
         }
       />
+      <ProfileAdvanced key={profile.accountId} accountId={profile.accountId}>
       <section
         data-scope="messages-profile"
         data-part="local"
@@ -268,8 +273,21 @@ export function ConversationProfileDrawer({
           </HubButton>
         )}
       </section>
+      </ProfileAdvanced>
     </section>
   );
+}
+
+function ProfileAdvanced({ accountId, children }: { accountId: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const { messages } = useI18n();
+  if (!isMobileRuntime()) return <>{children}</>;
+  return <HubDisclosure open={open} onOpenChange={setOpen} trigger={messages.messages.profileAdvanced}>
+    <HubCopyField value={accountId} label={messages.messages.profileAccountId}
+      copyLabel={messages.ui.copyField.copy} copiedLabel={messages.ui.copyField.copied}
+      failedLabel={messages.ui.copyField.failed} format="middle" />
+    {children}
+  </HubDisclosure>;
 }
 
 /** The person as the latest canonical snapshot has them (a confirmation's stale guard). */

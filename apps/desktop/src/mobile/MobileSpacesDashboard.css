@@ -39,7 +39,17 @@
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; flex: 1; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root,
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card .hub-scope-disclosure.hub-part-trigger { min-block-size: 48px; }
-  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card :is(a, button):active { background: var(--hub-surface-pressed); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card :is(a, button):not(.hub-part-space-link):active { background: var(--hub-surface-pressed); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-space-link:active) { transform: scale(0.985); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card { transition: transform var(--hub-motion-control) var(--hub-ease-standard); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:active { background: transparent; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:active > .hub-part-identity { transform: none; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-space-link:active) .hub-part-banner::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; background: rgb(0 0 0 / 0.62);
+  }
+  @media (hover: none), (pointer: coarse) {
+    :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:hover { box-shadow: none; }
+  }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-voice-feedback:empty { min-block-size: 0; padding: 0; }
   :root[data-mobile-runtime] .hub-scope-space-edge.hub-part-root .hub-scope-space-edge.hub-part-cards { grid-template-columns: minmax(0, 1fr); }
 }

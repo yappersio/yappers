@@ -3,7 +3,8 @@
   .mobile-settings-index section { margin-block-end: 24px; }
   .mobile-settings-index h2 { margin: 12px 0 8px; color: var(--hub-text-secondary); font-size: .8em; font-weight: 600; }
   .mobile-settings-index button { display: flex; align-items: center; gap: 12px; inline-size: 100%; min-block-size: 56px; padding: 12px 0; background: transparent; color: inherit; border: 0; border-bottom: 1px solid var(--hub-border-quiet); text-align: start; font: inherit; }
-  .mobile-settings-index button span { flex: 1; overflow-wrap: anywhere; }
+  .mobile-settings-index button span { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+  .mobile-settings-index button > svg { flex: none; }
   .mobile-settings-index button:active { background: var(--hub-surface-pressed); }
   .mobile-page-title { font: inherit; font-weight: 650; overflow-wrap: anywhere; }
   .mobile-shell .settings-page > .hub-part-header .hub-part-scope { display: none; }
@@ -21,4 +22,8 @@
   .mobile-shell .hub-scope-profile-photo.hub-part-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .mobile-shell .hub-scope-profile-photo.hub-part-actions button { padding-inline: 8px; font-size: 14px; white-space: normal; }
   .mobile-shell .hub-scope-profile-photo.hub-part-message { font-size: 12px; line-height: 18px; }
+  .mobile-shell .settings-page :is(.hub-scope-button.hub-part-root, .hub-scope-select.hub-part-root) { min-inline-size: 0; max-inline-size: 100%; }
+  .mobile-shell .settings-page .hub-scope-button.hub-part-root { block-size: auto; min-block-size: 48px; white-space: normal; }
+  .mobile-shell .settings-page .hub-scope-button.hub-part-label { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+  .mobile-shell .settings-page .hub-scope-profile-photo.hub-part-actions > button { flex: 0 1 auto; min-inline-size: 0; max-inline-size: 100%; }
 }

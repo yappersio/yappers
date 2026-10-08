@@ -1,0 +1,23 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .mobile-drawer-right:has(.hub-scope-messages-profile.hub-part-root) {
+    inline-size: 100%; max-inline-size: 100%; inset-inline: 0;
+    padding-block-start: max(var(--hub-mobile-safe-top, 0px), env(safe-area-inset-top));
+  }
+  :root[data-mobile-runtime] .mobile-context-body .hub-scope-messages-profile.hub-part-header { display: none; }
+  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-messages-header.hub-part-actions {
+    display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; justify-content: space-evenly; gap: 8px;
+    inline-size: 100%; min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .mobile-context-tools .hub-scope-messages-header.hub-part-actions > .hub-scope-channel-header.hub-part-tool {
+    display: flex; flex: 0 0 48px; inline-size: 48px; min-inline-size: 48px; align-items: center; justify-content: center;
+  }
+  :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-root { min-inline-size: 0; max-inline-size: 100%; }
+  :root[data-mobile-runtime] .hub-scope-messages-profile:is(.hub-part-identity, .hub-part-fields, .hub-part-local) { min-inline-size: 0; max-inline-size: 100%; }
+  :root[data-mobile-runtime] .hub-scope-messages-profile:is(.hub-part-name, .hub-part-status, .hub-part-local-detail) {
+    text-transform: none; letter-spacing: normal; white-space: normal; overflow-wrap: anywhere; text-align: start;
+  }
+  :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-local .hub-scope-button.hub-part-root {
+    min-inline-size: 0; max-inline-size: 100%; inline-size: 100%; min-block-size: 48px; block-size: auto; white-space: normal; text-align: start;
+  }
+  :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-local .hub-scope-button.hub-part-label { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+}

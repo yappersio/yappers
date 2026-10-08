@@ -1,6 +1,8 @@
 import { platformVaultErrorMessage } from "./feedback";
 
 export const messagesMessages = {
+  mobileUnreadAtLeast: (count: number) => `At least ${count} unread messages in loaded history`,
+  mobileNameUnavailable: "Name unavailable",
   // Navigation (design-system 10.9: "Direct messages" and "Canvases").
   navLabel: "Messages",
   directMessages: "Direct messages",
@@ -356,6 +358,7 @@ export const messagesMessages = {
 
   // Conversation profile (design-system 10.9).
   profileEyebrow: "Profile",
+  profileAdvanced: "Advanced",
   profileUnavailable: "Profile unavailable",
   profileUnavailableDetail:
     "You are no longer friends with this person, so their profile is not shown.",

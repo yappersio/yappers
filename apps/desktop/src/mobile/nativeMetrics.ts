@@ -20,6 +20,7 @@ export function installMobileNativeMetrics(): () => void {
         const value = insets[side];
         if (Number.isFinite(value) && value >= 0 && value < 1000) root.style.setProperty(`--hub-mobile-safe-${side}`, `${value}px`);
       }
+      if (Number.isFinite(insets.fontScale)) root.dataset.mobileFont = insets.fontScale! >= 1.3 ? "large" : "normal";
       if (Number.isFinite(insets.ime) && Number.isFinite(insets.screenHeight)) {
         const available = Math.max(0, insets.screenHeight! - insets.ime!);
         root.dataset.mobileKeyboard = insets.ime! > 0 ? "open" : "closed";

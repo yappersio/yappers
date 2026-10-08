@@ -8,6 +8,7 @@ import "../../mobile/MobileMessages.css";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -148,7 +149,7 @@ export function ConversationHeader({
             onClick={(event) => onToggleAppearance(event.currentTarget)}
           />
         </span>
-        <span ref={moreTool} data-scope="channel-header" data-part="tool"
+        {!isMobileRuntime() && <span ref={moreTool} data-scope="channel-header" data-part="tool"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >
           <HubMenu
@@ -178,7 +179,7 @@ export function ConversationHeader({
               icon: <MoreHorizontal aria-hidden="true" />,
             }}
           />
-        </span>
+        </span>}
       </MobileHeaderActions>
     </div>
     </>

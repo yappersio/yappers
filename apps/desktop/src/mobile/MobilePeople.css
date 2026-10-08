@@ -1,0 +1,25 @@
+@layer hub.a11y {
+  .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(.mobile-friends-toolbar) { --hub-layout-person-h: 80px; --hub-gap-rows: 8px; }
+  :root[data-mobile-runtime] .hub-scope-person-row.hub-part-root { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-block-size: 80px; padding: 8px; box-sizing: border-box; }
+  .mobile-contact-copy { display: grid; gap: 4px; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: var(--hub-text-body); text-align: start; }
+  .mobile-contact-copy strong { font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); }
+  .mobile-contact-copy small { font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); }
+  .mobile-contact-copy :is(strong, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: normal; }
+  .mobile-contact-actions { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0; align-items: center; }
+  .mobile-contact-actions .hub-scope-button.hub-part-root { inline-size: 48px; min-inline-size: 48px; block-size: 48px; }
+  .mobile-contact-menu { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; border-radius: var(--hub-radius-control); background: transparent; color: var(--hub-text-body); }
+  .mobile-contact-menu:active { background: var(--hub-surface-pressed); }
+  .mobile-person-card { display: grid; gap: 16px; min-inline-size: 0; inline-size: 100%; padding: 16px; box-sizing: border-box; }
+  .mobile-person-card :is(h2, h3, p) { margin: 0; white-space: normal; overflow-wrap: anywhere; text-align: start; text-transform: none; letter-spacing: normal; }
+  .mobile-person-card h2 { font: var(--mobile-title, 600 20px/28px var(--hub-font-ui)); }
+  .mobile-person-card h3 { font: var(--mobile-section, 600 16px/24px var(--hub-font-ui)); }
+  .mobile-person-card p { font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); }
+  .mobile-person-card .hub-scope-profile-banner.hub-part-root { block-size: 112px; min-block-size: 0; inline-size: 100%; }
+  .mobile-person-identity { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 16px; }
+  .mobile-person-identity > div { min-inline-size: 0; }
+  .mobile-person-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mobile-person-actions > button { flex: 1 1 128px; min-inline-size: 0; max-inline-size: 100%; min-block-size: 48px; block-size: auto; white-space: normal; }
+  .mobile-person-actions .hub-part-label { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .mobile-drawer-right:has(.mobile-person-card) { inline-size: 100%; max-inline-size: 100%; inset-inline: 0; padding-block-start: max(var(--hub-mobile-safe-top, 0px), env(safe-area-inset-top)); }
+  :root[data-mobile-runtime] .mobile-drawer-right:has(.mobile-person-card) > .mobile-drawer-heading > span { display: none; }
+}
