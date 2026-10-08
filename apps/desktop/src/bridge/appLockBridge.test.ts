@@ -94,7 +94,7 @@ describe("the app lock commands", () => {
   });
 
   it("pass a password to account creation and import only when one is chosen", async () => {
-    vi.mocked(invoke).mockResolvedValue({});
+    vi.mocked(invoke).mockResolvedValue({ account: { state: "uninitialized", pairing: null } });
     await createAccount();
     expect(invoke).toHaveBeenLastCalledWith("create_account");
     await createAccount("chosen");

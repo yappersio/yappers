@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
-  vi.mocked(invoke).mockResolvedValue({});
+  vi.mocked(invoke).mockResolvedValue({ account: { state: "uninitialized", pairing: null } });
 });
 
 describe("creating an account", () => {
