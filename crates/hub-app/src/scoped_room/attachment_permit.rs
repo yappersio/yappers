@@ -22,7 +22,7 @@
 //! `DeviceKeyBundle` to give the liveness condition (step 4) below, since
 //! S23c2a threads it all the way down to here; `crate::content_serve` still
 //! does not, and does not need to -- see
-//! [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]'s
+//! [`super::projection::ScopedRoomUseCases::channel_has_attachment_reference_visible_to`]'s
 //! own "Key material" doc for exactly why that stays correct.
 //!
 //! Live grants and GET/transfer revalidation additionally require the
@@ -48,9 +48,10 @@
 //!    the origin's own content id -- otherwise
 //!    [`RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED`].
 //! 4. The attachment is still live:
-//!    [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]
-//!    finds at least one message in the origin's own channel that shows,
-//!    undeleted, and whose current revision still references it -- otherwise
+//!    [`super::projection::ScopedRoomUseCases::channel_has_attachment_reference_visible_to`]
+//!    finds at least one message in the origin's own channel that shows to
+//!    the requester under its history entitlement, undeleted, and whose
+//!    current revision still references it -- otherwise
 //!    [`RoomScopedAttachmentPermitRefusal::NOT_LIVE`]. See that method's own
 //!    doc for where it reads that from and what it costs.
 //!
@@ -116,7 +117,7 @@ impl ScopedRoomUseCases {
     ///
     /// `local_device` (ADR 0055 plan slice S23c2a) is threaded straight
     /// through to step 4's own liveness check -- see
-    /// [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]'s
+    /// [`super::projection::ScopedRoomUseCases::channel_has_attachment_reference_visible_to`]'s
     /// "Key material" doc for what each caller passes and why.
     pub(crate) fn resolve_scoped_attachment_permit(
         &self,
@@ -208,10 +209,11 @@ impl ScopedRoomUseCases {
 
         // Step 4: liveness -- see that method's own doc for cost and key
         // material.
-        let live = self.channel_has_live_attachment_reference(
+        let live = self.channel_has_attachment_reference_visible_to(
             room_id,
             origin.channel_id,
             origin_operation_id,
+            peer_account_id,
             local_device,
         )?;
         if !live {
@@ -472,7 +474,7 @@ impl ScopedRoomUseCases {
             return Ok(false);
         }
         // `None`: `crate::content_serve` has no device key to give -- see
-        // `channel_has_live_attachment_reference`'s own "Key material" doc
+        // `channel_has_attachment_reference_visible_to`'s own "Key material" doc
         // for why that stays correct here.
         let outcome = self.resolve_scoped_attachment_permit(
             authority.room_id,

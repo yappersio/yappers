@@ -2327,6 +2327,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scoped_attachment_get_rejects_an_old_reference_hidden_by_from_grant() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        fixture
+            .app
+            .scoped_rooms()
+            .set_history_policy(
+                fixture.device(),
+                fixture.room_id,
+                hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT,
+                1130,
+            )
+            .unwrap();
+        let member = admit_member(&fixture);
+        // Simulate a permit issued by an older provider implementation. GET
+        // revalidation must reject it even though the old reference is live,
+        // its ciphertext is custodied, and both readers still share its epoch.
+        reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &allowed_signals(),
+            Arc::new(AtomicU16::new(0)),
+            Some(member.endpoint_id),
+            &whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+        )
+        .await;
+        assert!(
+            admission.is_err(),
+            "current channel access cannot bypass requester history at Blob GET"
+        );
+    }
+
+    #[tokio::test]
     async fn scoped_attachment_get_from_a_different_endpoint_is_refused() {
         let fixture = setup_scoped_attachment_fixture().await;
         let granted_endpoint_id = fixture.endpoint_id();

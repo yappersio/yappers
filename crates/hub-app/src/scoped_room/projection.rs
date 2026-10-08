@@ -2190,11 +2190,59 @@ impl ScopedRoomUseCases {
     /// The direction this can still be wrong in is "refuses a still-live
     /// attachment" (a reference not derived yet), never "serves a deleted
     /// one".
+    #[cfg(test)]
     pub(super) fn channel_has_live_attachment_reference(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
+        local_device: Option<&DeviceKeyBundle>,
+    ) -> Result<bool, ScopedRoomError> {
+        self.channel_has_attachment_reference_in_history(
+            room_id,
+            channel_id,
+            origin_operation_id,
+            None,
+            local_device,
+        )
+    }
+
+    /// The network grant/GET/ongoing-transfer predicate. Only a currently live
+    /// referencing message shown by this requester's channel history counts.
+    /// One attachment-reference prefix and one content point read per candidate
+    /// suffice; the origin's timestamp does not determine re-share visibility.
+    ///
+    /// **Key material.** `Some` runs a decrypt-worker chunk before reading the
+    /// references. GET and transfer revalidation pass `None`: tombstones and
+    /// revision changes remove derived references transactionally, and current
+    /// requester history is read afresh even when the decrypt worker is idle.
+    pub(super) fn channel_has_attachment_reference_visible_to(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+        requester_account_id: AccountId,
+        local_device: Option<&DeviceKeyBundle>,
+    ) -> Result<bool, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let Some(history) = state.channel_history(requester_account_id, channel_id) else {
+            return Ok(false);
+        };
+        self.channel_has_attachment_reference_in_history(
+            room_id,
+            channel_id,
+            origin_operation_id,
+            Some(history),
+            local_device,
+        )
+    }
+
+    fn channel_has_attachment_reference_in_history(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+        history: Option<ScopedChannelHistory>,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
@@ -2209,7 +2257,13 @@ impl ScopedRoomUseCases {
         for create_operation_id in
             derived::referencing_creates(self.app.store(), topic, origin_operation_id)?
         {
-            if index::shows_marks(&self.app, room_id, channel_id, create_operation_id)? {
+            if index::shows_marks_in_history(
+                &self.app,
+                room_id,
+                channel_id,
+                create_operation_id,
+                history,
+            )? {
                 return Ok(true);
             }
         }

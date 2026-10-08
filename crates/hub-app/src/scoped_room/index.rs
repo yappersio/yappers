@@ -4694,6 +4694,18 @@ pub(super) fn shows_marks(
     channel_id: RoomChannelId,
     create_operation_id: RoomOperationId,
 ) -> Result<bool, ScopedRoomError> {
+    shows_marks_in_history(app, room_id, channel_id, create_operation_id, None)
+}
+
+/// Liveness and requester history apply to the referencing create, not the
+/// attachment publication: a newly visible re-share can name an older origin.
+pub(super) fn shows_marks_in_history(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    history: Option<hub_room::ScopedChannelHistory>,
+) -> Result<bool, ScopedRoomError> {
     let mut batch = IndexBatch::new(app, room_id);
     let Some(create) = batch.content(create_operation_id)? else {
         return Ok(false);
@@ -4702,7 +4714,9 @@ pub(super) fn shows_marks(
         return Ok(false);
     }
     let listed = batch.listing(create_operation_id, &create)?;
-    Ok(listed.shown && !listed.deleted)
+    Ok(listed.shown
+        && !listed.deleted
+        && history.is_none_or(|history| history.shows(listed.created_at_ms)))
 }
 
 /// One attachment origin this device stores with effect (ADR 0055 plan

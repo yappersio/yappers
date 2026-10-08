@@ -160,6 +160,203 @@ fn outgoing_attachment(
 }
 
 #[tokio::test]
+async fn attachment_permit_requires_a_live_reference_in_the_requesters_history() {
+    use hub_core::{
+        room_permissions::RoomHistoryEntitlement,
+        room_scoped_session::{
+            RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
+        },
+        space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
+    };
+    let owner = TestAccount::create("n01-owner").await;
+    let from_grant = TestAccount::create("n01-from-grant").await;
+    let retained = TestAccount::create("n01-retained").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1000);
+    let source = tempfile::tempdir().unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "old file",
+            vec![outgoing_attachment(
+                source.path(),
+                "old.bin",
+                "application/octet-stream",
+                b"same epoch old attachment",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let view = page
+        .messages
+        .iter()
+        .find(|view| view.create_operation_id == sent.operation_id)
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = &view.content else {
+        panic!("old reference must be available")
+    };
+    let reference = attachments[0].clone();
+    let epoch = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap();
+    for (member, history, base) in [
+        (&from_grant, RoomHistoryEntitlement::FROM_GRANT, 1200),
+        (&retained, RoomHistoryEntitlement::ALL_RETAINED, 1300),
+    ] {
+        let uses = owner.app.scoped_rooms();
+        uses.set_history_policy(owner.device(), room_id, history, base)
+            .unwrap();
+        uses.register_account_authority(
+            member
+                .app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+        member
+            .app
+            .scoped_rooms()
+            .register_account_authority(uses.local_account_authority(room_id).unwrap());
+        let ticket = uses
+            .invite(
+                owner.device(),
+                room_id,
+                member._identity.account_id(),
+                base + 10,
+            )
+            .unwrap();
+        let operations =
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .unwrap();
+        member
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, operations, Vec::new())
+            .unwrap();
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(member.device(), &ticket, base + 20)
+            .unwrap();
+        let acceptance = member
+            .app
+            .scoped_rooms()
+            .accept_join(member.device(), &ticket, request, base + 30)
+            .unwrap();
+        uses.import_operations(room_id, vec![acceptance], Vec::new())
+            .unwrap();
+    }
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .channel_current_epoch_id(room_id, channel_id)
+            .unwrap(),
+        epoch,
+        "joining did not rotate the original epoch"
+    );
+    let ranges =
+        SpaceBlobChunkRanges::new(vec![SpaceBlobChunkRange::new(0, None).unwrap()]).unwrap();
+    let grant = |member: &TestAccount| {
+        owner
+            .app
+            .scoped_rooms()
+            .grant_scoped_attachment_permit(
+                room_id,
+                member._identity.account_id(),
+                member._identity.iroh_endpoint_id(),
+                reference.origin_operation_id,
+                ranges.clone(),
+                owner.device(),
+                2000,
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        grant(&from_grant),
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_LIVE)
+    );
+    assert!(matches!(
+        grant(&retained),
+        RoomScopedAttachmentPermitResult::Granted(_)
+    ));
+    let authority = hub_net::ScopedAttachmentPermitAuthority {
+        requester_account_id: from_grant._identity.account_id(),
+        requester_endpoint_id: from_grant._identity.iroh_endpoint_id(),
+        room_id,
+        channel_id: Some(channel_id),
+        origin_operation_id: reference.origin_operation_id,
+        content_id: reference.content_id,
+        ciphertext_blob_hash: reference.ciphertext_blob_hash,
+        ciphertext_bytes: reference.ciphertext_bytes,
+    };
+    assert!(
+        !owner
+            .app
+            .scoped_rooms()
+            .revalidate_scoped_attachment_permit(&authority)
+            .unwrap(),
+        "an old unsafe reservation cannot pass GET revalidation"
+    );
+    let (reshare, object) =
+        build_message_with_attachment_reference(&owner, room_id, channel_id, &reference, 1500);
+    let visible_reference = reshare.unsigned.operation_id;
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![reshare], vec![object])
+        .unwrap();
+    assert!(
+        matches!(
+            grant(&from_grant),
+            RoomScopedAttachmentPermitResult::Granted(_)
+        ),
+        "a new visible message may re-share an old origin"
+    );
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .revalidate_scoped_attachment_permit(&authority)
+            .unwrap()
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(owner.device(), room_id, channel_id, visible_reference, 1600)
+        .unwrap();
+    assert!(
+        !owner
+            .app
+            .scoped_rooms()
+            .revalidate_scoped_attachment_permit(&authority)
+            .unwrap(),
+        "the still-live hidden old reference cannot sustain a transfer after the visible re-share is deleted"
+    );
+}
+
+#[tokio::test]
 async fn message_with_text_and_two_attachments_round_trips() {
     let owner = TestAccount::create("s23b2-owner-1").await;
     let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
