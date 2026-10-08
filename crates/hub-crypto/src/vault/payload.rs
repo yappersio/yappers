@@ -141,6 +141,7 @@ pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSessi
         IrohEndpointSecret::from_bytes(std::mem::take(&mut payload.iroh_endpoint_secret));
     Ok(DeviceVaultSession {
         device,
+        opened_binding: None,
         iroh_endpoint_secret,
     })
 }

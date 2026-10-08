@@ -305,12 +305,16 @@ impl VaultRecord {
         #[cfg(target_os = "linux")]
         {
             let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
-            decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+            decode_device_session(&plaintext)
+                .map_err(|_| VaultError::UnlockFailed)?
+                .bind_opened_record(self)
         }
         #[cfg(target_os = "macos")]
         {
             let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
-            decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+            decode_device_session(&plaintext)
+                .map_err(|_| VaultError::UnlockFailed)?
+                .bind_opened_record(self)
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(VaultError::ProtectorUnavailable)
@@ -441,7 +445,7 @@ impl VaultRecord {
         match decode_device_session(&plaintext) {
             Ok(session) => {
                 throttle.reset();
-                Ok(session)
+                session.bind_opened_record(self)
             }
             Err(_) => {
                 throttle.record_failure(now_ms);
@@ -459,7 +463,9 @@ impl VaultRecord {
     pub fn unlock_device_windows(&self) -> Result<DeviceVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_windows_raw()?;
-        decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+        decode_device_session(&plaintext)
+            .map_err(|_| VaultError::UnlockFailed)?
+            .bind_opened_record(self)
     }
 
     #[must_use]

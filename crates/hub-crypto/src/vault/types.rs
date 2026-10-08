@@ -306,9 +306,68 @@ impl fmt::Debug for RootVaultSession {
 pub struct DeviceVaultSession {
     pub(super) device: DeviceKeyBundle,
     pub(super) iroh_endpoint_secret: IrohEndpointSecret,
+    pub(super) opened_binding: Option<OpenedDeviceVaultBinding>,
+}
+
+/// Produced only after authenticating and decrypting one immutable vault record.
+/// Mutable Store password throttling is not part of this provenance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedDeviceVaultBinding {
+    account: hub_core::ids::AccountId,
+    record_hash: [u8; 32],
+    device: hub_core::ids::DeviceId,
+    generation: u32,
+    signing: hub_core::wire::Ed25519PublicKey,
+    encryption: hub_core::wire::X25519PublicKey,
+    endpoint: hub_core::ids::IrohEndpointId,
+}
+impl OpenedDeviceVaultBinding {
+    pub fn matches_record(&self, record: &super::record::VaultRecord) -> bool {
+        record.account_id() == self.account
+            && record.kind() == super::record::VaultRecordKind::Device
+            && record.encode().ok().is_some_and(|bytes| {
+                blake3::derive_key("hub.opened-device-vault-binding.v1", &bytes) == self.record_hash
+            })
+    }
+    pub fn device_id(&self) -> hub_core::ids::DeviceId {
+        self.device
+    }
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+    pub fn signing_public_key(&self) -> hub_core::wire::Ed25519PublicKey {
+        self.signing
+    }
+    pub fn encryption_public_key(&self) -> hub_core::wire::X25519PublicKey {
+        self.encryption
+    }
+    pub fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+        self.endpoint
+    }
 }
 
 impl DeviceVaultSession {
+    pub fn opened_binding(&self) -> Option<&OpenedDeviceVaultBinding> {
+        self.opened_binding.as_ref()
+    }
+    pub(super) fn bind_opened_record(
+        mut self,
+        record: &super::record::VaultRecord,
+    ) -> Result<Self, VaultError> {
+        self.opened_binding = Some(OpenedDeviceVaultBinding {
+            account: record.account_id(),
+            record_hash: blake3::derive_key(
+                "hub.opened-device-vault-binding.v1",
+                &record.encode()?,
+            ),
+            device: self.device.device_id(),
+            generation: self.device.generation(),
+            signing: self.device.signing_key().public_key(),
+            encryption: self.device.encryption_key().public_key(),
+            endpoint: self.iroh_endpoint_secret.endpoint_id(),
+        });
+        Ok(self)
+    }
     #[must_use]
     pub fn device(&self) -> &DeviceKeyBundle {
         &self.device
@@ -338,6 +397,7 @@ impl DeviceVaultSession {
         .map_err(|_| VaultError::InvalidPayload)?;
         Ok(Self {
             device,
+            opened_binding: self.opened_binding.clone(),
             iroh_endpoint_secret: IrohEndpointSecret::from_bytes(
                 *self.iroh_endpoint_secret.to_bytes(),
             ),

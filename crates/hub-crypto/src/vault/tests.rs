@@ -25,6 +25,19 @@ use super::{
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+#[test]
+fn raw_device_payload_decoding_cannot_manufacture_restore_provenance() {
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(44)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([45; 32]);
+    let payload = super::payload::encode_device_payload(&device, &endpoint).unwrap();
+    let session = decode_device_session(payload.as_ref()).unwrap();
+    assert!(session.opened_binding().is_none());
+    assert!(
+        session.duplicate().unwrap().opened_binding().is_none(),
+        "duplicating decoded plaintext cannot create authenticated provenance"
+    );
+}
 const LEGACY_VAULT_FIXTURE: &str =
     include_str!("../../../../testdata/crypto-v1/vault-password-legacy-v1.hex");
 

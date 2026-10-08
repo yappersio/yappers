@@ -42,7 +42,7 @@ mod dpapi {
 pub use operations::{PendingPlatformVaultRecord, PreparedPlatformVaultRecord};
 pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 pub use types::{
-    DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,
-    VaultError, VaultPassword, vault_capabilities,
+    DeviceVaultSession, OpenedDeviceVaultBinding, PasswordKdfParams, RootVaultSession,
+    UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, vault_capabilities,
 };
 pub use verifier::{MAX_PASSWORD_VERIFIER_BYTES, PasswordVerifier};
