@@ -106,6 +106,7 @@ export function useMobileRouteHistory(pathname: string, restore: (path: string) 
     }
     push(() => {
       restoring.current = true;
+      window.dispatchEvent(new Event("hub:mobile-pop"));
       callback.current(before);
     }, "route");
     for (const entry of entries.filter(item => item.kind === "route").slice(0, -16)) {

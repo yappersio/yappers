@@ -1,6 +1,12 @@
 import type { CSSProperties } from "react";
 import { Activity, Building2, Home, MessageCircle } from "lucide-react";
 import "./MobileNavigation.css";
+import { useI18n } from "../i18n/I18nProvider";
+
+const tabCopy = {
+  en: { home: "Home", messages: "Messages", spaces: "Spaces", activity: "Activity" },
+  tr: { home: "Ana", messages: "Mesajlar", spaces: "Spaces", activity: "Etkinlik" },
+} as const;
 
 export type MobileDestination = "home" | "messages" | "spaces" | "activity";
 const classicIcons = { home: Home, messages: MessageCircle, spaces: Building2, activity: Activity };
@@ -31,6 +37,7 @@ export function MobileNavigation({ items, label, onNavigate }: {
   onNavigate(destination: string): void;
 }) {
   const active = Math.max(0, items.findIndex(item => item.active));
+  const { locale } = useI18n();
   return <nav className="mobile-tabs mobile-navigation" aria-label={label}>
     <div className="mobile-navigation-bed" aria-hidden="true" />
     <div className="mobile-navigation-track" style={{ "--mobile-navigation-index": active } as CSSProperties}>
@@ -39,7 +46,7 @@ export function MobileNavigation({ items, label, onNavigate }: {
         aria-label={item.label} title={item.label} aria-current={item.active ? "page" : undefined} onClick={() => onNavigate(item.destination)}>
         <span className="mobile-navigation-code" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
         <span className="mobile-navigation-icon" aria-hidden="true"><Glyph id={item.id} /></span>
-        <span className="mobile-navigation-label">{item.label}</span>
+        <span className="mobile-navigation-label">{tabCopy[locale][item.id]}</span>
       </button>)}
     </div>
   </nav>;

@@ -1,0 +1,74 @@
+import { Activity, Profiler, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { UNSAFE_LocationContext, useLocation, useOutlet } from "react-router";
+import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../app/shell/RegionSlots";
+
+const tabPaths = new Set(["/home", "/messages", "/messages/classic", "/spaces", "/activity"]);
+type Entry = { key: string; outlet: ReactNode; location: React.ContextType<typeof UNSAFE_LocationContext>; hosts: RegionHosts };
+function hostsFor(parent: RegionHosts): RegionHosts {
+  return Object.fromEntries(Object.entries(parent).map(([name]) => {
+    const host = document.createElement("div");
+    host.dataset.mobileRetainedRegion = name;
+    return [name, host];
+  })) as unknown as RegionHosts;
+}
+
+/** Four bounded tab trees keep their DOM/state; hidden Effects and slot registrations stop. */
+export function MobileRouteDeck({ accountId }: { accountId: string }) {
+  const outlet = useOutlet();
+  const location = useContext(UNSAFE_LocationContext);
+  const path = useLocation().pathname;
+  const parent = useContext(RegionHostsContext);
+  const placement = useContext(ScenePlacementContext);
+  const slot = tabPaths.has(path) ? path.startsWith("/messages") ? "/messages" : path : "page";
+  const [cache, setCache] = useState<{ accountId: string; entries: Entry[] }>({ accountId, entries: [] });
+  const retained = cache.accountId === accountId ? cache.entries : [];
+  const existing = retained.find(entry => entry.key === slot);
+  const current: Entry = { key: slot, outlet, location, hosts: existing?.hosts ?? hostsFor(parent!) };
+  // Derived render state avoids a commit with no matching route while preserving each tab's identity.
+  const entries = [...retained.filter(entry => entry.key !== slot && entry.key !== "page"), current];
+  if (!existing || existing.outlet !== outlet || existing.location !== location || cache.accountId !== accountId) {
+    setCache({ accountId, entries });
+  }
+  const previous = useRef<string | null>(null);
+  const scrolls = useRef(new Map<string, number>());
+  const pop = useRef(false);
+  const animation = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    const markPop = () => { pop.current = true; };
+    window.addEventListener("hub:mobile-pop", markPop);
+    return () => { window.removeEventListener("hub:mobile-pop", markPop); animation.current?.cancel(); };
+  }, []);
+  useLayoutEffect(() => {
+    if (!parent) return;
+    for (const [name, host] of Object.entries(current.hosts)) parent[name as keyof RegionHosts]?.replaceChildren(host);
+    const stage = placement?.stage.current;
+    if (stage && previous.current !== path) {
+      stage.scrollTop = scrolls.current.get(slot) ?? 0;
+      const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+      animation.current?.cancel();
+      if (previous.current && !reduced) {
+        const from = tabPaths.has(path) ? "translate3d(0,0,0)" : `translate3d(${pop.current ? "-20%" : "100%"},0,0)`;
+        animation.current = stage.animate([{ transform: from, opacity: tabPaths.has(path) ? .92 : 1 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
+          { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" });
+      }
+      previous.current = path; pop.current = false;
+    }
+    return () => { if (stage) scrolls.current.set(slot, stage.scrollTop); };
+  }, [accountId, current.hosts, path, parent, placement, slot]);
+
+  function measure(id: string, phase: string, duration: number) {
+    if (!import.meta.env.DEV) return;
+    const debug = window as Window & { __HUB_MOBILE_RENDERS__?: Record<string, { mounts: number; updates: number; totalMs: number }> };
+    const stats = debug.__HUB_MOBILE_RENDERS__ ??= {};
+    const record = stats[id] ??= { mounts: 0, updates: 0, totalMs: 0 };
+    if (phase === "mount") record.mounts += 1; else record.updates += 1;
+    record.totalMs += duration;
+  }
+  return <>{entries.map(entry => <Activity key={`${accountId}:${entry.key}`} mode={entry.key === slot ? "visible" : "hidden"}>
+    <UNSAFE_LocationContext.Provider value={entry.location}>
+      <RegionHostsContext.Provider value={entry.hosts}>
+        {import.meta.env.DEV ? <Profiler id={entry.key} onRender={measure}>{entry.outlet}</Profiler> : entry.outlet}
+      </RegionHostsContext.Provider>
+    </UNSAFE_LocationContext.Provider>
+  </Activity>)}</>;
+}

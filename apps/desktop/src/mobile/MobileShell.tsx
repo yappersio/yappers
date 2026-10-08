@@ -1,6 +1,6 @@
 import { Activity, ArrowLeft, Building2, ChevronRight, Home, LogIn, Menu, MessageCircle, MoreHorizontal, Plus, Settings, Users, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import type { AppSnapshot, ProfileSnapshot } from "../bridge/backend";
 import type { ScopedSpaceSummary } from "../bridge/scopedSpacesBridge";
 import { buildMessagesClassicRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
@@ -25,6 +25,7 @@ import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceContext } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
 import { MobileNavigation, type MobileDestination } from "./MobileNavigation";
+import { MobileRouteDeck } from "./MobileRouteDeck";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
@@ -94,7 +95,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     const host = hosts.mobilePrimary;
     if (!host) return;
     // A cached Space scene keeps its portal children mounted while Activity hides them.
-    const read = () => setPrimaryVisible(Array.from(host.children).some(child => {
+    const read = () => setPrimaryVisible(Array.from(host.querySelectorAll(':scope > :not([data-mobile-retained-region]), :scope > [data-mobile-retained-region] > *')).some(child => {
       const style = getComputedStyle(child);
       return style.display !== "none" && style.visibility !== "hidden";
     }));
@@ -194,7 +195,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
             {messagesList && <div ref={list} className="mobile-main-list" />}
             <div ref={stage} data-scope="shell" data-part="stage-content" className="product-view hub-scope-shell hub-part-stage-content mobile-stage-content">
-              <Outlet />
+              <MobileRouteDeck accountId={accountId} />
             </div>
           </main>
           {!channelOpen && <div className="mobile-call-bar"><VoiceChip accountId={accountId} spaces={spaces} /><DmCallChip /></div>}

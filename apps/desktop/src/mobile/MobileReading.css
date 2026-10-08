@@ -1,0 +1,31 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] [data-mobile-retained-region] { min-inline-size: 0; inline-size: 100%; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-title-fallback {
+    font: var(--mobile-title); letter-spacing: 0; text-transform: none;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop {
+    grid-template-rows: 30px auto; min-block-size: 60px; padding-inline: 2px;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label {
+    font: 600 12px/18px var(--hub-font-ui); text-transform: none; letter-spacing: 0;
+    text-overflow: clip; overflow: visible; white-space: nowrap;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-code { display: none; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation-marker {
+    inset: 0 auto auto 0; block-size: 3px; border: 0; border-radius: 0; clip-path: none;
+    box-shadow: none; background: var(--hub-accent-primary);
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] {
+    color: var(--hub-accent-primary);
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation-stop[aria-current] .mobile-navigation-glyph-default {
+    fill: var(--hub-accent-soft);
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] :is([data-type="section-label"],[data-type="panel-title"]) {
+    font: var(--mobile-section); text-transform: none; letter-spacing: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-button.hub-part-root { max-inline-size: 100%; block-size: auto; min-block-size: 48px; }
+  :root[data-mobile-runtime] .hub-scope-button.hub-part-label {
+    min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; font: var(--mobile-body); text-transform: none; letter-spacing: 0;
+  }
+}

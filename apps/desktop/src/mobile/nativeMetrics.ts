@@ -11,11 +11,11 @@ export function setMobileLandscape(active: boolean): void {
 export function installMobileNativeMetrics(): () => void {
   const stopFocus = installMobileFocusFollow();
   const native = (window as MobileWindow).HubMobile;
-  if (!native) return stopFocus;
   const root = document.documentElement;
+  let nativeHeight: number | null = null;
   function publish() {
     try {
-      const insets = JSON.parse(native!.insets()) as Record<string, number>;
+      const insets = native ? JSON.parse(native.insets()) as Record<string, number> : {};
       for (const side of ["top", "bottom", "left", "right"] as const) {
         const value = insets[side];
         if (Number.isFinite(value) && value >= 0 && value < 1000) root.style.setProperty(`--hub-mobile-safe-${side}`, `${value}px`);
@@ -23,11 +23,16 @@ export function installMobileNativeMetrics(): () => void {
       if (Number.isFinite(insets.ime) && Number.isFinite(insets.screenHeight)) {
         const available = Math.max(0, insets.screenHeight! - insets.ime!);
         root.dataset.mobileKeyboard = insets.ime! > 0 ? "open" : "closed";
+        nativeHeight = available;
         root.style.setProperty("--hub-mobile-native-viewport-height", `${available}px`);
-        root.style.setProperty("--hub-mobile-viewport-height", `${Math.min(window.visualViewport?.height ?? window.innerHeight, available)}px`);
-        window.dispatchEvent(new Event("hub:mobile-viewport"));
       }
     } catch { /* Keep the existing env/fallback values until the native window has insets. */ }
+    const available = Math.min(window.visualViewport?.height ?? window.innerHeight, nativeHeight ?? Infinity);
+    const height = `${Math.max(0, available)}px`;
+    if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height) {
+      root.style.setProperty("--hub-mobile-viewport-height", height);
+      window.dispatchEvent(new Event("hub:mobile-viewport"));
+    }
   }
   function appearance() {
     const style = getComputedStyle(root);
@@ -35,12 +40,20 @@ export function installMobileNativeMetrics(): () => void {
     const status = style.getPropertyValue(pixel ? "--pixel-bar-1" : "--hub-surface-chrome-solid").trim();
     const navigation = style.getPropertyValue("--hub-surface-nav-solid").trim();
     const light = root.dataset.hubScheme === "light";
-    native!.bars(status, navigation, pixel ? false : light, light);
+    native?.bars(status, navigation, pixel ? false : light, light);
   }
   publish();
   appearance();
   window.addEventListener("hub:insets", publish);
+  window.addEventListener("resize", publish);
+  window.visualViewport?.addEventListener("resize", publish);
+  window.visualViewport?.addEventListener("scroll", publish);
   const observer = new MutationObserver(appearance);
   observer.observe(root, { attributes: true, attributeFilter: ["class", "data-hub-scheme"] });
-  return () => { stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish); };
+  return () => {
+    stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish);
+    window.removeEventListener("resize", publish);
+    window.visualViewport?.removeEventListener("resize", publish);
+    window.visualViewport?.removeEventListener("scroll", publish);
+  };
 }

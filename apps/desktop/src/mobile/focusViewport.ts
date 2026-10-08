@@ -16,9 +16,10 @@ export function installMobileFocusFollow(): () => void {
       if (!/(auto|scroll)/u.test(getComputedStyle(parent).overflowY) || parent.scrollHeight <= parent.clientHeight) continue;
       const frame = parent.getBoundingClientRect();
       const box = focused.getBoundingClientRect();
-      const header = document.querySelector('.mobile-header')?.getBoundingClientRect().bottom ?? 24;
+      const overlay = focused.closest('.hub-scope-dialog.hub-part-content,.hub-scope-sheet.hub-part-content,.mobile-selection-sheet,.mobile-menu-sheet');
+      const header = (overlay?.querySelector(':scope > header') ?? document.querySelector('.mobile-header'))?.getBoundingClientRect().bottom ?? 24;
       const top = Math.max(frame.top, header) + 12;
-      const actionBar = focused.closest('form')?.querySelector<HTMLElement>('.hub-scope-settings-page.hub-part-actions');
+      const actionBar = overlay?.querySelector<HTMLElement>(':scope > footer') ?? focused.closest('form')?.querySelector<HTMLElement>('.hub-scope-settings-page.hub-part-actions');
       const bar = actionBar?.getBoundingClientRect();
       const visibleBottom = bar && bar.top > top && bar.bottom <= available + 1 ? Math.min(frame.bottom, bar.top) : frame.bottom;
       const bottom = Math.min(visibleBottom, available) - 12;
@@ -26,7 +27,8 @@ export function installMobileFocusFollow(): () => void {
         // Insets already animate with the keyboard. A second smooth scroll leaves the field covered meanwhile.
         parent.scrollBy({ top: box.top + box.height / 2 - (top + bottom) / 2, behavior: "auto" });
       }
-      return;
+      // A nested form can scroll inside a sheet whose own body also clips it.
+      // Reveal through every scroll owner, without scrolling the fixed document.
     }
   }
   function schedule() {
