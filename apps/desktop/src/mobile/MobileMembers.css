@@ -22,7 +22,8 @@
   .mobile-member-role-more .mobile-member-role { white-space: nowrap; }
   .mobile-members-empty { font: var(--mobile-body); margin: 16px 0; color: var(--hub-text-secondary); }
   .mobile-members-loading { display: grid; gap: 32px; padding: 24px 0; }
-  .mobile-member-roles { margin: 0; padding: 12px; list-style: none; }
+  .mobile-selection-sheet:has(.mobile-member-roles) > header { flex: none; }
+  .mobile-member-roles { flex: 1 1 auto; min-block-size: 0; margin: 0; padding: 12px; list-style: none; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
   .mobile-member-roles li { min-block-size: 48px; padding: 12px 0; font: var(--mobile-body); overflow-wrap: anywhere; }
   .mobile-banned-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-block-size: 80px; padding-block: 8px; }
   .mobile-banned-row > span { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }

@@ -6,10 +6,10 @@
   :root[data-mobile-runtime] .mobile-global-call-strip:not(:has(.mobile-native-voice-bar)) { display: none; }
   :root[data-mobile-runtime] [data-mobile-retained-region] { min-inline-size: 0; inline-size: 100%; }
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-header {
-    flex-basis: calc(40px * var(--hub-mobile-font-scale, 1.5) + 12px);
-    block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 12px);
-    min-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 12px);
-    max-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 12px);
+    flex-basis: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
+    block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
+    min-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
+    max-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
   }
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-header-title { max-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 4px); }
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] :is(.mobile-header-primary,.mobile-header-primary > [data-mobile-host],.mobile-channel-identity,.mobile-message-person) {

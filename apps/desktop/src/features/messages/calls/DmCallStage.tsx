@@ -90,7 +90,7 @@ function ConnectedDmCallStage({
   const sharer = useAnnouncedSharer(call.peerAccountId);
   const speakers = useDmCallSpeakers(call.callId);
   const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
-  if (isMobileRuntime()) return <MobileDmCallView key={call.callId} callId={call.callId} stage={stage} display={dmCallDisplay(stage, mediaError)}
+  if (isMobileRuntime()) return <MobileDmCallView key={call.callId} callId={call.callId} connectedAtMs={call.connectedAtMs} stage={stage} display={dmCallDisplay(stage, mediaError)}
     self={{ accountId, name: own }} peer={{ accountId: call.peerAccountId, name: peerName }} mediaActive={mediaActive}
     speakers={speakers} muted={muted} deafened={deafened} mediaError={mediaError} pending={pending} sharer={sharer}
     renderStream={name => <StreamStage name={name} />}

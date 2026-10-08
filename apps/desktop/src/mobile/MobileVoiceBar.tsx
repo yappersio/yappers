@@ -48,7 +48,7 @@ function SpaceVoiceBar({ accountId, voice, channel, busy }: { accountId: string;
   const micStatus = muted ? copy.micOff : voice.mediaActive && audio.state?.active && audio.state.captureActive ? copy.micOn : copy.micWaiting;
   return <div className="mobile-native-voice-bar" role="group" aria-label={messages.voice.kickerVoice}>
     <button type="button" className="mobile-native-voice-bar-name" aria-label={`${copy.openCall}: ${name}`} onClick={() => void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), { state: productLocationState(accountId) })}>
-      <strong dir="auto">{name}</strong><small>{phase} · {micStatus}</small>
+      <strong dir="auto">{name}</strong><small>{voice.mediaActive && !voice.mediaError ? micStatus : phase}</small>
     </button>
     <HubIconButton label={muted ? copy.unmute : messages.voice.mute} pressed={muted} icon={muted ? <MicOff /> : <Mic />} disabled={busy || syncing} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")} />
     <HubIconButton label={channel.deafened ? copy.undeafen : messages.voice.deafen} pressed={channel.deafened} icon={channel.deafened ? <HeadphoneOff /> : <Headphones />} disabled={busy || syncing} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen")} />
@@ -69,7 +69,7 @@ function DmVoiceBar({ accountId, state, busy }: { accountId: string; state: DmCa
   const micStatus = muted ? copy.micOff : state.mediaActive && audio.state?.active && audio.state.captureActive ? copy.micOn : copy.micWaiting;
   return <div className="mobile-native-voice-bar" role="group" aria-label={messages.calls.panelLabel}>
     <button type="button" className="mobile-native-voice-bar-name" aria-label={`${copy.openCall}: ${name}`} onClick={() => void navigate(buildConversationRoute(call.peerAccountId), { state: productLocationState(accountId) })}>
-      <strong dir="auto">{name}</strong><small>{phase} · {micStatus}</small>
+      <strong dir="auto">{name}</strong><small>{state.mediaActive && !state.mediaError ? micStatus : phase}</small>
     </button>
     <HubIconButton label={muted ? copy.unmute : messages.voice.mute} pressed={muted} icon={muted ? <MicOff /> : <Mic />} disabled={busy || syncing} onClick={() => void toggleDmCallFlag(dmCallStore, "mute")} />
     <HubIconButton label={state.deafened ? copy.undeafen : messages.voice.deafen} pressed={state.deafened} icon={state.deafened ? <HeadphoneOff /> : <Headphones />} disabled={busy || syncing} onClick={() => void toggleDmCallFlag(dmCallStore, "deafen")} />

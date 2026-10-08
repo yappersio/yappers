@@ -44,8 +44,8 @@ export function installMobileNativeMetrics(): () => void {
   function appearance() {
     const style = getComputedStyle(root);
     const pixel = root.classList.contains("hub-exp-pixel");
-    const status = style.getPropertyValue(pixel ? "--pixel-bar-1" : "--hub-surface-chrome-solid").trim();
-    const navigation = style.getPropertyValue("--hub-surface-nav-solid").trim();
+    const status = style.getPropertyValue("--mobile-header-surface").trim() || style.getPropertyValue(pixel ? "--pixel-roof-900" : "--hub-surface-chrome-solid").trim();
+    const navigation = style.getPropertyValue("--mobile-navigation-surface").trim() || style.getPropertyValue("--hub-surface-nav-solid").trim();
     const light = root.dataset.hubScheme === "light";
     native?.bars(status, navigation, pixel ? false : light, light);
     native?.language?.(root.lang);
