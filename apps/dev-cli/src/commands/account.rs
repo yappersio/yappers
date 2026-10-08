@@ -2,7 +2,8 @@ use std::io::{self, IsTerminal, Read};
 
 use clap::Subcommand;
 use hub_app::{
-    AccountInitializationOutcome, HubApp, InitializedAccount, LocalAccountActivationError,
+    AccountInitializationOutcome, AccountRestoreOutcome, AccountRestorePhase, AccountRestoreReason,
+    AccountRestoreStatus, HubApp, InitializedAccount, LocalAccountActivationError,
 };
 use hub_crypto::{VaultProtectorKind, VaultRecordKind};
 use hub_store::{LocalIdentity, StoreError, VaultKey};
@@ -43,11 +44,23 @@ async fn import(output: OutputMode) -> Result<(), AccountCommandError> {
     let words = read_mnemonic()?;
     let app = HubApp::open(None)?;
     let outcome = app.import_account_platform_user(words.trim(), None).await?;
-    emit_initialization(&app, outcome, output, false)
+    match outcome {
+        AccountRestoreOutcome::Pending(status) => emit_restore_status(&status, false, output),
+        AccountRestoreOutcome::Ready(account) => emit_account(&app, &account, true, output, false),
+        AccountRestoreOutcome::RecoveryRequired { account, error } => {
+            emit_account(&app, &account, false, output, false)?;
+            Err(AccountCommandError::Activation(error))
+        }
+    }
 }
 
 fn status(output: OutputMode) -> Result<(), AccountCommandError> {
     let app = HubApp::open(None)?;
+    if let Some(restore) = app.account_restore_status()?
+        && restore.phase != AccountRestorePhase::Ready
+    {
+        return emit_restore_status(&restore, app.store().local_identity()?.is_some(), output);
+    }
     let Some(identity) = app.activate_local_account()? else {
         if output.is_json() {
             write_json(&serde_json::json!({ "account_initialized": false }))?;
@@ -57,6 +70,55 @@ fn status(output: OutputMode) -> Result<(), AccountCommandError> {
         return Ok(());
     };
     emit_identity(&app, identity, true, output, None)
+}
+
+fn restore_status_json(status: &AccountRestoreStatus, initialized: bool) -> serde_json::Value {
+    let phase = match status.phase {
+        AccountRestorePhase::Pending => "pending",
+        AccountRestorePhase::FetchingHistory => "fetching_history",
+        AccountRestorePhase::AuthorizingDevice => "authorizing_device",
+        AccountRestorePhase::Activating => "activating",
+        AccountRestorePhase::Ready => "ready",
+        AccountRestorePhase::Incomplete => "incomplete",
+    };
+    let reason = status.reason.map(|reason| match reason {
+        AccountRestoreReason::MailboxUnavailable => "mailbox_unavailable",
+        AccountRestoreReason::HistoryNotFound => "history_not_found",
+        AccountRestoreReason::Unsupported => "unsupported",
+        AccountRestoreReason::InvalidHistory => "invalid_history",
+        AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
+        AccountRestoreReason::ActivationFailed => "activation_failed",
+    });
+    serde_json::json!({
+        "account_initialized":initialized,"account_ready":false,"restore_phase":phase,"restore_reason":reason,
+        "account_id":encode_id(status.account_id.as_bytes()),"device_id":encode_id(status.device_id.as_bytes()),
+        "device_generation":status.device_generation,"iroh_endpoint_id":encode_id(status.endpoint_id.as_bytes()),
+        "restore_attempt_generation":status.attempt_generation,"restore_retry_at_ms":status.retry_at_ms,
+        // This command owns no retry runtime and exits after reporting durable state.
+        "restore_retrying":false,
+    })
+}
+
+fn emit_restore_status(
+    status: &AccountRestoreStatus,
+    initialized: bool,
+    output: OutputMode,
+) -> Result<(), AccountCommandError> {
+    let value = restore_status_json(status, initialized);
+    if output.is_json() {
+        write_json(&value)?;
+    } else {
+        for (key, value) in value.as_object().expect("restore status object") {
+            println!(
+                "{key}={}",
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string())
+            );
+        }
+    }
+    Ok(())
 }
 
 fn emit_initialization(
@@ -199,4 +261,48 @@ pub enum AccountCommandError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::ids::{AccountId, DeviceId, IrohEndpointId};
+
+    #[test]
+    fn pending_restore_output_never_claims_ready_or_a_retry_owner_or_exposes_credentials() {
+        let status = AccountRestoreStatus {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+            endpoint_id: IrohEndpointId::from_bytes([3; 32]),
+            attempt_generation: 7,
+            phase: AccountRestorePhase::Incomplete,
+            reason: Some(AccountRestoreReason::MailboxUnavailable),
+            retry_at_ms: Some(5000),
+            retrying: true,
+        };
+        let pending = restore_status_json(&status, false);
+        assert_eq!(pending["account_initialized"], false);
+        assert_eq!(pending["account_ready"], false);
+        assert_eq!(pending["restore_retrying"], false);
+        assert_eq!(pending["restore_phase"], "incomplete");
+        assert_eq!(pending["restore_reason"], "mailbox_unavailable");
+        assert_eq!(pending["restore_attempt_generation"], 7);
+        assert_eq!(pending["restore_retry_at_ms"], 5000);
+        assert_eq!(
+            pending["account_id"],
+            encode_id(status.account_id.as_bytes())
+        );
+        assert!(pending.get("backup_words").is_none());
+        assert!(pending.get("vault").is_none());
+        assert!(pending.get("nonce").is_none());
+        // Installation may precede resolver publication; status still cannot announce Ready.
+        let mut activating = status;
+        activating.phase = AccountRestorePhase::Activating;
+        let installed = restore_status_json(&activating, true);
+        assert_eq!(installed["account_initialized"], true);
+        assert_eq!(installed["account_ready"], false);
+        assert_eq!(installed["restore_retrying"], false);
+        assert_eq!(installed["restore_phase"], "activating");
+    }
 }
