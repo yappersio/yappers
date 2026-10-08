@@ -502,7 +502,12 @@ mod tests {
         let maintenance = operations.write().await;
         let download = tokio::spawn(async move {
             receiver
-                .download_ciphertext(&read_endpoint, read_destination, stored.hash)
+                .download_ciphertext(
+                    &read_endpoint,
+                    read_destination,
+                    hub_core::ids::ContentId::from_bytes([91; 32]),
+                    stored.hash,
+                )
                 .await
         });
         tokio::time::timeout(Duration::from_secs(10), async {
