@@ -1333,15 +1333,24 @@ impl SyncInvalidationBaseline {
         }
         if routes_changed {
             if let Some(peer) = self.relationship_peer {
-                app.notify_network_route_peer_changed(account_id, peer);
-            } else {
-                scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+                app.network_route_changes.peer(account_id, peer);
             }
+            scopes.push(crate::StateInvalidationScope::NetworkRoutes);
         }
         if directory_changed {
             scopes.push(crate::StateInvalidationScope::SpaceList);
         }
-        let _ = app.publish_state_invalidation(account_id, scopes);
+        if routes_changed && self.relationship_peer.is_some() {
+            // One precise hint and one combined event. Sending a separate
+            // NetworkRoutes event first would expose an incomplete invalidation
+            // batch and the generic publisher would schedule an unrelated audit.
+            if projection_changed {
+                app.scoped_room_runtime.blocks().invalidate();
+            }
+            let _ = app.state_invalidations.publish(account_id, scopes);
+        } else {
+            let _ = app.publish_state_invalidation(account_id, scopes);
+        }
         app.notify_legacy_account_state_changed(account_id);
         Ok(())
     }

@@ -274,6 +274,15 @@ async fn pairing_over_512_operations_completes_and_account_syncs() {
             .find(|entry| entry.device_id != joined.identity.device_id())
             .unwrap()
             .clone();
+        // Pairing already fetched the existing core. Author a real subsequent
+        // revision so this assertion measures actual account-sync work rather
+        // than forbidding the unchanged-heads skip optimization.
+        let author = approver.unlock_local_device_windows().unwrap();
+        approver.profile_authoring().set(author.signing_device(), hub_app::ProfileUpdate {
+            display_name: hub_core::domain::ProfileDisplayName::new("After large pairing".to_owned()).unwrap(),
+            about: None, status: None, avatar: hub_app::ProfileAvatarUpdate::Keep,
+            banner: hub_app::ProfileBannerUpdate::Keep,
+        }, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64).unwrap();
         let node = joiner
             .unlock_local_device_windows()
             .unwrap()
