@@ -210,6 +210,7 @@ impl DesktopDmCalls {
             return;
         };
         if let Some(devices) = stopped.devices {
+            super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
             devices.shutdown().await;
         }
         drop(media);
@@ -655,6 +656,7 @@ impl DesktopState {
             if let Some(ended) = ended {
                 ended.handle.stop();
                 if let Some(devices) = ended.devices {
+                    super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
                     devices.shutdown().await;
                 }
             }
@@ -985,6 +987,7 @@ impl DesktopState {
         {
             owned.handle.stop();
             if let Some(devices) = owned.devices {
+                super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
                 devices.shutdown().await;
             }
             self.dm_calls.changed();
@@ -1004,6 +1007,7 @@ impl DesktopState {
         if let Some(previous) = media.take() {
             previous.handle.stop();
             if let Some(devices) = previous.devices {
+                super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
                 devices.shutdown().await;
             }
         }

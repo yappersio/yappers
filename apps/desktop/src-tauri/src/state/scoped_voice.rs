@@ -168,6 +168,8 @@ struct VoiceMedia {
     attached: Option<AttachedMedia>,
     error: Option<VoiceMediaFailure>,
     attachments: u64,
+    // The last native open belongs to the logical channel even if its first device attempt fails.
+    audio_session: Option<u64>,
 }
 
 /// The media attached to this device's participation, and the devices kept
@@ -226,6 +228,7 @@ impl DesktopVoice {
                 attached: None,
                 error: None,
                 attachments: 0,
+                audio_session: None,
             }),
             changes: watch::Sender::new(0),
             media_hub,
@@ -310,6 +313,9 @@ impl DesktopVoice {
         if media.attached.is_some() || self.app.scoped_rooms().local_voice_channel().is_none() {
             return;
         }
+        if let Some(previous) = media.audio_session.take() {
+            Self::end_audio_session(previous);
+        }
         let mut attempts = 0;
         let handle = loop {
             attempts += 1;
@@ -344,7 +350,11 @@ impl DesktopVoice {
             },
         )
         .await;
+        media.audio_session = Some(devices.session_key());
         if let DeviceState::Lost(error) = devices.state() {
+            // Retain the owner key until leave/replacement, so an already queued native End
+            // still leaves presence. The failed open must release its foreground service.
+            Self::end_audio_session(devices.session_key());
             devices.shutdown().await;
             // Stopping the media detaches it; the participation stays.
             handle.stop();
@@ -388,8 +398,18 @@ impl DesktopVoice {
         }
     }
 
+    pub(super) fn end_audio_session(key: u64) {
+        #[cfg(target_os = "android")]
+        crate::android_audio::ended(key);
+        #[cfg(not(target_os = "android"))]
+        let _ = key;
+    }
+
     /// Stops the attached media, if any, and shuts its devices down.
     async fn detach(media: &mut VoiceMedia) {
+        if let Some(key) = media.audio_session.take() {
+            Self::end_audio_session(key);
+        }
         if let Some(attached) = media.attached.take() {
             attached.handle.stop();
             attached.devices.shutdown().await;
@@ -404,6 +424,7 @@ impl DesktopVoice {
         let Some(attached) = media.attached.take_if(|attached| attached.id == id) else {
             return;
         };
+        Self::end_audio_session(attached.devices.session_key());
         attached.devices.shutdown().await;
         let in_channel = self.app.scoped_rooms().local_voice_channel().is_some();
         media.error = in_channel.then_some(VoiceMediaFailure::Ended);
@@ -723,7 +744,7 @@ fn scoped_voice_speaker_dto(
 }
 
 impl DesktopState {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
     pub(super) async fn android_space_audio_action(
         &self,
         key: u64,
@@ -731,13 +752,11 @@ impl DesktopState {
         reset: u64,
     ) -> bool {
         let mut media = self.voice.media.lock().await;
-        let Some(attached) = media
-            .attached
-            .as_ref()
-            .filter(|value| value.devices.session_key() == key)
-        else {
+        if media.audio_session != Some(key)
+            || self.app.scoped_rooms().local_voice_channel().is_none()
+        {
             return false;
-        };
+        }
         if action == 0 {
             let _ = self.app.scoped_rooms().leave_voice();
             DesktopVoice::detach(&mut media).await;
@@ -745,6 +764,9 @@ impl DesktopState {
             self.voice.changed();
             return true;
         }
+        let Some(attached) = media.attached.as_ref() else {
+            return true;
+        };
         if action == 1 && self.voice.gate.idle_reset() != reset {
             return true;
         }
@@ -764,6 +786,7 @@ impl DesktopState {
                 self.voice.gate.reset_idle();
             }
             self.voice.changed();
+            #[cfg(target_os = "android")]
             crate::android_audio::notify_muted(key, muted, action == 1);
         }
         true
@@ -1694,6 +1717,35 @@ mod tests {
         let retried = json(state.scoped_voice_select_devices(None, None).await.unwrap());
         assert_eq!(retried["mediaActive"], true);
         assert!(retried["mediaError"].is_null());
+    }
+
+    #[tokio::test]
+    async fn native_end_owns_failed_open_and_rejects_replaced_session() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space, lounge, _, _) = voice_space(&state).await;
+        audio.refuse(Some(VoiceAudioError::PermissionDenied));
+        state
+            .scoped_voice_join(space.clone(), lounge.clone())
+            .await
+            .unwrap();
+        let failed = {
+            let media = state.voice.media.lock().await;
+            assert!(media.attached.is_none());
+            media.audio_session.unwrap()
+        };
+        assert!(state.android_space_audio_action(failed, 0, 0).await);
+        assert!(json(state.scoped_voice_state().await.unwrap())["channel"].is_null());
+        assert!(state.voice.media.lock().await.audio_session.is_none());
+        state.scoped_voice_join(space, lounge).await.unwrap();
+        let old = state.voice.media.lock().await.audio_session.unwrap();
+        audio.refuse(None);
+        state.scoped_voice_select_devices(None, None).await.unwrap();
+        let current = state.voice.media.lock().await.audio_session.unwrap();
+        assert_ne!(old, current);
+        assert!(!state.android_space_audio_action(old, 0, 0).await);
+        assert!(json(state.scoped_voice_state().await.unwrap())["channel"].is_object());
+        assert!(state.android_space_audio_action(current, 0, 0).await);
+        assert!(json(state.scoped_voice_state().await.unwrap())["channel"].is_null());
     }
 
     #[tokio::test]

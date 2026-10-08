@@ -7,6 +7,7 @@
   .mobile-channel-identity:active { background: var(--hub-surface-pressed); }
   .mobile-channel-topic { white-space: pre-wrap; overflow-wrap: anywhere; }
   .hub-exp-relay .mobile-channel-identity strong { font-family: var(--hub-font-display); text-transform: uppercase; letter-spacing: .04em; }
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-channel-identity strong { font: var(--mobile-title); text-transform: none; letter-spacing: 0; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: var(--hub-space-1); }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool { position: static; inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool::before { content: none; }

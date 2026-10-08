@@ -287,7 +287,9 @@ export function HubComposer({
   }, [editing]);
 
   const count = counterView(value, maxLength, counter);
-  const counterVisible = count.visible && (!isMobileRuntime() || count.value >= Math.floor(count.max * .8));
+  const counterVisible = isMobileRuntime()
+    ? counter !== undefined && count.max > 0 && count.value >= Math.floor(count.max * .8)
+    : count.visible;
   const hasAttachments = attachments !== undefined && attachments !== null;
   const phase = sendPhase({
     sendState,
