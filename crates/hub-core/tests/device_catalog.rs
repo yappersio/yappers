@@ -302,14 +302,36 @@ fn leading_summary_pages_are_globally_ordered_bounded_and_cursor_free() {
     assert!(
         assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &cursor).is_err()
     );
-    let (_, excess_peers) = sequence(vec![
-        (0..512).map(|index| value(index, 1)).collect(),
-        (512..1025).map(|index| value(index, 1)).collect(),
-    ]);
-    assert!(
-        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &excess_peers)
-            .is_err()
+    // Missing-target summaries isolate the peer bound from the independent
+    // aggregate target bound. Each page remains byte bounded.
+    let excess_peers = (0..=hub_core::device_catalog::MAX_CATALOG_PEERS)
+        .map(|index| {
+            let mut summary = value(u16::try_from(index).unwrap(), 0);
+            summary.target_manifest_id = None;
+            summary.validate_shape().unwrap();
+            summary
+        })
+        .collect::<Vec<_>>();
+    let (_, excess_peers) = sequence(
+        excess_peers
+            .chunks(256)
+            .map(|chunk| chunk.to_vec())
+            .collect(),
     );
+    let mut exact_peers = excess_peers[..excess_peers.len() - 1].to_vec();
+    let last = exact_peers.last_mut().unwrap();
+    last.unsigned.complete = true;
+    last.page_id = derive_catalog_page_id(&last.unsigned).unwrap();
+    assert_eq!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &exact_peers)
+            .unwrap()
+            .len(),
+        hub_core::device_catalog::MAX_CATALOG_PEERS
+    );
+    assert!(matches!(
+        assemble_catalog_peer_governance_summaries(request.unsigned.account_id, &excess_peers),
+        Err(hub_core::device_catalog::DeviceCatalogShapeError::InvalidCatalog)
+    ));
     let (_, excess_targets) = sequence(vec![
         (0..64).map(|index| value(index, 32)).collect(),
         (64..129).map(|index| value(index, 32)).collect(),
@@ -587,26 +609,27 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
             head
         })
         .collect::<Vec<_>>();
+    // The original 1536-entry maximum-head proof remains valid. Widened
+    // catalog counts still obey the independent, unchanged 64 MiB byte guard.
     let entry_count = u32::try_from(hub_core::device_catalog::MAX_CATALOG_ENTRIES).unwrap();
-    let mut entries = (0_u32..entry_count)
-        .map(|partition| {
-            let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
-                version: WireVersion::new(),
-                scope_id: scope,
-                document_kind: DocumentKind::NOTE,
-                partition,
-                generation: 1,
-            });
-            CatalogEntry {
-                version: WireVersion::new(),
-                document_id: descriptor.derive_document_id().unwrap(),
-                descriptor,
-                heads: SyncHeads::new(heads.clone()).unwrap(),
-            }
-        })
-        .collect::<Vec<_>>();
+    let entry = |partition| {
+        let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: scope,
+            document_kind: DocumentKind::NOTE,
+            partition,
+            generation: 1,
+        });
+        CatalogEntry {
+            version: WireVersion::new(),
+            document_id: descriptor.derive_document_id().unwrap(),
+            descriptor,
+            heads: SyncHeads::new(heads.clone()).unwrap(),
+        }
+    };
+    let mut entries = (0_u32..1536).map(entry).collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.document_id);
-    let body = CatalogIdBody {
+    let mut body = CatalogIdBody {
         version: WireVersion::new(),
         account_id,
         entries: BoundedVec::new(entries).unwrap(),
@@ -617,4 +640,15 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
     let encoded = encode_canonical_body(&body).unwrap();
     assert!(encoded.len() <= hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES);
     derive_catalog_id(&body).unwrap();
+    drop(encoded);
+    let mut entries = body.entries.into_inner();
+    entries.extend((1536..entry_count).map(entry));
+    entries.sort_by_key(|entry| entry.document_id);
+    body.entries = BoundedVec::new(entries).unwrap();
+    assert!(matches!(
+        encode_canonical_body(&body),
+        Err(hub_core::codec::CanonicalWireError::BodyTooLarge { max, actual, .. })
+            if max == hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES && actual > max
+    ));
+    assert!(derive_catalog_id(&body).is_err());
 }

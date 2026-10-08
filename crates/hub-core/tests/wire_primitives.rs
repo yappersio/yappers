@@ -251,11 +251,13 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         MailboxOperation::REFRESH => 7,
         MailboxOperation::DELETE => 8,
         MailboxOperation::REQUEST_POLICY_UPDATE => 9,
+        MailboxOperation::RECOVERY_READ => 15,
     ]);
     // 10 to 14, the Space mailbox operations (P2.3), stay reserved and unknown.
-    for code in 10..=15 {
+    for code in 10..=14 {
         assert!(MailboxOperation::from_code(code).is_err());
     }
+    assert!(MailboxOperation::from_code(16).is_err());
     assert_registry!(MailboxItemKind, [
         MailboxItemKind::PACKET => 1,
         MailboxItemKind::RECEIPT => 2,
