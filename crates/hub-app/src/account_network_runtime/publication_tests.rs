@@ -204,21 +204,54 @@ async fn wait_account_sync_snapshot(
 }
 
 #[cfg(windows)]
-async fn wait_next_interval(
+async fn wait_next_prompted_pass(
+    runtime: &AccountSyncRuntime,
+    route: AccountSyncRoute,
     snapshots: &mut tokio::sync::watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
 ) -> Result<AccountSyncRuntimeSnapshot, &'static str> {
+    // Convergence can leave a real checkpoint/adoption progress pass queued.
+    // Require an actual unchanged completion; progress does not count and does
+    // not restart the original deadline or inherit the quiet-route backoff.
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            snapshots.changed().await.map_err(|_| "interval_closed")?;
-            if let Some(snapshot) = *snapshots.borrow()
-                && snapshot.trigger == AccountSyncTrigger::Interval
+            runtime
+                .upsert_route(route.clone())
+                .await
+                .map_err(|_| "prompted_pass_start")?;
+            let snapshot = loop {
+                snapshots
+                    .changed()
+                    .await
+                    .map_err(|_| "prompted_pass_closed")?;
+                if let Some(snapshot) = *snapshots.borrow() {
+                    if matches!(
+                        snapshot.trigger,
+                        AccountSyncTrigger::RouteUpsert | AccountSyncTrigger::RecoveryCoalesced
+                    ) {
+                        break snapshot;
+                    }
+                }
+            };
+            if snapshot.report.failed != 0
+                || snapshot.report.routes_considered != 1
+                || snapshot.report.succeeded + snapshot.report.deferred != 1
             {
-                break Ok(snapshot);
+                eprintln!("paired contact prompted sync failed invariants: {snapshot:?}");
+                return Err("prompted_pass_failed");
+            }
+            if snapshot.report.changed_routes == 0 {
+                return Ok(snapshot);
             }
         }
     })
     .await
-    .map_err(|_| "interval_timeout")?
+    .map_err(|_| {
+        eprintln!(
+            "paired contact nudge deadline; latest={:?}",
+            *snapshots.borrow()
+        );
+        "prompted_pass_timeout"
+    })?
 }
 
 #[cfg(windows)]
@@ -1066,13 +1099,31 @@ async fn paired_contact_convergence_phase(
     }
     drop(phase.runtime.snapshots.borrow_and_update());
     for _ in 0..2 {
-        let Ok(interval) = wait_next_interval(&mut phase.runtime.snapshots).await else {
-            return (phase, Err("interval_timeout"));
+        // Quiet routes now back off instead of polling every five seconds.
+        // A real same-route reconciliation explicitly requests each no-op pass;
+        // the pass must preserve the exact accepted relationship/card state.
+        let route = AccountSyncRoute::new(
+            phase.runtime.a2_account,
+            phase.runtime.a1_server.identity().device_id(),
+            phase.runtime.a1_server.identity().device_generation(),
+            phase.runtime.a1_server.endpoint_addr(),
+        );
+        let interval = match wait_next_prompted_pass(
+            &phase.runtime.runtime,
+            route,
+            &mut phase.runtime.snapshots,
+        )
+        .await
+        {
+            Ok(snapshot) => snapshot,
+            Err(reason) => return (phase, Err(reason)),
         };
         if interval.report.failed != 0
             || interval.report.routes_considered != 1
             || interval.report.succeeded + interval.report.deferred != 1
+            || interval.report.changed_routes != 0
         {
+            eprintln!("paired contact prompted sync failed invariants: {interval:?}");
             return (phase, Err("interval_failed"));
         }
         let Some(mut current) = paired_contact_durable_state(

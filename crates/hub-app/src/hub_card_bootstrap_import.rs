@@ -236,7 +236,17 @@ impl HubApp {
                 governance_changed: adopted.governance_changed(),
                 hub_card_changed: adopted.hub_card_outcome()
                     != hub_store::HubCardPutOutcome::AlreadyPresent,
-                route_changed: adopted.route_changed(),
+                // The durable route row also advances its anti-rollback
+                // observation clock. An identical selected envelope remains
+                // AlreadyCurrent: that maintenance must not re-arm sibling
+                // synchronization as though the usable route changed.
+                route_changed: adopted.route_changed()
+                    && !matches!(
+                        route_disposition,
+                        CatalogExactRouteDisposition::Applied(
+                            hub_store::DeviceRouteInstallOutcome::AlreadyCurrent
+                        )
+                    ),
                 embedded_selector,
                 route_disposition,
                 exact_selector_current,
