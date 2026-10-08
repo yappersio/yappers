@@ -8,14 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MNEMONIC: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
 #[test]
 fn two_process_cli_pairs_and_persists_a_non_admin_device() {
     let approver_dir = tempfile::tempdir().unwrap();
     let joiner_dir = tempfile::tempdir().unwrap();
-    import_root_account(approver_dir.path());
+    create_root_account(approver_dir.path());
 
     let mut joiner = ChildGuard::spawn(
         command(joiner_dir.path())
@@ -176,26 +173,23 @@ fn json_command(data_dir: &Path, args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn import_root_account(data_dir: &Path) {
-    let mut child = command(data_dir)
-        .args(["account", "import"])
-        .stdin(Stdio::piped())
+fn create_root_account(data_dir: &Path) {
+    // Pairing requires an established root. Recovery-word import now correctly
+    // stages an unauthorised device; genuine fresh creation is this fixture's setup.
+    let output = command(data_dir)
+        .args(["account", "create"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
+        .output()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{MNEMONIC}\n").as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
-        "account import failed: {}",
+        "account creation failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let status = json_command(data_dir, &["account", "status"]);
+    assert_eq!(status["account_ready"], true);
+    assert_eq!(status["account_admin"], true);
 }
 
 fn command(data_dir: &Path) -> Command {
