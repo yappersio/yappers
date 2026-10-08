@@ -259,7 +259,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   tabIndex={tabIndex}
                   onClick={() => setRolesShown(true)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-more"
                 >
-                  +{view.roles.length - 2}
+                  +{isMobileRuntime() ? view.roles.length : view.roles.length - 2}
                 </button>
               )}
             </MobileMemberRoles>

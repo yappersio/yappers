@@ -1,0 +1,14 @@
+@layer hub.a11y {
+  .mobile-channel-identity { display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; min-block-size: 48px; padding: 0 var(--hub-space-1); border: 0; color: var(--hub-text-body); background: transparent; text-align: start; }
+  .mobile-channel-identity > svg { flex: none; }
+  .mobile-channel-identity > span { min-inline-size: 0; }
+  .mobile-channel-identity strong { display: block; font: 600 18px/24px var(--hub-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-channel-identity small { display: block; font: 400 12px/16px var(--hub-font-ui); color: var(--hub-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-channel-identity:active { background: var(--hub-surface-pressed); }
+  .mobile-channel-topic { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hub-exp-relay .mobile-channel-identity strong { font-family: var(--hub-font-display); text-transform: uppercase; letter-spacing: .04em; }
+  .mobile-context-tools .hub-scope-channel-header.hub-part-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .mobile-context-tools .hub-scope-channel-header.hub-part-tool { display: block; inline-size: 100%; }
+  .mobile-context-tools .hub-scope-channel-header.hub-part-tool button { display: flex; align-items: center; gap: var(--hub-space-3); inline-size: 100%; min-block-size: 48px; padding-inline: var(--hub-space-3); }
+  .mobile-context-tools .hub-scope-channel-header.hub-part-tool button::after { content: attr(aria-label); font: var(--hub-type-body); }
+}

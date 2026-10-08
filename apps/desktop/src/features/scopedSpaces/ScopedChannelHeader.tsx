@@ -1,6 +1,8 @@
 import { Hash, Images, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "lucide-react";
 import type { Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
+import { MobileChannelIdentity } from "../../mobile/MobileChannelIdentity";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
@@ -202,6 +204,7 @@ export function ScopedChannelHeader({
           />
         </span>
       </MobileHeaderActions>
+      {isMobileRuntime() && <MobileChannelIdentity key={channel.channelId} channel={channel} />}
     </div>
   );
 }
