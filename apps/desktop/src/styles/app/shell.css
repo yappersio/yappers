@@ -752,6 +752,84 @@
 .hub-scope-status-pill.hub-part-root[data-tone="warning"] { --_dot: var(--hub-warning); }
 .hub-scope-status-pill.hub-part-root[data-tone="danger"] { --_dot: var(--hub-danger); }
 
+
+/* Incomplete mailbox recovery is account status the user must be able to
+ * read. Compact skins normally keep only the network dot; reserve this
+ * bounded warning cell and its longest-state sizer in every experience.
+ * Important is limited to geometry/type/visibility because hub.skins is a
+ * later layer and intentionally replaces the ordinary pill's geometry. */
+.hub-scope-shell.hub-part-status:has(.hub-scope-status-pill[data-mailbox-recovery]) {
+  flex: 0 0 200px !important;
+  min-width: 0 !important;
+  max-width: 200px !important;
+}
+
+.hub-scope-status-pill.hub-part-cell[data-mailbox-recovery] {
+  display: grid !important;
+  width: 200px;
+  max-width: 200px;
+}
+
+.hub-scope-status-pill[data-mailbox-recovery]:is(.hub-part-root, .hub-part-sizer) {
+  display: flex !important;
+  box-sizing: border-box;
+  width: 200px !important;
+  max-width: 200px !important;
+  height: auto !important;
+  min-height: var(--hub-control-xs);
+  gap: var(--hub-space-1-5) !important;
+  padding: var(--hub-space-1) var(--hub-space-2) !important;
+}
+
+.hub-scope-status-pill[data-mailbox-recovery] > .hub-scope-status-pill.hub-part-label {
+  display: grid !important;
+  flex: 1;
+  font: var(--hub-type-micro) !important;
+  letter-spacing: normal !important;
+  text-transform: none !important;
+}
+
+.hub-scope-status-pill[data-mailbox-recovery] > .hub-scope-status-pill.hub-part-label > * {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  font: inherit !important;
+  letter-spacing: normal !important;
+  text-transform: none !important;
+}
+
+/* A compact titlebar cannot budget an account warning alongside its
+ * navigation and window controls. Keep those controls in their normal row
+ * and give the bounded warning its own row immediately below the chrome.
+ * Removing the status size-container makes the shell (the viewport-sized
+ * containing block) the fixed cell's reference in Sky as well as Night. */
+@container hub-shell (width < 900px) {
+  .hub-scope-shell.hub-part-status:has(.hub-scope-status-pill[data-mailbox-recovery]) {
+    container-type: normal !important;
+    flex: 0 1 auto !important;
+    max-width: none !important;
+  }
+
+  .hub-scope-status-pill.hub-part-cell[data-mailbox-recovery] {
+    position: fixed;
+    inset-inline-end: var(--hub-space-3);
+    inset-block-start: calc(var(--hub-layout-chrome-h) + var(--hub-space-2));
+    width: min(200px, calc(100cqw - 2 * var(--hub-space-3)));
+    z-index: var(--hub-layer-chrome);
+  }
+
+  .hub-scope-status-pill[data-mailbox-recovery]:is(.hub-part-root, .hub-part-sizer) {
+    width: 100% !important;
+  }
+
+  .hub-scope-status-pill.hub-part-root[data-mailbox-recovery] {
+    background: var(--hub-surface-chrome-solid) !important;
+    border-radius: var(--hub-radius-control) !important;
+    box-shadow: var(--hub-shadow-float);
+  }
+}
+
 .hub-scope-voice-chip.hub-part-root {
   display: flex;
   align-items: center;

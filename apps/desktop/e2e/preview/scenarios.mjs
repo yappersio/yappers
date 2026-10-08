@@ -25,6 +25,7 @@ import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
 import { screenShareWorldFor } from "./fixtures/screen-share.mjs";
 import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixtures/message-body.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
+import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
 import { OPERATOR_MAILBOX_ENDPOINT_ID } from "./mailbox-backend.mjs";
@@ -45,6 +46,7 @@ import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 
 export const PREVIEW_SCENARIOS = {
+  ...MAILBOX_RECOVERY_SCENARIOS,
   default: "Connected account with five busy Spaces, friends and direct messages",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
@@ -143,6 +145,7 @@ function readySnapshot({
   contactsOverride = null,
   devicesOverride = null,
   displayNameOverride = null,
+  mailboxRecoveryFields = {},
 }) {
   const devices = previewDevices();
   const profile = offline ? { ...previewProfile(), status: "Offline" } : previewProfile();
@@ -187,6 +190,7 @@ function readySnapshot({
             : devices,
       isAdmin: true,
       backupPending: false,
+      ...mailboxRecoveryFields,
     },
   };
 }
@@ -453,6 +457,7 @@ export function buildPreviewWorld(scenario, options = {}) {
             mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
           displayNameOverride: mockup?.localDisplayName ?? null,
+          mailboxRecoveryFields: mailboxRecoveryFieldsFor(scenario),
         }),
     activity: empty ? [] : previewActivity(),
     providerActivity: empty ? [] : previewProviderActivity(),

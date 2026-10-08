@@ -135,7 +135,8 @@ export function StatusPill({
     ? messages.recovery.mailboxRecoveryRetrying
     : messages.recovery.mailboxRecoveryIncomplete;
   const revoked = useDeviceRevocation()?.revoked === true;
-  const shownDetails = revoked ? [] : details;
+  const shownDetails = revoked || mailboxRecovery !== null ? [] : details;
+  const showMailboxRecovery = mailboxRecovery !== null && !revoked;
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const inspector = useUtilityStore((state) => state.inspector);
   const toggleInspector = useUtilityStore((state) => state.toggleInspector);
@@ -184,6 +185,7 @@ export function StatusPill({
       type="button"
       data-scope="status-pill"
       data-part="root"
+      data-mailbox-recovery={showMailboxRecovery ? "" : undefined}
       data-tone={tone}
       data-quiet={tone === "positive" && !refreshing ? "" : undefined}
       aria-label={text.openActivity(refreshing ? `${spoken}, ${text.refreshing}` : spoken)}
@@ -207,7 +209,7 @@ export function StatusPill({
           className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-dot"
         />}
       </span>
-      <span data-scope="status-pill" data-part="label" data-type="meta" data-truncate="" aria-hidden="true"
+      <span data-scope="status-pill" data-part="label" data-type="meta" data-truncate={showMailboxRecovery ? undefined : ""} aria-hidden="true"
         className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-label"
       >
         <span>{label}</span>
@@ -228,9 +230,11 @@ export function StatusPill({
   );
   return (
     <span data-scope="status-pill" data-part="cell"
+      data-mailbox-recovery={showMailboxRecovery ? "" : undefined}
       className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-cell"
     >
       <span data-scope="status-pill" data-part="sizer" aria-hidden="true"
+        data-mailbox-recovery={showMailboxRecovery ? "" : undefined}
         className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-sizer"
       >
         <span data-scope="status-pill" data-part="indicator"
