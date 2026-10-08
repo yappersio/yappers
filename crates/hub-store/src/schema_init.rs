@@ -63,7 +63,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 106;
+pub const CURRENT_SCHEMA_VERSION: u64 = 107;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -82,7 +82,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 31] = [
+static MIGRATIONS: [Migration; 32] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -435,6 +435,16 @@ static MIGRATIONS: [Migration; 31] = [
             Ok(())
         },
     },
+    // Empty metadata only; explicit preparation retains origins without startup scans.
+    Migration {
+        from: 106,
+        added_tables: &["document_origin_descriptors"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -571,6 +581,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX_RECEIPTS)?;
     write.open_table(schema::OUTBOX_RECEIPTS)?;
     write.open_table(schema::DOCUMENTS)?;
+    write.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
     write.open_table(schema::DOCUMENT_RECOVERY)?;
     write.open_table(schema::CHECKPOINTS)?;
     write.open_table(schema::PEER_SYNC_STATES)?;

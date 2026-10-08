@@ -676,10 +676,15 @@ fn reduce_local_account_evidence(
                 .push(operation.clone());
         }
     }
-    // Build the complete origin catalog before extracting any container. This slice
-    // retains original documents; detaching origins requires durable descriptor-only
-    // evidence in the same revision/CAS snapshot before any detach is enabled.
-    let mut descriptors = Vec::new();
+    // Union live documents and retained descriptor-only origins in the same
+    // revision/CAS snapshot before extracting a carried container. Original
+    // signed operations and verified provenance remain mandatory.
+    let mut descriptors = if allow_rotation {
+        evidence.origin_descriptors().to_vec()
+    } else {
+        // Retained history must never consume the legacy live-catalog budget.
+        Vec::new()
+    };
     for document in evidence.documents().iter().filter(|document| {
         document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
     }) {
@@ -691,6 +696,18 @@ fn reduce_local_account_evidence(
         AccountDocumentDescriptor::new(account_id, body.clone())?;
         descriptors.push(body);
     }
+    // Live rows and retained origins may name the same original document. Validate
+    // each descriptor before deduplicating; metadata alone never accepts an op.
+    let mut unique = BTreeMap::new();
+    for body in descriptors {
+        let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
+        if let Some(previous) = unique.insert(descriptor.document_id, body.clone())
+            && previous != body
+        {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+    }
+    let mut descriptors: Vec<_> = unique.into_values().collect();
     let catalog = DocumentCatalog::new(account_id, &descriptors)?;
     let mut rotations = BTreeMap::new();
     for document in evidence.documents().iter().filter(|document| {

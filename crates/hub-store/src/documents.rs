@@ -18,6 +18,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use crate::{Store, StoreError, schema};
 
 mod account_state;
+pub(crate) mod origins;
 mod peer_state;
 
 pub use peer_state::{
@@ -889,6 +890,25 @@ impl<'store> DocumentRepository<'store> {
         })
     }
 
+    /// Explicit AL6 prerequisite only: retain deterministic original metadata
+    /// while the exact document snapshot is still held. No producer or detach
+    /// calls this automatically. Original signatures/source/container authority
+    /// must be checked above Store; this metadata grants no authority.
+    pub fn retain_origin_descriptor(
+        &self,
+        expected: &DocumentSnapshot,
+    ) -> Result<(), DocumentStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        retain_origin_descriptor_in_transaction(&write, expected)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
     pub fn catalog_descriptors(
         &self,
         account_id: AccountId,
@@ -1217,6 +1237,39 @@ impl<'store> DocumentRepository<'store> {
     }
 }
 
+/// Reusable by a future gated producer's atomic transaction. It is not wired
+/// into ordinary upsert, detach, sync, activation or recovery.
+pub(crate) fn retain_origin_descriptor_in_transaction(
+    write: &redb::WriteTransaction,
+    expected: &DocumentSnapshot,
+) -> Result<(), DocumentStoreError> {
+    validate_descriptor(&expected.descriptor)?;
+    if expected.descriptor.id_body.document_kind != DocumentKind::ACCOUNT_CORE {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    let account = expected.descriptor.account_id;
+    let id = expected.descriptor.document_id;
+    let key = document_key(account, id);
+    let encoded = write
+        .open_table(schema::DOCUMENTS)
+        .map_err(StoreError::from)?
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec())
+        .ok_or(DocumentStoreError::DocumentNotFound)?;
+    let actual = decode_document(account, id, &encoded)?;
+    if actual.revision != expected.revision {
+        return Err(DocumentStoreError::DocumentRevisionConflict {
+            expected: expected.revision,
+            actual: actual.revision,
+        });
+    }
+    if actual != *expected {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    origins::retain_from_encoded_in_write(write, account, key.as_slice(), &encoded)
+}
+
 /// The existing generic document CAS writer, without its outer transaction.
 /// Used to commit a private policy source operation and its document together.
 pub(crate) fn replace_document_in_transaction(
@@ -1459,6 +1512,7 @@ pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreErro
         return Err(StoreError::Corrupt("peer sync state total quota exceeded"));
     }
     account_state::audit(&read, &documents)?;
+    origins::audit(&read).map_err(map_audit_error)?;
     let mut account_counts = BTreeMap::<AccountId, usize>::new();
     for entry in documents.iter()? {
         let (key, value) = entry?;
@@ -2350,6 +2404,10 @@ fn map_audit_error(_: DocumentStoreError) -> StoreError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentStoreError {
+    #[error(
+        "explicit origin preparation exceeded temporary technical guard; original document was preserved"
+    )]
+    OriginDescriptorQuotaExceeded,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -2459,6 +2517,246 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn schema107_upgrade_preserves_existing_document_without_startup_backfill() {
+        let temp = tempfile::tempdir().unwrap();
+        let account = AccountId::from_bytes([73; 32]);
+        let descriptor;
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
+            store
+                .documents()
+                .compare_and_replace(&descriptor, None, &[], b"legacy kept")
+                .unwrap();
+            let write = store.database().begin_write().unwrap();
+            crate::schema_init::rewind_in_write(&write, 106);
+            write.commit().unwrap();
+        }
+        let upgraded = Store::open(Some(temp.path())).expect("schema106 must migrate in place");
+        let evidence = upgraded
+            .account_views()
+            .load_checkpoint_candidate(account)
+            .unwrap();
+        assert!(
+            evidence.origin_descriptors().is_empty(),
+            "migration must not walk history"
+        );
+        assert_eq!(evidence.documents().len(), 1);
+        assert_eq!(
+            upgraded
+                .documents()
+                .get(account, descriptor.document_id)
+                .unwrap()
+                .unwrap()
+                .bytes,
+            b"legacy kept"
+        );
+    }
+
+    #[test]
+    fn origin_guard_refuses_preparation_without_limiting_legacy_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([72; 32]);
+        let descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
+        let held = store
+            .documents()
+            .compare_and_replace(&descriptor, None, &[], b"must remain")
+            .unwrap();
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)
+                .unwrap();
+            table
+                .remove(document_key(account, descriptor.document_id).as_slice())
+                .unwrap();
+            for index in 0_u32..4_096 {
+                let mut bytes = [0_u8; 32];
+                bytes[..4].copy_from_slice(&index.to_be_bytes());
+                bytes[31] = 1;
+                let other = AccountId::from_bytes(bytes);
+                let origin = account_descriptor(other, DocumentKind::ACCOUNT_CORE);
+                table
+                    .insert(
+                        document_key(other, origin.document_id).as_slice(),
+                        encode_canonical_body(&origin.id_body).unwrap().as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let before = store
+            .account_views()
+            .load_checkpoint_candidate(account)
+            .unwrap();
+        assert!(matches!(
+            store.documents().retain_origin_descriptor(&held),
+            Err(DocumentStoreError::OriginDescriptorQuotaExceeded)
+        ));
+        assert_eq!(
+            store
+                .documents()
+                .get(account, descriptor.document_id)
+                .unwrap()
+                .unwrap(),
+            held
+        );
+        assert_eq!(
+            store
+                .account_views()
+                .load_checkpoint_candidate(account)
+                .unwrap()
+                .evidence_token(),
+            before.evidence_token()
+        );
+        // Technical origin capacity must never introduce a new legacy lifetime limit.
+        let replaced = store
+            .documents()
+            .compare_and_replace(
+                &descriptor,
+                Some(held.revision),
+                &[],
+                b"legacy update remains allowed",
+            )
+            .unwrap();
+        store
+            .documents()
+            .detach(account, descriptor.document_id, replaced.revision)
+            .unwrap();
+    }
+
+    #[test]
+    fn explicitly_retained_descriptor_survives_detach_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let account = AccountId::from_bytes([76; 32]);
+        let descriptor;
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
+            store
+                .documents()
+                .compare_and_replace(&descriptor, None, &[], b"original signed bytes")
+                .unwrap();
+            let before = store
+                .account_views()
+                .load_checkpoint_candidate(account)
+                .unwrap();
+            assert!(before.origin_descriptors().is_empty());
+            assert_eq!(before.documents().len(), 1);
+            let held = store
+                .documents()
+                .get(account, descriptor.document_id)
+                .unwrap()
+                .unwrap();
+            store.documents().retain_origin_descriptor(&held).unwrap();
+            store
+                .documents()
+                .detach(account, descriptor.document_id, held.revision)
+                .unwrap();
+            let after = store
+                .account_views()
+                .load_checkpoint_candidate(account)
+                .unwrap();
+            assert_ne!(after.evidence_token(), before.evidence_token());
+            assert_eq!(after.origin_descriptors(), &[descriptor.id_body.clone()]);
+            assert!(after.documents().is_empty());
+        }
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let read = reopened.database().begin_read().unwrap();
+        assert_eq!(
+            origins::snapshot_in_read(&read, account).unwrap(),
+            vec![descriptor.id_body.clone()]
+        );
+        assert!(
+            reopened
+                .documents()
+                .get(account, descriptor.document_id)
+                .unwrap()
+                .is_none()
+        );
+        let bytes = encode_canonical_body(&descriptor.id_body).unwrap();
+        assert!(
+            origins::snapshot_in_read(&read, AccountId::from_bytes([75; 32]))
+                .unwrap()
+                .is_empty()
+        );
+        drop(read);
+        // Metadata never makes missing bytes available as signed evidence.
+        assert_eq!(
+            decode_canonical_body::<DocumentIdBody>(&bytes).unwrap(),
+            descriptor.id_body
+        );
+    }
+
+    #[test]
+    fn origin_insertion_is_idempotent_and_rollback_keeps_revision_and_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
+        store
+            .documents()
+            .compare_and_replace(&descriptor, None, &[], b"kept")
+            .unwrap();
+        let key = document_key(account, descriptor.document_id);
+        let before = store
+            .account_views()
+            .load_checkpoint_candidate(account)
+            .unwrap();
+        let write = store.database().begin_write().unwrap();
+        let encoded = write
+            .open_table(schema::DOCUMENTS)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        origins::retain_from_encoded_in_write(&write, account, key.as_slice(), &encoded).unwrap();
+        let changed = crate::account_evidence::revision_in_write(&write, account).unwrap();
+        assert_eq!(
+            changed,
+            crate::account_evidence::revision_in_read(
+                &store.database().begin_read().unwrap(),
+                account
+            )
+            .unwrap()
+                + 1
+        );
+        assert!(matches!(
+            crate::account_view::check_prepared_account_evidence_in_write(
+                &write,
+                before.prepared_account_cas().unwrap()
+            ),
+            Err(crate::AccountViewCheckpointStoreError::CandidateChanged)
+        ));
+        origins::retain_from_encoded_in_write(&write, account, key.as_slice(), &encoded).unwrap();
+        assert_eq!(
+            crate::account_evidence::revision_in_write(&write, account).unwrap(),
+            changed
+        );
+        write.abort().unwrap();
+        assert_eq!(
+            store
+                .account_views()
+                .load_checkpoint_candidate(account)
+                .unwrap()
+                .evidence_token(),
+            before.evidence_token()
+        );
+        assert_eq!(
+            store
+                .documents()
+                .get(account, descriptor.document_id)
+                .unwrap()
+                .unwrap()
+                .bytes,
+            b"kept"
+        );
     }
 
     #[test]

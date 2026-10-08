@@ -209,6 +209,7 @@ pub struct UntrustedAccountViewEvidence {
     sources: Vec<AccountViewSourceChainEvidence>,
     manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
+    origin_descriptors: Vec<hub_core::governance::DocumentIdBody>,
     quarantine_frontier: RelationshipQuarantineFrontier,
     lane_quarantine: Vec<StoredRelationshipLaneQuarantine>,
     selector_quarantine: Vec<RelationshipSelectorQuarantine>,
@@ -240,6 +241,11 @@ impl UntrustedAccountViewEvidence {
     }
     pub fn documents(&self) -> &[AccountViewDocumentEvidence] {
         &self.documents
+    }
+    /// Deterministic retained origins, loaded in this candidate's evidence/CAS snapshot.
+    /// These rows carry no signature or acceptance authority.
+    pub fn origin_descriptors(&self) -> &[hub_core::governance::DocumentIdBody] {
+        &self.origin_descriptors
     }
     pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontier {
         &self.quarantine_frontier
@@ -1377,6 +1383,7 @@ fn load_evidence_in_read_inner(
             bytes: document.bytes,
         })
         .collect::<Vec<_>>();
+    let origin_descriptors = documents::origins::snapshot_in_read(read, account_id)?;
     let quarantine = quarantine::account_snapshot_in_read(read, account_id)?;
     let reservations = reservation::account_snapshot_in_read(read, account_id)?
         .into_iter()
@@ -1449,6 +1456,7 @@ fn load_evidence_in_read_inner(
         sources,
         manifests,
         documents,
+        origin_descriptors,
         quarantine_frontier: quarantine.frontier,
         lane_quarantine: quarantine.lanes,
         selector_quarantine: quarantine.selectors,
@@ -1923,6 +1931,10 @@ fn derive_evidence_token(
     hash_len(&mut hasher, evidence.manifests.len());
     for manifest in &evidence.manifests {
         hash_canonical(&mut hasher, manifest)?;
+    }
+    hash_len(&mut hasher, evidence.origin_descriptors.len());
+    for descriptor in &evidence.origin_descriptors {
+        hash_canonical(&mut hasher, descriptor)?;
     }
     hash_len(&mut hasher, evidence.documents.len());
     for document in &evidence.documents {

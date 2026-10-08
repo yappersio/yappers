@@ -266,6 +266,9 @@ pub(crate) const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const OUTBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_receipts");
 pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents");
+// Schema 107: deterministic account-core origin metadata only, never authority.
+pub(crate) const DOCUMENT_ORIGIN_DESCRIPTORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("document_origin_descriptors");
 pub(crate) const DOCUMENT_ACCOUNT_STATE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("document_account_state");
 pub(crate) const DOCUMENT_RECOVERY: TableDefinition<&[u8], u64> =
@@ -457,7 +460,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_copied_counts");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -469,6 +472,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
+    DOCUMENT_ORIGIN_DESCRIPTORS,
     RELATIONSHIP_EVENTS,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
@@ -495,7 +499,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 195] = [
+pub(crate) const TABLE_NAMES: [&str; 196] = [
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
@@ -563,6 +567,7 @@ pub(crate) const TABLE_NAMES: [&str; 195] = [
     "outbox_receipts",
     "documents",
     "document_account_state",
+    "document_origin_descriptors",
     "document_recovery",
     "checkpoints",
     "peer_sync_states",
