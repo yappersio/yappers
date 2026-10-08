@@ -2379,6 +2379,107 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
     assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 4);
     fixture.receive(&store, &overflow);
     assert!(first_outcome.receipt.unsigned.receipt_seq > TOTAL_PACKETS);
+    // R02/ADR0056: these two conflicting envelopes are genuinely signed and
+    // decrypted by the fixture, unlike the bulk lifecycle-shaped rows above.
+    // Retained sequence evidence rejects substitution; a pruned generic
+    // sequence has no lifetime conflict proof or stale-sequence rejection floor.
+    let substitutions = AtomicUsize::new(0);
+    let retained_conflict = fixture.packet(TOTAL_PACKETS, 241, 0);
+    assert_ne!(
+        retained_conflict.envelope().packet_id,
+        samples[2].0.envelope().packet_id
+    );
+    assert_ne!(
+        retained_conflict.envelope().delivery_id,
+        samples[2].0.envelope().delivery_id
+    );
+    assert_ne!(
+        retained_conflict.envelope().device_signature,
+        samples[2].0.envelope().device_signature
+    );
+    assert!(matches!(
+        store.inbox().receive_with_hook(
+            &retained_conflict,
+            |_| panic!("retained equivocation must not build a receipt"),
+            |_| Ok(()),
+            |_| {
+                substitutions.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        ),
+        Err(InboxStoreError::ReplayConflict)
+    ));
+    assert_eq!(substitutions.load(Ordering::SeqCst), 0);
+    let pruned_conflict = fixture.packet(SAMPLE_SEQUENCES[0], 242, 0);
+    assert_ne!(
+        pruned_conflict.envelope().packet_id,
+        samples[0].0.envelope().packet_id
+    );
+    assert_ne!(
+        pruned_conflict.envelope().delivery_id,
+        samples[0].0.envelope().delivery_id
+    );
+    assert_ne!(
+        pruned_conflict.envelope().device_signature,
+        samples[0].0.envelope().device_signature
+    );
+    assert_eq!(
+        pruned_conflict.envelope().from_account,
+        samples[0].0.envelope().from_account
+    );
+    assert_eq!(
+        pruned_conflict.envelope().from_device,
+        samples[0].0.envelope().from_device
+    );
+    assert_eq!(
+        pruned_conflict.envelope().from_device_generation,
+        samples[0].0.envelope().from_device_generation
+    );
+    let accepted = store
+        .inbox()
+        .receive_with_hook(
+            &pruned_conflict,
+            |context| Ok(fixture.verified_receipt(context)),
+            |_| Ok(()),
+            |_| {
+                substitutions.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(accepted.kind, InboxReceiveKind::NewDelivery);
+    assert_eq!(substitutions.load(Ordering::SeqCst), 1);
+    let duplicate = store
+        .inbox()
+        .receive_with_hook(
+            &pruned_conflict,
+            |_| panic!("present exact evidence must recover its receipt"),
+            |_| Ok(()),
+            |_| panic!("present duplicate must not reapply"),
+        )
+        .unwrap();
+    assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+    assert_eq!(duplicate.receipt, accepted.receipt);
+    assert_eq!(substitutions.load(Ordering::SeqCst), 1);
+    let snapshot = store
+        .inbox()
+        .replay_snapshot(
+            fixture.sender_manifest.id_body.account_id,
+            fixture.sender.device_id(),
+            fixture.sender.generation(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.highest_seen, TOTAL_PACKETS + 5);
+    assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
+    assert!(
+        store
+            .inbox()
+            .lookup_authoritative_receipt(&pruned_conflict)
+            .unwrap()
+            .is_none(),
+        "generic receipt leaves with the compacted out-of-window binding; it has no class3 source pin"
+    );
     super::audit_inbox(store.database()).unwrap();
 }
 
