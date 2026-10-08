@@ -234,6 +234,8 @@ export function useShellDrawer(): ShellDrawer {
 
 /** The shell's host elements; `null` outside a shell. */
 export interface RegionHosts {
+  /** Mobile shell: feature-owned channel search in the app bar. */
+  mobileSearch?: HTMLElement;
   /** Mobile shell: existing header actions above the context content. */
   mobileActions?: HTMLElement;
   navHeader: HTMLElement;

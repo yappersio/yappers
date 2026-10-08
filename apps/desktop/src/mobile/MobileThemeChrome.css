@@ -1,13 +1,13 @@
 @layer hub.a11y {
-  .mobile-header { position: relative; isolation: isolate; contain: paint; transform: translateZ(0); }
+  .mobile-shell[data-platform="mobile"] .mobile-header { position: relative; isolation: isolate; contain: paint; transform: translateZ(0); }
   .mobile-main { background: linear-gradient(to bottom, var(--hub-surface-chrome-solid) 0 var(--hub-mobile-safe-top, 0px), var(--hub-surface-nav-solid) var(--hub-mobile-safe-top, 0px)); }
   .hub-exp-pixel .mobile-main { background: linear-gradient(to bottom, var(--pixel-bar-1) 0 var(--hub-mobile-safe-top, 0px), var(--hub-surface-nav-solid) var(--hub-mobile-safe-top, 0px)); }
   .mobile-main > .mobile-notice { background: var(--hub-surface-reading-solid); }
-  .mobile-city-chrome { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: -1; background: linear-gradient(to bottom, var(--pixel-bar-1) 0 16px, var(--pixel-bar-2) 16px 32px, var(--pixel-bar-3) 32px 44px, var(--pixel-bar-4) 44px 54px, var(--pixel-bar-5) 54px); }
-  .hub-exp-pixel .mobile-header { min-block-size: 76px; padding-block-end: 20px; border-bottom: 2px solid var(--pixel-roof-900); background: var(--pixel-bar-1); }
-  .mobile-city-chrome .hub-scope-skyline.hub-part-art { block-size: 84px; transform: translateY(-8px); }
-  .hub-exp-pixel .mobile-header > .hub-scope-icon-button { background: var(--pixel-dock); color: var(--hub-text-primary); }
-  .hub-exp-pixel .mobile-header-title { padding: 6px 10px; background: var(--pixel-dock); color: var(--hub-text-primary); border: 2px solid var(--pixel-search-frame); box-shadow: 0 2px 0 var(--pixel-roof-900); }
+  .mobile-shell[data-platform="mobile"] .mobile-city-chrome { position: absolute; inset-inline: 0; inset-block-end: 0; block-size: 20px; overflow: hidden; pointer-events: none; z-index: -1; background: var(--pixel-bar-5); }
+  .hub-exp-pixel .mobile-shell[data-platform="mobile"] .mobile-header { flex-basis: 76px; block-size: 76px; min-block-size: 76px; max-block-size: 76px; padding-block-end: 20px; border-bottom: 0; background: var(--pixel-dock); box-shadow: none; }
+  .mobile-shell[data-platform="mobile"] .mobile-city-chrome .hub-scope-skyline.hub-part-art { block-size: 84px; transform: translateY(-64px); }
+  .hub-exp-pixel .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button { background: transparent; color: var(--hub-text-body); }
+  .hub-exp-pixel .mobile-shell[data-platform="mobile"] .mobile-header-title { padding: 0; background: transparent; color: var(--hub-text-body); border: 0; box-shadow: none; }
   .hub-exp-pixel .mobile-tabs button[aria-current] { background: var(--pixel-cream); color: var(--pixel-plate-ink); box-shadow: inset 0 3px 0 var(--hub-accent-primary); }
   .hub-exp-pixel .mobile-dock { background: var(--pixel-roof-900); color: var(--pixel-sign-ink); }
   .hub-exp-pixel .mobile-dock > .hub-scope-icon-button { color: var(--pixel-sign-ink); }
@@ -18,11 +18,11 @@
   .mobile-space-icon-sign { position: absolute; inline-size: 16px; block-size: 16px; inset-inline-end: 0; inset-block-end: 0; border: 2px solid var(--pixel-cream); object-fit: cover; image-rendering: pixelated; }
   .mobile-space-art-relay { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); background: var(--hub-accent-primary); }
   .mobile-space-art-relay .hub-scope-relay-door.hub-part-art { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
-  .hub-exp-relay .mobile-header { background: var(--hub-surface-chrome-solid); border-bottom: 1px solid var(--relay-line-lime); }
-  .hub-exp-relay .mobile-header-title,
-  .hub-exp-relay .mobile-route-header,
-  .hub-exp-relay .mobile-header-title [data-mobile-host="stageHeader"],
-  .hub-exp-relay .mobile-page-title { background: transparent; border: 0; box-shadow: none; }
+  .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-header { background: var(--hub-surface-chrome-solid); border-bottom: 1px solid var(--relay-line-lime); }
+  .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-header-title,
+  .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-route-header,
+  .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-header-title [data-mobile-host="stageHeader"],
+  .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-page-title { background: transparent; border: 0; box-shadow: none; }
   .hub-exp-relay .mobile-tabs button[aria-current] { background: var(--hub-surface-nav-solid); color: var(--hub-accent-primary); box-shadow: inset 0 3px var(--hub-accent-primary); }
   .hub-exp-relay .mobile-space-row { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
   :root[data-mobile-runtime].hub-exp-pixel .mobile-menu-sheet { border: 2px solid var(--hub-border-strong); border-radius: 0; box-shadow: 0 -4px 0 var(--hub-border-strong); }

@@ -21,9 +21,10 @@ import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceContext } from "./MobileVoiceBar";
+import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
 
 function createHosts(): RegionHosts {
-  return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions"].map((key) => {
+  return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch"].map((key) => {
     const host = document.createElement("div");
     host.dataset.mobileHost = key;
     return [key, host];
@@ -40,9 +41,15 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const location = useLocation();
   const navigate = useNavigate();
   const [hosts] = useState(createHosts);
+  const [headerSearch, setHeaderSearch] = useState<MobileHeaderSearchState | null>(null);
+  const searchControl = useMemo(() => ({ register(state: MobileHeaderSearchState) {
+    setHeaderSearch(state);
+    return () => setHeaderSearch((current) => current === state ? null : current);
+  } }), []);
   const suspended = useContextColumnSuspended();
   const contextLabel = useSlotLabel("context");
   const navLabel = useSlotLabel("nav");
+  const [featureTitle, setFeatureTitle] = useState<{ text: string; lang?: string } | null>(null);
   const drawer = useMobileDrawer();
   const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
   const stage = useRef<HTMLDivElement>(null);
@@ -59,11 +66,12 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const spacesList = path === productRoutePaths.home || path === productRoutePaths.spaces;
   const settingsIndex = path === productRoutePaths.settings;
   const page = (path.startsWith("/settings/") && !settingsIndex) || path.startsWith("/devices") || path.startsWith("/people");
-  const title = navLabel ?? (path.startsWith("/messages") ? messages.shell.routes.messages
+  const featureTitleVisible = channelOpen || page || (path.startsWith("/messages/") && !messagesList);
+  const title = path.startsWith("/messages") ? messages.shell.routes.messages
     : path.startsWith("/settings") ? messages.shell.routes.settings
     : path.startsWith("/activity") ? messages.shell.routes.activity
     : path.startsWith("/devices") ? messages.shell.routes.devices
-    : path.startsWith("/people") ? messages.shell.routes.people : messages.shell.routes.home);
+    : path.startsWith("/people") ? messages.shell.routes.people : navLabel ?? messages.shell.routes.home;
 
   function go(destination: string) {
     drawer.setSide(null);
@@ -81,6 +89,29 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       nav.current?.append(hosts.nav);
     }
   }, [hosts, messagesList, path]);
+
+  useLayoutEffect(() => {
+    if (!featureTitleVisible) {
+      setFeatureTitle(null);
+      return;
+    }
+    // StageHeaderSlot has no semantic label registration yet. Read only the
+    // feature's explicit title anatomy, never its status, tools or chart text.
+    const readTitle = () => {
+      const heading = hosts.stageHeader.querySelector<HTMLElement>(
+        '[data-scope="channel-header"][data-part="title"], [data-scope="messages-header"][data-part="title"], [data-scope="voice-stage"][data-part="title"], [data-scope="devices-header"][data-part="title"], [data-scope="people-stage"][data-part="title"], .mobile-page-title',
+      );
+      const text = heading?.textContent?.trim();
+      const lang = heading?.getAttribute("lang") ?? heading?.querySelector("[lang]")?.getAttribute("lang") ?? undefined;
+      setFeatureTitle(previous => text
+        ? previous?.text === text && previous.lang === lang ? previous : { text, lang }
+        : previous === null ? previous : null);
+    };
+    readTitle();
+    const observer = new MutationObserver(readTitle);
+    observer.observe(hosts.stageHeader, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["lang"] });
+    return () => observer.disconnect();
+  }, [hosts, featureTitleVisible, path]);
 
   function back() {
     if (Number(document.documentElement.dataset.mobileHistoryDepth ?? 0) > 0) window.history.back();
@@ -106,6 +137,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     } }}>
     <ContextColumnContext.Provider value={context}>
     <RegionHostsContext.Provider value={hosts}>
+    <MobileHeaderSearchContext.Provider value={searchControl}>
     <ScenePlacementContext.Provider value={placement}>
     <MobileVoiceContext.Provider value={voiceOwner}>
       <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"}
@@ -113,17 +145,18 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         data-drawer={drawer.side ?? "closed"} data-scope="shell" data-part="root"
         className="mobile-shell hub-scope-shell hub-part-root" {...drawer.gestureProps}>
         <div className="mobile-main" inert={drawer.side !== null || undefined}>
-          <header className="mobile-header">
+          <header className="mobile-header" data-search={headerSearch?.open ? "open" : "closed"}>
             <MobileThemeChrome />
-            <HubIconButton label={page ? copy.back : copy.menu} icon={page ? <ArrowLeft size={24} /> : <Menu size={24} />}
-              data-mobile-action={page ? "back" : "left"} onClick={page ? back : () => drawer.setSide("left")} />
+            <HubIconButton label={page || headerSearch?.open ? copy.back : copy.menu} icon={page || headerSearch?.open ? <ArrowLeft size={24} /> : <Menu size={24} />}
+              data-mobile-action={page || headerSearch?.open ? "back" : "left"} onClick={headerSearch?.open ? headerSearch.close : page ? back : () => drawer.setSide("left")} />
             <div className="mobile-header-title hub-scope-shell hub-part-stage-header">
-              <div ref={mountHost(hosts.stageHeader)} className="hub-scope-shell hub-part-stage-header-host mobile-route-header" hidden={spacesList || settingsIndex} />
-              <span className="mobile-title-fallback">{spacesList ? messages.shell.routes.spaces : settingsIndex ? messages.settings.routeTitle : title}</span>
+              <div ref={mountHost(hosts.stageHeader)} className="mobile-route-header" hidden />
+              <span className="mobile-title-fallback" lang={featureTitleVisible ? featureTitle?.lang : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : spacesList ? messages.shell.routes.spaces : settingsIndex ? messages.settings.routeTitle : title}</span>
             </div>
-            {!page && !spacesList && !settingsIndex && contextLabel !== null && !suspended ? <HubIconButton label={copy.members} icon={<Users size={24} />}
+            <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
+            {!headerSearch?.open && (!page && !spacesList && !settingsIndex && contextLabel !== null && !suspended ? <HubIconButton label={copy.members} icon={<Users size={24} />}
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
-              : !page && <HubIconButton label={messages.shell.routes.settings} icon={<Settings size={22} />} onClick={() => go(productRoutePaths.settings)} />}
+              : !page ? <HubIconButton label={messages.shell.routes.settings} icon={<Settings size={22} />} onClick={() => go(productRoutePaths.settings)} /> : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
@@ -168,6 +201,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       </div>
     </MobileVoiceContext.Provider>
     </ScenePlacementContext.Provider>
+    </MobileHeaderSearchContext.Provider>
     </RegionHostsContext.Provider>
     </ContextColumnContext.Provider>
     </ShellDrawerContext.Provider>
