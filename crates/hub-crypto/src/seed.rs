@@ -19,6 +19,9 @@ const ROOT_HKDF_INFO: &[u8] = b"m/hub/1/account-root";
 const RECOVERY_HKDF_SALT: &[u8] = b"hub.account-recovery.v1";
 const RECOVERY_CAPABILITY_HKDF_INFO: &[u8] = b"m/hub/1/recovery-capability";
 const RECOVERY_TOPIC_HKDF_INFO: &[u8] = b"m/hub/1/recovery-topic";
+// Proposed v1 allocations for Root review; unrelated to recovery capabilities.
+const ACCOUNT_BACKUP_HKDF_SALT: &[u8] = b"hub.account-backup.v1";
+const ACCOUNT_BACKUP_HKDF_INFO: &[u8] = b"m/hub/1/account-backup-encryption";
 const MAILBOX_INBOX_HKDF_INFO: &[u8] = b"m/hub/1/mailbox-inbox";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +98,16 @@ impl AccountMnemonic {
         Ok(RootSigningKey::from_seed(root_seed))
     }
 
+    /// Purpose-separated account-export key. Never exported outside Crypto.
+    pub(crate) fn derive_account_backup_key(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        let seed = Zeroizing::new(self.0.to_seed_normalized(""));
+        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(ACCOUNT_BACKUP_HKDF_SALT), &seed[..]);
+        prk.as_mut_slice().zeroize();
+        let mut key = Zeroizing::new([0_u8; 32]);
+        hkdf.expand(ACCOUNT_BACKUP_HKDF_INFO, &mut key[..])
+            .map_err(|_| CryptoError::RootDerivationFailed)?;
+        Ok(key)
+    }
     pub fn derive_recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));
         let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(RECOVERY_HKDF_SALT), &seed[..]);

@@ -3,6 +3,7 @@
 //! Backend types stay private. Public APIs expose only protocol wire types and
 //! redacted errors.
 
+pub mod account_backup;
 pub mod account_governance;
 pub mod audio_media;
 pub mod audio_session;

@@ -47,6 +47,21 @@ impl RootSigningKey {
         sign_root_governance(&self.signing_key, unsigned)
     }
 
+    /// Typed account-export signer, kept within Crypto so public production
+    /// sealing remains available only through an unlocked RootVaultSession.
+    pub(crate) fn sign_account_backup(
+        &self,
+        unsigned: hub_core::account_backup::AccountBackupUnsigned,
+    ) -> Result<hub_core::account_backup::AccountBackupEnvelope, CryptoError> {
+        if unsigned.metadata.owner != self.account_id() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let message = crate::account_backup::account_backup_signing_bytes(&unsigned)?;
+        Ok(hub_core::account_backup::AccountBackupEnvelope {
+            unsigned,
+            root_signature: self.signing_key.sign(&message),
+        })
+    }
     pub fn sign_recovery_read(
         &self,
         unsigned: hub_core::mailbox_recovery::RecoveryReadUnsigned,

@@ -281,6 +281,9 @@ impl RootVaultSession {
         self.mnemonic.expose_words()
     }
 
+    pub(crate) fn account_backup_key(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        self.mnemonic.derive_account_backup_key()
+    }
     pub fn recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
         self.mnemonic.derive_recovery_material()
     }
@@ -416,3 +419,7 @@ impl fmt::Debug for DeviceVaultSession {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "../account_backup_tests.rs"]
+mod account_backup_tests;
