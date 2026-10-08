@@ -955,6 +955,7 @@ enum AttachmentPermitCommand {
         chunk_ranges: SpaceBlobChunkRanges,
         nonce: RoomScopedAttachmentPermitNonce,
         reply: AttachmentPermitReply,
+        deadline: tokio::time::Instant,
     },
     /// The caller waiting on `nonce` gave up
     /// ([`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] elapsed):
@@ -1024,6 +1025,7 @@ async fn send_attachment_permit_request(
     origin_operation_id: RoomOperationId,
     chunk_ranges: SpaceBlobChunkRanges,
 ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+    let deadline = tokio::time::Instant::now() + SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT;
     // `OsEntropy` failing at all is exceedingly rare (an unavailable OS RNG
     // source) and, like every other nonce/key generation call site in this
     // crate family, is treated as a typed-but-unspecific local failure
@@ -1037,33 +1039,59 @@ async fn send_attachment_permit_request(
     let nonce = RoomScopedAttachmentPermitNonce::from_bytes(nonce_bytes);
 
     let (reply, reply_rx) = oneshot::channel();
-    commands
-        .send(AttachmentPermitCommand::Request {
-            origin_operation_id,
-            chunk_ranges,
-            nonce,
-            reply,
-        })
-        .await
-        .map_err(|_send_error| ScopedAttachmentPermitRequestError::SessionEnded)?;
+    let mut cancellation = PermitRequestCancellation {
+        commands: commands.clone(),
+        nonce,
+        armed: true,
+    };
+    let result = tokio::time::timeout_at(deadline, async {
+        commands
+            .send(AttachmentPermitCommand::Request {
+                origin_operation_id,
+                chunk_ranges,
+                nonce,
+                reply,
+                deadline,
+            })
+            .await
+            .map_err(|_send_error| ScopedAttachmentPermitRequestError::SessionEnded)?;
 
-    match tokio::time::timeout(SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT, reply_rx).await {
-        Ok(Ok(Ok(RoomScopedAttachmentPermitResult::Granted(grant)))) => {
+        reply_rx
+            .await
+            .map_err(|_| ScopedAttachmentPermitRequestError::SessionEnded)?
+    })
+    .await;
+    if result.is_ok() {
+        cancellation.armed = false;
+    }
+    match result {
+        Ok(Ok(RoomScopedAttachmentPermitResult::Granted(grant))) => {
             Ok(ScopedAttachmentPermitGrant {
                 grant,
                 provider_endpoint_id,
             })
         }
-        Ok(Ok(Ok(RoomScopedAttachmentPermitResult::Refused(refusal)))) => {
+        Ok(Ok(RoomScopedAttachmentPermitResult::Refused(refusal))) => {
             Err(ScopedAttachmentPermitRequestError::Refused(refusal))
         }
-        Ok(Ok(Err(local_error))) => Err(local_error),
-        Ok(Err(_recv_error)) => Err(ScopedAttachmentPermitRequestError::SessionEnded),
-        Err(_elapsed) => {
-            let _ = commands
-                .send(AttachmentPermitCommand::Cancel { nonce })
-                .await;
-            Err(ScopedAttachmentPermitRequestError::TimedOut)
+        Ok(Err(local_error)) => Err(local_error),
+        Err(_elapsed) => Err(ScopedAttachmentPermitRequestError::TimedOut),
+    }
+}
+
+/// Cancellation never waits behind a saturated command channel. A closed reply
+/// also invalidates a queued Request and is pruned from the bounded pending map.
+struct PermitRequestCancellation {
+    commands: mpsc::Sender<AttachmentPermitCommand>,
+    nonce: RoomScopedAttachmentPermitNonce,
+    armed: bool,
+}
+impl Drop for PermitRequestCancellation {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self
+                .commands
+                .try_send(AttachmentPermitCommand::Cancel { nonce: self.nonce });
         }
     }
 }
@@ -1769,6 +1797,7 @@ async fn run_scoped_sync_loop_body(
     // (`session_runtime.rs`'s `commands_closed`/`listener_closed`).
     let mut permit_commands_closed = false;
     loop {
+        pending_permit_requests.retain(|_, reply| !reply.is_closed());
         // Every branch below is already bounded on its own (a timer, or
         // real non-timer work raced against one); this outer timeout is a
         // defensive backstop so a step that unexpectedly never resolves --
@@ -1792,21 +1821,19 @@ async fn run_scoped_sync_loop_body(
                 failure = failure_rx.recv() => LoopStep::WriterFailed(failure.unwrap_or(
                     ScopedSyncError::Protocol("writer task ended without reporting an error"),
                 )),
+                work = async { tokio::select! {
                 _ = interval.tick() => LoopStep::Tick,
                 next = frame_rx.recv() => LoopStep::Frame(next),
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
                 gained = peer_topics.gained() => LoopStep::TopicsGained(gained),
-                // ADR 0055 plan slice S23c2a: lowest priority among these
-                // arms (last in this `biased` select) is exactly right for a
-                // caller-initiated, non-time-critical command competing
-                // against this session's own protocol traffic -- it never
-                // starves outright, since `select!` still polls it, and
-                // simply loses ties to the traffic that keeps the session
-                // itself alive.
+                // Fair work selection: continuously ready peer frames cannot
+                // starve topic access gains or caller permit commands. Terminal
+                // cancellation/link/writer failures retain outer priority.
                 command = permit_commands.recv(), if !permit_commands_closed => {
                     LoopStep::PermitCommand(command)
                 }
+                } } => work,
             }
         })
         .await
@@ -1880,7 +1907,11 @@ async fn run_scoped_sync_loop_body(
                     chunk_ranges,
                     nonce,
                     reply,
+                    deadline,
                 }) => {
+                    if reply.is_closed() || tokio::time::Instant::now() >= deadline {
+                        continue;
+                    }
                     if pending_permit_requests.len()
                         >= SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS
                     {

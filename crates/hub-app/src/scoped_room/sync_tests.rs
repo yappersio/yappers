@@ -2659,6 +2659,114 @@ async fn read_attachment_permit_request(
     panic!("no attachment permit request within 32 frames");
 }
 
+/// R04: real authenticated MemoryNetwork peer sustains inbound digest traffic
+/// while a new visible topic and a caller's permit command must both progress.
+#[tokio::test]
+async fn inbound_flood_does_not_starve_topic_gain_or_attachment_permit() {
+    let owner = TestAccount::create("r04-owner").await;
+    let member = TestAccount::create("r04-member").await;
+    let (room_id, _) = setup_pending_channel(&owner, &member, 1_000);
+    let network = MemoryNetwork::new();
+    let (dialer, acceptor) = dial_account_pair(&network, &owner, &member).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(&owner.app, dialer.clone(), room_id, owner.device(), 2_000),
+        scoped_session_accept(&member.app, acceptor.clone(), member.device(), 2_000),
+    );
+    let handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        dialer,
+        init.unwrap(),
+        owner.device_arc(),
+    );
+    let (mut send, mut recv) = sync::establish_sync_stream(&acceptor, &acc.unwrap())
+        .await
+        .unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let flooding = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            let frame = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::HeadsDigest {
+                    topic: derive_room_scope_id(&authoring::space_scope(room_id)).unwrap(),
+                    digest: hub_core::room_scoped_session::RoomScopedHeadsDigest::from_bytes(
+                        [1; 32],
+                    ),
+                    request: false,
+                },
+            };
+            let bytes = encode_canonical_body(&frame).unwrap();
+            while !stop.is_cancelled() {
+                // Finish a frame before reusing the stream for the response;
+                // cancelling a partial framed write would corrupt that stream.
+                if write_frame_generic(&mut send, MessageType::RoomScoped, &bytes, TEST_TIMEOUT)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            send
+        }
+    });
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "fairness", 2_010)
+        .unwrap();
+    let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel)).unwrap();
+    let origin = RoomOperationId::from_bytes([77; 32]);
+    let request = handle.attachment_permit_requester();
+    let pending = tokio::spawn(async move { request.request(origin, whole_blob_ranges()).await });
+    let (nonce, gained) = tokio::time::timeout(TEST_TIMEOUT, async {
+        let mut nonce = None;
+        let mut gained = false;
+        while nonce.is_none() || !gained {
+            let frame = read_frame_generic(&mut recv, &[MessageType::RoomScoped], TEST_TIMEOUT)
+                .await
+                .unwrap();
+            let frame: RoomScopedFrame = decode_canonical_body(frame.body()).unwrap();
+            match frame.kind {
+                RoomScopedFrameKind::AttachmentPermitRequest {
+                    origin_operation_id,
+                    nonce: found,
+                    ..
+                } if origin_operation_id == origin => nonce = Some(found),
+                RoomScopedFrameKind::HeadsDigest { topic: found, .. } if found == topic => {
+                    gained = true
+                }
+                _ => {}
+            }
+        }
+        (nonce.unwrap(), gained)
+    })
+    .await
+    .expect("ready inbound frames must not starve topic gains or permit commands");
+    assert!(gained);
+    stop.cancel();
+    let mut send = flooding.await.unwrap();
+    write_bare_attachment_permit_response(
+        &mut send,
+        origin,
+        nonce,
+        RoomScopedAttachmentPermitResult::Refused(
+            RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
+        ),
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(TEST_TIMEOUT, pending)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ScopedAttachmentPermitRequestError::Refused(
+            RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE
+        ))
+    );
+    assert!(!handle.is_finished());
+    let _ = handle.stop().await;
+}
+
 /// Writes one bare `AttachmentPermitResponse` on `send`, naming whatever
 /// `origin_operation_id`/`nonce`/`result` the caller supplies -- used by
 /// tests that hand-drive a session's peer to inject a response the real
