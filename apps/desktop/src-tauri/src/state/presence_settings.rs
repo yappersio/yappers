@@ -483,6 +483,7 @@ fn confirmed_local_contacts(
     generation: u32,
     wanted: &[hub_core::ids::AccountId],
 ) -> std::collections::BTreeMap<hub_core::ids::AccountId, u64> {
+    let wanted: std::collections::BTreeSet<_> = wanted.iter().copied().collect();
     let mut confirmed = std::collections::BTreeMap::new();
     for item in items {
         if item.author_device_id != observer
@@ -895,5 +896,32 @@ mod contact_observation_tests {
         );
         assert_eq!(result.len(), 1);
         assert_eq!(result.get(&received.peer_account), Some(&300));
+    }
+    #[test]
+    fn large_contact_selection_preserves_latest_receipt_and_excludes_removed_peer() {
+        let sent = item();
+        let mut wanted: Vec<_> = (0..1022_u32)
+            .map(|index| {
+                let mut bytes = [0; 32];
+                bytes[..4].copy_from_slice(&index.to_le_bytes());
+                AccountId::from_bytes(bytes)
+            })
+            .collect();
+        wanted.push(sent.peer_account);
+        wanted.push(sent.peer_account);
+        let mut received = sent.clone();
+        received.direction = hub_core::wire::ActivityDirection::RECEIVED;
+        received.created_at_ms = 300;
+        let mut removed = received.clone();
+        removed.peer_account = AccountId::from_bytes([8; 32]);
+        removed.created_at_ms = 900;
+        let result = confirmed_local_contacts(
+            &[received, removed, sent.clone()],
+            sent.author_device_id,
+            1,
+            &wanted,
+        );
+        assert_eq!(result.len(), 1);
+        assert_eq!(result.get(&sent.peer_account), Some(&300));
     }
 }
