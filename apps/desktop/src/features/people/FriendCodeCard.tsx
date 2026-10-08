@@ -138,6 +138,10 @@ export function FriendCodeCard({
           kind="friend"
           code={code}
           caption={text.friendCodeDetail}
+          utility={compact ? undefined : (
+            <HubIconButton size="sm" label={text.changeCode}
+              icon={<RefreshCw aria-hidden="true" size={16} />} onClick={changeCode} />
+          )}
           actions={
             compact ? (
               <>
@@ -164,15 +168,6 @@ export function FriendCodeCard({
                   onClick={() => setQrOpen(true)}
                 >
                   {text.showQr}
-                </HubButton>
-                <HubButton
-                  type="button"
-                  variant="quiet"
-                  size="sm"
-                  icon={<RefreshCw aria-hidden="true" size={14} />}
-                  onClick={changeCode}
-                >
-                  {text.changeCode}
                 </HubButton>
               </>
             )

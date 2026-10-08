@@ -206,6 +206,52 @@
   font-size: calc(var(--hub-type-body-size) * 1.75);
 }
 
+/* Sharing occupies one compact strip; it does not reserve a half-empty card row. */
+.hub-scope-home.hub-part-panels > .hub-scope-home-panel[data-panel="code"] {
+  grid-column: 1 / -1;
+  min-block-size: 0;
+  align-self: start;
+}
+
+.hub-scope-home-panel[data-panel="code"] > .hub-scope-home-panel.hub-part-body {
+  container: home-code / inline-size;
+}
+
+.hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-root {
+  padding: 0;
+}
+
+.hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-message:empty {
+  display: none;
+}
+
+@container home-code (min-width: 540px) {
+  .hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "code actions"
+      "caption actions";
+    column-gap: var(--hub-gap-group);
+  }
+
+  .hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-code-row {
+    grid-area: code;
+  }
+
+  .hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-caption {
+    grid-area: caption;
+  }
+
+  .hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-actions {
+    grid-area: actions;
+    align-self: center;
+  }
+
+  .hub-scope-home-panel[data-panel="code"] .hub-scope-short-code.hub-part-message {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* Attention (design-system 10.10): an all-clear centred in the panel, else the items scroll   */
 
