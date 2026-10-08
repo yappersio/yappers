@@ -88,6 +88,16 @@ pub(crate) fn end_android_idle(session: u64) {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn android_speech_activity(session: u64) -> Option<u64> {
+    let sessions = ANDROID_IDLE_SESSIONS.get()?.lock().ok()?;
+    let media = sessions.get(&session)?.media.upgrade()?;
+    if media.is_stopped() {
+        return None;
+    }
+    Some(media.voice_activity_counter().min(9_007_199_254_740_991))
+}
+
 /// Moves audio between the worker and a media handle, a voice channel's or a
 /// DM call's. Capture counts as muted while the handle is muted or `gate`
 /// holds it back (push-to-talk, plan slice V8), so the worker drains it
@@ -448,7 +458,14 @@ mod android_idle_tests {
         let media = Arc::new(handle);
         let gate = VoiceTransmitGate::default();
         let key = crate::voice_audio::next_audio_session();
+        assert_eq!(android_speech_activity(key), None);
         let first = android_idle(&media, &gate, key).unwrap();
+        assert_eq!(android_speech_activity(key), Some(0));
+        assert_eq!(
+            android_speech_activity(key),
+            Some(0),
+            "readback does not consume activity"
+        );
         {
             let mut idle = first.lock().unwrap();
             idle.started = std::time::Instant::now() - std::time::Duration::from_secs(540);
@@ -471,6 +488,8 @@ mod android_idle_tests {
         let next = crate::voice_audio::next_audio_session();
         let new_call = android_idle(&media, &gate, next).unwrap();
         end_android_idle(key);
+        assert_eq!(android_speech_activity(key), None);
+        assert_eq!(android_speech_activity(next), Some(0));
         assert!(
             Arc::ptr_eq(&new_call, &android_idle(&media, &gate, next).unwrap()),
             "old end cannot reset the later session"
@@ -481,6 +500,8 @@ mod android_idle_tests {
             false,
             0
         ));
+        media.stop();
+        assert_eq!(android_speech_activity(next), None);
         end_android_idle(next);
     }
 }

@@ -80,10 +80,18 @@ pub(crate) fn route_state(
     speaker: Option<bool>,
     expected: Option<u64>,
 ) -> Result<crate::mobile_audio_commands::MobileAudioState, String> {
-    CONTROL
+    let mut state = CONTROL
         .get()
         .ok_or_else(|| "audio_failed".to_owned())?
-        .route(speaker, expected)
+        .route(speaker, expected)?;
+    state.speech_activity = if state.active {
+        state
+            .session_key
+            .and_then(crate::audio::android_speech_activity)
+    } else {
+        None
+    };
+    Ok(state)
 }
 
 static STREAMS: OnceLock<

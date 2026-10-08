@@ -71,7 +71,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
       <div className="mobile-voice-section-heading"><h2>{copy.inCall}</h2><span>{loading?"…":count}</span></div>
       {loading&&<div className="mobile-voice-tiles">{[0,1,2].map(key=><HubSkeleton key={key} shape="rect"/>)}</div>}
       <div className="mobile-voice-tiles" role="list" aria-label={copy.participants}>
-        {(joined||local)&&<div className="mobile-voice-person" role="listitem" data-self="true" data-speaking={!muted&&knownSpeaking&&local&&speaking.speakers.some(row=>row.accountId===accountId&&row.deviceId===local.deviceId)||undefined}>
+        {(joined||local)&&<div className="mobile-voice-person" role="listitem" data-self="true" data-speaking={!muted&&audio.localSpeaking||undefined}>
           <div className="mobile-voice-avatar"><HubAvatar seed={accountId} name={selfName??copy.you} size="xl" standalone={false}/></div>
           <strong dir="auto">{selfName??copy.you}</strong><span className="mobile-voice-self-label">{copy.you}</span>
           <span className="mobile-voice-person-flags">{muted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {voice?.channel?.deafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>

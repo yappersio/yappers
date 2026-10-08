@@ -16,6 +16,9 @@ pub(crate) struct MobileAudioState {
     pub service_active: bool,
     pub notification_visible: bool,
     pub capture_active: bool,
+    /// Rust DSP observation, supplied after matching the native session, never Kotlin telemetry.
+    #[serde(default)]
+    pub speech_activity: Option<u64>,
     pub error: Option<String>,
 }
 
