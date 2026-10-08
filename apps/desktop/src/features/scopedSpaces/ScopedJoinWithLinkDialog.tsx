@@ -23,6 +23,7 @@ import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
+import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
@@ -267,6 +268,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
 
   return (
     <ScopedJoinDialogView
+      scanTargetKey={`${accountId}:${session.epoch}`}
       open
       state={state}
       dirty={!state.pending &&
@@ -339,6 +341,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
  * so) under Check approval and Close.
  */
 export function ScopedJoinDialogView({
+  scanTargetKey = "",
   open,
   state,
   dirty,
@@ -358,6 +361,7 @@ export function ScopedJoinDialogView({
   submitDisabled,
   submitLabel,
 }: {
+  scanTargetKey?: string;
   open: boolean;
   state: JoinDialogState;
   dirty: boolean;
@@ -438,6 +442,7 @@ export function ScopedJoinDialogView({
               }}
             />
           </HubField>
+          <MobileQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open || state.pending} onValue={onLinkChange} />
           {preview !== undefined &&
             (network === "connecting" && (preview.phase === "loading" || preview.phase === "failed") ? (
               <NetworkLoader

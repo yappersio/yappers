@@ -11,6 +11,7 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { deviceLabel } from "./deviceModel";
+import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 
 export function PairDeviceModal({
   sessionId,
@@ -134,6 +135,7 @@ export function PairDeviceModal({
               rowsMax={8}
             />
           </HubField>
+          <MobileQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
         </form>
       ) : (
         <div className="device-governance-result" role="status">

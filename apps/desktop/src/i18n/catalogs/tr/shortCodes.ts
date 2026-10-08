@@ -28,6 +28,15 @@ export function shortCodeErrorMessage(code: string): string | null {
 }
 
 export const shortCodesMessages: MessageCatalog["shortCodes"] = {
+  scanQr: "QR kodu tara",
+  scanFriendTitle: "Arkadaş QR kodunu tara",
+  scanSpaceTitle: "Space QR kodunu tara",
+  scanPairTitle: "Katılacak cihazın QR kodunu tara",
+  scanHint: "Kamerayı QR koduna doğrult. Onaylamadan önce doldurulan alanı kontrol et.",
+  scanPermissionDenied: "Tarama için kamera izni gerekiyor. Android uygulama ayarlarından izin ver veya kodu yapıştır.",
+  scanTimeout: "Tarayıcı beş dakika sonra kapandı. Yeniden açabilirsin.",
+  scanUnavailable: "Kamera tarama yapamadı. Yeniden dene veya kodu yapıştır.",
+  scanUnsupported: "Bu QR kodu bu alana ait değil. Uygun arkadaş, Space veya cihaz kodunu tara.",
   friendCodeTitle: "Arkadaş kodun",
   friendCodeDetail: "Bu koda sahip herkes sana arkadaşlık isteği gönderebilir.",
   friendCodePreparing: "Arkadaş kodun hazırlanıyor…",

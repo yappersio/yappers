@@ -8,6 +8,7 @@ import {
 } from "../../bridge/backend";
 import { requestFriendByCode } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import type { MessageCatalog } from "../../i18n/types";
 import { NetworkLoader } from "../../shared/network/NetworkLoader";
 import { waitsForNetwork } from "../../shared/network/networkPhase";
@@ -104,6 +105,7 @@ export function FriendRequestModal({
 
   return (
     <AddFriendDialog
+      scanTargetKey={`${accountId}:${sessionId}`}
       busy={request.phase === "pending"}
       errorCode={request.phase === "failed" ? request.errorCode : null}
       onClose={close}
@@ -179,10 +181,12 @@ export function AddFriendDialog({
   onSubmit,
   initialCode = "",
   origin,
+  scanTargetKey = "",
 }: DialogStateProps & {
   onSubmit(request: (displayName: string) => Promise<FriendControlResponse>): Promise<void>;
   initialCode?: string;
   origin?: string;
+  scanTargetKey?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.people;
@@ -265,6 +269,9 @@ export function AddFriendDialog({
           maxLength={2_749}
         />
       </HubField>
+      <MobileQrScanButton kind="friend" targetKey={scanTargetKey} disabled={busy} onValue={(value) => {
+        setCode(formatShortCodeInput(value, "friend")); setLocalError(null); setShownErrorCode(null);
+      }} />
     </HubFormDialog>
   );
 }
