@@ -18,7 +18,10 @@ export function installMobileFocusFollow(): () => void {
       const box = focused.getBoundingClientRect();
       const header = document.querySelector('.mobile-header')?.getBoundingClientRect().bottom ?? 24;
       const top = Math.max(frame.top, header) + 12;
-      const bottom = Math.min(frame.bottom, available) - 12;
+      const actionBar = focused.closest('form')?.querySelector<HTMLElement>('.hub-scope-settings-page.hub-part-actions');
+      const bar = actionBar?.getBoundingClientRect();
+      const visibleBottom = bar && bar.top > top && bar.bottom <= available + 1 ? Math.min(frame.bottom, bar.top) : frame.bottom;
+      const bottom = Math.min(visibleBottom, available) - 12;
       if (box.top < top || box.bottom > bottom) {
         // Insets already animate with the keyboard. A second smooth scroll leaves the field covered meanwhile.
         parent.scrollBy({ top: box.top + box.height / 2 - (top + bottom) / 2, behavior: "auto" });
