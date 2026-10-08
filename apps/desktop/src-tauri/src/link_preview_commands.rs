@@ -39,9 +39,22 @@ impl From<LinkImageError> for LinkImageCommandError {
 /// type's length, the content type, then the image (see
 /// `link_image::LinkImage::into_response_bytes`).
 #[tauri::command]
-pub async fn fetch_link_image(url: String) -> Result<tauri::ipc::Response, LinkImageCommandError> {
-    let image = link_image_fetcher()?.fetch(&url).await?;
+pub async fn fetch_link_image(
+    url: String,
+    request_id: Option<String>,
+) -> Result<tauri::ipc::Response, LinkImageCommandError> {
+    let fetcher = link_image_fetcher()?;
+    let image = match request_id.as_deref() {
+        Some(id) => fetcher.fetch_request(&url, Some(id)).await?,
+        None => fetcher.fetch(&url).await?,
+    };
     Ok(tauri::ipc::Response::new(image.into_response_bytes()))
+}
+
+#[tauri::command]
+pub fn cancel_link_image(request_id: String) -> Result<(), LinkImageCommandError> {
+    link_image_fetcher()?.cancel_image(&request_id);
+    Ok(())
 }
 
 #[tauri::command]

@@ -229,9 +229,20 @@ export async function scopedPreviewJoin(linkOrCode: string): Promise<ScopedJoinP
  * webview never loads the remote URL itself. Show it through a blob URL made
  * from `bytes` with `contentType`.
  */
-export async function fetchLinkImage(url: string): Promise<LinkImage> {
+export async function fetchLinkImage(url: string, signal?: AbortSignal): Promise<LinkImage> {
   if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
     throw new Error("url is invalid");
   }
-  return invoke<unknown>("fetch_link_image", { url }).then(parseLinkImage);
+  if (signal === undefined) {
+    return invoke<unknown>("fetch_link_image", { url }).then(parseLinkImage);
+  }
+  if (signal.aborted) throw { code: "link_image_unavailable" };
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void invoke("cancel_link_image", { requestId }).catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke<unknown>("fetch_link_image", { url, requestId }).then(parseLinkImage);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }

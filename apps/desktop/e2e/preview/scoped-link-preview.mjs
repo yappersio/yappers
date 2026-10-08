@@ -100,6 +100,9 @@ export function linkPreviewHandlers(context) {
       return args.linkOrCode.toUpperCase().includes("SLOW") ? later(answer, SLOW_MS) : answer;
     },
 
+    // Preview answers are synthetic; native tests prove transport cancellation.
+    cancel_link_image() {},
+
     async fetch_link_image(args) {
       const url = String(args.url ?? "");
       const lower = url.toLowerCase();
