@@ -216,6 +216,7 @@ mod tests {
         changed
             .reservations
             .push(super::super::AccountViewRelationshipReservation {
+                retired: false,
                 document_id: DocumentId::from_bytes([16; 32]),
                 descriptor: hub_core::document::RelationshipDocumentIdBody {
                     version: WireVersion::new(),

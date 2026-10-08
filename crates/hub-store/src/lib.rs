@@ -317,12 +317,16 @@ pub use relationship::{
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS,
     MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
     MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
-    PublishedRelationshipPublication, PublishedRelationshipRecovery, RelationshipAppendOutcome,
-    RelationshipHubCardReceiveError, RelationshipHubCardReceiveOutcome,
-    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipPublicationPage,
+    PreparedRelationshipCatalogGrowthAdmission, PreparedRelationshipGrowthAdmission,
+    PreparedRelationshipRetirement, PublishedRelationshipPublication,
+    PublishedRelationshipRecovery, RelationshipAppendOutcome, RelationshipHubCardReceiveError,
+    RelationshipHubCardReceiveOutcome, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
+    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot,
+    RelationshipLegacyInboundOrderPage, RelationshipPublicationPage,
     RelationshipPublicationPageRecord, RelationshipQuarantineOutcome, RelationshipRepository,
-    RelationshipSelectorQuarantineSnapshot, RelationshipStagingDisposition, RelationshipStoreError,
-    RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
+    RelationshipRetirementOutcome, RelationshipSelectorQuarantineSnapshot,
+    RelationshipStagingDisposition, RelationshipStoreError, RelationshipUsageSnapshot,
+    StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};

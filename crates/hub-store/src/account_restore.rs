@@ -1475,7 +1475,9 @@ mod tests {
         );
     }
 
-    fn initialized_schema_100_store() -> (tempfile::TempDir, AccountId, Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn initialized_schema_store(
+        version: u64,
+    ) -> (tempfile::TempDir, AccountId, Vec<u8>, Vec<u8>, Vec<u8>) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let mut entropy = Entropy(70);
@@ -1507,7 +1509,7 @@ mod tests {
         store.install_initial_identity(&identity).unwrap();
         let operation = hub_core::codec::encode_canonical_body(&authorization).unwrap();
         let write = store.database().begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 100);
+        crate::schema_init::rewind_in_write(&write, version);
         write.commit().unwrap();
         drop(store);
         (
@@ -1566,13 +1568,13 @@ mod tests {
     }
     #[test]
     fn schema_100_to_current_keeps_initialized_identity_credentials_and_governance() {
-        let (dir, account, root, device, authorization) = initialized_schema_100_store();
+        let (dir, account, root, device, authorization) = initialized_schema_store(100);
         let store = Store::open(Some(dir.path())).unwrap();
         assert_initialized_upgrade(&store, account, &root, &device, &authorization);
     }
     #[test]
     fn failed_restore_journal_migration_keeps_schema_100_and_retries_without_data_loss() {
-        let (dir, account, root, device, authorization) = initialized_schema_100_store();
+        let (dir, account, root, device, authorization) = initialized_schema_store(100);
         crate::schema_init::fail_next_migration();
         assert!(Store::open(Some(dir.path())).is_err());
         let database = redb::Database::open(dir.path().join("hub.redb")).unwrap();
@@ -1595,6 +1597,55 @@ mod tests {
         let store = Store::open(Some(dir.path())).unwrap();
         assert_initialized_upgrade(&store, account, &root, &device, &authorization);
     }
+    #[test]
+    fn retirement_schema_102_migration_keeps_initialized_credentials_and_rolls_back() {
+        let (dir, account, root, device, authorization) = initialized_schema_store(102);
+        crate::schema_init::fail_next_migration();
+        assert!(Store::open(Some(dir.path())).is_err());
+        let database = redb::Database::open(dir.path().join("hub.redb")).unwrap();
+        let read = database.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(schema::META)
+                .unwrap()
+                .get(schema::SCHEMA_VERSION_KEY)
+                .unwrap()
+                .unwrap()
+                .value(),
+            102
+        );
+        assert_eq!(read.list_tables().unwrap().count(), 189);
+        for table in [
+            schema::RELATIONSHIP_RETIREMENTS,
+            schema::RELATIONSHIP_RETIREMENT_USAGE,
+            schema::RELATIONSHIP_INBOUND_ORDER,
+            schema::RELATIONSHIP_INBOUND_ORDER_PEERS,
+        ] {
+            assert!(
+                read.open_table(table).is_err(),
+                "rollback preserves the exact schema102 shape"
+            );
+        }
+        drop(read);
+        drop(database);
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_initialized_upgrade(&store, account, &root, &device, &authorization);
+        let read = store.database().begin_read().unwrap();
+        assert_eq!(read.list_tables().unwrap().count(), 193);
+        use redb::ReadableTableMetadata;
+        for table in [
+            schema::RELATIONSHIP_RETIREMENTS,
+            schema::RELATIONSHIP_RETIREMENT_USAGE,
+            schema::RELATIONSHIP_INBOUND_ORDER,
+            schema::RELATIONSHIP_INBOUND_ORDER_PEERS,
+        ] {
+            assert_eq!(read.open_table(table).unwrap().len().unwrap(), 0);
+        }
+        drop(read);
+        drop(store);
+        let reopened = Store::open(Some(dir.path())).unwrap();
+        assert_initialized_upgrade(&reopened, account, &root, &device, &authorization);
+    }
+
     #[test]
     fn sealed_restore_stages_without_authority_survives_restart_and_rejects_stale_attempts() {
         let dir = tempfile::tempdir().unwrap();

@@ -315,6 +315,14 @@ pub(crate) const RELATIONSHIP_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_usage");
 pub(crate) const RELATIONSHIP_PEER_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_peer_reservations");
+pub(crate) const RELATIONSHIP_RETIREMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_retirements");
+pub(crate) const RELATIONSHIP_RETIREMENT_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_retirement_usage");
+pub(crate) const RELATIONSHIP_INBOUND_ORDER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_inbound_order");
+pub(crate) const RELATIONSHIP_INBOUND_ORDER_PEERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_inbound_order_peers");
 pub(crate) const RELATIONSHIP_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_directory_usage");
 pub(crate) const RELATIONSHIP_PUBLICATION: TableDefinition<&[u8], &[u8]> =
@@ -442,7 +450,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_copied_counts");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -462,6 +470,10 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     RELATIONSHIP_QUARANTINE_FRONTIER,
     RELATIONSHIP_USAGE,
     RELATIONSHIP_PEER_RESERVATIONS,
+    RELATIONSHIP_RETIREMENTS,
+    RELATIONSHIP_RETIREMENT_USAGE,
+    RELATIONSHIP_INBOUND_ORDER,
+    RELATIONSHIP_INBOUND_ORDER_PEERS,
     RELATIONSHIP_DIRECTORY_USAGE,
     RELATIONSHIP_PUBLICATION,
     RELATIONSHIP_EVENT_PUBLICATION,
@@ -476,7 +488,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 189] = [
+pub(crate) const TABLE_NAMES: [&str; 193] = [
     "pending_account_restore",
     "room_support_documents",
     "room_support_selectors",
@@ -568,6 +580,10 @@ pub(crate) const TABLE_NAMES: [&str; 189] = [
     "relationship_quarantine_frontier",
     "relationship_usage",
     "relationship_peer_reservations",
+    "relationship_retirements",
+    "relationship_retirement_usage",
+    "relationship_inbound_order",
+    "relationship_inbound_order_peers",
     "relationship_directory_usage",
     "relationship_publication",
     "relationship_event_publication",

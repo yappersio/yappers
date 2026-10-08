@@ -1094,6 +1094,75 @@ impl<'store> DocumentRepository<'store> {
     }
 }
 
+/// The existing generic document CAS writer, without its outer transaction.
+/// Used to commit a private policy source operation and its document together.
+pub(crate) fn replace_document_in_transaction(
+    write: &redb::WriteTransaction,
+    descriptor: &DocumentDescriptor,
+    expected_revision: Option<u64>,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<DocumentSnapshot, DocumentStoreError> {
+    validate_descriptor(descriptor)?;
+    validate_heads(heads)?;
+    validate_bytes(
+        bytes,
+        MAX_DOCUMENT_BYTES,
+        DocumentStoreError::DocumentTooLarge,
+    )?;
+    let key = document_key(descriptor.account_id, descriptor.document_id);
+    let current = {
+        let documents = write
+            .open_table(schema::DOCUMENTS)
+            .map_err(StoreError::from)?;
+        let current = documents
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|r| decode_document(descriptor.account_id, descriptor.document_id, r.value()))
+            .transpose()?;
+        if current.is_none() {
+            enforce_create_quotas(&documents, descriptor.account_id)?;
+        }
+        current
+    };
+    let actual = current.as_ref().map(|r| r.revision);
+    if actual != expected_revision {
+        return Err(DocumentStoreError::DocumentConflict {
+            expected: expected_revision,
+            actual,
+        });
+    }
+    if current
+        .as_ref()
+        .is_some_and(|r| r.descriptor != *descriptor)
+    {
+        return Err(DocumentStoreError::DescriptorConflict);
+    }
+    let revision = actual
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(DocumentStoreError::RevisionExhausted)?;
+    let encoded = encode_document(descriptor, revision, heads, bytes)?;
+    remove_peer_states(write, descriptor.account_id, descriptor.document_id)?;
+    account_state::upsert_in_write(
+        write,
+        descriptor.account_id,
+        key.as_slice(),
+        encoded.as_slice(),
+    )?;
+    write
+        .open_table(schema::CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .remove(key.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(DocumentSnapshot {
+        descriptor: descriptor.clone(),
+        revision,
+        heads: heads.to_vec(),
+        bytes: bytes.to_vec(),
+    })
+}
+
 pub(crate) fn create_document_in_transaction(
     write: &redb::WriteTransaction,
     descriptor: &DocumentDescriptor,

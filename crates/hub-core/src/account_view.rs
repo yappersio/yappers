@@ -36,7 +36,7 @@ pub type AccountGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PA
 pub type AccountDocumentFrontiers =
     BoundedVec<AccountDocumentFrontier, ACCOUNT_DOCUMENT_FRONTIERS_>;
 pub type AccountPeerGovernanceFrontiers =
-    BoundedVec<PeerGovernanceFrontier, MAX_RELATIONSHIP_PEERS>;
+    BoundedVec<PeerGovernanceFrontier, { crate::limits::MAX_RETAINED_RELATIONSHIP_PEERS }>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewIdBody {
@@ -82,6 +82,31 @@ pub struct AccountViewCheckpoint {
     pub account_id: AccountId,
     pub frontier: AccountEvidenceFrontier,
     pub snapshot: AccountViewSnapshot,
+}
+
+/// Conservative room for one complete legal pair, its contact and document.
+/// This is an encoding check only; the Store separately requires a trusted
+/// projection and checks its evidence revision in the admission transaction.
+pub fn relationship_growth_fits_encoding(checkpoint: &AccountViewCheckpoint) -> bool {
+    let snapshot_growth = 64 * crate::limits::TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES
+        + crate::limits::CONTACT_VIEW_BYTES
+        + 32;
+    let frontier_growth = crate::limits::DOCUMENT_SYNC_HEADS * 32 + 2 * 1024;
+    let Ok(snapshot) = crate::codec::encode_canonical_body(&checkpoint.snapshot) else {
+        return false;
+    };
+    let Ok(frontier) = crate::codec::encode_canonical_body(&checkpoint.frontier) else {
+        return false;
+    };
+    let Ok(all) = crate::codec::encode_canonical_body(checkpoint) else {
+        return false;
+    };
+    snapshot.len().saturating_add(snapshot_growth)
+        < crate::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES
+        && frontier.len().saturating_add(frontier_growth)
+            <= crate::limits::ACCOUNT_EVIDENCE_FRONTIER_BYTES
+        && all.len().saturating_add(snapshot_growth + frontier_growth)
+            <= crate::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES
 }
 
 impl AccountViewIdBody {

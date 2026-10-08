@@ -26,27 +26,37 @@ use crate::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(test)]
 const MAX_CATALOG_PAGE_OVERHEAD_BYTES: usize = 16 * 1024;
 // A summary has at most 112 non-target bytes: v1 + peer32 + Some(manifest)33
 // + ref-count1 (at most 32) + evidence hash32 + record-count3 (at most 100000)
 // + canonical-byte-count10 (u64). Targets are bounded across the whole catalog.
+#[cfg(test)]
 const MAX_CATALOG_SUMMARY_FIXED_BYTES: usize = 112;
 // Summary-only CatalogPage: unsigned273 + outer97 =370; catalog envelope7
 // (three v1 codes, payload length at most3, absent authority1) + frame header16.
 // The page index is at most 3327 (two varint bytes), and the summary count at
 // most 1024 (two). Each summary page consumes at least one unique bounded peer.
+#[cfg(test)]
 const MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES: usize = 393;
-const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS
-    * MAX_CATALOG_SUMMARY_FIXED_BYTES
+#[cfg(test)]
+const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = 1024 * MAX_CATALOG_SUMMARY_FIXED_BYTES
     + hub_core::device_catalog::MAX_PEER_GOVERNANCE_TARGETS
         * hub_core::ids::GovernanceOpId::BYTE_LEN;
-pub const MAX_DEVICE_CATALOG_RESPONSE_BYTES: usize = MAX_CATALOG_ENTRIES * MAX_CATALOG_ENTRY_BYTES
-    + MAX_CATALOG_MANIFEST_BYTES
-    + MAX_CATALOG_HUB_CARD_BYTES
-    + (MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS)
-        * (FRAME_HEADER_LEN + MAX_CATALOG_PAGE_OVERHEAD_BYTES)
-    + MAX_CATALOG_SUMMARY_PAYLOAD_BYTES
-    + hub_core::limits::MAX_RELATIONSHIP_PEERS * MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES;
+// CatalogIdBody bounds all entries, refs and summaries together at64MiB.
+// The referenced manifest/card bodies add at most12MiB. Every legal page
+// consumes one unique element; its fixed signed framing/cursors fit1024B.
+// 4608+4608+256+512=9984 pages:64MiB+12MiB+9984*1024=89,915,392B.
+// Preserve the previously admitted104,776,704B and unchanged deadline policy.
+const MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES: usize = 1024;
+const _: () = assert!(
+    hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES
+        + MAX_CATALOG_MANIFEST_BYTES
+        + MAX_CATALOG_HUB_CARD_BYTES
+        + MAX_CATALOG_PAGES * MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES
+        <= MAX_DEVICE_CATALOG_RESPONSE_BYTES
+);
+pub const MAX_DEVICE_CATALOG_RESPONSE_BYTES: usize = 104_776_704;
 const MAX_DEVICE_CATALOG_REQUEST_BYTES: u64 = FRAME_HEADER_LEN as u64
     + MAX_DEVICE_CATALOG_WIRE_BODY_BYTES as u64
     + AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
@@ -595,7 +605,7 @@ impl CatalogSequenceState {
             self.total_summaries = self
                 .total_summaries
                 .checked_add(1)
-                .filter(|count| *count <= hub_core::limits::MAX_RELATIONSHIP_PEERS)
+                .filter(|count| *count <= hub_core::device_catalog::MAX_CATALOG_PEERS)
                 .ok_or(())?;
             self.total_targets = self
                 .total_targets
@@ -830,10 +840,53 @@ mod tests {
                 frame.len() - payload_bytes
             );
         }
-        let old_response = MAX_CATALOG_ENTRIES * MAX_CATALOG_ENTRY_BYTES
+        // Exercise actual encoded signed data framing, not a copied overhead
+        // constant: maximal legal document head count and a populated cursor.
+        let id_body = DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(unsigned.account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: u32::MAX,
+        };
+        let entry = CatalogEntry {
+            version: WireVersion::new(),
+            document_id: hub_core::governance::derive_document_id(&id_body).unwrap(),
+            descriptor: SyncDocumentDescriptor::account(id_body),
+            heads: SyncHeads::new(
+                (0..hub_core::limits::DOCUMENT_SYNC_HEADS)
+                    .map(|index| {
+                        let mut head = [0u8; 32];
+                        head[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                        head
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        };
+        let data_bytes = encode_canonical_body(&entry).unwrap().len();
+        unsigned.entries = BoundedVec::new(vec![entry.clone()]).unwrap();
+        unsigned.peer_governance_summaries = BoundedVec::new(vec![]).unwrap();
+        unsigned.next_cursor = Some(entry.document_id);
+        unsigned.complete = false;
+        let page = CatalogPage {
+            version: WireVersion::new(),
+            page_id: derive_catalog_page_id(&unsigned).unwrap(),
+            unsigned,
+            responder_signature: Ed25519Signature::from_bytes([11; 64]),
+        };
+        let framed =
+            hub_core::codec::encode_wire_frame(&DeviceCatalogBody::from_page(&page).unwrap())
+                .unwrap();
+        assert!(
+            framed.len() - data_bytes <= MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES,
+            "actual maximal signed data framing overhead {}",
+            framed.len() - data_bytes
+        );
+        let old_response = 1536 * MAX_CATALOG_ENTRY_BYTES
             + MAX_CATALOG_MANIFEST_BYTES
             + MAX_CATALOG_HUB_CARD_BYTES
-            + (1 + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS)
+            + (1 + 1536 + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS)
                 * (FRAME_HEADER_LEN + MAX_CATALOG_PAGE_OVERHEAD_BYTES);
         assert!(
             MAX_DEVICE_CATALOG_RESPONSE_BYTES >= old_response,

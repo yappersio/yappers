@@ -59,7 +59,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 102;
+pub const CURRENT_SCHEMA_VERSION: u64 = 103;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -78,7 +78,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 27] = [
+static MIGRATIONS: [Migration; 28] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -386,6 +386,23 @@ static MIGRATIONS: [Migration; 27] = [
         apply: |write| {
             crate::inbox::retention::initialize_in_write(write, false)?;
             crate::inbox::usage::initialize_or_repair_usage_in_write(write, false)
+        },
+    },
+    Migration {
+        from: 102,
+        added_tables: &[
+            "relationship_retirements",
+            "relationship_retirement_usage",
+            "relationship_inbound_order",
+            "relationship_inbound_order_peers",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::RELATIONSHIP_RETIREMENTS)?;
+            write.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
+            write.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
+            write.open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?;
+            Ok(())
         },
     },
 ];

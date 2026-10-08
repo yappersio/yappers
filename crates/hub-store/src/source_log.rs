@@ -119,6 +119,47 @@ pub struct LocalSourceRepository<'store> {
 }
 
 impl<'store> LocalSourceRepository<'store> {
+    /// CF2-lite local authoring: source, account-core document and retirement
+    /// flag are one durable write. Capacity/CAS failure publishes nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_with_retirement_document(
+        &self,
+        operation: &LocallyAuthoredSourceOperation,
+        expected_head: Option<SourceHead>,
+        expected_frontier: &[GovernanceOpId],
+        descriptor: &DocumentDescriptor,
+        expected_revision: Option<u64>,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        retirement: &crate::relationship::PreparedRelationshipRetirement,
+    ) -> Result<SourceDocumentAppend, SourceStoreError> {
+        let body = &operation.operation().unsigned.id_body;
+        if body.account_id != descriptor.account_id
+            || body.scope_id != descriptor.id_body.scope_id
+            || body.document_id != descriptor.document_id
+            || descriptor.id_body.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE
+            || descriptor.id_body.partition != 0
+        {
+            return Err(SourceStoreError::DocumentOperationMismatch);
+        }
+        let document = NewDocument {
+            descriptor,
+            heads,
+            bytes,
+        };
+        let (source, document) = self.append_local_operation_inner(
+            operation.operation(),
+            expected_head,
+            true,
+            Some(document),
+            Some(expected_frontier),
+            Some((retirement, expected_revision)),
+        )?;
+        Ok(SourceDocumentAppend {
+            source,
+            document: document.expect("requested document"),
+        })
+    }
     pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
     }
@@ -271,6 +312,7 @@ impl<'store> LocalSourceRepository<'store> {
             false,
             None,
             None,
+            None,
         )?;
         match outcome {
             SourceAppendOutcome::Inserted(head) => Ok(head),
@@ -291,6 +333,7 @@ impl<'store> LocalSourceRepository<'store> {
             true,
             None,
             None,
+            None,
         )
         .map(|(outcome, _)| outcome)
     }
@@ -307,6 +350,7 @@ impl<'store> LocalSourceRepository<'store> {
             true,
             None,
             Some(expected_frontier),
+            None,
         )
         .map(|(outcome, _)| outcome)
     }
@@ -337,6 +381,7 @@ impl<'store> LocalSourceRepository<'store> {
             expected_head,
             true,
             Some(document),
+            None,
             None,
         )?;
         Ok(SourceDocumentAppend {
@@ -373,6 +418,7 @@ impl<'store> LocalSourceRepository<'store> {
             true,
             Some(document),
             Some(expected_frontier),
+            None,
         )?;
         Ok(SourceDocumentAppend {
             source,
@@ -387,7 +433,7 @@ impl<'store> LocalSourceRepository<'store> {
         expected_head: Option<SourceHead>,
     ) -> Result<SourceHead, SourceStoreError> {
         let (outcome, _) =
-            self.append_local_operation_inner(operation, expected_head, false, None, None)?;
+            self.append_local_operation_inner(operation, expected_head, false, None, None, None)?;
         match outcome {
             SourceAppendOutcome::Inserted(head) => Ok(head),
             SourceAppendOutcome::AlreadyPresent(_) => {
@@ -403,6 +449,10 @@ impl<'store> LocalSourceRepository<'store> {
         idempotent: bool,
         new_document: Option<NewDocument<'_>>,
         expected_governance_frontier: Option<&[GovernanceOpId]>,
+        retirement: Option<(
+            &crate::relationship::PreparedRelationshipRetirement,
+            Option<u64>,
+        )>,
     ) -> Result<(SourceAppendOutcome, Option<DocumentSnapshot>), SourceStoreError> {
         operation
             .validate_integrity()
@@ -457,6 +507,17 @@ impl<'store> LocalSourceRepository<'store> {
                 body.account_id,
                 expected_frontier,
             )?;
+        }
+        if let Some((prepared, _)) = retirement {
+            crate::relationship::retirement::check_authored_in_write(&write, prepared, operation)
+                .map_err(|_| SourceStoreError::RetirementConflict)?;
+            match crate::relationship::retirement::apply_retirement_in_write(&write, prepared)
+                .map_err(|_| SourceStoreError::RetirementConflict)?
+            {
+                crate::relationship::RelationshipRetirementOutcome::Applied
+                | crate::relationship::RelationshipRetirementOutcome::AlreadyRetired => {}
+                _ => return Err(SourceStoreError::RetirementConflict),
+            }
         }
         let outcome = {
             let mut heads = write
@@ -541,6 +602,15 @@ impl<'store> LocalSourceRepository<'store> {
         };
         let document = new_document
             .map(|document| {
+                if let Some((_, expected_revision)) = retirement {
+                    return crate::documents::replace_document_in_transaction(
+                        &write,
+                        document.descriptor,
+                        expected_revision,
+                        document.heads,
+                        document.bytes,
+                    );
+                }
                 create_document_in_transaction(
                     &write,
                     document.descriptor,
@@ -1530,6 +1600,8 @@ fn decode_value(encoded: &[u8]) -> Result<SignedOp, SourceStoreError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceStoreError {
+    #[error("relationship retirement capacity or current evidence changed")]
+    RetirementConflict,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("source operation is structurally invalid")]

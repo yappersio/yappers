@@ -51,7 +51,7 @@ impl RelationshipRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        reservation::reserve_sibling_catalog_in_write(&write, account_id, entries)?;
+        reservation::reserve_sibling_catalog_in_write(&write, account_id, entries, None)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
@@ -88,6 +88,23 @@ impl RelationshipRepository<'_> {
         Ok((account, directory))
     }
 
+    pub fn reserve_sibling_catalog_with_growth_admission(
+        &self,
+        account: hub_core::ids::AccountId,
+        entries: &[hub_core::device_catalog::CatalogEntry],
+        admission: &super::PreparedRelationshipCatalogGrowthAdmission,
+    ) -> Result<(), RelationshipStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        reservation::reserve_sibling_catalog_in_write(&write, account, entries, Some(admission))?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn commit_synced_document(
         &self,
@@ -101,6 +118,34 @@ impl RelationshipRepository<'_> {
         candidate: &mut RelationshipDocument,
         reductions: &[RelationshipLaneReduction],
         peer_update: &PeerSyncStateUpdate,
+    ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
+        self.commit_synced_document_with_growth_admission(
+            descriptor,
+            expected_revision,
+            expected_authority,
+            expected_peer_frontier,
+            expected_quarantine_frontier,
+            expected_reservation,
+            expected_usage,
+            candidate,
+            reductions,
+            peer_update,
+            None,
+        )
+    }
+    pub fn commit_synced_document_with_growth_admission(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_authority: &PeerCommitAuthority,
+        expected_peer_frontier: Option<&PeerGovernanceFrontier>,
+        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
+        expected_reservation: Option<&AccountViewRelationshipReservation>,
+        expected_usage: &(Vec<u8>, Vec<u8>),
+        candidate: &mut RelationshipDocument,
+        reductions: &[RelationshipLaneReduction],
+        peer_update: &PeerSyncStateUpdate,
+        admission: Option<&super::PreparedRelationshipGrowthAdmission>,
     ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
         if candidate.descriptor() != &descriptor.id_body || reductions.is_empty() {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
@@ -116,6 +161,16 @@ impl RelationshipRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
+        let checked_admission = admission
+            .map(|proof| {
+                super::admission::check_in_write(
+                    &write,
+                    proof,
+                    descriptor.account_id(),
+                    descriptor.id_body.peer_account,
+                )
+            })
+            .transpose()?;
         let peer_states = prepare_relationship_peer_merge_in_transaction(
             &write,
             descriptor,
@@ -226,7 +281,12 @@ impl RelationshipRepository<'_> {
         quarantine::ensure_empty_frontier(&write, descriptor.account_id())?;
         let frontier = quarantine::validate_frontier_in_write(&write, descriptor.account_id())?;
         for reduction in reductions {
-            append_verified_lane_in_write(&write, descriptor.account_id(), reduction)?;
+            append_verified_lane_in_write(
+                &write,
+                descriptor.account_id(),
+                reduction,
+                checked_admission.as_ref(),
+            )?;
         }
         let document = replace_relationship_document_in_transaction(
             &write,

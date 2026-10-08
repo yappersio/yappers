@@ -14,7 +14,9 @@ use crate::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
-    limits::{ACCOUNT_DOCUMENT_FRONTIERS_, CONTROL_PAYLOAD_BYTES, MAX_RELATIONSHIP_PEERS},
+    limits::{
+        ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS, CONTROL_PAYLOAD_BYTES, MAX_RELATIONSHIP_PEERS,
+    },
     manifest::DeviceManifest,
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
@@ -24,12 +26,18 @@ use crate::{
     wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
 };
 
-pub const MAX_CATALOG_ENTRIES: usize = ACCOUNT_DOCUMENT_FRONTIERS_;
+// Retained retired evidence is separately bounded in the account frontier.
+// Catalog admission retains its finite live-sized transport boundary.
+pub const MAX_CATALOG_ENTRIES: usize =
+    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_PEERS;
+/// Retained catalog evidence has its own representation ceiling, independent
+/// of the4096 live relationship reservation bound.
+pub const MAX_CATALOG_PEERS: usize = MAX_CATALOG_ENTRIES;
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
 /// Every nonempty summary/data page consumes at least one globally unique
 /// bounded catalog element. The one-page empty catalog also fits this bound.
 pub const MAX_CATALOG_PAGES: usize =
-    MAX_RELATIONSHIP_PEERS + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS;
+    MAX_CATALOG_PEERS + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS;
 /// A catalog carries some of the account's own trusted manifests and none of a peer's: a sibling
 /// derives each relationship peer's history from the peer governance it refreshes. These bounds,
 /// with the hub-card ones, keep one catalog exchange within the authority exchange byte limit
@@ -55,7 +63,7 @@ pub type CatalogManifestRefs = BoundedVec<CatalogManifestRef, MAX_CATALOG_MANIFE
 pub type CatalogPageManifests = BoundedVec<DeviceManifest, MAX_CATALOG_PAGE_MANIFESTS>;
 pub type CatalogHubCardRefs = BoundedVec<CatalogHubCardRef, MAX_CATALOG_HUB_CARDS>;
 pub type CatalogPageHubCards = BoundedVec<HubCard, MAX_CATALOG_PAGE_HUB_CARDS>;
-pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_RELATIONSHIP_PEERS>;
+pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_CATALOG_PEERS>;
 pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +335,7 @@ pub fn assemble_catalog_peer_governance_summaries(
             if last_peer.is_some_and(|peer| peer >= summary.peer_account) {
                 return Err(DeviceCatalogShapeError::SummariesNotSortedUnique);
             }
-            if summaries.len() == MAX_RELATIONSHIP_PEERS {
+            if summaries.len() == MAX_CATALOG_PEERS {
                 return Err(DeviceCatalogShapeError::InvalidCatalog);
             }
             target_count = target_count

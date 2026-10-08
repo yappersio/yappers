@@ -34,7 +34,7 @@ use crate::{
     schema, source_log,
 };
 
-mod prepared_cas;
+pub(crate) mod prepared_cas;
 pub(crate) use prepared_cas::PreparedAccountEvidenceCas;
 pub(crate) mod publication_receipt;
 pub use publication_receipt::PublishedAccountViewReceipt;
@@ -187,6 +187,7 @@ pub struct AccountViewPeerGovernanceEvidence {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewRelationshipReservation {
+    pub retired: bool,
     pub document_id: DocumentId,
     pub descriptor: RelationshipDocumentIdBody,
     pub materialized: bool,
@@ -199,6 +200,7 @@ pub struct UntrustedAccountViewEvidence {
     /// This candidate's identity: its account, the evidence revision it was read at and what
     /// it adds to the stored evidence. The checkpoint validated from it carries it.
     evidence_token: [u8; 32],
+    growth_only: bool,
     prepared_cas: Option<prepared_cas::PreparedAccountEvidenceCas>,
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
@@ -298,6 +300,7 @@ impl UntrustedAccountViewEvidence {
             &self.documents,
             &self.peer_governance,
             &self.reservations,
+            self.growth_only,
         )?;
         self.evidence_token =
             derive_projected_token(self.evidence_token, &self.peer_governance[index])?;
@@ -686,6 +689,42 @@ impl<'store> AccountViewRepository<'store> {
             .is_some())
     }
 
+    pub(crate) fn prepare_current_checkpoint_cas(
+        &self,
+        receipt: &PublishedAccountViewReceipt,
+        validated: &ValidatedAccountViewCheckpoint,
+    ) -> Result<PreparedAccountEvidenceCas, AccountViewCheckpointStoreError> {
+        if !receipt.matches(validated) {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        }
+        let registry = self
+            .store
+            .account_view_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if registry.current.get(&receipt.account_id()) != Some(receipt) {
+            return Err(AccountViewCheckpointStoreError::CandidateChanged);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let proof = prepared_cas::prepare_in_read(&read, receipt.account_id(), None)
+            .map_err(StoreError::from)?;
+        if proof.revision() != receipt.revision()
+            || read
+                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+                .map_err(StoreError::from)?
+                .get(receipt.account_id().as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateChanged);
+        }
+        Ok(proof)
+    }
+
     pub fn load_publication_candidate(
         &self,
         account_id: AccountId,
@@ -740,6 +779,23 @@ impl<'store> AccountViewRepository<'store> {
         load_evidence_in_read(&read, account_id, None)
     }
 
+    /// Complete current evidence for size admission while a staged inbound
+    /// publication holds a gate. This candidate cannot publish a checkpoint,
+    /// retire a pair, authorize accepted ingress or a revoke ceremony.
+    pub fn load_growth_candidate(
+        &self,
+        account: AccountId,
+        sync_peer: Option<AccountId>,
+    ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        note_evidence_load();
+        load_evidence_in_read_inner(&read, account, None, sync_peer, true)
+    }
+
     /// The checkpoint candidate a sibling's relationship document with `peer_account` is
     /// validated against: [`Self::load_checkpoint_candidate`], plus that peer's stored governance
     /// when the account holds no reservation for it yet. A sibling's first copy of a new
@@ -756,7 +812,7 @@ impl<'store> AccountViewRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         note_evidence_load();
-        load_evidence_in_read_inner(&read, account_id, None, Some(peer_account))
+        load_evidence_in_read_inner(&read, account_id, None, Some(peer_account), false)
     }
 
     pub fn prepare_current_accepted_artifact_ingress(
@@ -1240,7 +1296,7 @@ fn record_evidence_oracle(store: &Store, account_id: AccountId) {
     let Ok(revision) = crate::account_evidence::revision_in_read(&read, account_id) else {
         return;
     };
-    let token = load_evidence_in_read_inner(&read, account_id, None, None)
+    let token = load_evidence_in_read_inner(&read, account_id, None, None, false)
         .ok()
         .and_then(|evidence| derive_evidence_token(&evidence).ok());
     let mut oracle = store
@@ -1271,7 +1327,7 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
     if crate::account_evidence::revision_in_read(read, account_id).ok() != Some(revision) {
         return;
     }
-    let Some(current) = load_evidence_in_read_inner(read, account_id, None, None)
+    let Some(current) = load_evidence_in_read_inner(read, account_id, None, None, false)
         .ok()
         .and_then(|evidence| derive_evidence_token(&evidence).ok())
     else {
@@ -1289,7 +1345,7 @@ fn load_evidence_in_read(
     publication: Option<RelationshipPublication>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     note_evidence_load();
-    load_evidence_in_read_inner(read, account_id, publication, None)
+    load_evidence_in_read_inner(read, account_id, publication, None, false)
 }
 
 /// Loads `account_id`'s complete evidence in one read snapshot, with the revision guard of that
@@ -1299,6 +1355,7 @@ fn load_evidence_in_read_inner(
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
     sync_peer: Option<AccountId>,
+    growth_only: bool,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
@@ -1324,6 +1381,7 @@ fn load_evidence_in_read_inner(
     let reservations = reservation::account_snapshot_in_read(read, account_id)?
         .into_iter()
         .map(|reservation| AccountViewRelationshipReservation {
+            retired: reservation.retired,
             document_id: reservation.document_id,
             descriptor: reservation.descriptor,
             materialized: reservation.materialized,
@@ -1367,16 +1425,22 @@ fn load_evidence_in_read_inner(
         &documents,
         &peer_governance,
         &reservations,
+        growth_only,
     )?;
     let prepared_cas = prepared_cas::prepare_in_read(read, account_id, publication.as_ref())?;
-    let evidence_token = derive_candidate_token(
+    let mut evidence_token = derive_candidate_token(
         account_id,
         prepared_cas.revision(),
         publication.as_ref(),
         sync_peer,
     )?;
+    if growth_only {
+        evidence_token =
+            blake3::derive_key("hub.relationship-growth-candidate.v1", &evidence_token);
+    }
     Ok(UntrustedAccountViewEvidence {
         evidence_token,
+        growth_only,
         prepared_cas: Some(prepared_cas),
         account_id,
         publication,
@@ -1888,7 +1952,10 @@ fn derive_evidence_token(
     for reservation in &evidence.reservations {
         hasher.update(reservation.document_id.as_bytes());
         hash_canonical(&mut hasher, &reservation.descriptor)?;
-        hasher.update(&[u8::from(reservation.materialized)]);
+        hasher.update(&[
+            u8::from(reservation.materialized),
+            u8::from(reservation.retired),
+        ]);
         hasher.update(&reservation.publication_gate_count.to_be_bytes());
         if let Some(hold) = &reservation.hold {
             hasher.update(&[1]);
@@ -1983,6 +2050,16 @@ pub(crate) fn validate_checkpoint_candidate_shape(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     candidate: &UntrustedAccountViewEvidence,
 ) -> Result<(), AccountViewCheckpointStoreError> {
+    if candidate.growth_only {
+        return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+    }
+    validate_growth_candidate_shape(checkpoint, candidate)
+}
+
+pub(crate) fn validate_growth_candidate_shape(
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    candidate: &UntrustedAccountViewEvidence,
+) -> Result<(), AccountViewCheckpointStoreError> {
     // Trusted source heads are reducer output over both local source logs and
     // synchronized account documents. They are bound by the validated
     // checkpoint's evidence token and the exact source/document CAS guards;
@@ -2048,6 +2125,7 @@ fn validate_cross_evidence(
     documents: &[AccountViewDocumentEvidence],
     peer_governance: &[AccountViewPeerGovernanceEvidence],
     reservations: &[AccountViewRelationshipReservation],
+    growth_only: bool,
 ) -> Result<(), AccountViewEvidenceStoreError> {
     if !documents
         .windows(2)
@@ -2084,10 +2162,12 @@ fn validate_cross_evidence(
         {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
         }
-    } else if reservations.iter().any(|reservation| {
-        reservation.descriptor.owner_account != account_id
-            || reservation.publication_gate_count != 0
-    }) {
+    } else if !growth_only
+        && reservations.iter().any(|reservation| {
+            reservation.descriptor.owner_account != account_id
+                || reservation.publication_gate_count != 0
+        })
+    {
         return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
     }
     for reservation in reservations {

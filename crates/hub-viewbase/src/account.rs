@@ -28,9 +28,18 @@ pub struct BuiltAccountView {
     snapshot: AccountViewSnapshot,
     evidence_token: [u8; 32],
     retirements: BTreeMap<AccountId, OperationId>,
+    live_friend_slots: usize,
+    pending_inbound_slots: usize,
+    retired_blocks: BTreeMap<AccountId, OperationId>,
 }
 
 impl BuiltAccountView {
+    pub fn live_friend_slots(&self) -> usize {
+        self.live_friend_slots
+    }
+    pub fn pending_inbound_slots(&self) -> usize {
+        self.pending_inbound_slots
+    }
     #[must_use]
     pub fn snapshot(&self) -> &AccountViewSnapshot {
         &self.snapshot
@@ -49,9 +58,17 @@ pub struct ValidatedAccountViewCheckpoint {
     evidence_token: [u8; 32],
     blocks: BTreeMap<AccountId, OperationId>,
     retirements: BTreeMap<AccountId, OperationId>,
+    live_friend_slots: usize,
+    pending_inbound_slots: usize,
 }
 
 impl ValidatedAccountViewCheckpoint {
+    pub fn pending_inbound_slots(&self) -> usize {
+        self.pending_inbound_slots
+    }
+    pub fn live_friend_slots(&self) -> usize {
+        self.live_friend_slots
+    }
     #[must_use]
     pub fn checkpoint(&self) -> &AccountViewCheckpoint {
         &self.checkpoint
@@ -129,9 +146,16 @@ pub fn build_account_view(
     let mut relationship_heads = Vec::new();
     let mut contacts = Vec::new();
     let mut retirements = BTreeMap::new();
-    if relationships.len() > MAX_RELATIONSHIP_PEERS {
+    let mut live_friend_slots = 0;
+    let mut pending_inbound_slots = 0;
+    let mut retired_blocks = BTreeMap::new();
+    let live_pairs = relationships
+        .iter()
+        .filter(|pair| pair.retired.is_none())
+        .count();
+    if live_pairs > MAX_RELATIONSHIP_PEERS {
         return Err(AccountViewBuildError::RelationshipPeerLimit {
-            actual: relationships.len(),
+            actual: live_pairs,
             limit: MAX_RELATIONSHIP_PEERS,
         });
     }
@@ -144,6 +168,21 @@ pub fn build_account_view(
         }
         if let Some(retired) = relationship.retired {
             retirements.insert(relationship.peer_account, retired);
+            if let Some(contact) = relationship
+                .contact
+                .as_ref()
+                .filter(|contact| contact.state == ContactState::BLOCKED)
+            {
+                retired_blocks.insert(
+                    relationship.peer_account,
+                    contact
+                        .private_policy_operation_id
+                        .ok_or(AccountViewBuildError::InvalidView)?,
+                );
+            }
+            // All signed evidence remains in the candidate/frontier. Ended
+            // pairs contribute no live contact or live lane-head snapshot.
+            continue;
         }
         let next_head_count = relationship_heads
             .len()
@@ -156,6 +195,23 @@ pub fn build_account_view(
         }
         relationship_heads.extend_from_slice(&relationship.relationship_heads);
         if let Some(contact) = &relationship.contact {
+            if contact.state == ContactState::PENDING
+                && contact
+                    .requested
+                    .as_ref()
+                    .is_some_and(|requested| requested.event_account != account_id)
+            {
+                pending_inbound_slots += 1;
+            }
+            if contact.state == ContactState::ACCEPTED
+                || (contact.state == ContactState::PENDING
+                    && contact
+                        .requested
+                        .as_ref()
+                        .is_some_and(|requested| requested.event_account == account_id))
+            {
+                live_friend_slots += 1;
+            }
             if contacts.len() == MAX_RELATIONSHIP_PEERS {
                 return Err(AccountViewBuildError::ContactLimit {
                     actual: contacts.len().saturating_add(1),
@@ -218,6 +274,9 @@ pub fn build_account_view(
         snapshot,
         evidence_token,
         retirements,
+        live_friend_slots,
+        pending_inbound_slots,
+        retired_blocks,
     })
 }
 
@@ -239,6 +298,14 @@ pub fn prepare_account_view_checkpoint(
         .validate_integrity()
         .map_err(|_| AccountViewBuildError::InvalidCheckpoint)?;
     let mut blocks = unrelated_blocks;
+    for (peer, operation) in &built.retired_blocks {
+        if blocks
+            .insert(*peer, *operation)
+            .is_some_and(|previous| previous != *operation)
+        {
+            return Err(AccountViewBuildError::DuplicatePeer);
+        }
+    }
     for contact in checkpoint.snapshot.id_body.contacts.as_slice() {
         if contact.state != ContactState::BLOCKED {
             continue;
@@ -258,6 +325,8 @@ pub fn prepare_account_view_checkpoint(
         evidence_token: built.evidence_token,
         blocks,
         retirements: built.retirements.clone(),
+        live_friend_slots: built.live_friend_slots,
+        pending_inbound_slots: built.pending_inbound_slots,
     })
 }
 
@@ -338,5 +407,147 @@ mod tests {
         );
         assert!(snapshot.snapshot().id_body.relationship_heads.is_empty());
         assert!(snapshot.snapshot().id_body.contacts.is_empty());
+
+        // CAP1: exercise the real aggregate fold and canonical checkpoint
+        // encoder at the old maximum and a realistic3000-peer projection.
+        // The third legal projection crosses12MiB but still fits16MiB, proving
+        // that the admission budget is stricter than the frozen body ceiling.
+        for (peer_count, heads_per_pair, expected_admission) in [
+            (1024usize, 64usize, true),
+            (3000, 12, true),
+            (3000, 32, false),
+        ] {
+            use hub_core::{
+                bounded::BoundedVec,
+                codec::encode_canonical_body,
+                document::{
+                    RelationshipDocumentIdBody, SyncDocumentDescriptor,
+                    derive_relationship_document_id,
+                },
+                ids::{DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
+                peer_governance::{
+                    PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
+                    derive_peer_governance_evidence_set_hash,
+                },
+                view::RelationshipEventProvenance,
+            };
+            let mut relationships = Vec::new();
+            let mut documents = Vec::new();
+            let mut peer_frontiers = Vec::new();
+            for index in 1..=peer_count {
+                let mut peer_bytes = [0u8; 32];
+                peer_bytes[24..].copy_from_slice(&(index as u64).to_be_bytes());
+                let peer = AccountId::from_bytes(peer_bytes);
+                let mut heads = Vec::new();
+                for direction in 0..2 {
+                    for lane in 0..heads_per_pair / 2 {
+                        let mut device = [0u8; 32];
+                        device[24..].copy_from_slice(&((lane + 1) as u64).to_be_bytes());
+                        heads.push(TrustedRelationshipLaneHead {
+                            version: WireVersion::new(),
+                            event_account: if direction == 0 { account_id } else { peer },
+                            peer_account: if direction == 0 { peer } else { account_id },
+                            device_id: DeviceId::from_bytes(device),
+                            device_generation: 1,
+                            lane_seq: 64,
+                            event_id: RelationshipEventId::from_bytes(peer_bytes),
+                        });
+                    }
+                }
+                let provenance = |event_account| RelationshipEventProvenance {
+                    version: WireVersion::new(),
+                    event_id: RelationshipEventId::from_bytes(peer_bytes),
+                    event_account,
+                    author_manifest_id: ManifestId::from_bytes([9; 32]),
+                    governance_heads: BoundedVec::new(
+                        (1..=4)
+                            .map(|marker| GovernanceOpId::from_bytes([marker; 32]))
+                            .collect(),
+                    )
+                    .unwrap(),
+                    freeze_governance_ids: BoundedVec::new(
+                        (5..=7)
+                            .map(|marker| GovernanceOpId::from_bytes([marker; 32]))
+                            .collect(),
+                    )
+                    .unwrap(),
+                };
+                relationships.push(AccountRelationshipView {
+                    local_account: account_id,
+                    peer_account: peer,
+                    relationship_heads: heads,
+                    contact: Some(ContactView {
+                        version: WireVersion::new(),
+                        peer_account: peer,
+                        state: ContactState::ACCEPTED,
+                        request_id: Some(FriendRequestId::from_bytes([8; 16])),
+                        requested: Some(provenance(account_id)),
+                        accepted: Some(provenance(peer)),
+                        private_policy_operation_id: None,
+                    }),
+                    retired: None,
+                });
+                let descriptor = RelationshipDocumentIdBody {
+                    version: WireVersion::new(),
+                    owner_account: account_id,
+                    peer_account: peer,
+                    generation: 1,
+                };
+                documents.push(hub_core::account_view::AccountDocumentFrontier {
+                    document_id: derive_relationship_document_id(&descriptor).unwrap(),
+                    descriptor: SyncDocumentDescriptor::relationship(descriptor),
+                    revision: 1,
+                    heads: BoundedVec::new(vec![[1; 32], [2; 32]]).unwrap(),
+                });
+                peer_frontiers.push(PeerGovernanceFrontier {
+                    version: WireVersion::new(),
+                    local_account: account_id,
+                    peer_account: peer,
+                    revision: 0,
+                    evidence_set_hash: derive_peer_governance_evidence_set_hash(
+                        &PeerGovernanceEvidenceSetHashBody::new(account_id, peer, vec![]).unwrap(),
+                    )
+                    .unwrap(),
+                    record_count: 0,
+                    canonical_bytes: 0,
+                    refresh_required: true,
+                });
+            }
+            documents.sort_by_key(|document| document.document_id);
+            let built = build_account_view(&base, &relationships, [0; 32]).unwrap();
+            assert_eq!(built.live_friend_slots(), peer_count);
+            let frontier = AccountEvidenceFrontier {
+                version: WireVersion::new(),
+                account_id,
+                governance_heads: BoundedVec::new(vec![]).unwrap(),
+                source_heads: base.snapshot().id_body.source_heads.clone(),
+                quarantine: hub_core::relationship_store::RelationshipQuarantineFrontier::empty(
+                    account_id,
+                )
+                .unwrap(),
+                documents: BoundedVec::new(documents).unwrap(),
+                peer_governance: BoundedVec::new(peer_frontiers).unwrap(),
+            };
+            let validated =
+                prepare_account_view_checkpoint(&built, frontier, BTreeMap::new()).unwrap();
+            let bytes = encode_canonical_body(&validated.checkpoint().snapshot).unwrap();
+            eprintln!(
+                "CAP1 peers={peer_count} heads_per_pair={heads_per_pair} snapshot_bytes={} frontier_bytes={}",
+                bytes.len(),
+                encode_canonical_body(&validated.checkpoint().frontier)
+                    .unwrap()
+                    .len()
+            );
+            assert_eq!(
+                hub_core::account_view::relationship_growth_fits_encoding(validated.checkpoint()),
+                expected_admission
+            );
+            assert!(bytes.len() < hub_core::limits::ACCOUNT_VIEW_SNAPSHOT_BYTES);
+            if expected_admission {
+                assert!(bytes.len() < hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES);
+            } else {
+                assert!(bytes.len() >= hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES);
+            }
+        }
     }
 }

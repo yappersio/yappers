@@ -187,6 +187,7 @@ impl RelationshipRepository<'_> {
             target_event_id,
             verified_lane,
             records,
+            None,
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok(published)
@@ -569,6 +570,55 @@ impl RelationshipRepository<'_> {
         }))
     }
 
+    pub fn publish_staged_relationship_with_growth_admission(
+        &self,
+        candidate: &StagedRelationshipPublication,
+        verified_lane: &RelationshipLaneReduction,
+        publication: &ValidatedRelationshipDocumentPublication,
+        admission: &super::PreparedRelationshipGrowthAdmission,
+    ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
+        let previous = persisted_metrics(publication.previous_metrics())?;
+        let next = persisted_metrics(publication.next_metrics())?;
+        validate_staged_lane_authority(self.store, &candidate.staging, verified_lane)?;
+        self.publish_validated_staged_relationship(
+            candidate,
+            verified_lane,
+            publication,
+            previous,
+            next,
+            StagedPublicationMode::Live,
+            Some(admission),
+        )
+    }
+    pub fn publish_recovered_staged_relationship_with_growth_admission(
+        &self,
+        candidate: &StagedRelationshipPublication,
+        current: &PeerGovernanceSnapshot,
+        verified_lane: &RelationshipLaneReduction,
+        publication: &ValidatedRelationshipDocumentPublication,
+        admission: &super::PreparedRelationshipGrowthAdmission,
+    ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
+        let previous = persisted_metrics(publication.previous_metrics())?;
+        let next = persisted_metrics(publication.next_metrics())?;
+        validate_staged_marker(
+            candidate.staging.local_account,
+            candidate.staging.packet_id,
+            &candidate.marker,
+            &candidate.staging,
+        )
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        validate_recovered_staged_lane_authority(&candidate.staging, current, verified_lane)?;
+        self.publish_validated_staged_relationship(
+            candidate,
+            verified_lane,
+            publication,
+            previous,
+            next,
+            StagedPublicationMode::Recovery(current),
+            Some(admission),
+        )
+    }
+
     pub fn publish_staged_relationship(
         &self,
         candidate: &StagedRelationshipPublication,
@@ -585,6 +635,7 @@ impl RelationshipRepository<'_> {
             previous_metrics,
             next_metrics,
             StagedPublicationMode::Live,
+            None,
         )
     }
 
@@ -616,6 +667,7 @@ impl RelationshipRepository<'_> {
             previous_metrics,
             next_metrics,
             StagedPublicationMode::Recovery(expected_current_peer_governance),
+            None,
         )
     }
 
@@ -627,6 +679,7 @@ impl RelationshipRepository<'_> {
         previous_metrics: PersistedDocumentMetrics,
         next_metrics: PersistedDocumentMetrics,
         mode: StagedPublicationMode<'_>,
+        admission: Option<&super::PreparedRelationshipGrowthAdmission>,
     ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
         let descriptor =
             RelationshipDocumentDescriptor::new(candidate.staging.relationship_descriptor.clone())?;
@@ -687,6 +740,16 @@ impl RelationshipRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         super::repository::durable_write(&mut write)?;
+        let checked_admission = admission
+            .map(|proof| {
+                super::admission::check_in_write(
+                    &write,
+                    proof,
+                    candidate.marker.local_account,
+                    descriptor.id_body.peer_account,
+                )
+            })
+            .transpose()?;
         let frontier =
             quarantine::validate_frontier_in_write(&write, candidate.marker.local_account)?;
         if frontier != candidate.frontier {
@@ -748,7 +811,12 @@ impl RelationshipRepository<'_> {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
 
-        append_verified_lane_in_write(&write, candidate.marker.local_account, verified_lane)?;
+        append_verified_lane_in_write(
+            &write,
+            candidate.marker.local_account,
+            verified_lane,
+            checked_admission.as_ref(),
+        )?;
         let _peer_governance_frontier = match mode {
             StagedPublicationMode::Recovery(_) => {
                 current_peer_governance.ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?
@@ -955,7 +1023,7 @@ impl RelationshipRepository<'_> {
                 )
             },
             |write| {
-                stage_in_write(write, staging)
+                stage_in_write(write, staging, None)
                     .map(|_| ())
                     .map_err(Into::into)
             },
@@ -982,6 +1050,63 @@ impl RelationshipRepository<'_> {
         verified_lane: &RelationshipLaneReduction,
         admit_new_relationship: bool,
         build_receipt: F,
+    ) -> Result<RelationshipHubCardReceiveOutcome, RelationshipHubCardReceiveError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        self.receive_prepared_relationship_growth_inner(
+            verified_packet,
+            prepared_authority,
+            prepared_hub_card,
+            plaintext,
+            staging,
+            verified_lane,
+            admit_new_relationship,
+            build_receipt,
+            None,
+            false,
+        )
+    }
+    pub fn receive_staged_relationship_with_prepared_authority_and_hub_card_growth<F>(
+        &self,
+        verified_packet: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        prepared_hub_card: &PreparedHubCardContact,
+        plaintext: &[u8],
+        staging: &RelationshipStaging,
+        verified_lane: &RelationshipLaneReduction,
+        admit_new_relationship: bool,
+        build_receipt: F,
+        admission: Option<&super::PreparedRelationshipGrowthAdmission>,
+    ) -> Result<RelationshipHubCardReceiveOutcome, RelationshipHubCardReceiveError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        self.receive_prepared_relationship_growth_inner(
+            verified_packet,
+            prepared_authority,
+            prepared_hub_card,
+            plaintext,
+            staging,
+            verified_lane,
+            admit_new_relationship,
+            build_receipt,
+            admission,
+            true,
+        )
+    }
+    fn receive_prepared_relationship_growth_inner<F>(
+        &self,
+        verified_packet: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        prepared_hub_card: &PreparedHubCardContact,
+        plaintext: &[u8],
+        staging: &RelationshipStaging,
+        verified_lane: &RelationshipLaneReduction,
+        admit_new_relationship: bool,
+        build_receipt: F,
+        admission: Option<&super::PreparedRelationshipGrowthAdmission>,
+        strict_request_admission: bool,
     ) -> Result<RelationshipHubCardReceiveOutcome, RelationshipHubCardReceiveError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
@@ -1013,6 +1138,17 @@ impl RelationshipRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
+        let checked_admission = admission
+            .map(|proof| {
+                super::admission::check_in_write(
+                    &write,
+                    proof,
+                    staging.local_account,
+                    staging.relationship_descriptor.peer_account,
+                )
+            })
+            .transpose()
+            .map_err(InboxStoreError::from)?;
         let mut hub_card_outcome = HubCardPutOutcome::AlreadyPresent;
         let mut staging_disposition = None;
         let inbox_outcome = inbox.receive_with_kind_effect_in_write(
@@ -1040,13 +1176,16 @@ impl RelationshipRepository<'_> {
                         ));
                     }
                     let admitted = admit_new_relationship
-                        || super::reservation::peer_reserved_in_write(
-                            write,
-                            envelope.to_account,
-                            envelope.from_account,
-                        )?;
+                        || (!(strict_request_admission
+                            && envelope.kind == PacketKind::FRIEND_REQUEST)
+                            && super::reservation::peer_reserved_in_write(
+                                write,
+                                envelope.to_account,
+                                envelope.from_account,
+                            )?);
                     let disposition = if admitted {
-                        stage_in_write(write, staging).map_err(InboxStoreError::from)?
+                        stage_in_write(write, staging, checked_admission.as_ref())
+                            .map_err(InboxStoreError::from)?
                     } else {
                         RelationshipStagingDisposition::Muted
                     };
@@ -1538,7 +1677,18 @@ pub(crate) fn publish_authored_relationship_in_write(
     target_event_id: RelationshipEventId,
     verified_lane: &RelationshipLaneReduction,
     records: &[RelationshipDocumentRecord],
+    admission: Option<&super::PreparedRelationshipGrowthAdmission>,
 ) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
+    let checked_admission = admission
+        .map(|proof| {
+            super::admission::check_in_write(
+                write,
+                proof,
+                local_account,
+                verified_lane.selector().peer_account,
+            )
+        })
+        .transpose()?;
     let target = verified_lane
         .verified_events()
         .iter()
@@ -1624,7 +1774,12 @@ pub(crate) fn publish_authored_relationship_in_write(
     {
         return Err(RelationshipStoreError::PublicationCasConflict);
     }
-    append_verified_lane_in_write(write, local_account, verified_lane)?;
+    append_verified_lane_in_write(
+        write,
+        local_account,
+        verified_lane,
+        checked_admission.as_ref(),
+    )?;
     let (next_event_count, next_event_bytes) = {
         let index = write
             .open_table(schema::RELATIONSHIP_LANE_INDEX)
@@ -1797,7 +1952,15 @@ fn event_map(
 fn stage_in_write(
     write: &WriteTransaction,
     staging: &RelationshipStaging,
+    admission: Option<&super::admission::CheckedRelationshipGrowthAdmission>,
 ) -> Result<RelationshipStagingDisposition, RelationshipStoreError> {
+    super::admission::require_growth_in_write(
+        write,
+        staging.local_account,
+        staging.relationship_descriptor.peer_account,
+        None,
+        admission,
+    )?;
     let staging_bytes = encode_canonical_body(staging)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let document_id =
@@ -1866,6 +2029,7 @@ fn stage_in_write(
     }
 
     if let Err(error) = apply_usage_delta(
+        write,
         &mut account_usage,
         &mut directory_usage,
         0,
@@ -1942,6 +2106,33 @@ fn stage_in_write(
     quarantine::ensure_empty_frontier(write, staging.local_account)?;
     let frontier = quarantine::validate_frontier_in_write(write, staging.local_account)?;
     reservation.increment_publication_gate()?;
+    let target = staging
+        .records
+        .as_slice()
+        .iter()
+        .find(|record| {
+            record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+                && record.event_id == Some(staging.target_event_id)
+        })
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    let event = decode_canonical_body::<SignedRelationshipEvent>(target.value.as_slice())
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    if event.unsigned.id_body.event_kind == hub_core::wire::RelationshipEventKind::CONTACT_REQUESTED
+    {
+        let request =
+            decode_canonical_body::<hub_core::relationship::RelationshipContactRequested>(
+                event.unsigned.id_body.event_body.as_slice(),
+            )
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        super::retirement::record_inbound_in_write(
+            write,
+            staging.local_account,
+            staging.relationship_descriptor.peer_account,
+            request.request_id,
+            event.unsigned.event_id,
+            reservation.is_retired() || admission.is_some_and(|proof| proof.ended_pair),
+        )?;
+    }
     write
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
         .map_err(StoreError::from)?
@@ -2505,10 +2696,7 @@ mod prepared_authority_source_tests {
             source,
             "fn validate_staged_governance_against_prepared_authority(",
         );
-        let card_writer = body(
-            source,
-            "pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(",
-        );
+        let card_writer = body(source, "fn receive_prepared_relationship_growth_inner<F>(");
         assert!(admission.contains("evaluation.historical()"));
         assert!(staging.contains("historical_governance.operations()"));
         assert!(staging.contains("RELATIONSHIP_STAGING_GOVERNANCE"));

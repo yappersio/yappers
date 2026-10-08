@@ -195,7 +195,7 @@ pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
-    audit_pending_index, migrate_to_87_in_write, rebuild_pending_index,
+    audit_pending_index, migrate_to_87_in_write, rebuild_pending_index, retirement_blocked_in_write,
 };
 use pending_index::{decode_pending_index_key, pending_route_bounds, reindex_pending_in_write};
 use support::*;

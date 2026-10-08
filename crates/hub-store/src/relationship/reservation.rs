@@ -28,6 +28,8 @@ pub(super) struct RelationshipPeerReservationState(u16);
 impl RelationshipPeerReservationState {
     pub(super) const RESERVED: Self = Self(1);
     pub(super) const MATERIALIZED: Self = Self(2);
+    pub(super) const RETIRED_RESERVED: Self = Self(3);
+    pub(super) const RETIRED_MATERIALIZED: Self = Self(4);
 }
 
 impl Serialize for RelationshipPeerReservationState {
@@ -47,6 +49,8 @@ impl<'de> Deserialize<'de> for RelationshipPeerReservationState {
         match u16::deserialize(deserializer)? {
             1 => Ok(Self::RESERVED),
             2 => Ok(Self::MATERIALIZED),
+            3 => Ok(Self::RETIRED_RESERVED),
+            4 => Ok(Self::RETIRED_MATERIALIZED),
             value => Err(de::Error::custom(format_args!(
                 "unknown relationship peer reservation state {value}"
             ))),
@@ -71,6 +75,7 @@ pub(crate) struct RelationshipReservationReadSnapshot {
     pub(crate) document_id: DocumentId,
     pub(crate) descriptor: RelationshipDocumentIdBody,
     pub(crate) materialized: bool,
+    pub(crate) retired: bool,
     pub(crate) publication_gate_count: u32,
     pub(crate) hold: Option<RelationshipPeerHold>,
 }
@@ -101,15 +106,17 @@ pub(crate) fn account_snapshot_in_read(
             ));
         }
         let materialized = reservation.is_materialized();
+        let retired = reservation.is_retired();
         snapshots.push(RelationshipReservationReadSnapshot {
             local_account,
             document_id: reservation.document_id,
             descriptor: reservation.descriptor,
             materialized,
+            retired,
             publication_gate_count: reservation.publication_gate_count,
             hold: reservation.hold,
         });
-        if snapshots.len() > hub_core::limits::MAX_RELATIONSHIP_PEERS {
+        if snapshots.len() > super::retirement::MAX_RETAINED_RELATIONSHIP_PEERS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
     }
@@ -181,7 +188,7 @@ pub(crate) fn reserve_pairing_catalog_in_write(
     let encoded = additions
         .into_iter()
         .map(|(document_id, descriptor)| {
-            apply_usage_delta(&mut account_usage, &mut directory_usage, 0, 0, true)?;
+            apply_usage_delta(write, &mut account_usage, &mut directory_usage, 0, 0, true)?;
             let reservation =
                 RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
             Ok((document_id, encode(&reservation)?))
@@ -214,7 +221,11 @@ pub(crate) fn reserve_sibling_catalog_in_write(
     write: &redb::WriteTransaction,
     local_account: AccountId,
     entries: &[CatalogEntry],
+    admission: Option<&super::PreparedRelationshipCatalogGrowthAdmission>,
 ) -> Result<(), RelationshipStoreError> {
+    if let Some(proof) = admission {
+        proof.check_in_write(write, local_account, entries)?;
+    }
     let existing = account_snapshot_in_write(write, local_account)?
         .into_iter()
         .map(|reservation| reservation.document_id)
@@ -244,13 +255,18 @@ pub(crate) fn reserve_sibling_catalog_in_write(
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
+    if admission.is_none()
+        && (account_usage.peer_reservation_count as usize).saturating_add(additions.len()) > 1024
+    {
+        return Err(RelationshipStoreError::SnapshotSizeQuota);
+    }
     {
         let mut reservations = write
             .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
             .map_err(StoreError::from)?;
         for (document_id, descriptor) in additions {
             let (mut account, mut directory) = (account_usage.clone(), directory_usage.clone());
-            if apply_usage_delta(&mut account, &mut directory, 0, 0, true).is_err() {
+            if apply_usage_delta(write, &mut account, &mut directory, 0, 0, true).is_err() {
                 break;
             }
             let reservation =
@@ -357,7 +373,7 @@ pub(crate) fn install_reserved_for_test(
     let reservation = RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
     let mut account_usage = read_account_usage(write, local_account).unwrap();
     let mut directory_usage = read_directory_usage(write).unwrap();
-    apply_usage_delta(&mut account_usage, &mut directory_usage, 0, 0, true).unwrap();
+    apply_usage_delta(write, &mut account_usage, &mut directory_usage, 0, 0, true).unwrap();
     write
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
         .unwrap()
@@ -419,15 +435,17 @@ where
             ));
         }
         let materialized = reservation.is_materialized();
+        let retired = reservation.is_retired();
         snapshots.push(RelationshipReservationReadSnapshot {
             local_account,
             document_id: reservation.document_id,
             descriptor: reservation.descriptor,
             materialized,
+            retired,
             publication_gate_count: reservation.publication_gate_count,
             hold: reservation.hold,
         });
-        if snapshots.len() > hub_core::limits::MAX_RELATIONSHIP_PEERS {
+        if snapshots.len() > super::retirement::MAX_RETAINED_RELATIONSHIP_PEERS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
     }
@@ -491,14 +509,39 @@ impl RelationshipPeerReservation {
     }
 
     pub(crate) fn is_materialized(&self) -> bool {
-        self.state == RelationshipPeerReservationState::MATERIALIZED
+        matches!(
+            self.state,
+            RelationshipPeerReservationState::MATERIALIZED
+                | RelationshipPeerReservationState::RETIRED_MATERIALIZED
+        )
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        matches!(
+            self.state,
+            RelationshipPeerReservationState::RETIRED_RESERVED
+                | RelationshipPeerReservationState::RETIRED_MATERIALIZED
+        )
+    }
+
+    pub(super) fn set_retired(&mut self, retired: bool) {
+        self.state = match (self.is_materialized(), retired) {
+            (false, false) => RelationshipPeerReservationState::RESERVED,
+            (true, false) => RelationshipPeerReservationState::MATERIALIZED,
+            (false, true) => RelationshipPeerReservationState::RETIRED_RESERVED,
+            (true, true) => RelationshipPeerReservationState::RETIRED_MATERIALIZED,
+        };
     }
 
     pub(super) fn materialize(&mut self) -> Result<bool, RelationshipStoreError> {
         if self.is_materialized() {
             return Ok(false);
         }
-        self.state = RelationshipPeerReservationState::MATERIALIZED;
+        self.state = if self.is_retired() {
+            RelationshipPeerReservationState::RETIRED_MATERIALIZED
+        } else {
+            RelationshipPeerReservationState::MATERIALIZED
+        };
         self.validate()?;
         Ok(true)
     }

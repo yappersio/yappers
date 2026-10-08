@@ -812,7 +812,16 @@ fn retirement_maps_survive_build_and_checkpoint_without_changing_legacy_bytes() 
         [42; 32],
     )
     .unwrap();
-    assert_eq!(with.snapshot(), without.snapshot());
+    assert!(with.snapshot().id_body.contacts.is_empty());
+    assert!(with.snapshot().id_body.relationship_heads.is_empty());
+    assert_eq!(
+        with.snapshot().id_body.source_heads,
+        without.snapshot().id_body.source_heads
+    );
+    assert_eq!(
+        with.snapshot().id_body.manifest,
+        without.snapshot().id_body.manifest
+    );
     assert_eq!(
         with.retirements(),
         &BTreeMap::from([(peer.account, retire.unsigned.operation_id)])
@@ -859,7 +868,16 @@ fn retirement_maps_survive_build_and_checkpoint_without_changing_legacy_bytes() 
     let legacy = prepare_account_view_checkpoint(&without, frontier, BTreeMap::new()).unwrap();
     assert_eq!(checkpoint.retirements(), with.retirements());
     let bytes = encode_canonical_body(checkpoint.checkpoint()).unwrap();
-    assert_eq!(bytes, encode_canonical_body(legacy.checkpoint()).unwrap());
+    assert_eq!(
+        checkpoint.checkpoint().frontier,
+        legacy.checkpoint().frontier
+    );
+    let legacy_bytes = encode_canonical_body(legacy.checkpoint()).unwrap();
+    let decoded_legacy: AccountViewCheckpoint = decode_canonical_body(&legacy_bytes).unwrap();
+    assert_eq!(
+        encode_canonical_body(&decoded_legacy).unwrap(),
+        legacy_bytes
+    );
     let restored: AccountViewCheckpoint = decode_canonical_body(&bytes).unwrap();
     assert_eq!(encode_canonical_body(&restored).unwrap(), bytes);
     let rebuilt_policies = policies(&local, &ended, &[retire.clone()]);

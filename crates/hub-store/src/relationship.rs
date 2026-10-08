@@ -1,5 +1,6 @@
 //! Durable, fork-preserving relationship lane evidence.
 
+mod admission;
 mod audit;
 mod codec;
 pub(crate) mod keys;
@@ -8,7 +9,9 @@ pub(crate) mod quarantine;
 mod reduction;
 mod repository;
 pub(crate) mod reservation;
+pub(crate) mod retirement;
 mod sync;
+pub use retirement::RelationshipLegacyInboundOrderPage;
 
 pub(crate) use audit::audit;
 pub(crate) use publication::{
@@ -20,6 +23,9 @@ pub(crate) use repository::{
 pub(crate) use reservation::reserve_pairing_catalog_in_write;
 pub(crate) use sync::apply_document_usage;
 
+pub use admission::{
+    PreparedRelationshipCatalogGrowthAdmission, PreparedRelationshipGrowthAdmission,
+};
 #[allow(unused_imports)]
 pub use publication::{
     AuthoredRelationshipPublication, MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT,
@@ -44,10 +50,20 @@ pub use repository::{
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, RelationshipAppendOutcome, RelationshipLaneSnapshot,
     RelationshipRepository, RelationshipUsageSnapshot,
 };
+pub use retirement::{
+    PreparedRelationshipRetirement, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
+    RelationshipRetirementOutcome,
+};
 pub use sync::SyncedRelationshipCommit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelationshipStoreError {
+    #[error("retired relationship storage is full; compaction is not available")]
+    RetiredStorageQuota,
+    #[error("relationship snapshot growth exceeds the encoded admission budget")]
+    SnapshotSizeQuota,
+    #[error("relationship retirement or admission evidence changed")]
+    RetirementCasConflict,
     #[error(transparent)]
     Store(#[from] crate::StoreError),
     #[error(transparent)]

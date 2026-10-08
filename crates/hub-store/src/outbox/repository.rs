@@ -216,7 +216,48 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
-            Some((local_account, target_event_id, verified_lane, records)),
+            Some((local_account, target_event_id, verified_lane, records, None)),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Local relationship growth consumes its trusted size/evidence guard in
+    /// the same transaction as outbox allocation and relationship publication.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_with_authored_relationship_admission<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        entropy: &mut E,
+        mut build: F,
+        local_account: AccountId,
+        target_event_id: RelationshipEventId,
+        verified_lane: &RelationshipLaneReduction,
+        records: &[RelationshipDocumentRecord],
+        admission: &crate::relationship::PreparedRelationshipGrowthAdmission,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+            Some((
+                local_account,
+                target_event_id,
+                verified_lane,
+                records,
+                Some(admission),
+            )),
             None,
             None,
             None,
@@ -305,6 +346,7 @@ impl<'store> OutboxRepository<'store> {
             RelationshipEventId,
             &RelationshipLaneReduction,
             &[RelationshipDocumentRecord],
+            Option<&crate::relationship::PreparedRelationshipGrowthAdmission>,
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
         content_provider_claim: Option<ContentProviderClaimHook<'_>>,
@@ -357,6 +399,7 @@ impl<'store> OutboxRepository<'store> {
             RelationshipEventId,
             &RelationshipLaneReduction,
             &[RelationshipDocumentRecord],
+            Option<&crate::relationship::PreparedRelationshipGrowthAdmission>,
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
         content_provider_claim: Option<&ContentProviderClaimHook<'_>>,
@@ -713,13 +756,15 @@ impl<'store> OutboxRepository<'store> {
             &write,
             &crate::PacketActivityRecord::sent(&delivery.envelope)?,
         )?;
-        if let Some((local_account, target_event_id, verified_lane, records)) = authored {
+        if let Some((local_account, target_event_id, verified_lane, records, admission)) = authored
+        {
             crate::relationship::publish_authored_relationship_in_write(
                 &write,
                 local_account,
                 target_event_id,
                 verified_lane,
                 records,
+                admission,
             )?;
         }
         if let Some(provider) = content_provider_claim {

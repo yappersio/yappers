@@ -10,6 +10,73 @@ use redb::ReadableTableMetadata;
 
 const PENDING_INDEX_KEY_BYTES: usize = 2 * AccountId::BYTE_LEN + DeliveryId::BYTE_LEN;
 
+/// Retirement may not strand owned controls, including future retry rows.
+/// If128 examined rows do not prove this route empty of controls, fail closed;
+/// neither an ordinary due prefix nor a sender-wide prefix is sufficient.
+pub(crate) fn retirement_blocked_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<bool, OutboxStoreError> {
+    let (start, end) = pending_route_bounds(local, peer);
+    let index = write
+        .open_table(schema::OUTBOX_PENDING_ROUTES)
+        .map_err(StoreError::from)?;
+    let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+    let revisions = write
+        .open_table(schema::OUTBOX_REVISIONS)
+        .map_err(StoreError::from)?;
+    let mut examined = 0;
+    for row in index
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .take(128)
+    {
+        examined += 1;
+        let (key, deadline) = row.map_err(StoreError::from)?;
+        let (sender, recipient, id) = decode_pending_index_key(key.value())?;
+        let meta = outbox
+            .get(id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(OutboxStoreError::Corrupt(
+                "pending retirement route has no delivery",
+            ))?;
+        let meta = decode_meta(meta.value())?;
+        if sender != local
+            || recipient != peer
+            || meta.sender.account_id != local
+            || meta.to_account != peer
+            || meta.state != OutboxState::Pending
+            || meta.next_retry_at_ms != deadline.value()
+        {
+            return Err(OutboxStoreError::Corrupt(
+                "pending retirement route mismatches delivery",
+            ));
+        }
+        let encoded = revisions
+            .get(revision_key(id, meta.active_revision).as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(OutboxStoreError::Corrupt(
+                "pending retirement revision is missing",
+            ))?;
+        let envelope = decode_revision(encoded.value())?;
+        if envelope.from_account != local
+            || envelope.to_account != peer
+            || envelope.delivery_id != id
+        {
+            return Err(OutboxStoreError::Corrupt(
+                "pending retirement envelope mismatches route",
+            ));
+        }
+        if envelope.kind == PacketKind::FRIEND_REQUEST
+            || envelope.kind == PacketKind::FRIEND_DECISION
+        {
+            return Ok(true);
+        }
+    }
+    Ok(examined == 128)
+}
+
 /// Continuation within one sender's pending rows. It carries no delivery metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingRouteCursor([u8; PENDING_INDEX_KEY_BYTES]);

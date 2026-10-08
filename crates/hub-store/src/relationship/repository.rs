@@ -22,7 +22,7 @@ use super::{
 pub const MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT: u64 = 4_096;
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT: u64 = 4 * 1024 * 1024;
 pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = hub_core::limits::MAX_RELATIONSHIP_PEERS as u64;
-pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 4_096;
+pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 16_384;
 pub const MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION: usize =
     hub_core::limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS - 1;
 pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
@@ -49,6 +49,8 @@ pub struct RelationshipUsageSnapshot {
     pub event_count: u64,
     pub event_bytes: u64,
     pub peer_reservation_count: u32,
+    pub retired_peer_reservation_count: u32,
+    pub retained_peer_reservation_count: u32,
     pub materialized_document_count: u32,
     pub record_count: u64,
     pub saved_document_bytes: u64,
@@ -85,7 +87,7 @@ impl<'store> RelationshipRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        let outcome = append_verified_lane_in_write(&write, local_account, verified)?;
+        let outcome = append_verified_lane_in_write(&write, local_account, verified, None)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -160,10 +162,20 @@ impl<'store> RelationshipRepository<'store> {
                 "relationship usage key mismatches value",
             ));
         }
+        let retired = super::retirement::retired_count_in_read(&read, local_account)?;
+        let live = u64::from(usage.peer_reservation_count)
+            .checked_sub(retired)
+            .ok_or(RelationshipStoreError::Corrupt(
+                "retired count exceeds retained reservations",
+            ))?;
         Ok(RelationshipUsageSnapshot {
             event_count: usage.event_count,
             event_bytes: usage.event_bytes,
-            peer_reservation_count: usage.peer_reservation_count,
+            peer_reservation_count: u32::try_from(live)
+                .map_err(|_| RelationshipStoreError::PeerQuotaExceeded)?,
+            retired_peer_reservation_count: u32::try_from(retired)
+                .map_err(|_| RelationshipStoreError::RetiredStorageQuota)?,
+            retained_peer_reservation_count: usage.peer_reservation_count,
             materialized_document_count: usage.materialized_document_count,
             record_count: usage.record_count,
             saved_document_bytes: usage.saved_document_bytes,
@@ -180,12 +192,20 @@ pub(super) fn append_verified_lane_in_write(
     write: &redb::WriteTransaction,
     local_account: AccountId,
     verified: &RelationshipLaneReduction,
+    admission: Option<&super::admission::CheckedRelationshipGrowthAdmission>,
 ) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
     if verified.overflow_witness().is_some() {
         return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine);
     }
     let selector = verified.selector();
     let (descriptor, document_id) = relationship_document(local_account, selector)?;
+    super::admission::require_growth_in_write(
+        write,
+        local_account,
+        descriptor.peer_account,
+        Some(selector),
+        admission,
+    )?;
     let provided = prepare_verified_events(selector, verified.verified_events())?;
     let structural = reduction::reduce(selector, &provided.events)?;
     let persisted = structural.persisted(local_account, selector, &provided.events)?;
@@ -287,6 +307,7 @@ pub(super) fn append_verified_lane_in_write(
     }
 
     apply_usage_delta(
+        write,
         &mut account_usage,
         &mut directory_usage,
         u64::try_from(new_ids.len())
@@ -646,6 +667,7 @@ pub(crate) fn read_directory_usage(
 }
 
 pub(super) fn apply_usage_delta(
+    write: &redb::WriteTransaction,
     account: &mut repository_usage::RelationshipUsage,
     directory: &mut repository_usage::RelationshipDirectoryUsage,
     event_count: u64,
@@ -673,15 +695,30 @@ pub(super) fn apply_usage_delta(
         .filter(|bytes| *bytes <= MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY)
         .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
     if new_reservation {
+        let (retired, directory_retired) =
+            super::retirement::retired_counts_in_write(write, account.local_account)?;
+        if u64::from(account.peer_reservation_count)
+            .checked_sub(retired)
+            .ok_or(RelationshipStoreError::Corrupt(
+                "retired count exceeds retained reservations",
+            ))?
+            >= MAX_RELATIONSHIP_PEERS_PER_ACCOUNT
+            || u64::from(directory.peer_reservation_count)
+                .checked_sub(directory_retired)
+                .ok_or(RelationshipStoreError::Corrupt(
+                    "directory retired count exceeds retained reservations",
+                ))?
+                >= MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
+        {
+            return Err(RelationshipStoreError::PeerQuotaExceeded);
+        }
         account.peer_reservation_count = account
             .peer_reservation_count
             .checked_add(1)
-            .filter(|count| u64::from(*count) <= MAX_RELATIONSHIP_PEERS_PER_ACCOUNT)
             .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
         directory.peer_reservation_count = directory
             .peer_reservation_count
             .checked_add(1)
-            .filter(|count| u64::from(*count) <= MAX_RELATIONSHIP_PEERS_PER_DIRECTORY)
             .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
         account.peer_reservation_bytes = account
             .peer_reservation_bytes
