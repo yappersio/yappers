@@ -785,6 +785,7 @@ open_u16_registry!(
         SPACE_DIRECTORY_JOINED = 15,
         SPACE_DIRECTORY_LEFT = 16,
         ACCOUNT_CHECKPOINT = 17,
+        DEVICE_FEATURES = 18,
     }
 );
 closed_u16_registry!(

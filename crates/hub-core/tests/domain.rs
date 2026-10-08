@@ -72,6 +72,7 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::SPACE_DIRECTORY_JOINED, 15),
         (AccountOperationKind::SPACE_DIRECTORY_LEFT, 16),
         (AccountOperationKind::ACCOUNT_CHECKPOINT, 17),
+        (AccountOperationKind::DEVICE_FEATURES, 18),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
@@ -85,7 +86,7 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
     // checkpoint, 12-14 the retired legacy room-membership records, all
     // reserved. The registry is open: an unknown code decodes, and is not
     // known.
-    for code in [0_u8, 10, 11, 12, 13, 14, 18] {
+    for code in [0_u8, 10, 11, 12, 13, 14, 19] {
         assert!(
             !postcard::from_bytes::<AccountOperationKind>(&[code])
                 .unwrap()
@@ -122,6 +123,21 @@ fn space_directory_contract_names_and_limits_are_exact() {
 
 #[test]
 fn every_kind_accepts_its_selected_canonical_body() {
+    let declaration = hub_core::domain::DeviceFeatures {
+        version: WireVersion::new(),
+        features: hub_core::domain::DEVICE_FEATURE_CORE_ROTATION_V1,
+        ext: Default::default(),
+    };
+    assert_eq!(encode_canonical_body(&declaration).unwrap(), [1, 1]);
+    assert_carrier_roundtrip(AccountOperationKind::DEVICE_FEATURES, declaration);
+    assert_carrier_roundtrip(
+        AccountOperationKind::DEVICE_FEATURES,
+        hub_core::domain::DeviceFeatures {
+            version: WireVersion::new(),
+            features: u64::MAX,
+            ext: Default::default(),
+        },
+    );
     let peer = account(7);
     let request_id = request(8);
     let reference = operation_id(9);

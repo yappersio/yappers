@@ -29,7 +29,14 @@ pub struct AccountDocumentDescriptor {
 
 impl AccountDocumentDescriptor {
     pub fn account_core(account_id: AccountId) -> Result<Self, DocumentError> {
-        Self::for_partition(account_id, DocumentKind::ACCOUNT_CORE, 0, 1)
+        Self::account_core_generation(account_id, 1)
+    }
+
+    pub fn account_core_generation(
+        account_id: AccountId,
+        generation: u32,
+    ) -> Result<Self, DocumentError> {
+        Self::for_partition(account_id, DocumentKind::ACCOUNT_CORE, 0, generation)
     }
 
     pub fn note(
@@ -98,9 +105,7 @@ impl AccountDocumentDescriptor {
         if self.body.version != WireVersion::new() || self.body.generation == 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
-        if self.body.document_kind == DocumentKind::ACCOUNT_CORE
-            && (self.body.partition != 0 || self.body.generation != 1)
-        {
+        if self.body.document_kind == DocumentKind::ACCOUNT_CORE && self.body.partition != 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
         if self.body.document_kind == DocumentKind::ACTIVITY {

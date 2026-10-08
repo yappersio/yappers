@@ -124,6 +124,17 @@ pub struct ContactRequested {
     pub ext: OpaqueExtensions,
 }
 
+/// AL6 capability declaration of the signing device. Unknown feature bits
+/// remain available to newer peers; only declared bits enable local behavior.
+pub const DEVICE_FEATURE_CORE_ROTATION_V1: u64 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceFeatures {
+    pub version: WireVersion,
+    pub features: u64,
+    pub ext: OpaqueExtensions,
+}
+
 /// The reducer validates every referenced operation's owner, peer, request and kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactAccepted {
@@ -306,6 +317,8 @@ impl AccountOperationPayload {
             decode_canonical_body::<SpaceDirectoryLeft>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT {
             decode_canonical_body::<AccountCheckpoint>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::DEVICE_FEATURES {
+            decode_canonical_body::<DeviceFeatures>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::unknown(self.operation_kind.code()));
         };
@@ -384,6 +397,7 @@ macro_rules! canonical_domain_body {
 }
 
 canonical_domain_body!(
+    DeviceFeatures => "device-features-v1",
     ContactRequested => "contact-requested-v1",
     ContactAccepted => "contact-accepted-v1",
     AccountRequestIgnored => "request-ignored-v1",
