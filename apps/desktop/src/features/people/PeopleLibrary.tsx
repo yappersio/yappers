@@ -29,6 +29,8 @@ import { initialFriendRequestSession } from "./friendRequestSession";
 import { buildPeopleLibrary, countIncomingFriendRequests } from "./peopleModel";
 import { PeopleList, type PeopleCollection } from "./PeopleList";
 import { PeopleNav } from "./PeopleNav";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileFriendsToolbar } from "../../mobile/MobileFriendsToolbar";
 import { PersonCard } from "./PersonCard";
 import {
   peopleSessionStore,
@@ -228,6 +230,8 @@ export function PeopleLibrary({
         onPrepareInvite={() => void prepareInvite()}
         preparingInvite={preparingInvite || (friendInvite === null && !inviteAttempted)}
       />
+      {isMobileRuntime() && <MobileFriendsToolbar active={collection} count={countIncomingFriendRequests(contacts)}
+        disabled={profile === null} query={query} onQueryChange={setQuery} onSelect={setCollection} onAdd={openAddFriend} />}
       <PeopleList
         accountId={accountId}
         collection={collection}
