@@ -2273,6 +2273,7 @@ async fn run(
     // When each attempt of `in_flight` started, for the dials it holds
     // ([`holding_dials`]).
     let mut dial_started: HashMap<tokio::task::Id, Instant> = HashMap::new();
+    let mut visit_attempts: BTreeSet<tokio::task::Id> = BTreeSet::new();
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
     #[cfg(test)]
     let mut outbound_install_pause: Option<OutboundInstallPause> = None;
@@ -2466,6 +2467,8 @@ async fn run(
                 inbound_endpoints.invalidate_authority(local_account_id);
             }
             reap_finished_sessions(
+                &app,
+                &mut priorities,
                 local_account_id,
                 device.device_id(),
                 &mut active_sessions,
@@ -2658,6 +2661,12 @@ async fn run(
                     outbound_install_pause.take(),
                 ));
                 in_flight.insert(abort_handle.id(), key);
+                if priorities
+                    .allocation(&app, key.0)
+                    .is_some_and(|allocation| allocation.visit_only)
+                {
+                    visit_attempts.insert(abort_handle.id());
+                }
                 dial_started.insert(abort_handle.id(), now);
                 #[cfg(any(test, feature = "scale-lab"))]
                 super::metrics::record_session_event(super::metrics::SessionEvent::Dialed);
@@ -2900,6 +2909,7 @@ async fn run(
                     };
                     let mut completed_room = in_flight.get(&task_id).map(|key| key.0);
                     dial_started.remove(&task_id);
+                    let visit_attempt = visit_attempts.remove(&task_id);
                     let hidden_directory = directory
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -2984,6 +2994,7 @@ async fn run(
                                     space_hidden_here(&app, local_account_id, room_id, directory)
                                 });
                                 if hidden {
+                                    if visit_attempt { priorities.note_visit_end(room_id, false, Instant::now()); }
                                     tracing::info!(
                                         account = ?local_account_id,
                                         room = ?room_id,
@@ -2994,6 +3005,8 @@ async fn run(
                                     );
                                     let _ = handle.stop().await;
                                 } else {
+                                    let installed_slot = (key.0, key.1, handle.peer_device_id());
+                                    let installed_task = handle.task_id();
                                     install_session(
                                         &mut sessions,
                                         &mut recent,
@@ -3004,11 +3017,16 @@ async fn run(
                                         true,
                                     )
                                     .await;
+                                    if visit_attempt && let Some(entry) = sessions.get_mut(&installed_slot)
+                                        && entry.handle.task_id() == installed_task {
+                                        entry.visit = true;
+                                    }
                                     retries.note_connected(key);
                                     bootstrap_failures.remove(&room_id);
                                 }
                             }
                             Some(OutboundAttemptOutcome::Ordinary(None)) => {
+                                if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
@@ -3067,6 +3085,7 @@ async fn run(
                             // and its `redemption_reply`, taken above, has
                             // already simply dropped by now.
                             None => {
+                                if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
                                 if redemption_reply.is_none() {
                                     schedule_retry(&mut retries, key, Instant::now(), None);
                                 }
@@ -4195,6 +4214,8 @@ fn lab_note_session_end(
 /// waits at least [`REDIAL_YIELD`] (see the module doc's "Reconnect
 /// discipline").
 async fn reap_finished_sessions(
+    app: &Arc<HubApp>,
+    priorities: &mut PriorityRuntime,
     local_account_id: AccountId,
     local_device_id: DeviceId,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
@@ -4213,7 +4234,15 @@ async fn reap_finished_sessions(
         let key = slot_key(&slot);
         if let Some(entry) = sessions.remove(&slot) {
             completed.remove(&entry.handle.task_id());
+            let completion = entry.handle.opening_completion_guard();
             let result = entry.handle.stop().await;
+            if entry.visit {
+                priorities.note_visit_end(
+                    slot.0,
+                    result.is_ok() && completion.complete_at(app, slot.0),
+                    Instant::now(),
+                );
+            }
             let end = SessionEnd::of(&result);
             #[cfg(any(test, feature = "scale-lab"))]
             super::metrics::record_session_event(end.event());

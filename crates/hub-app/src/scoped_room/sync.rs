@@ -1156,31 +1156,58 @@ pub struct ScopedSyncHandle {
     peer_endpoint_id: IrohEndpointId,
 }
 
+/// Local close accounting only; this does not grant transport authority.
+pub(super) struct OpeningCompletionGuard {
+    opening: Opening,
+    peer: AccountId,
+}
+impl OpeningCompletionGuard {
+    pub(super) fn complete_at(&self, app: &Arc<HubApp>, room: RoomId) -> bool {
+        current_opening_status(&self.opening, self.peer, app, room) == OpeningStatus::Complete
+    }
+}
+
+fn current_opening_status(
+    opening: &Opening,
+    peer: AccountId,
+    app: &Arc<HubApp>,
+    room: RoomId,
+) -> OpeningStatus {
+    let status = opening.status();
+    if status != OpeningStatus::Complete {
+        return status;
+    }
+    let snapshot = opening.local_snapshot();
+    let current = visible_scopes_for_peer(app, room, peer)
+        .map_err(ScopedSyncError::from)
+        .and_then(|scopes| scope_topics(&scopes));
+    let valid = current.is_ok_and(|topics| {
+        topics.len() == snapshot.len()
+            && topics.iter().all(|topic| {
+                topic_heads_digest(app.store(), room, *topic).ok() == snapshot.get(topic).copied()
+            })
+    });
+    if !valid {
+        opening.request_refresh();
+        OpeningStatus::Advertised
+    } else {
+        status
+    }
+}
+
 impl ScopedSyncHandle {
     pub(crate) fn opening_status(&self) -> OpeningStatus {
         self.opening.status()
     }
     pub(crate) fn opening_status_at(&self, app: &Arc<HubApp>, room: RoomId) -> OpeningStatus {
-        let status = self.opening.status();
-        if status != OpeningStatus::Complete {
-            return status;
-        }
-        let snapshot = self.opening.local_snapshot();
-        let current = visible_scopes_for_peer(app, room, self.opening_peer)
-            .map_err(ScopedSyncError::from)
-            .and_then(|scopes| scope_topics(&scopes));
-        let valid = current.is_ok_and(|topics| {
-            topics.len() == snapshot.len()
-                && topics.iter().all(|topic| {
-                    topic_heads_digest(app.store(), room, *topic).ok()
-                        == snapshot.get(topic).copied()
-                })
-        });
-        if !valid {
-            self.opening.request_refresh();
-            OpeningStatus::Advertised
-        } else {
-            status
+        current_opening_status(&self.opening, self.opening_peer, app, room)
+    }
+
+    /// Retains the live opening state across the consuming `stop` await.
+    pub(super) fn opening_completion_guard(&self) -> OpeningCompletionGuard {
+        OpeningCompletionGuard {
+            opening: self.opening.clone(),
+            peer: self.opening_peer,
         }
     }
     #[cfg(test)]

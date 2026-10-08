@@ -89,6 +89,7 @@ pub(super) struct PriorityRuntime {
     budget_slots: BTreeSet<SessionSlot>,
     legacy_rooms: BTreeSet<RoomId>,
     last_visit: BTreeMap<RoomId, Instant>,
+    visit_retry_until: BTreeMap<RoomId, Instant>,
     visit_cursor: Option<RoomId>,
     protected_rotating: bool,
     effective_limit: usize,
@@ -203,7 +204,7 @@ impl PriorityRuntime {
             if let Some(slot) = victims.first().copied() {
                 if let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot)) {
                     // This is an interrupted attempt, never completed evidence.
-                    self.failed_visits = self.failed_visits.saturating_add(1);
+                    self.note_visit_end(slot.0, false, Instant::now());
                     let _ = entry.handle.stop().await;
                     self.budget_slots.remove(&slot);
                 }
@@ -259,7 +260,11 @@ impl PriorityRuntime {
                 Duration::from_secs(60)
             };
             let (first, last) = room_session_bounds(room);
-            if !self.visitable_rooms.contains(&room)
+            if self
+                .visit_retry_until
+                .get(&room)
+                .is_some_and(|until| now < *until)
+                || !self.visitable_rooms.contains(&room)
                 || self.legacy_rooms.contains(&room)
                 || self
                     .allocation(app, room)
@@ -436,9 +441,6 @@ impl PriorityRuntime {
                     || visits >= 2
                     || kept + visits >= 48
                 {
-                    if status != sync::OpeningStatus::Complete {
-                        self.failed_visits = self.failed_visits.saturating_add(1);
-                    }
                     victims.push(*slot);
                     if protected_keys.contains(slot) {
                         self.protected_rotating = true;
@@ -454,15 +456,17 @@ impl PriorityRuntime {
         victims.dedup();
         for slot in victims {
             if let Some(entry) = sessions.remove(&slot) {
-                let complete = entry.visit
-                    && entry.handle.opening_status_at(app, slot.0) == sync::OpeningStatus::Complete;
+                let completion = entry.handle.opening_completion_guard();
                 let clean = entry.handle.stop().await.is_ok();
-                if complete && clean {
-                    self.completed_visits = self.completed_visits.saturating_add(1);
+                if entry.visit {
+                    self.note_visit_end(
+                        slot.0,
+                        clean && completion.complete_at(app, slot.0),
+                        Instant::now(),
+                    );
                 }
                 changed.insert(slot.0);
                 self.budget_slots.remove(&slot);
-                self.last_visit.insert(slot.0, now);
             }
         }
         self.budget_slots
@@ -533,14 +537,20 @@ impl PriorityRuntime {
                 continue;
             };
             let count = counts.entry(key.0).or_default();
+            let retry_ready = self
+                .visit_retry_until
+                .get(&key.0)
+                .is_none_or(|until| Instant::now() >= *until);
             let allow = if protected.contains(&key) {
-                total < 48usize.saturating_sub(reserve)
+                retry_ready
+                    && total < 48usize.saturating_sub(reserve)
                     && self
                         .last_visit
                         .get(&key.0)
                         .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
             } else if allocation.visit_only {
-                visits < 2
+                retry_ready
+                    && visits < 2
                     && *count == 0
                     && total < 48
                     && self
@@ -555,7 +565,8 @@ impl PriorityRuntime {
                 *count += 1;
                 if allocation.visit_only {
                     visits += 1;
-                    self.last_visit.insert(key.0, Instant::now());
+                    // Selection precedes dial-token admission; a deferred
+                    // target is not an attempted or completed visit.
                 }
                 accepted.push(key);
             } else if protected.contains(&key) {
@@ -566,15 +577,59 @@ impl PriorityRuntime {
         accepted
     }
 
+    pub(super) fn note_visit_end(&mut self, room: RoomId, complete: bool, now: Instant) {
+        if !self.inputs.contains_key(&room) {
+            return;
+        }
+        if complete {
+            self.completed_visits = self.completed_visits.saturating_add(1);
+            self.last_visit.insert(room, now);
+            self.visit_retry_until.remove(&room);
+        } else {
+            self.failed_visits = self.failed_visits.saturating_add(1);
+            self.visit_retry_until
+                .insert(room, now + Duration::from_secs(10));
+        }
+    }
+
     pub(super) fn refresh(&mut self, app: &Arc<HubApp>, room: RoomId) {
         if !self.signals.contains_key(&room) && self.signals.len() >= PRIORITY_ROOM_CAP {
             self.failed = true;
             return;
         }
-        let signal = self.signals.entry(room).or_default();
-        let native_count = governance::state(app, room)
+        let state = governance::state(app, room).ok();
+        if app
+            .scoped_rooms()
+            .local_account_id()
             .ok()
-            .map(|state| state.member_count());
+            .is_some_and(|local| {
+                state
+                    .as_ref()
+                    .is_some_and(|state| state.has_joined(local) && !state.is_member(local))
+            })
+        {
+            // A proved ended incarnation cannot retain visit/retry metadata.
+            if let Some(until) = self
+                .signals
+                .get(&room)
+                .and_then(|signal| signal.pending_until)
+            {
+                self.pending_deadlines.remove(&(until, room));
+            }
+            self.signals.remove(&room);
+            self.inputs.remove(&room);
+            self.book.remove(room);
+            self.last_visit.remove(&room);
+            self.visit_retry_until.remove(&room);
+            self.visitable_rooms.remove(&room);
+            self.unread_available.remove(&room);
+            self.legacy_rooms.remove(&room);
+            self.allocation_changes.insert(room);
+            self.record_plan(app);
+            return;
+        }
+        let signal = self.signals.entry(room).or_default();
+        let native_count = state.map(|state| state.member_count());
         let siblings = app
             .scoped_rooms()
             .local_account_id()

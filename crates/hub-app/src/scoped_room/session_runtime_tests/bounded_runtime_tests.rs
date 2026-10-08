@@ -633,7 +633,14 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
     {
         assert!(
             tokio::time::Instant::now().duration_since(before) < Duration::from_secs(2),
-            "direct viewer cover waited for a distant audit or random sample"
+            "direct viewer cover waited for a distant audit or random sample; rare_attempted={}, admitted={}, budget={:?}",
+            attempts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|remote| remote.id.as_bytes() == rare.endpoint_id().as_bytes()),
+            rare_dials.load(Ordering::SeqCst),
+            runtime.session_budget_snapshot(Some(room)).await,
         );
         tokio::time::advance(Duration::from_millis(50)).await;
         settle().await;
@@ -938,8 +945,8 @@ async fn a_real_completed_catalog_cannot_close_after_a_new_local_operation() {
         .unwrap();
     assert_eq!(
         handle.opening_status_at(&owner.app, room),
-        sync::OpeningStatus::Invalid,
-        "old peer ACK cannot authorize closing over new local data"
+        sync::OpeningStatus::Advertised,
+        "old peer ACK cannot authorize closing; the new local snapshot starts an incomplete catalog"
     );
     wait_for(|| {
         governance::state(&member.app, room)
@@ -948,7 +955,19 @@ async fn a_real_completed_catalog_cannot_close_after_a_new_local_operation() {
             .unwrap_or(false)
     })
     .await;
+    wait_for(|| handle.opening_status_at(&owner.app, room) == sync::OpeningStatus::Complete).await;
+    let completion = handle.opening_completion_guard();
     handle.stop().await.unwrap();
+    assert!(completion.complete_at(&owner.app, room));
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(&owner.device, room, "After stop proof", test_now_ms())
+        .unwrap();
+    assert!(
+        !completion.complete_at(&owner.app, room),
+        "a retained clean-close proof must recheck current local heads after the stop await"
+    );
     receiver.shutdown().await.unwrap();
 }
 
