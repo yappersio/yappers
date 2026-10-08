@@ -811,6 +811,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
+        E::HostileChainCapacity { .. } => ScopedErrorKind::StorageUnavailable,
         E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
