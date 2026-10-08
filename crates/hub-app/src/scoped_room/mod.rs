@@ -4141,6 +4141,12 @@ impl ScopedRoomUseCases {
                 index::ContentJudgment::Reject(reason) => {
                     return Err(ScopedRoomError::Rejected(reason));
                 }
+                index::ContentJudgment::HostileCapacity => {
+                    return Err(ScopedRoomError::HostileChainCapacity {
+                        // N03's retained hostile-chain bound in `index`.
+                        limit: 256,
+                    });
+                }
                 // A chain refused above its store floor was cut there.
                 index::ContentJudgment::Refused { .. } => {
                     return Err(ScopedRoomError::Rejected(

@@ -240,7 +240,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
     let ignored = pending
         .app
         .friend_private_decisions()
-        .ignore(pending.local.device(0), peer, request, 2_600)
+        .ignore(&pending.local.device(0), peer, request, 2_600)
         .unwrap();
     let after_ignore = pending.app.prepare_rebuilt_account_view(account).unwrap();
     assert_eq!(after_ignore.checkpoint.pending_inbound_slots(), 0);
@@ -266,7 +266,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .app
             .friend_private_decisions()
             .evict_oldest_pending(
-                oldest.local.device(0),
+                &oldest.local.device(0),
                 AccountId::from_bytes([0xF3; 32]),
                 2_700
             )
@@ -299,7 +299,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
         fixture
             .app
             .friend_private_decisions()
-            .retire_ended(fixture.local.device(0), peer, 2_900)
+            .retire_ended(&fixture.local.device(0), peer, 2_900)
             .unwrap(),
         None,
         "a live friendship cannot be retired"
@@ -308,7 +308,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
         fixture
             .app
             .friend_private_decisions()
-            .retire_ended(fixture.local.device(1), peer, 2_901),
+            .retire_ended(&fixture.local.device(1), peer, 2_901),
         Err(FriendPrivateDecisionError::LocalDeviceMismatch)
     ));
     assert_eq!(
@@ -318,7 +318,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
     let ended = fixture
         .app
         .friend_private_decisions()
-        .remove_friend(fixture.local.device(0), peer, 3_000)
+        .remove_friend(&fixture.local.device(0), peer, 3_000)
         .unwrap();
     assert!(!ended.is_empty());
     // A queued removal remains owed; private retirement cannot suppress it.
@@ -343,7 +343,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
     let retired = fixture
         .app
         .friend_private_decisions()
-        .retire_ended(fixture.local.device(0), peer, 3_020)
+        .retire_ended(&fixture.local.device(0), peer, 3_020)
         .unwrap()
         .unwrap();
     let prepared = fixture.app.prepare_rebuilt_account_view(account).unwrap();
