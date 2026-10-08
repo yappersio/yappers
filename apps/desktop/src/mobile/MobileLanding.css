@@ -5,6 +5,17 @@
   .mobile-home-spaces { grid-column: 1 / -1; }
   .mobile-home-actions > button, .mobile-home-friends > .hub-scope-button { justify-content: flex-start; inline-size: 100%; }
   .mobile-home-friends { display: grid; grid-template-columns: minmax(0, 1fr) 48px; align-items: center; gap: var(--hub-space-2); }
+  .mobile-home-actions > button, .mobile-home-friends > button:first-child { display: grid; grid-template-columns: 24px minmax(0, 1fr) 24px; column-gap: var(--hub-space-4); align-items: center; text-align: start; }
+  .mobile-home-friends > button:first-child { grid-template-columns: 24px minmax(0, 1fr); }
+  .mobile-home-actions [data-part="icon"] { display: grid; place-items: center; inline-size: 24px; block-size: 24px; }
+  .mobile-home-actions [data-part="label-stack"] { min-inline-size: 0; text-align: start; }
+  .mobile-home-actions [data-part="trailing"] { display: grid; place-items: center; justify-self: end; inline-size: 24px; margin: 0; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-panel[data-panel="attention"]:not([data-busy]) .hub-scope-home-panel.hub-part-body { min-block-size: 0; padding: 0; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-attention.hub-part-empty { flex: none; min-height: 0; min-block-size: 0; padding: 0; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-panel[data-panel="attention"]:not([data-busy]) .hub-scope-empty-state.hub-part-root { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--hub-space-4); min-block-size: 0; padding: var(--hub-space-4); text-align: start; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-panel[data-panel="attention"]:not([data-busy]) .hub-scope-empty-state.hub-part-art { flex: 0 0 32px; inline-size: 32px; block-size: 32px; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-panel[data-panel="attention"]:not([data-busy]) .hub-scope-empty-state.hub-part-art > * { inline-size: 32px; block-size: 32px; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-panel[data-panel="attention"]:not([data-busy]) .hub-scope-empty-state.hub-part-description { margin: 0; font: var(--mobile-body); }
   .mobile-shell .hub-scope-home.hub-part-root { flex: none; }
   .mobile-shell .hub-scope-home.hub-part-panels { flex: none; }
   .mobile-shell .hub-scope-home-panel.hub-part-root { flex: none; min-block-size: 0; }
