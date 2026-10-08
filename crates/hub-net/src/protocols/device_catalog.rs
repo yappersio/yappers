@@ -1,12 +1,14 @@
 use std::{future::Future, time::Duration};
 
+#[cfg(test)]
+use hub_core::device_catalog::MAX_CATALOG_ENTRY_BYTES;
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
     device_catalog::{
         CatalogHubCardRef, CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
-        MAX_CATALOG_ENTRY_BYTES, MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS,
-        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES,
-        MAX_DEVICE_CATALOG_WIRE_BODY_BYTES, derive_catalog_hub_card_ref,
+        MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS, MAX_CATALOG_MANIFEST_BYTES,
+        MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES, MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
+        derive_catalog_hub_card_ref,
     },
     frame::FRAME_HEADER_LEN,
     ids::{CatalogId, DocumentId},

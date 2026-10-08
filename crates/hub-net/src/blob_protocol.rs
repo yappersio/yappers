@@ -114,7 +114,9 @@ impl iroh_blobs::util::RecvStream for AdmittedReader {
 struct AdmittedWriter {
     inner: iroh::endpoint::SendStream,
     admission: SharedAdmission,
-    pending: Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send>>>,
+    // The provider borrows StreamPair across awaits and requires a Sync writer.
+    // Exclusive polling uses get_mut; no mutex guard is held across an await.
+    pending: std::sync::Mutex<Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send>>>>,
     admitted: Arc<AtomicBool>,
     ready: bool,
 }
@@ -123,14 +125,17 @@ impl AdmittedWriter {
         if self.ready {
             return Poll::Ready(Ok(()));
         }
-        if self.pending.is_none() {
+        let pending = self
+            .pending
+            .get_mut()
+            .map_err(|_| io::Error::other("blob admission state unavailable"))?;
+        if pending.is_none() {
             let admission = Arc::clone(&self.admission);
-            self.pending = Some(Box::pin(
+            *pending = Some(Box::pin(
                 async move { admission.lock().await.admit().await },
             ));
         }
-        match self
-            .pending
+        match pending
             .as_mut()
             .expect("admission future")
             .as_mut()
@@ -138,7 +143,7 @@ impl AdmittedWriter {
         {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {
-                self.pending = None;
+                *pending = None;
                 self.ready = result.is_ok();
                 Poll::Ready(result)
             }
@@ -160,7 +165,7 @@ impl AsyncWrite for AdmittedWriter {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         std::task::ready!(self.poll_admit(cx))?;
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        AsyncWrite::poll_write(Pin::new(&mut self.inner), cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         std::task::ready!(self.poll_admit(cx))?;
@@ -328,7 +333,7 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
             let writer = AsyncWriteSendStream::new(AdmittedWriter {
                 inner: writer,
                 admission: Arc::clone(&admission_state),
-                pending: None,
+                pending: std::sync::Mutex::new(None),
                 admitted: admitted_flag,
                 ready: false,
             });
