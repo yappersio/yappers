@@ -14,7 +14,8 @@ import { ContactSection } from "./ContactSection";
 import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
 import { peopleSessionStore } from "./peopleSessionStore";
 
-export type PeopleCollection = "accepted" | "pending" | "ignored" | "blocked";
+import type { PeopleCollection } from "./peopleModel";
+export type { PeopleCollection } from "./peopleModel";
 
 /**
  * People's stage (design-system 9.6, 10.11): the collection title and search

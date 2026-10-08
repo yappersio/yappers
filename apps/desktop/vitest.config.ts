@@ -3,6 +3,6 @@ import viteConfig from "./vite.config";
 
 export default mergeConfig(viteConfig, defineConfig({
   test: {
-    include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    include: ["src/**/*.{test,spec}.{ts,tsx}", "src/mobile/mobilePresentationBoundary.test.mjs"],
   },
 }));

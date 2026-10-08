@@ -1,0 +1,12 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .mobile-settings-page { min-inline-size: 0; inline-size: 100%; }
+  :root[data-mobile-runtime] .mobile-settings-page-groups { display: grid; gap: 8px; min-inline-size: 0; }
+  :root[data-mobile-runtime] :is(.mobile-settings-page-description,.mobile-settings-group-description) { font: var(--mobile-body); color: var(--hub-text-secondary); margin: 0 0 8px; }
+  :root[data-mobile-runtime] .mobile-settings-row { display: grid; gap: 8px; min-inline-size: 0; padding-block: 8px; }
+  :root[data-mobile-runtime] .mobile-settings-row-label { min-inline-size: 0; font: var(--mobile-section); overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .mobile-settings-row-label p { margin: 4px 0 0; font: var(--mobile-caption); color: var(--hub-text-secondary); }
+  :root[data-mobile-runtime] .mobile-settings-row-control { min-inline-size: 0; max-inline-size: 100%; }
+  :root[data-mobile-runtime] .mobile-settings-page-actions { display: flex; gap: 8px; flex-wrap: wrap; min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-settings-page-actions > button { flex: 1 1 120px; }
+  :root[data-mobile-runtime] .mobile-settings-page :is([data-scope="surface"],[data-scope="settings-page"]) { min-inline-size: 0; max-inline-size: 100%; }
+}

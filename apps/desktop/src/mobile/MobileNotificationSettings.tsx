@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubSwitch } from "../shared/ui/primitive/HubSwitch";
-import { SettingsGroup } from "../features/settings/SettingsPage";
+import { MobileSettingsGroup as SettingsGroup } from "./MobileSettingsGroup";
 import type { NotificationPreferences, NotificationSettingsPatch } from "../app/notifications/notificationPreferences";
 import { followNativeNotificationStatus, nativeNotificationStatus, openNativeNotificationSettings,
   refreshNativeNotificationStatus, requestNativeNotificationPermission } from "./androidNotifications";

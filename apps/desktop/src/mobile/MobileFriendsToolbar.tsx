@@ -1,5 +1,5 @@
 import { UserPlus } from "lucide-react";
-import type { PeopleCollection } from "../features/people/PeopleList";
+import type { PeopleCollection } from "../features/people/peopleModel";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";

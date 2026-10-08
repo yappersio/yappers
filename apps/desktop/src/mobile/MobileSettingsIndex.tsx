@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useNavigate } from "react-router";
 import { productLocationState, buildSettingsRoute } from "../app/router/routeDescriptors";
 import { settingsGroupIds, settingsSectionsOf } from "../features/settings/settingsSections";
-import { groupLabel, sectionLabel } from "../features/settings/SettingsNavigator";
+import { groupLabel, sectionLabel } from "../features/settings/settingsLabels";
 import { useI18n } from "../i18n/I18nProvider";
 import "./MobileSettings.css";
 

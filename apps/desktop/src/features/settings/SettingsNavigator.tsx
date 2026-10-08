@@ -20,68 +20,8 @@ import {
 /** The Navigator switches to a Select in the stage header below this width (design-system 10.12.1). */
 const WIDE_WIDTHS = new Set(["standard", "wide", "full", "ultra"]);
 
-export function groupLabel(
-  group: SettingsGroupId,
-  messages: {
-    groupAccount: string;
-    groupExperience: string;
-    groupNetwork: string;
-    groupSystem: string;
-  },
-): string {
-  switch (group) {
-    case "account":
-      return messages.groupAccount;
-    case "experience":
-      return messages.groupExperience;
-    case "network":
-      return messages.groupNetwork;
-    case "system":
-      return messages.groupSystem;
-  }
-}
-
-export function sectionLabel(
-  id: SettingsSectionId,
-  messages: {
-    sectionProfile: string;
-    sectionAppearance: string;
-    sectionLanguage: string;
-    sectionPrivacy: string;
-    sectionContribution: string;
-    sectionNetwork: string;
-    sectionDevices: string;
-    sectionAbout: string;
-    sectionVoice: string;
-  },
-  mailboxSection: string,
-  notificationsSection: string,
-): string {
-  switch (id) {
-    case "profile":
-      return messages.sectionProfile;
-    case "privacy":
-      return messages.sectionPrivacy;
-    case "appearance":
-      return messages.sectionAppearance;
-    case "language":
-      return messages.sectionLanguage;
-    case "voice":
-      return messages.sectionVoice;
-    case "notifications":
-      return notificationsSection;
-    case "mailbox":
-      return mailboxSection;
-    case "contribution":
-      return messages.sectionContribution;
-    case "network":
-      return messages.sectionNetwork;
-    case "devices":
-      return messages.sectionDevices;
-    case "about":
-      return messages.sectionAbout;
-  }
-}
+import { groupLabel, sectionLabel } from "./settingsLabels";
+export { groupLabel, sectionLabel } from "./settingsLabels";
 
 /**
  * Every section the route supports, distinct icons, in four groups
