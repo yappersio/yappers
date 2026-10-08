@@ -4,16 +4,30 @@ interface MobileWindow extends Window {
   HubMobile?: { insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void; language?(locale: string): void };
 }
 
+type Paint = { rgb: number[]; alpha: number };
+function paint(value: string): Paint | null {
+  const hex = value.match(/^#([\da-f]{6})([\da-f]{2})?$/iu);
+  if (hex) return { rgb: [0, 2, 4].map(i => parseInt(hex[1]!.slice(i, i + 2), 16)), alpha: hex[2] ? parseInt(hex[2], 16) / 255 : 1 };
+  const rgb = value.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/iu);
+  if (!rgb) return null;
+  const channels = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha = rgb[4] === undefined ? 1 : Number(rgb[4]);
+  return channels.every(n => Number.isFinite(n) && n >= 0 && n <= 255) && Number.isFinite(alpha) && alpha >= 0 && alpha <= 1 ? { rgb: channels, alpha } : null;
+}
+function opaque(value: Paint, underneath: Paint): Paint {
+  return { rgb: value.rgb.map((channel, index) => Math.round(channel * value.alpha + underneath.rgb[index]! * (1 - value.alpha))), alpha: 1 };
+}
+function hexPaint(value: Paint): string { return `#${value.rgb.map(n => Math.round(n).toString(16).padStart(2, "0")).join("")}`; }
+
 export function setMobileLandscape(active: boolean): void {
   (window as MobileWindow).HubMobile?.landscape?.(active);
 }
 
 export function installMobileNativeMetrics(): () => void {
   const stopFocus = installMobileFocusFollow();
-  const native = (window as MobileWindow).HubMobile;
   const root = document.documentElement;
   let nativeHeight: number | null = null;
   function publish() {
+    const native = (window as MobileWindow).HubMobile;
     let fontChanged = false;
     try {
       const insets = native ? JSON.parse(native.insets()) as Record<string, number> : {};
@@ -42,24 +56,31 @@ export function installMobileNativeMetrics(): () => void {
     }
   }
   function appearance() {
+    const native = (window as MobileWindow).HubMobile;
     const style = getComputedStyle(root);
-    const pixel = root.classList.contains("hub-exp-pixel");
-    const status = style.getPropertyValue("--mobile-header-surface").trim() || style.getPropertyValue(pixel ? "--pixel-roof-900" : "--hub-surface-chrome-solid").trim();
-    const navigation = style.getPropertyValue("--mobile-navigation-surface").trim() || style.getPropertyValue("--hub-surface-nav-solid").trim();
-    const light = root.dataset.hubScheme === "light";
-    native?.bars(status, navigation, pixel ? false : light, light);
+    const main = document.querySelector<HTMLElement>(".mobile-main");
+    const header = document.querySelector<HTMLElement>(".mobile-header");
+    const nav = document.querySelector<HTMLElement>(".mobile-navigation");
+    const solid = paint(style.getPropertyValue("--mobile-header-surface").trim()) ?? paint(style.getPropertyValue("--hub-surface-chrome-solid").trim());
+    const base = main ? paint(getComputedStyle(main).backgroundColor) ?? solid : solid;
+    if (!base || base.alpha !== 1) return; // Wait for real theme chrome; never send an invalid/fabricated colour.
+    const status = opaque((header ? paint(getComputedStyle(header).backgroundColor) : null) ?? solid ?? base, base);
+    const navigation = opaque((nav ? paint(getComputedStyle(nav).backgroundColor) : null) ?? paint(style.getPropertyValue("--mobile-navigation-surface").trim()) ?? base, base);
+    const light = (value: Paint) => value.rgb[0]! * .2126 + value.rgb[1]! * .7152 + value.rgb[2]! * .0722 > 140;
+    native?.bars(hexPaint(status), hexPaint(navigation), light(status), light(navigation));
     native?.language?.(root.lang);
   }
   publish();
   appearance();
   window.addEventListener("hub:insets", publish);
+  window.addEventListener("hub:mobile-chrome-ready", appearance);
   window.addEventListener("resize", publish);
   window.visualViewport?.addEventListener("resize", publish);
   window.visualViewport?.addEventListener("scroll", publish);
   const observer = new MutationObserver(appearance);
   observer.observe(root, { attributes: true, attributeFilter: ["class", "data-hub-scheme", "lang"] });
   return () => {
-    stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish);
+    stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish);window.removeEventListener("hub:mobile-chrome-ready", appearance);
     window.removeEventListener("resize", publish);
     window.visualViewport?.removeEventListener("resize", publish);
     window.visualViewport?.removeEventListener("scroll", publish);

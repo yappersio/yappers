@@ -63,7 +63,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
     <div className="mobile-voice-body">
       <header className="mobile-voice-summary">
         <div className="mobile-voice-summary-copy"><p>{copy.liveCall}</p><h1 dir="auto">{artItem?.name??copy.voiceChannel}</h1>
-          <div className="mobile-voice-summary-status"><span className="mobile-voice-status-dot" data-live={live||undefined}/><span>{status}</span>{elapsed&&<span className="mobile-voice-elapsed" role="timer" aria-live="off">{elapsed}</span>}</div>
+          <div className="mobile-voice-summary-status"><span className="mobile-voice-status-dot" data-live={live||undefined}/><span>{status}</span>{elapsed&&<span className="mobile-voice-elapsed" role="timer" aria-live="off">{elapsed}</span>}{live&&audio.state?.active&&audio.state.route&&<span>{copy[audio.state.route]}</span>}</div>
         </div>
         {artItem&&<div className="mobile-voice-summary-art"><MobileSpaceArt item={artItem}/></div>}
       </header>
