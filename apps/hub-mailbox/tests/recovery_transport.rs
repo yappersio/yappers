@@ -44,7 +44,7 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
     let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
     let fixture = ResolverFixture::new(WORDS, 1, inbox);
     let secret = FriendSubmissionSecret::from_bytes([71; 16]);
-    let old = fixture.c20_validated_for_mailbox_addr(0, 7, secret, &address);
+    let old = fixture.validated_for_mailbox_addr(7, secret, &address);
     service.store().put_resolver(&old).unwrap();
     let route = DefaultMailboxRoute::from_endpoint_addr(address.clone()).unwrap();
     let password_text = "concurrent-word-restore";
