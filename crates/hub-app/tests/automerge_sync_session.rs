@@ -127,7 +127,7 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     "actual lawful history must fit existing byte cap"
                 );
                 let (extracted, heads) = hub_app::sync::SignedOpDocument::extract_saved(
-                    &descriptor,
+                    descriptor.clone(),
                     &bytes,
                     DocumentLimits::production(),
                 )
@@ -271,7 +271,7 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     .unwrap()
                     .unwrap();
                 let (result, _) = hub_app::sync::SignedOpDocument::extract_saved(
-                    &descriptor,
+                    descriptor.clone(),
                     &result.bytes,
                     DocumentLimits::production(),
                 )
