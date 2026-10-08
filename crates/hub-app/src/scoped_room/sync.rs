@@ -1177,8 +1177,8 @@ impl ScopedSyncHandle {
                 })
         });
         if !valid {
-            self.opening.invalidate();
-            OpeningStatus::Invalid
+            self.opening.request_refresh();
+            OpeningStatus::Advertised
         } else {
             status
         }
@@ -1587,6 +1587,7 @@ enum LoopStep {
     LinkClosed(ScopedLinkClosed),
     WriterFailed(ScopedSyncError),
     Tick,
+    OpeningRefresh,
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
     /// `permit_commands` channel; `None` once every sender (every
@@ -1880,6 +1881,7 @@ async fn run_scoped_sync_loop_body(
                 )),
                 work = async { tokio::select! {
                 _ = interval.tick() => LoopStep::Tick,
+                _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
                 next = frame_rx.recv() => LoopStep::Frame(next),
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
@@ -1903,6 +1905,28 @@ async fn run_scoped_sync_loop_body(
             }
             LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
             LoopStep::WriterFailed(error) => return Err(error),
+            LoopStep::OpeningRefresh => {
+                let before = peer.opening.status();
+                let snapshot = peer.opening.local_snapshot();
+                let scopes = visible_scopes_for_peer(app, room_id, peer_account_id)?;
+                let topics = scope_topics(&scopes)?;
+                let changed = topics.len() != snapshot.len()
+                    || topics.iter().any(|topic| {
+                        topic_heads_digest(app.store(), room_id, *topic).ok()
+                            != snapshot.get(topic).copied()
+                    });
+                if changed && peer.opening.status() != OpeningStatus::Unknown {
+                    answered_digests.clear();
+                    send_opening(app, room_id, peer_account_id, queue, gossip, &mut peer).await?;
+                } else {
+                    peer.opening.clear_refresh();
+                }
+                if before != peer.opening.status() {
+                    app.scoped_room_runtime
+                        .runtime_events()
+                        .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
+                }
+            }
             LoopStep::Tick => {
                 answered_digests.clear();
                 send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
@@ -1928,6 +1952,9 @@ async fn run_scoped_sync_loop_body(
                 let frame = next.ok_or(ScopedSyncError::Protocol(
                     "scoped sync frame reader ended without a final error",
                 ))??;
+                let may_change_snapshot = matches!(&frame.kind,
+                    RoomScopedFrameKind::OpsPush { ops, .. } if !ops.as_slice().is_empty())
+                    || matches!(&frame.kind, RoomScopedFrameKind::GossipPush { entries, .. } if !entries.as_slice().is_empty());
                 let outcome = handle_inbound_frame(
                     app,
                     room_id,
@@ -1954,6 +1981,9 @@ async fn run_scoped_sync_loop_body(
                 match outcome {
                     LoopControl::Continue => {}
                     LoopControl::Stop => return Ok(()),
+                }
+                if may_change_snapshot {
+                    peer.opening.request_refresh();
                 }
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
@@ -2011,6 +2041,7 @@ async fn run_scoped_sync_loop_body(
                 None => permit_commands_closed = true,
             },
             LoopStep::TopicsGained(gained) => {
+                peer.opening.request_refresh();
                 voice.topics_gained(&gained, queue)?;
                 presence.topics_gained(&gained, queue);
                 profiles.topics_gained(&gained, queue);
@@ -2101,6 +2132,9 @@ async fn handle_inbound_frame(
                 for entry in catalog.entries.as_slice() {
                     if gossip.heads_digest(app.store(), room_id, entry.topic)? == entry.digest { peer.opening.matched(entry.topic, entry.digest); }
                 }
+                // Coalesce with any data received before the catalog; compare
+                // the actual store once before acknowledging this round.
+                peer.opening.request_refresh();
                 if peer.opening.status()!=before { app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id)); }
                 send_opening_ack(queue,peer)?;
             }
@@ -3276,7 +3310,9 @@ async fn send_opening(
                 return Err(ScopedSyncError::Protocol("opening digest queue exhausted"));
             }
         }
-        peer.opening.local_round(round, &entries);
+        if !peer.opening.local_round(round, &entries) {
+            return Err(ScopedSyncError::Protocol("invalid local opening round"));
+        }
     } else {
         peer.opening.capacity_fallback();
         for topic in &topics {

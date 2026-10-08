@@ -6,9 +6,19 @@ use hub_core::{
     },
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
 };
+use tokio::{
+    sync::Notify,
+    time::{Duration, Instant},
+};
+
+// Recent replay recognition has bounded memory, not a session lifetime cap.
+// An evicted peer nonce is unrecognized; its scopes must earn fresh match/pull
+// evidence, with drained work and our current local nonce's ACK, all over again.
+const RECENT_OPENING_ROUNDS: usize = 64;
+const OPENING_REFRESH_COALESCE: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpeningStatus {
     Unknown,
@@ -20,6 +30,9 @@ pub(crate) enum OpeningStatus {
 }
 #[derive(Debug)]
 struct State {
+    local_rounds: VecDeque<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
+    peer_rounds: VecDeque<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
+    refresh_since: Option<Instant>,
     local_catalog: BTreeMap<RoomScopeId, RoomScopedHeadsDigest>,
     local_round: Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
     peer_ack: bool,
@@ -65,9 +78,32 @@ mod tests {
         assert_eq!(opening.status(), OpeningStatus::Advertised);
         opening.pulled(b);
         assert_eq!(opening.status(), OpeningStatus::Advertised);
-        opening.local_round(page.round, page.entries.as_slice());
+        assert!(opening.local_round(page.round, page.entries.as_slice()));
         opening.work_pending(false);
         assert!(opening.acknowledge(page.round));
+        assert_eq!(opening.status(), OpeningStatus::Complete);
+        opening.request_refresh();
+        assert_ne!(opening.status(), OpeningStatus::Complete);
+        let fresh_local = RoomScopedAuthorityRequestNonce::from_bytes([5; 32]);
+        assert!(opening.local_round(fresh_local, page.entries.as_slice()));
+        assert!(opening.acknowledge(page.round));
+        assert_ne!(
+            opening.status(),
+            OpeningStatus::Complete,
+            "a stale ACK is never current-round proof"
+        );
+        let mut fresh_peer = page.clone();
+        fresh_peer.round = RoomScopedAuthorityRequestNonce::from_bytes([6; 32]);
+        assert!(opening.page(&fresh_peer));
+        assert_ne!(
+            opening.status(),
+            OpeningStatus::Complete,
+            "new peer catalog requires fresh evidence"
+        );
+        opening.matched(a, digest);
+        opening.pulled(b);
+        opening.work_pending(false);
+        assert!(opening.acknowledge(fresh_local));
         assert_eq!(opening.status(), OpeningStatus::Complete);
         assert!(!opening.page(&page));
         assert_eq!(opening.status(), OpeningStatus::Invalid);
@@ -76,27 +112,97 @@ mod tests {
         gap.page = 1;
         assert!(!partial.page(&gap));
         assert_ne!(partial.status(), OpeningStatus::Complete);
+        let unfinished = Opening::default();
+        let mut first = page.clone();
+        first.last = false;
+        first.entries = BoundedVec::new(
+            (1..=hub_core::room_scoped_session::ROOM_SCOPED_OPENING_PAGE_ENTRIES)
+                .map(|index| {
+                    let mut bytes = [0; 32];
+                    bytes[24..].copy_from_slice(&(index as u64).to_be_bytes());
+                    RoomScopedOpeningEntry {
+                        topic: RoomScopeId::from_bytes(bytes),
+                        digest,
+                    }
+                })
+                .collect(),
+        )
+        .unwrap();
+        assert!(unfinished.page(&first));
+        assert!(
+            !unfinished.page(&fresh_peer),
+            "a new nonce cannot replace an unfinished catalog"
+        );
+        assert_eq!(unfinished.status(), OpeningStatus::Invalid);
+
+        // Valid progress outlives the bounded replay window on one transport.
+        let rolling = Opening::default();
+        for index in 0..70u8 {
+            let local = RoomScopedAuthorityRequestNonce::from_bytes([128 + index; 32]);
+            let mut remote = page.clone();
+            remote.round = RoomScopedAuthorityRequestNonce::from_bytes([10 + index; 32]);
+            assert!(rolling.local_round(local, remote.entries.as_slice()));
+            assert!(rolling.page(&remote));
+            rolling.matched(a, digest);
+            rolling.pulled(b);
+            rolling.work_pending(false);
+            assert!(rolling.acknowledge(local));
+            assert_eq!(rolling.status(), OpeningStatus::Complete);
+        }
+        let mut evicted_peer = page.clone();
+        evicted_peer.round = RoomScopedAuthorityRequestNonce::from_bytes([10; 32]);
+        assert!(rolling.page(&evicted_peer));
+        assert_ne!(
+            rolling.status(),
+            OpeningStatus::Complete,
+            "evicted catalog metadata is not reused scope evidence"
+        );
+        let current_local = RoomScopedAuthorityRequestNonce::from_bytes([250; 32]);
+        assert!(rolling.local_round(current_local, page.entries.as_slice()));
+        rolling.matched(a, digest);
+        rolling.pulled(b);
+        rolling.work_pending(false);
+        assert!(rolling.acknowledge(RoomScopedAuthorityRequestNonce::from_bytes([197; 32])));
+        assert_ne!(
+            rolling.status(),
+            OpeningStatus::Complete,
+            "a recent stale ACK cannot complete the new local nonce"
+        );
+        assert!(rolling.acknowledge(current_local));
+        assert_eq!(rolling.status(), OpeningStatus::Complete);
+        assert!(!rolling.acknowledge(RoomScopedAuthorityRequestNonce::from_bytes([128; 32])));
+        assert_ne!(
+            rolling.status(),
+            OpeningStatus::Complete,
+            "an evicted stale ACK cannot prove the current local nonce either"
+        );
     }
 }
 #[derive(Clone, Debug)]
-pub(super) struct Opening(Arc<Mutex<State>>);
+pub(super) struct Opening(Arc<Mutex<State>>, Arc<Notify>);
 impl Default for Opening {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(State {
-            round: None,
-            local_catalog: BTreeMap::new(),
-            local_round: None,
-            peer_ack: false,
-            ack_sent: false,
-            work_pending: true,
-            capacity_fallback: false,
-            next_page: 0,
-            ended: false,
-            invalid: false,
-            catalog: BTreeMap::new(),
-            matched: BTreeMap::new(),
-            pulled: BTreeSet::new(),
-        })))
+        Self(
+            Arc::new(Mutex::new(State {
+                local_rounds: VecDeque::new(),
+                peer_rounds: VecDeque::new(),
+                refresh_since: None,
+                round: None,
+                local_catalog: BTreeMap::new(),
+                local_round: None,
+                peer_ack: false,
+                ack_sent: false,
+                work_pending: true,
+                capacity_fallback: false,
+                next_page: 0,
+                ended: false,
+                invalid: false,
+                catalog: BTreeMap::new(),
+                matched: BTreeMap::new(),
+                pulled: BTreeSet::new(),
+            })),
+            Arc::new(Notify::new()),
+        )
     }
 }
 impl Opening {
@@ -110,16 +216,58 @@ impl Opening {
         &self,
         round: hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce,
         entries: &[hub_core::room_scoped_session::RoomScopedOpeningEntry],
-    ) {
+    ) -> bool {
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.invalid || state.local_rounds.contains(&round) {
+            state.invalid = true;
+            return false;
+        }
+        state.local_rounds.push_back(round);
+        if state.local_rounds.len() > RECENT_OPENING_ROUNDS {
+            state.local_rounds.pop_front();
+        }
+        state.peer_ack = false;
+        state.refresh_since = None;
         state.local_round = Some(round);
         state.local_catalog = entries
             .iter()
             .map(|entry| (entry.topic, entry.digest))
             .collect();
+        true
+    }
+    pub(super) fn request_refresh(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.invalid && state.local_round.is_some() && state.refresh_since.is_none() {
+            state.refresh_since = Some(Instant::now());
+            self.1.notify_one();
+        }
+    }
+    pub(super) async fn refresh_due(&self) {
+        loop {
+            let notified = self.1.notified();
+            let since = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .refresh_since;
+            if let Some(since) = since {
+                tokio::time::sleep_until(since + OPENING_REFRESH_COALESCE).await;
+                return;
+            }
+            notified.await;
+        }
+    }
+    pub(super) fn clear_refresh(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .refresh_since = None;
     }
     pub(super) fn local_snapshot(&self) -> BTreeMap<RoomScopeId, RoomScopedHeadsDigest> {
         self.0
@@ -143,6 +291,10 @@ impl Opening {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.local_round != Some(round) {
+            if state.local_rounds.contains(&round) {
+                // A superseded authenticated round's ACK cannot prove the current one.
+                return true;
+            }
             state.invalid = true;
             return false;
         }
@@ -157,6 +309,7 @@ impl Opening {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (!state.invalid
+            && state.refresh_since.is_none()
             && !state.work_pending
             && !state.ack_sent
             && state.ended
@@ -186,6 +339,20 @@ impl Opening {
         if state.invalid {
             return false;
         }
+        if page.page == 0 && state.round.is_some_and(|round| round != page.round) {
+            if !state.ended || state.peer_rounds.contains(&page.round) {
+                state.invalid = true;
+                return false;
+            }
+            state.round = None;
+            state.next_page = 0;
+            state.ended = false;
+            state.ack_sent = false;
+            state.work_pending = true;
+            state.catalog.clear();
+            state.matched.clear();
+            state.pulled.clear();
+        }
         if page.validate_shape().is_err()
             || state.ended
             || page.page != state.next_page
@@ -202,6 +369,12 @@ impl Opening {
             return false;
         }
         state.round = Some(page.round);
+        if page.page == 0 {
+            state.peer_rounds.push_back(page.round);
+            if state.peer_rounds.len() > RECENT_OPENING_ROUNDS {
+                state.peer_rounds.pop_front();
+            }
+        }
         state.next_page += 1;
         for entry in page.entries.as_slice() {
             state.catalog.insert(entry.topic, entry.digest);
@@ -246,6 +419,7 @@ impl Opening {
         } else if state.capacity_fallback {
             OpeningStatus::CapacityFallback
         } else if !state.work_pending
+            && state.refresh_since.is_none()
             && state.peer_ack
             && state.ended
             && state.catalog.iter().all(|(topic, digest)| {
