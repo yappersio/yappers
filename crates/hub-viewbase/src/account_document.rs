@@ -216,6 +216,26 @@ pub fn extract_saved_account_document(
     bytes: &[u8],
     limits: DocumentLimits,
 ) -> Result<(ExtractedDocument, Vec<[u8; 32]>), DocumentError> {
+    extract_saved_account_document_inner(descriptor, bytes, limits, None)
+}
+
+/// Extracts signed carried operations only against explicitly known account descriptors.
+/// Keep historical origin descriptors after detaching document bytes; missing origins reject.
+pub fn extract_saved_account_document_with_catalog(
+    descriptor: &AccountDocumentDescriptor,
+    bytes: &[u8],
+    limits: DocumentLimits,
+    catalog: &crate::domain::DocumentCatalog,
+) -> Result<(ExtractedDocument, Vec<[u8; 32]>), DocumentError> {
+    extract_saved_account_document_inner(descriptor, bytes, limits, Some(catalog))
+}
+
+fn extract_saved_account_document_inner(
+    descriptor: &AccountDocumentDescriptor,
+    bytes: &[u8],
+    limits: DocumentLimits,
+    catalog: Option<&crate::domain::DocumentCatalog>,
+) -> Result<(ExtractedDocument, Vec<[u8; 32]>), DocumentError> {
     descriptor.validate()?;
     limits.validate_hard_caps()?;
     if bytes.len() > limits.max_document_bytes {
@@ -225,7 +245,8 @@ pub fn extract_saved_account_document(
         });
     }
     let mut document = AutoCommit::load(bytes).map_err(DocumentError::Automerge)?;
-    let extracted = extract_account_document_history(&mut document, descriptor, limits)?;
+    let extracted =
+        extract_account_document_history_inner(&mut document, descriptor, limits, catalog)?;
     ensure_no_account_document_schema_rejections(&extracted)?;
     let mut heads = document
         .get_heads()
@@ -240,6 +261,24 @@ pub fn extract_account_document_history(
     document: &mut AutoCommit,
     descriptor: &AccountDocumentDescriptor,
     limits: DocumentLimits,
+) -> Result<ExtractedDocument, DocumentError> {
+    extract_account_document_history_inner(document, descriptor, limits, None)
+}
+
+pub fn extract_account_document_history_with_catalog(
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: &crate::domain::DocumentCatalog,
+) -> Result<ExtractedDocument, DocumentError> {
+    extract_account_document_history_inner(document, descriptor, limits, Some(catalog))
+}
+
+fn extract_account_document_history_inner(
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<&crate::domain::DocumentCatalog>,
 ) -> Result<ExtractedDocument, DocumentError> {
     let change_count = document.get_changes_meta(&[]).len();
     if change_count > limits.max_changes {
@@ -289,7 +328,7 @@ pub fn extract_account_document_history(
                 change_index,
                 operation_index,
             };
-            match classify_operation(operation, descriptor, location) {
+            match classify_operation(operation, descriptor, location, catalog) {
                 ClassifiedOperation::Candidate(candidate) => {
                     candidates
                         .entry(candidate.key.clone())
@@ -336,6 +375,7 @@ fn classify_operation(
     operation: automerge::legacy::Op,
     descriptor: &AccountDocumentDescriptor,
     location: OperationLocation,
+    catalog: Option<&crate::domain::DocumentCatalog>,
 ) -> ClassifiedOperation {
     let key = match &operation.key {
         Key::Map(key) => Some(key.to_string()),
@@ -380,8 +420,22 @@ fn classify_operation(
         return reject(RejectedDocumentOperationReason::KeyOperationIdMismatch);
     }
     let id_body = &signed.unsigned.id_body;
+    let carried = descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+        && descriptor.body.partition == 0
+        && catalog.is_some_and(|catalog| {
+            catalog.account_id() == descriptor.account_id
+                && catalog
+                    .descriptor(id_body.document_id)
+                    .is_some_and(|origin| {
+                        origin.scope_id == descriptor.body.scope_id
+                            && origin.document_kind == DocumentKind::ACCOUNT_CORE
+                            && origin.partition == 0
+                            && origin.generation > 0
+                            && origin.generation <= descriptor.body.generation
+                    })
+        });
     if id_body.account_id != descriptor.account_id
-        || id_body.document_id != descriptor.document_id
+        || (id_body.document_id != descriptor.document_id && !carried)
         || id_body.scope_id != descriptor.body.scope_id
     {
         return reject(RejectedDocumentOperationReason::OperationDescriptorMismatch);

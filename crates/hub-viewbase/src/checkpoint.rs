@@ -1,7 +1,7 @@
-//! P-ACCOUNT-LOG AL5-lite: the account checkpoint over retired activity operations.
+//! P-ACCOUNT-LOG checkpoints: generation-one AL5-lite and explicit AL6 carried provenance.
 //!
 //! A signed `ACCOUNT_CHECKPOINT` names a covered head for every source selector its author held.
-//! At or below a covered head the only operations a store may lack are pruned activity
+//! For generation one, at or below a covered head the only operations a store may lack are pruned activity
 //! operations: kinds 10 and 11 without causal parents, which carry no state and no causal edge.
 //! Every other accepted operation at or below the covered heads is current, and the checkpoint
 //! pins those by count and digest. A store that holds them all checks the digest; for the pruned
@@ -11,6 +11,12 @@
 //! operation id; one that dominates another always has the larger sum. Source reduction then
 //! links every covered selector over its pruned operations, and the folds walk the same
 //! ancestry with and without them.
+//!
+//! A rotating checkpoint additionally requires the actual container's carried identities,
+//! known original descriptors, accepted source signatures and a current sibling signer.
+//! Its count/digest excludes itself; the applied current set includes it. Old entry points
+//! never activate rotation or pruning. A retained-history recomputation mismatch is reported,
+//! while an incomplete carried set waits without accepting an unverified claim.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,10 +29,12 @@ use hub_core::{
     },
     governance::SignedOp,
     ids::{AccountId, DeviceId, OperationId},
-    wire::{AccountOperationKind, DeviceOperationKind, WireVersion},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 
 use crate::{
+    account_document::{AccountDocumentDescriptor, ExtractedDocument},
+    domain::DocumentCatalog,
     governance::CompleteGovernance,
     manifest_catalog::ManifestCatalog,
     source::{
@@ -72,12 +80,142 @@ fn read_varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
 /// The checkpoint a reduction applied: the winning valid one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedAccountCheckpoint {
+    account_id: AccountId,
     operation_id: OperationId,
     selector: SourceSelectorKey,
     checkpoint: AccountCheckpoint,
+    core_generation: u32,
+    current: Option<BTreeSet<OperationId>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RotationOperationClass {
+    CoveredCurrent,
+    CoveredSuperseded,
+    Late,
+    New,
+}
+
+/// Container provenance obtained from schema-valid extraction, never inferred from a hash.
+/// The catalog must retain each original descriptor even after its document is detached;
+/// a catalog listing only the two live generations cannot establish carried origins.
+#[derive(Clone, Debug)]
+pub struct RotatingCheckpointDocument {
+    generation: u32,
+    operations: BTreeSet<OperationId>,
+    carried: BTreeMap<OperationId, (SourceSelectorKey, u64)>,
+}
+impl RotatingCheckpointDocument {
+    pub fn from_extracted(
+        container: &AccountDocumentDescriptor,
+        catalog: &DocumentCatalog,
+        document: &ExtractedDocument,
+    ) -> Option<Self> {
+        if container.validate().is_err()
+            || catalog.account_id() != container.account_id
+            || container.body.document_kind != DocumentKind::ACCOUNT_CORE
+            || container.body.partition != 0
+            || container.body.generation < 2
+            || !document.rejected.is_empty()
+        {
+            return None;
+        }
+        let mut operations = BTreeSet::new();
+        let mut carried = BTreeMap::new();
+        for op in &document.operations {
+            let body = &op.unsigned.id_body;
+            let origin = catalog.descriptor(body.document_id)?;
+            if body.account_id != container.account_id
+                || body.scope_id != container.body.scope_id
+                || origin.scope_id != body.scope_id
+                || origin.document_kind != DocumentKind::ACCOUNT_CORE
+                || origin.partition != 0
+                || origin.generation == 0
+                || origin.generation > container.body.generation
+            {
+                return None;
+            }
+            operations.insert(op.unsigned.operation_id);
+            if origin.generation < container.body.generation {
+                carried.insert(
+                    op.unsigned.operation_id,
+                    (
+                        (body.author_device_id, body.author_device_generation),
+                        body.source_seq,
+                    ),
+                );
+            }
+        }
+        Some(Self {
+            generation: container.body.generation,
+            operations,
+            carried,
+        })
+    }
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RotationDiagnostic {
+    MissingCarriedSet {
+        checkpoint: OperationId,
+    },
+    RecomputedCurrentSetMismatch {
+        checkpoint: OperationId,
+        carried_count: usize,
+        recomputed_count: usize,
+    },
 }
 
 impl AppliedAccountCheckpoint {
+    pub fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+    pub fn core_generation(&self) -> u32 {
+        self.core_generation
+    }
+    pub fn rotating_current_ids(&self) -> Option<&BTreeSet<OperationId>> {
+        self.current.as_ref()
+    }
+    pub fn classify(
+        &self,
+        operation: &SignedOp,
+        documents: &DocumentCatalog,
+    ) -> Option<RotationOperationClass> {
+        let current = self.current.as_ref()?;
+        let body = &operation.unsigned.id_body;
+        let descriptor = documents.descriptor(body.document_id)?;
+        if body.account_id != self.account_id
+            || documents.account_id() != self.account_id
+            || descriptor.scope_id != body.scope_id
+            || descriptor.document_kind != DocumentKind::ACCOUNT_CORE
+            || descriptor.partition != 0
+            || descriptor.generation == 0
+        {
+            return None;
+        }
+        if self
+            .checkpoint
+            .covered_head(body.author_device_id, body.author_device_generation)
+            .is_some_and(|head| body.source_seq <= head.source_seq)
+        {
+            return Some(if current.contains(&operation.unsigned.operation_id) {
+                RotationOperationClass::CoveredCurrent
+            } else {
+                RotationOperationClass::CoveredSuperseded
+            });
+        }
+        if operation.unsigned.operation_id == self.operation_id {
+            return Some(RotationOperationClass::CoveredCurrent);
+        }
+        Some(if descriptor.generation < self.core_generation {
+            RotationOperationClass::Late
+        } else {
+            RotationOperationClass::New
+        })
+    }
     #[must_use]
     pub fn operation_id(&self) -> OperationId {
         self.operation_id
@@ -95,11 +233,15 @@ impl AppliedAccountCheckpoint {
     }
 
     /// Whether a store may prune `operation`: a retired activity operation at or below its
-    /// selector's covered head.
+    /// selector's covered head for generation one; a covered superseded op for a rotation.
     #[must_use]
     pub fn prunes(&self, operation: &SignedOp) -> bool {
         let body = &operation.unsigned.id_body;
-        is_prunable_activity_operation(operation)
+        body.account_id == self.account_id
+            && (self.current.as_ref().map_or_else(
+                || is_prunable_activity_operation(operation),
+                |current| !current.contains(&operation.unsigned.operation_id),
+            ))
             && self
                 .checkpoint
                 .covered_head(body.author_device_id, body.author_device_generation)
@@ -112,9 +254,13 @@ impl AppliedAccountCheckpoint {
 pub struct AccountSourceReductions {
     checkpoint: Option<AppliedAccountCheckpoint>,
     reductions: BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
+    diagnostics: Vec<RotationDiagnostic>,
 }
 
 impl AccountSourceReductions {
+    pub fn rotation_diagnostics(&self) -> &[RotationDiagnostic] {
+        &self.diagnostics
+    }
     #[must_use]
     pub fn checkpoint(&self) -> Option<&AppliedAccountCheckpoint> {
         self.checkpoint.as_ref()
@@ -214,15 +360,132 @@ pub fn prepare_account_checkpoint(
     })
 }
 
+/// AL6 current operations at the supplied covered heads. Policies, unknown kinds and
+/// legacy contacts are retained; directory selection reads every live incarnation.
+#[must_use]
+pub fn rotating_current_set(
+    sources: &[SourceReduction],
+    profile_heads: &[OperationId],
+    previous: Option<OperationId>,
+) -> BTreeSet<OperationId> {
+    rotating_current_set_from_operations(
+        sources.iter().flat_map(|source| {
+            source
+                .accepted()
+                .iter()
+                .map(|accepted| accepted.operation())
+        }),
+        profile_heads,
+        previous,
+    )
+}
+fn rotating_current_set_from_operations<'a>(
+    operations: impl IntoIterator<Item = &'a SignedOp>,
+    profile_heads: &[OperationId],
+    previous: Option<OperationId>,
+) -> BTreeSet<OperationId> {
+    let mut current: BTreeSet<_> = profile_heads.iter().copied().collect();
+    let mut joined = BTreeMap::<_, ((u64, OperationId), (u64, OperationId))>::new();
+    let mut left = BTreeSet::new();
+    let mut features = BTreeMap::<SourceSelectorKey, (u64, OperationId)>::new();
+    for op in operations {
+        let unsigned = &op.unsigned;
+        let body = &unsigned.id_body;
+        let id = unsigned.operation_id;
+        let payload = if body.carrier_kind == DeviceOperationKind::DOMAIN_OPERATION
+            && body.schema_version == 1
+        {
+            decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice()).ok()
+        } else {
+            None
+        };
+        let Some(payload) = payload else {
+            current.insert(id);
+            continue;
+        };
+        let kind = payload.operation_kind;
+        if kind == AccountOperationKind::PROFILE_SET
+            || kind == AccountOperationKind::ACCOUNT_CHECKPOINT
+            || matches!(kind.code(), 10 | 11)
+        {
+            continue;
+        }
+        if kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
+            if let Ok(record) = decode_canonical_body::<hub_core::domain::SpaceDirectoryJoined>(
+                payload.operation_body.as_slice(),
+            ) {
+                let rank = (body.created_at_ms, id);
+                let key = (record.room_id, record.membership_operation_id);
+                joined
+                    .entry(key)
+                    .and_modify(|(first, last)| {
+                        *first = (*first).min(rank);
+                        *last = (*last).max(rank);
+                    })
+                    .or_insert((rank, rank));
+                continue;
+            }
+        } else if kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
+            if let Ok(record) = decode_canonical_body::<hub_core::domain::SpaceDirectoryLeft>(
+                payload.operation_body.as_slice(),
+            ) {
+                left.insert((record.room_id, record.membership_operation_id));
+                continue;
+            }
+        } else if kind == AccountOperationKind::DEVICE_FEATURES {
+            if decode_canonical_body::<hub_core::domain::DeviceFeatures>(
+                payload.operation_body.as_slice(),
+            )
+            .is_ok()
+            {
+                let rank = (body.source_seq, id);
+                features
+                    .entry((body.author_device_id, body.author_device_generation))
+                    .and_modify(|previous| *previous = (*previous).max(rank))
+                    .or_insert(rank);
+                continue;
+            }
+        }
+        current.insert(id);
+    }
+    for (incarnation, (first, last)) in joined {
+        if !left.contains(&incarnation) {
+            current.insert(first.1);
+            current.insert(last.1);
+        }
+    }
+    current.extend(features.into_values().map(|(_, id)| id));
+    current.extend(previous);
+    current
+}
+
+/// Pins S without the checkpoint's own id; its signed id cannot hash itself.
+pub fn prepare_rotating_account_checkpoint(
+    applied: Option<&AppliedAccountCheckpoint>,
+    sources: &[SourceReduction],
+    profile_heads: &[OperationId],
+) -> Option<AccountCheckpoint> {
+    let mut checkpoint = prepare_account_checkpoint(applied, sources)?;
+    let current = rotating_current_set(
+        sources,
+        profile_heads,
+        applied.map(AppliedAccountCheckpoint::operation_id),
+    );
+    checkpoint.current_count = u64::try_from(current.len()).ok()?;
+    checkpoint.current_digest = derive_account_checkpoint_current_digest(&current);
+    Some(checkpoint)
+}
+
 struct Candidate {
     operation_id: OperationId,
     selector: SourceSelectorKey,
     source_seq: u64,
     checkpoint: AccountCheckpoint,
+    core_generation: u32,
 }
 
 impl Candidate {
-    fn rank(&self) -> (u128, OperationId) {
+    fn rank(&self) -> (u32, u128, OperationId) {
         let sum = self
             .checkpoint
             .covered
@@ -230,7 +493,7 @@ impl Candidate {
             .iter()
             .map(|head| u128::from(head.source_seq))
             .sum();
-        (sum, self.operation_id)
+        (self.core_generation, sum, self.operation_id)
     }
 }
 
@@ -247,7 +510,49 @@ pub fn reduce_account_sources(
     manifests: &ManifestCatalog,
     signatures: &VerifiedSignatures,
 ) -> AccountSourceReductions {
-    let mut candidates = checkpoint_candidates(account_id, chains);
+    reduce_account_sources_inner(
+        account_id,
+        governance,
+        chains,
+        manifests,
+        signatures,
+        None,
+        &BTreeMap::new(),
+    )
+}
+
+/// Applies a rotating checkpoint only with explicit container provenance and a current signer.
+pub fn reduce_account_sources_with_rotation(
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    manifests: &ManifestCatalog,
+    signatures: &VerifiedSignatures,
+    documents: &DocumentCatalog,
+    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+) -> AccountSourceReductions {
+    reduce_account_sources_inner(
+        account_id,
+        governance,
+        chains,
+        manifests,
+        signatures,
+        Some(documents),
+        rotations,
+    )
+}
+
+fn reduce_account_sources_inner(
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    manifests: &ManifestCatalog,
+    signatures: &VerifiedSignatures,
+    documents: Option<&DocumentCatalog>,
+    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+) -> AccountSourceReductions {
+    let mut diagnostics = Vec::new();
+    let mut candidates = checkpoint_candidates(account_id, chains, documents);
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.rank()));
     for candidate in candidates {
         let reductions = reduce_chains(
@@ -258,26 +563,134 @@ pub fn reduce_account_sources(
             Some(&candidate.checkpoint),
             signatures,
         );
-        if candidate_holds(&candidate, &reductions) {
+        let carried = if candidate.core_generation >= 2 {
+            let current_signer = governance
+                .reduction()
+                .manifest
+                .as_ref()
+                .is_ok_and(|manifest| {
+                    manifest
+                        .id_body
+                        .active_devices
+                        .as_slice()
+                        .iter()
+                        .any(|device| {
+                            (device.device_id, device.device_generation) == candidate.selector
+                        })
+                });
+            if !current_signer {
+                continue;
+            }
+            let Some(rotation) = rotations
+                .get(&candidate.core_generation)
+                .filter(|rotation| {
+                    rotation.generation == candidate.core_generation
+                        && rotation.operations.contains(&candidate.operation_id)
+                })
+            else {
+                diagnostics.push(RotationDiagnostic::MissingCarriedSet {
+                    checkpoint: candidate.operation_id,
+                });
+                continue;
+            };
+            Some(&rotation.carried)
+        } else {
+            None
+        };
+        if let Some(mut current) = candidate_holds(&candidate, &reductions, carried) {
+            if candidate.core_generation >= 2
+                && let Some(documents) = documents
+            {
+                let complete = candidate.checkpoint.covered.as_slice().iter().all(|head| {
+                    reductions
+                        .get(&(head.device_id, head.device_generation))
+                        .and_then(|reduction| reduction.as_ref().ok())
+                        .is_some_and(|reduction| {
+                            u64::try_from(
+                                reduction
+                                    .accepted()
+                                    .iter()
+                                    .filter(|accepted| {
+                                        accepted.operation().unsigned.id_body.source_seq
+                                            <= head.source_seq
+                                    })
+                                    .count(),
+                            )
+                            .ok()
+                                == Some(head.source_seq)
+                        })
+                });
+                if complete {
+                    let accepted: Vec<_> = reductions
+                        .values()
+                        .filter_map(|reduction| reduction.as_ref().ok())
+                        .flat_map(|reduction| reduction.accepted().iter())
+                        .filter(|accepted| {
+                            let body = &accepted.operation().unsigned.id_body;
+                            candidate
+                                .checkpoint
+                                .covered_head(body.author_device_id, body.author_device_generation)
+                                .is_some_and(|head| body.source_seq <= head.source_seq)
+                        })
+                        .collect();
+                    let decoded = crate::domain::decode_domain_operation_iter(
+                        account_id,
+                        accepted.iter().copied(),
+                        documents,
+                    );
+                    if let Ok(profile) = crate::profile::reduce_profile_with_external_causal(
+                        account_id,
+                        &decoded.decoded,
+                        &[],
+                        &decoded.causal_nodes,
+                        &[],
+                    ) {
+                        let recomputed = rotating_current_set_from_operations(
+                            accepted.iter().map(|accepted| accepted.operation()),
+                            &profile.heads,
+                            candidate.checkpoint.previous,
+                        );
+                        if recomputed != current {
+                            diagnostics.push(RotationDiagnostic::RecomputedCurrentSetMismatch {
+                                checkpoint: candidate.operation_id,
+                                carried_count: current.len(),
+                                recomputed_count: recomputed.len(),
+                            });
+                        }
+                    }
+                }
+            }
+            current.insert(candidate.operation_id);
             return AccountSourceReductions {
                 checkpoint: Some(AppliedAccountCheckpoint {
+                    account_id,
                     operation_id: candidate.operation_id,
                     selector: candidate.selector,
                     checkpoint: candidate.checkpoint,
+                    core_generation: candidate.core_generation,
+                    current: (candidate.core_generation >= 2).then_some(current),
                 }),
                 reductions,
+                diagnostics,
             };
+        }
+        if candidate.core_generation >= 2 {
+            diagnostics.push(RotationDiagnostic::MissingCarriedSet {
+                checkpoint: candidate.operation_id,
+            });
         }
     }
     AccountSourceReductions {
         checkpoint: None,
         reductions: reduce_chains(account_id, governance, chains, manifests, None, signatures),
+        diagnostics,
     }
 }
 
 fn checkpoint_candidates(
     account_id: AccountId,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    documents: Option<&DocumentCatalog>,
 ) -> Vec<Candidate> {
     let mut candidates = BTreeMap::new();
     for (selector, operations) in chains {
@@ -303,6 +716,30 @@ fn checkpoint_candidates(
             else {
                 continue;
             };
+            let generation = if let Some(documents) = documents {
+                let Some(descriptor) = documents.descriptor(body.document_id) else {
+                    continue;
+                };
+                if documents.account_id() != account_id
+                    || descriptor.document_kind != DocumentKind::ACCOUNT_CORE
+                    || descriptor.partition != 0
+                    || descriptor.generation == 0
+                    || descriptor.scope_id != body.scope_id
+                {
+                    continue;
+                }
+                descriptor.generation
+            } else {
+                let Ok(descriptor) = AccountDocumentDescriptor::account_core(account_id) else {
+                    continue;
+                };
+                if descriptor.document_id != body.document_id
+                    || descriptor.body.scope_id != body.scope_id
+                {
+                    continue;
+                }
+                1
+            };
             candidates
                 .entry(operation.unsigned.operation_id)
                 .or_insert(Candidate {
@@ -310,6 +747,7 @@ fn checkpoint_candidates(
                     selector: *selector,
                     source_seq: body.source_seq,
                     checkpoint,
+                    core_generation: generation,
                 });
         }
     }
@@ -362,9 +800,10 @@ fn reduce_chains(
 fn candidate_holds(
     candidate: &Candidate,
     reductions: &BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
-) -> bool {
+    carried: Option<&BTreeMap<OperationId, (SourceSelectorKey, u64)>>,
+) -> Option<BTreeSet<OperationId>> {
     let Some(Ok(own)) = reductions.get(&candidate.selector) else {
-        return false;
+        return None;
     };
     if own
         .covered()
@@ -374,12 +813,12 @@ fn candidate_holds(
             .iter()
             .any(|accepted| accepted.operation().unsigned.operation_id == candidate.operation_id)
     {
-        return false;
+        return None;
     }
     let mut current = BTreeSet::new();
     for head in candidate.checkpoint.covered.as_slice() {
         let Some(Ok(reduction)) = reductions.get(&(head.device_id, head.device_generation)) else {
-            return false;
+            return None;
         };
         current.extend(
             reduction
@@ -393,6 +832,24 @@ fn candidate_holds(
                 .map(|operation| operation.unsigned.operation_id),
         );
     }
-    u64::try_from(current.len()).is_ok_and(|count| count == candidate.checkpoint.current_count)
-        && derive_account_checkpoint_current_digest(&current) == candidate.checkpoint.current_digest
+    if let Some(carried) = carried {
+        let expected: BTreeSet<_> = carried
+            .iter()
+            .filter(|(_, ((device, generation), seq))| {
+                candidate
+                    .checkpoint
+                    .covered_head(*device, *generation)
+                    .is_some_and(|head| *seq <= head.source_seq)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if !expected.is_subset(&current) {
+            return None;
+        }
+        current = expected;
+    }
+    (u64::try_from(current.len()).is_ok_and(|count| count == candidate.checkpoint.current_count)
+        && derive_account_checkpoint_current_digest(&current)
+            == candidate.checkpoint.current_digest)
+        .then_some(current)
 }

@@ -70,6 +70,7 @@ pub enum ProfileBufferReason {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileRejectionReason {
+    LateAfterRotation,
     WrongAccount,
     ConflictingOperationId,
     InvalidCausalOwner {
@@ -152,6 +153,16 @@ enum ProfileStatus {
     Rejected,
 }
 
+/// Verified checkpoint classification supplied by the account reducer, not remote claims.
+#[derive(Default)]
+pub(crate) struct ProfileRotation {
+    pub current: BTreeSet<OperationId>,
+    pub late: BTreeSet<OperationId>,
+    pub ignored: BTreeSet<OperationId>,
+    pub new: BTreeSet<OperationId>,
+    pub heads: BTreeSet<OperationId>,
+}
+
 #[must_use = "profile reduction quota failures must be handled"]
 pub fn reduce_profile(
     account_id: AccountId,
@@ -167,6 +178,7 @@ pub fn reduce_profile(
         nodes.iter(),
         nodes.len(),
         ProfileLimits::PRODUCTION,
+        None,
     )
 }
 
@@ -197,6 +209,45 @@ pub(crate) fn reduce_profile_with_external_causal_and_limits(
     external_nodes: &[CausalDomainNode],
     limits: ProfileLimits,
 ) -> Result<ProfileReduction, ProfileReduceError> {
+    reduce_profile_external_inner(
+        account_id,
+        owner_operations,
+        external_operations,
+        owner_nodes,
+        external_nodes,
+        limits,
+        None,
+    )
+}
+
+pub(crate) fn reduce_profile_with_rotation(
+    account_id: AccountId,
+    owner_operations: &[DecodedDomainOperation],
+    external_operations: &[DecodedDomainOperation],
+    owner_nodes: &[CausalDomainNode],
+    external_nodes: &[CausalDomainNode],
+    rotation: &ProfileRotation,
+) -> Result<ProfileReduction, ProfileReduceError> {
+    reduce_profile_external_inner(
+        account_id,
+        owner_operations,
+        external_operations,
+        owner_nodes,
+        external_nodes,
+        ProfileLimits::PRODUCTION,
+        Some(rotation),
+    )
+}
+
+fn reduce_profile_external_inner(
+    account_id: AccountId,
+    owner_operations: &[DecodedDomainOperation],
+    external_operations: &[DecodedDomainOperation],
+    owner_nodes: &[CausalDomainNode],
+    external_nodes: &[CausalDomainNode],
+    limits: ProfileLimits,
+    rotation: Option<&ProfileRotation>,
+) -> Result<ProfileReduction, ProfileReduceError> {
     let operation_count = owner_operations
         .len()
         .max(owner_nodes.len())
@@ -207,6 +258,7 @@ pub(crate) fn reduce_profile_with_external_causal_and_limits(
         owner_nodes.iter().chain(external_nodes),
         operation_count,
         limits,
+        rotation,
     )
 }
 
@@ -216,12 +268,13 @@ fn reduce_profile_iter<'a>(
     causal_nodes: impl IntoIterator<Item = &'a CausalDomainNode>,
     operation_count: usize,
     limits: ProfileLimits,
+    rotation: Option<&ProfileRotation>,
 ) -> Result<ProfileReduction, ProfileReduceError> {
     enforce_profile_input_limit(operation_count, limits.max_input_operations)?;
 
     let (indexed, profile_ids) = index_operations(operations, causal_nodes);
     let (nodes, children, mut indegrees) =
-        build_graph(account_id, &indexed, limits.max_graph_edges)?;
+        build_graph(account_id, &indexed, limits.max_graph_edges, rotation)?;
     let mut ready: BTreeSet<_> = indegrees
         .iter()
         .filter_map(|(operation_id, indegree)| (*indegree == 0).then_some(*operation_id))
@@ -261,6 +314,12 @@ fn reduce_profile_iter<'a>(
                 Err(ProfileFailure::Rejected(
                     ProfileRejectionReason::WrongAccount,
                 ))
+            } else if rotation.is_some_and(|rotation| rotation.late.contains(&operation_id)) {
+                Err(ProfileFailure::Rejected(
+                    ProfileRejectionReason::LateAfterRotation,
+                ))
+            } else if rotation.is_some_and(|rotation| rotation.current.contains(&operation_id)) {
+                Ok(())
             } else if let Some(issue) = &issue {
                 Err(failure_from_issue(issue))
             } else {
@@ -435,6 +494,7 @@ fn build_graph(
     account_id: AccountId,
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
     max_graph_edges: usize,
+    rotation: Option<&ProfileRotation>,
 ) -> Result<Graph, ProfileReduceError> {
     let mut nodes = BTreeMap::new();
     let mut children: BTreeMap<OperationId, Vec<OperationId>> = BTreeMap::new();
@@ -447,7 +507,23 @@ fn build_graph(
         };
         let mut parents = Vec::new();
         let mut issue = None;
-        for parent in profile_relevant_edges(node, *decoded, account_id, indexed) {
+        let mut edges = profile_relevant_edges(node, *decoded, account_id, indexed);
+        if let Some(rotation) = rotation {
+            if rotation.current.contains(&operation_id)
+                || rotation.ignored.contains(&operation_id)
+                || rotation.late.contains(&operation_id)
+            {
+                edges.clear();
+            } else {
+                edges.retain(|parent| {
+                    !rotation.ignored.contains(parent) && !rotation.late.contains(parent)
+                });
+                if rotation.new.contains(&operation_id) {
+                    edges.extend(rotation.heads.iter().copied());
+                }
+            }
+        }
+        for parent in edges {
             consume_profile_graph_edge(&mut edge_count, max_graph_edges)?;
             match indexed.get(&parent) {
                 None => merge_issue(
@@ -657,7 +733,9 @@ fn is_profile_ancestor(
             if *parent == ancestor {
                 return Ok(true);
             }
-            if profile_revision(*parent, indexed) > ancestor_revision {
+            if matches!(indexed.get(parent),Some(IndexedOperation::Unique{decoded:Some(operation),..}) if matches!(operation.body(),DecodedDomainBody::ProfileSet(_)))
+                && profile_revision(*parent, indexed) > ancestor_revision
+            {
                 pending.push(*parent);
             }
         }

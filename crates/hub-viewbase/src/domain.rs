@@ -5,7 +5,8 @@ use hub_core::{
     domain::{
         AccountCheckpoint, AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
         AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
-        ContactRequested, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined, SpaceDirectoryLeft,
+        ContactRequested, DeviceFeatures, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined,
+        SpaceDirectoryLeft,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId},
@@ -96,6 +97,7 @@ pub enum DecodedDomainBody {
     SpaceDirectoryJoined(SpaceDirectoryJoined),
     SpaceDirectoryLeft(SpaceDirectoryLeft),
     AccountCheckpoint(AccountCheckpoint),
+    DeviceFeatures(DeviceFeatures),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +109,8 @@ pub struct DecodedDomainOperation {
     payload: AccountOperationPayload,
     document_descriptor: DocumentIdBody,
     body: DecodedDomainBody,
+    /// Verified carried current nodes may omit covered, superseded ancestry.
+    causal_anchor: Option<Box<[OperationId]>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,9 +129,9 @@ impl CausalDomainNode {
             account_id: signed.unsigned.id_body.account_id,
             previous_operation_id: operation.chain_previous,
             causal_parents: operation
-                .payload()
-                .causal_parents
-                .as_slice()
+                .causal_anchor
+                .as_deref()
+                .unwrap_or(operation.payload().causal_parents.as_slice())
                 .to_vec()
                 .into_boxed_slice(),
         }
@@ -158,9 +162,32 @@ impl CausalDomainNode {
             .into_iter()
             .chain(self.causal_parents.iter().copied())
     }
+    pub(crate) fn anchor_at_checkpoint(&mut self, current: &BTreeSet<OperationId>) {
+        self.previous_operation_id = self.previous_operation_id.filter(|id| current.contains(id));
+        self.causal_parents = self
+            .causal_parents
+            .iter()
+            .copied()
+            .filter(|id| current.contains(id))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+    }
 }
 
 impl DecodedDomainOperation {
+    pub(crate) fn anchor_at_checkpoint(&mut self, current: &BTreeSet<OperationId>) {
+        self.chain_previous = self.chain_previous.filter(|id| current.contains(id));
+        self.causal_anchor = Some(
+            self.payload
+                .causal_parents
+                .as_slice()
+                .iter()
+                .copied()
+                .filter(|id| current.contains(id))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+    }
     #[must_use]
     pub fn operation(&self) -> &hub_core::governance::SignedOp {
         &self.operation
@@ -201,6 +228,41 @@ pub struct DomainDecodeResult {
     pub causal_nodes: Vec<CausalDomainNode>,
     pub decoded: Vec<DecodedDomainOperation>,
     pub rejected: Vec<RejectedDomainOperation>,
+}
+
+/// Latest valid declaration of each source selector; unknown bits remain observable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceFeatureProjection {
+    pub operation_id: OperationId,
+    pub source_seq: u64,
+    pub features: u64,
+}
+
+#[must_use]
+pub fn latest_device_features(
+    operations: &[DecodedDomainOperation],
+) -> BTreeMap<(DeviceId, u32), DeviceFeatureProjection> {
+    let mut latest = BTreeMap::<_, DeviceFeatureProjection>::new();
+    for operation in operations {
+        let DecodedDomainBody::DeviceFeatures(features) = operation.body() else {
+            continue;
+        };
+        let unsigned = &operation.operation().unsigned;
+        let body = &unsigned.id_body;
+        let key = (body.author_device_id, body.author_device_generation);
+        let candidate = DeviceFeatureProjection {
+            operation_id: unsigned.operation_id,
+            source_seq: body.source_seq,
+            features: features.features,
+        };
+        if latest.get(&key).is_none_or(|previous| {
+            (candidate.source_seq, candidate.operation_id)
+                > (previous.source_seq, previous.operation_id)
+        }) {
+            latest.insert(key, candidate);
+        }
+    }
+    latest
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,7 +307,7 @@ pub(crate) fn decode_domain_operation_iter<'a>(
         {
             Err(DomainOperationRejectionReason::WrongCarrier)
         } else {
-            decode_one(operation, chain_previous, documents.account_id)
+            decode_one(operation, chain_previous, documents)
         };
         match outcome {
             Ok(operation) => decoded.push(operation),
@@ -340,7 +402,7 @@ fn causal_node(
 fn decode_one(
     operation: &hub_core::governance::SignedOp,
     chain_previous: Option<OperationId>,
-    account_id: AccountId,
+    documents: &DocumentCatalog,
 ) -> Result<DecodedDomainOperation, DomainOperationRejectionReason> {
     let id_body = &operation.unsigned.id_body;
     let payload = decode_canonical_body::<AccountOperationPayload>(id_body.payload.as_slice())
@@ -352,7 +414,7 @@ fn decode_one(
     {
         return Err(DomainOperationRejectionReason::SelfCausalReference);
     }
-    let document_descriptor = validate_document_placement(id_body, account_id)?;
+    let document_descriptor = validate_document_placement(id_body, documents)?;
     let bytes = payload.operation_body.as_slice();
     let body = if payload.operation_kind == AccountOperationKind::PROFILE_SET {
         DecodedDomainBody::ProfileSet(decode_selected(bytes)?)
@@ -378,6 +440,8 @@ fn decode_one(
         DecodedDomainBody::SpaceDirectoryLeft(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT {
         DecodedDomainBody::AccountCheckpoint(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::DEVICE_FEATURES {
+        DecodedDomainBody::DeviceFeatures(decode_selected(bytes)?)
     } else {
         return Err(DomainOperationRejectionReason::InvalidPayload);
     };
@@ -387,6 +451,7 @@ fn decode_one(
         payload,
         document_descriptor,
         body,
+        causal_anchor: None,
     })
 }
 
@@ -399,23 +464,33 @@ fn decode_selected<T: hub_core::codec::CanonicalBody>(
 /// Every account operation a reducer folds lives in the account's core document.
 fn validate_document_placement(
     id_body: &hub_core::governance::OperationIdBody,
-    account_id: AccountId,
+    documents: &DocumentCatalog,
 ) -> Result<DocumentIdBody, DomainOperationRejectionReason> {
-    let scope_id = derive_scope_id(&ScopeIdBody::account(account_id))
+    let scope_id = derive_scope_id(&ScopeIdBody::account(documents.account_id))
         .map_err(|_| DomainOperationRejectionReason::WrongDocumentPlacement)?;
-    let account_core = DocumentIdBody {
+    let legacy = DocumentIdBody {
         version: hub_core::wire::WireVersion::new(),
         scope_id,
         document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 0,
         generation: 1,
     };
-    let expected = derive_document_id(&account_core)
-        .map_err(|_| DomainOperationRejectionReason::WrongDocumentPlacement)?;
-    if id_body.scope_id != scope_id || id_body.document_id != expected {
+    let account_core = if let Some(descriptor) = documents.descriptor(id_body.document_id) {
+        descriptor
+    } else if derive_document_id(&legacy).ok() == Some(id_body.document_id) {
+        &legacy
+    } else {
+        return Err(DomainOperationRejectionReason::WrongDocumentPlacement);
+    };
+    if id_body.scope_id != scope_id
+        || account_core.scope_id != scope_id
+        || account_core.document_kind != DocumentKind::ACCOUNT_CORE
+        || account_core.partition != 0
+        || account_core.generation == 0
+    {
         return Err(DomainOperationRejectionReason::WrongDocumentPlacement);
     }
-    Ok(account_core)
+    Ok(account_core.clone())
 }
 
 #[cfg(test)]

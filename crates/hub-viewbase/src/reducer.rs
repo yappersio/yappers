@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    ids::{AccountId, OperationId},
+    ids::{AccountId, DeviceId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
         AccountReductionIdBody, AccountReductionSnapshot, ReducedContactViews, SpaceDirectoryViews,
@@ -11,12 +11,19 @@ use hub_core::{
 };
 
 use crate::{
+    checkpoint::{AppliedAccountCheckpoint, RotationOperationClass},
     contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
-    domain::{DocumentCatalog, DomainDecodeResult, decode_domain_operation_iter},
+    domain::{
+        DecodedDomainBody, DeviceFeatureProjection, DocumentCatalog, DomainDecodeResult,
+        decode_domain_operation_iter, latest_device_features,
+    },
     error::ManifestError,
     external_evidence::ExternalContactEvidenceCatalog,
     governance::CompleteGovernance,
-    profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external_causal},
+    profile::{
+        ProfileReduceError, ProfileReduction, ProfileRotation, reduce_profile_with_external_causal,
+        reduce_profile_with_rotation,
+    },
     source::SourceReduction,
     space_directory::{SpaceDirectoryReduction, reduce_space_directory},
 };
@@ -54,9 +61,13 @@ pub struct AccountReduction {
     contacts: ContactProjection,
     space_directory: SpaceDirectoryReduction,
     accepted_source_operations: BTreeSet<OperationId>,
+    device_features: BTreeMap<(DeviceId, u32), DeviceFeatureProjection>,
 }
 
 impl AccountReduction {
+    pub fn device_features(&self) -> &BTreeMap<(DeviceId, u32), DeviceFeatureProjection> {
+        &self.device_features
+    }
     #[must_use]
     pub fn snapshot(&self) -> &AccountReductionSnapshot {
         &self.snapshot
@@ -90,6 +101,12 @@ impl AccountReduction {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AccountReduceError {
+    #[error("rotating checkpoint belongs to another account or its signer is no longer current")]
+    RotationAuthorityUnavailable,
+    #[error("rotating checkpoint current set is not completely present")]
+    RotationCurrentSetMissing,
+    #[error("source operation lacks an account-core descriptor for the rotation barrier")]
+    RotationDescriptorMissing,
     #[error("governance reduction belongs to another account")]
     GovernanceAccountMismatch,
     #[error("document catalog belongs to another account")]
@@ -137,6 +154,22 @@ fn reduce_account_with_limits(
     input: AccountReducerInput<'_>,
     limits: AccountLimits,
 ) -> Result<AccountReduction, AccountReduceError> {
+    reduce_account_inner(input, limits, None)
+}
+
+/// Only a checkpoint produced by verified source reduction can supply this barrier.
+pub fn reduce_account_with_rotation(
+    input: AccountReducerInput<'_>,
+    checkpoint: &AppliedAccountCheckpoint,
+) -> Result<AccountReduction, AccountReduceError> {
+    reduce_account_inner(input, AccountLimits::PRODUCTION, Some(checkpoint))
+}
+
+fn reduce_account_inner(
+    input: AccountReducerInput<'_>,
+    limits: AccountLimits,
+    rotation: Option<&AppliedAccountCheckpoint>,
+) -> Result<AccountReduction, AccountReduceError> {
     let governance = input.governance.reduction();
     if governance.account_id != input.account_id {
         return Err(AccountReduceError::GovernanceAccountMismatch);
@@ -155,6 +188,18 @@ fn reduce_account_with_limits(
     enforce_source_evidence_limit(evidence_count, limits.max_source_evidence)?;
 
     let manifest = governance.manifest.clone()?;
+    let rotation = rotation.filter(|checkpoint| checkpoint.core_generation() >= 2);
+    if rotation.is_some_and(|checkpoint| {
+        checkpoint.account_id() != input.account_id
+            || !manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|device| (device.device_id, device.device_generation) == checkpoint.selector())
+    }) {
+        return Err(AccountReduceError::RotationAuthorityUnavailable);
+    }
     let source_heads = collect_sources(input.account_id, manifest.manifest_id, input.sources)?;
     let accepted_source_operations = input
         .sources
@@ -170,7 +215,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes().len(),
         limits.max_domain_evidence,
     )?;
-    let domain = decode_domain_operation_iter(
+    let mut domain = decode_domain_operation_iter(
         input.account_id,
         input
             .sources
@@ -186,13 +231,107 @@ fn reduce_account_with_limits(
     {
         return Err(AccountReduceError::SelfExternalEvidence);
     }
-    let profile = reduce_profile_with_external_causal(
-        input.account_id,
-        &domain.decoded,
-        input.external_contacts.operations(),
-        &domain.causal_nodes,
-        input.external_contacts.causal_nodes(),
-    )?;
+    let mut profile_rotation = ProfileRotation::default();
+    if let Some(checkpoint) = rotation {
+        let current = checkpoint
+            .rotating_current_ids()
+            .ok_or(AccountReduceError::RotationCurrentSetMissing)?;
+        if !current.is_subset(&accepted_source_operations) {
+            return Err(AccountReduceError::RotationCurrentSetMissing);
+        }
+        let mut classes = BTreeMap::new();
+        for accepted in input
+            .sources
+            .iter()
+            .flat_map(|source| source.accepted().iter())
+        {
+            let op = accepted.operation();
+            // Account source chains can also contain non-core document operations;
+            // those are outside this checkpoint's rotating core barrier.
+            let Some(descriptor) = input.documents.descriptor(op.unsigned.id_body.document_id)
+            else {
+                return Err(AccountReduceError::RotationDescriptorMissing);
+            };
+            if descriptor.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE {
+                continue;
+            }
+            let class = checkpoint
+                .classify(op, input.documents)
+                .ok_or(AccountReduceError::RotationDescriptorMissing)?;
+            let id = op.unsigned.operation_id;
+            classes.insert(id, class);
+            match class {
+                RotationOperationClass::CoveredCurrent => {}
+                RotationOperationClass::CoveredSuperseded => {
+                    profile_rotation.ignored.insert(id);
+                }
+                RotationOperationClass::Late => {}
+                RotationOperationClass::New => {
+                    profile_rotation.new.insert(id);
+                }
+            }
+        }
+        for op in &mut domain.decoded {
+            let id = op.operation().unsigned.operation_id;
+            match classes.get(&id) {
+                Some(RotationOperationClass::CoveredCurrent) => {
+                    op.anchor_at_checkpoint(current);
+                    if matches!(op.body(), DecodedDomainBody::ProfileSet(_)) {
+                        profile_rotation.current.insert(id);
+                        profile_rotation.heads.insert(id);
+                    }
+                }
+                Some(RotationOperationClass::Late)
+                    if matches!(op.body(), DecodedDomainBody::ProfileSet(_)) =>
+                {
+                    profile_rotation.late.insert(id);
+                }
+                _ => {}
+            }
+        }
+        for op in &domain.decoded {
+            if profile_rotation
+                .current
+                .contains(&op.operation().unsigned.operation_id)
+                && let DecodedDomainBody::ProfileSet(profile) = op.body()
+            {
+                for parent in profile.profile_parents.as_slice() {
+                    profile_rotation.heads.remove(parent);
+                }
+            }
+        }
+        for node in &mut domain.causal_nodes {
+            if matches!(
+                classes.get(&node.operation_id()),
+                Some(RotationOperationClass::CoveredCurrent)
+            ) {
+                node.anchor_at_checkpoint(current);
+            }
+        }
+        domain.decoded.retain(|op| {
+            !profile_rotation
+                .ignored
+                .contains(&op.operation().unsigned.operation_id)
+        });
+    }
+    let profile = if rotation.is_some() {
+        reduce_profile_with_rotation(
+            input.account_id,
+            &domain.decoded,
+            input.external_contacts.operations(),
+            &domain.causal_nodes,
+            input.external_contacts.causal_nodes(),
+            &profile_rotation,
+        )?
+    } else {
+        reduce_profile_with_external_causal(
+            input.account_id,
+            &domain.decoded,
+            input.external_contacts.operations(),
+            &domain.causal_nodes,
+            input.external_contacts.causal_nodes(),
+        )?
+    };
     let contacts = project_contacts_with_causal(
         input.account_id,
         &domain.decoded,
@@ -224,6 +363,7 @@ fn reduce_account_with_limits(
         .map_err(|_| AccountReduceError::InvalidSnapshot)?;
 
     Ok(AccountReduction {
+        device_features: latest_device_features(&domain.decoded),
         snapshot,
         domain,
         profile,

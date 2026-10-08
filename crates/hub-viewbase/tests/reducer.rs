@@ -934,6 +934,343 @@ fn missing_current_operation_holds_the_checkpoint_back() {
     assert!(sources.checkpoint().is_none());
 }
 
+#[test]
+fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_compaction() {
+    use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
+    use hub_core::domain::{
+        DEVICE_FEATURE_CORE_ROTATION_V1, DeviceFeatures, derive_account_checkpoint_current_digest,
+    };
+    use hub_viewbase::{
+        account_document::{
+            AccountDocumentDescriptor, DocumentLimits, account_document_operation_key,
+            extract_saved_account_document_with_catalog,
+        },
+        checkpoint::{
+            RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+            reduce_account_sources_with_rotation,
+        },
+        profile::ProfileRejectionReason,
+        reducer::reduce_account_with_rotation,
+    };
+    let fixture = Fixture::new();
+    let profiles = fixture.profile_operations();
+    let old = AccountDocumentDescriptor::account_core(fixture.account_id).unwrap();
+    let container =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 2).unwrap();
+    let documents = DocumentCatalog::new(
+        fixture.account_id,
+        &[old.body.clone(), container.body.clone()],
+    )
+    .unwrap();
+    let feature_body = |features| {
+        encode_canonical_body(&AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: AccountOperationKind::DEVICE_FEATURES,
+            causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            operation_body: AccountOperationBody::new(
+                encode_canonical_body(&DeviceFeatures {
+                    version: WireVersion::new(),
+                    features,
+                    ext: Default::default(),
+                })
+                .unwrap(),
+            )
+            .unwrap(),
+        })
+        .unwrap()
+    };
+    let feature = fixture.signed_operation(
+        &fixture.device_b,
+        2,
+        Some(operation_id(&profiles.device_b)),
+        feature_body(DEVICE_FEATURE_CORE_ROTATION_V1),
+        old.body.clone(),
+    );
+    let old_ops = vec![
+        profiles.device_a_first.clone(),
+        profiles.device_a_second.clone(),
+        profiles.device_b.clone(),
+        feature.clone(),
+    ];
+    let before = fixture.account_sources(&old_ops);
+    let before_sources = ok_sources(&before);
+    let before_fold = fixture.reduce(&before_sources, &documents).unwrap();
+    let checkpoint =
+        prepare_rotating_account_checkpoint(None, &before_sources, &before_fold.profile().heads)
+            .unwrap();
+    assert_eq!(
+        checkpoint.current_count, 2,
+        "only the profile head and newest declaration are current"
+    );
+    let sign_checkpoint = |body: &AccountCheckpoint| {
+        fixture.signed_operation(
+            &fixture.device_a,
+            3,
+            Some(operation_id(&profiles.device_a_second)),
+            encode_canonical_body(&AccountOperationPayload {
+                version: WireVersion::new(),
+                operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
+                causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+                operation_body: AccountOperationBody::new(encode_canonical_body(body).unwrap())
+                    .unwrap(),
+            })
+            .unwrap(),
+            container.body.clone(),
+        )
+    };
+    let checkpoint_op = sign_checkpoint(&checkpoint);
+    let extract = |ops: &[SignedOp]| {
+        let mut doc = AutoCommit::new();
+        for op in ops {
+            doc.put(
+                ROOT,
+                account_document_operation_key(operation_id(op)),
+                ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
+            )
+            .unwrap();
+        }
+        let bytes = doc.save();
+        extract_saved_account_document_with_catalog(
+            &container,
+            &bytes,
+            DocumentLimits::production(),
+            &documents,
+        )
+    };
+    let carried = vec![
+        checkpoint_op.clone(),
+        profiles.device_b.clone(),
+        feature.clone(),
+    ];
+    let extracted = extract(&carried).unwrap().0;
+    assert_eq!(extracted.operations.len(), 3);
+    let provenance =
+        RotatingCheckpointDocument::from_extracted(&container, &documents, &extracted).unwrap();
+    let missing_catalog =
+        DocumentCatalog::new(fixture.account_id, std::slice::from_ref(&container.body)).unwrap();
+    assert!(
+        RotatingCheckpointDocument::from_extracted(&container, &missing_catalog, &extracted)
+            .is_none()
+    );
+    let foreign = Fixture::with_mnemonic(PEER_MNEMONIC, 10)
+        .profile_operations()
+        .device_a_first;
+    assert!(
+        extract(&[checkpoint_op.clone(), foreign]).is_err(),
+        "another account cannot be carried"
+    );
+    let rotation_sources = |ops: &[SignedOp], provenance: RotatingCheckpointDocument| {
+        let mut chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
+        for op in ops {
+            let body = &op.unsigned.id_body;
+            chains
+                .entry((body.author_device_id, body.author_device_generation))
+                .or_default()
+                .push(op.clone());
+        }
+        reduce_account_sources_with_rotation(
+            fixture.account_id,
+            &fixture.governance,
+            &chains,
+            &fixture.manifests,
+            &VerifiedSignatures::default(),
+            &documents,
+            &BTreeMap::from([(2, provenance)]),
+        )
+    };
+    let missing = extract(std::slice::from_ref(&checkpoint_op)).unwrap().0;
+    let mut full = old_ops.clone();
+    full.push(checkpoint_op.clone());
+    assert!(
+        rotation_sources(
+            &full,
+            RotatingCheckpointDocument::from_extracted(&container, &documents, &missing).unwrap()
+        )
+        .checkpoint()
+        .is_none()
+    );
+    for wrong in [
+        {
+            let mut wrong = checkpoint.clone();
+            wrong.current_count += 1;
+            wrong
+        },
+        {
+            let mut wrong = checkpoint.clone();
+            wrong.current_digest = derive_account_checkpoint_current_digest(&Default::default());
+            wrong
+        },
+    ] {
+        let bad = sign_checkpoint(&wrong);
+        let entries = vec![bad.clone(), profiles.device_b.clone(), feature.clone()];
+        let extraction = extract(&entries).unwrap().0;
+        let mut bad_full = old_ops.clone();
+        bad_full.push(bad);
+        assert!(
+            rotation_sources(
+                &bad_full,
+                RotatingCheckpointDocument::from_extracted(&container, &documents, &extraction)
+                    .unwrap()
+            )
+            .checkpoint()
+            .is_none(),
+            "unmatched carried count/digest waits instead of trusting a claim"
+        );
+    }
+    let late = fixture.profile_operation(
+        &fixture.device_a,
+        4,
+        Some(operation_id(&checkpoint_op)),
+        4,
+        &[operation_id(&profiles.device_b)],
+        "losing late profile",
+    );
+    let newest_feature = fixture.signed_operation(
+        &fixture.device_b,
+        3,
+        Some(operation_id(&feature)),
+        feature_body(0),
+        container.body.clone(),
+    );
+    let block = fixture.contact_blocked_operation(
+        &fixture.device_b,
+        4,
+        Some(operation_id(&newest_feature)),
+        AccountId::from_bytes([77; 32]),
+        None,
+    );
+    let new_profile_body = ProfileSet {
+        version: WireVersion::new(),
+        revision: 4,
+        profile_parents: OperationCausalParents::new(vec![operation_id(&profiles.device_b)])
+            .unwrap(),
+        display_name: BoundedString::new("new generation profile".to_owned()).unwrap(),
+        about: None,
+        status: None,
+        small_avatar: None,
+        banner: None,
+        ext: Default::default(),
+    };
+    let new_profile = fixture.signed_operation(
+        &fixture.device_a,
+        5,
+        Some(operation_id(&late)),
+        encode_canonical_body(&AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: AccountOperationKind::PROFILE_SET,
+            causal_parents: OperationCausalParents::new(vec![operation_id(&profiles.device_b)])
+                .unwrap(),
+            operation_body: AccountOperationBody::new(
+                encode_canonical_body(&new_profile_body).unwrap(),
+            )
+            .unwrap(),
+        })
+        .unwrap(),
+        container.body.clone(),
+    );
+    let later = [
+        late.clone(),
+        newest_feature.clone(),
+        block.clone(),
+        new_profile.clone(),
+    ];
+    full.extend(later.clone());
+    let mut pruned = carried.clone();
+    pruned.extend(later);
+    let external = ExternalContactEvidenceCatalog::empty();
+    let fold = |ops: &[SignedOp]| {
+        let sources = rotation_sources(ops, provenance.clone());
+        let reductions = ok_sources(&sources);
+        reduce_account_with_rotation(
+            AccountReducerInput {
+                account_id: fixture.account_id,
+                governance: &fixture.governance,
+                sources: &reductions,
+                documents: &documents,
+                external_contacts: &external,
+            },
+            sources
+                .checkpoint()
+                .expect("complete verified carried checkpoint applies"),
+        )
+        .unwrap()
+    };
+    let retained = fold(&full);
+    let compacted = fold(&pruned);
+    assert_eq!(retained.snapshot(), compacted.snapshot());
+    assert_eq!(retained.profile(), compacted.profile());
+    assert!(
+        compacted
+            .profile()
+            .rejected
+            .iter()
+            .any(|op| op.operation_id == operation_id(&late)
+                && op.reason == ProfileRejectionReason::LateAfterRotation)
+    );
+    assert_eq!(
+        compacted.profile().profile.as_ref().unwrap().operation_id,
+        operation_id(&new_profile)
+    );
+    assert!(
+        compacted
+            .contacts()
+            .accepted
+            .iter()
+            .any(|op| op.operation_id == operation_id(&block)),
+        "late non-profile policy still applies"
+    );
+    assert_eq!(
+        compacted.device_features()[&(fixture.device_b.device_id(), fixture.device_b.generation())]
+            .features,
+        0,
+        "newest declaration controls the gate, not the carried old bit"
+    );
+    let revoke = fixture
+        .root
+        .revoke_device(
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+            3,
+            Some(operation_id(&checkpoint_op)),
+            GovernanceRefs::new(fixture.governance.reduction().governance_heads.clone()).unwrap(),
+            2,
+        )
+        .unwrap();
+    let mut revoked_governance_ops = fixture.governance_operations.clone();
+    revoked_governance_ops.push(revoke);
+    let revoked =
+        validate_complete_governance(fixture.account_id, &revoked_governance_ops).unwrap();
+    let mut revoked_manifests = fixture.manifests.clone();
+    revoked_manifests
+        .validate_and_insert(
+            &revoked.reduction().manifest.clone().unwrap(),
+            &revoked_governance_ops,
+        )
+        .unwrap();
+    let mut revoked_chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
+    for op in &full {
+        let body = &op.unsigned.id_body;
+        revoked_chains
+            .entry((body.author_device_id, body.author_device_generation))
+            .or_default()
+            .push(op.clone());
+    }
+    assert!(
+        reduce_account_sources_with_rotation(
+            fixture.account_id,
+            &revoked,
+            &revoked_chains,
+            &revoked_manifests,
+            &VerifiedSignatures::default(),
+            &documents,
+            &BTreeMap::from([(2, provenance)])
+        )
+        .checkpoint()
+        .is_none(),
+        "a previously verified signature is insufficient once its author is not a current sibling"
+    );
+}
+
 /// Every selector's reduction, each of which must have succeeded.
 fn ok_sources(sources: &AccountSourceReductions) -> Vec<SourceReduction> {
     sources
