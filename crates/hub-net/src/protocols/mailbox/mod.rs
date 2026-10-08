@@ -204,6 +204,79 @@ pub enum MailboxProtocolResponse {
 }
 
 impl MailboxProtocolResponse {
+    pub fn from_recovery_history(
+        snapshot: hub_core::mailbox_recovery::RecoveryReadSnapshot,
+        operations: &[hub_core::governance::RootGovernanceEnvelope],
+        limit: u16,
+    ) -> Result<Self, MailboxProtocolServiceError> {
+        use hub_core::{
+            mailbox_recovery::RecoveryReadPage,
+            manifest_authority::{ManifestAuthorityCommitment, ManifestAuthorityPageEnvelopes},
+            wire::WireVersion,
+        };
+        if !(1..=512).contains(&limit)
+            || operations.is_empty()
+            || operations
+                .windows(2)
+                .any(|w| w[0].unsigned.governance_op_id >= w[1].unsigned.governance_op_id)
+            || ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &snapshot.manifest,
+                operations,
+            )
+            .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?
+                != snapshot.commitment
+        {
+            return Err(MailboxProtocolServiceError::InvalidResponse);
+        }
+        let mut bytes =
+            recovery_record_bytes(snapshot.request_id, MailboxRecordRole::RESPONSE, &snapshot)?;
+        let mut pages = Vec::new();
+        let mut start = 0;
+        while start < operations.len() {
+            let mut end = (start + usize::from(limit)).min(operations.len());
+            let page = loop {
+                let complete = end == operations.len();
+                let page = RecoveryReadPage {
+                    version: WireVersion::new(),
+                    request_id: snapshot.request_id,
+                    account_id: snapshot.account_id,
+                    nonce: snapshot.nonce,
+                    commitment: snapshot.commitment.clone(),
+                    page_index: pages.len() as u32,
+                    envelopes: ManifestAuthorityPageEnvelopes::new(operations[start..end].to_vec())
+                        .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?,
+                    next_cursor: if complete {
+                        None
+                    } else {
+                        Some(operations[end - 1].unsigned.governance_op_id)
+                    },
+                    complete,
+                    ext: Default::default(),
+                };
+                let role = if complete {
+                    MailboxRecordRole::COMPLETE
+                } else {
+                    MailboxRecordRole::ITEM
+                };
+                match recovery_record_bytes(snapshot.request_id, role, &page) {
+                    Ok(page_bytes) => {
+                        bytes=bytes.checked_add(page_bytes).filter(|size|*size<=hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES as u64)
+                            .ok_or(MailboxProtocolServiceError::InvalidResponse)?;
+                        break page;
+                    }
+                    Err(_) if end > start + 1 => end -= 1,
+                    Err(_) => return Err(MailboxProtocolServiceError::InvalidResponse),
+                }
+            };
+            pages.push(page);
+            start = end;
+        }
+        Ok(Self::RecoveryRead {
+            request_id: snapshot.request_id,
+            snapshot: Box::new(snapshot),
+            pages,
+        })
+    }
     #[must_use]
     pub const fn request_id(&self) -> MailboxRequestId {
         match self {
@@ -305,6 +378,7 @@ pub trait MailboxProtocolService: Send + Sync + std::fmt::Debug + 'static {
 pub struct MailboxProtocolHandler<S> {
     service: S,
     deadline_policy: AuthorityExchangePolicy,
+    recovery_only: bool,
 }
 
 impl<S> MailboxProtocolHandler<S> {
@@ -313,6 +387,16 @@ impl<S> MailboxProtocolHandler<S> {
         Self {
             service,
             deadline_policy: mailbox_deadline_policy(),
+            recovery_only: false,
+        }
+    }
+
+    #[must_use]
+    pub fn new_friend_recovery(service: S) -> Self {
+        Self {
+            service,
+            deadline_policy: mailbox_deadline_policy(),
+            recovery_only: true,
         }
     }
 
@@ -390,6 +474,11 @@ impl<S: MailboxProtocolService> MailboxProtocolHandler<S> {
             .finalize_after_request_end()
             .map_err(AcceptError::from_err)?;
         let peer = MailboxPeer::from_connection(connection);
+        if self.recovery_only && !matches!(&request, MailboxProtocolRequest::RecoveryRead { .. }) {
+            return Err(AcceptError::from_err(
+                MailboxProtocolServiceError::Rejected("friend recovery accepts only root reads"),
+            ));
+        }
         if let MailboxProtocolRequest::RecoveryRead { request, .. } = &request {
             hub_crypto::verify_recovery_read(
                 request,

@@ -14,6 +14,7 @@ pub mod frame_io;
 pub mod live_audio;
 mod mailbox_probe;
 pub mod protocols;
+mod recovery_paged_io;
 pub mod relays;
 pub mod resources;
 mod room_branding;
@@ -100,6 +101,7 @@ pub use protocols::{
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
     reserve_fetch_response_components,
 };
+pub use recovery_paged_io::{ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES, AccountRecoveryPagedIo};
 pub use relays::{
     BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice,
     RelayFallbackTask, RelayFallbackTimings, RelayProbeError, RelayRouteStatus,

@@ -337,6 +337,78 @@ pub struct PkarrShortCodeRegistry {
 }
 
 impl PkarrShortCodeRegistry {
+    /// Public account rendezvous has a distinct DNS name and root signer;
+    /// bearer-code namespaces and their secret-derived keys are unchanged.
+    pub async fn publish_restore_locator(
+        &self,
+        signed_bytes: &[u8],
+        now_ms: u64,
+    ) -> Result<ShortCodePublishReport, ShortCodeRegistryError> {
+        let packet =
+            SignedPacket::from_bytes(signed_bytes).map_err(|_| ShortCodeRegistryError::Corrupt)?;
+        restore_locator_payload(&packet, now_ms)?;
+        let answers = join_all(self.relays.iter().map(|relay| relay.publish(&packet))).await;
+        let mut taken = false;
+        let mut failed_relays = Vec::new();
+        let mut lines = FuturesUnordered::new();
+        for (relay, answer) in self.relays.iter().zip(answers) {
+            match answer {
+                FirstAnswer::Taken => taken = true,
+                FirstAnswer::Refused => failed_relays.push(relay.url.clone()),
+                FirstAnswer::Retrying(result) => {
+                    let url = relay.url.clone();
+                    lines.push(async move { (url, result.await.unwrap_or(false)) });
+                }
+            }
+        }
+        while !taken {
+            match lines.next().await {
+                Some((_, true)) => taken = true,
+                Some((url, false)) => failed_relays.push(url),
+                None => return Err(ShortCodeRegistryError::Unreachable),
+            }
+        }
+        Ok(ShortCodePublishReport { failed_relays })
+    }
+
+    pub async fn resolve_restore_locator(
+        &self,
+        account: hub_core::ids::AccountId,
+        now_ms: u64,
+    ) -> Result<Option<hub_core::restore_locator::RestoreLocatorBody>, ShortCodeRegistryError> {
+        let key = iroh::PublicKey::from_bytes(account.as_bytes())
+            .map_err(|_| ShortCodeRegistryError::Corrupt)?;
+        let answers = join_all(self.relays.iter().map(|relay| relay.resolve(key))).await;
+        let mut newest: Option<SignedPacket> = None;
+        let mut unavailable = false;
+        for answer in answers {
+            match answer {
+                Ok(Some(packet)) => {
+                    if packet.public_key() != key {
+                        return Err(ShortCodeRegistryError::Corrupt);
+                    }
+                    if newest
+                        .as_ref()
+                        .is_none_or(|old| packet.more_recent_than(old))
+                    {
+                        newest = Some(packet);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => unavailable = true,
+            }
+        }
+        match newest {
+            Some(packet) => match restore_locator_payload(&packet, now_ms) {
+                Ok(body) if body.account_id == account => Ok(Some(body)),
+                Ok(_) => Err(ShortCodeRegistryError::Corrupt),
+                Err(ShortCodeRegistryError::Expired) => Ok(None),
+                Err(error) => Err(error),
+            },
+            None if unavailable => Err(ShortCodeRegistryError::Unreachable),
+            None => Ok(None),
+        }
+    }
     /// The registry on the build's pkarr relays -- the bundled operator
     /// relays ([`BUNDLED_PKARR_RELAY_URLS`]), then n0's -- reached with
     /// `endpoint`'s TLS configuration and DNS resolver; refused
@@ -376,6 +448,36 @@ impl PkarrShortCodeRegistry {
             .collect();
         Ok(Self { relays })
     }
+}
+
+fn restore_locator_payload(
+    packet: &SignedPacket,
+    now_ms: u64,
+) -> Result<hub_core::restore_locator::RestoreLocatorBody, ShortCodeRegistryError> {
+    use hub_core::restore_locator::{
+        RESTORE_LOCATOR_BODY_BYTES, RESTORE_LOCATOR_RECORD_NAME, RestoreLocatorBody,
+    };
+    let text = packet.txt_records(RESTORE_LOCATOR_RECORD_NAME).concat();
+    if text.is_empty() || text.len() > (RESTORE_LOCATOR_BODY_BYTES * 4).div_ceil(3) {
+        return Err(ShortCodeRegistryError::Corrupt);
+    }
+    let bytes = BASE64URL_NOPAD
+        .decode(text.as_bytes())
+        .map_err(|_| ShortCodeRegistryError::Corrupt)?;
+    let body: RestoreLocatorBody = hub_core::codec::decode_canonical_body(&bytes)
+        .map_err(|_| ShortCodeRegistryError::Corrupt)?;
+    if packet.public_key().as_bytes() != body.account_id.as_bytes()
+        || packet.timestamp().as_micros()
+            != body
+                .issued_at_ms
+                .checked_mul(1000)
+                .ok_or(ShortCodeRegistryError::Corrupt)?
+    {
+        return Err(ShortCodeRegistryError::Corrupt);
+    }
+    body.validate_at(now_ms)
+        .map_err(|_| ShortCodeRegistryError::Expired)?;
+    Ok(body)
 }
 
 impl ShortCodeRegistry for PkarrShortCodeRegistry {
@@ -545,6 +647,8 @@ impl ShortCodeRegistry for MemoryShortCodeRegistry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShortCodeRegistryError {
+    #[error("the restore locator has expired or is not yet valid")]
+    Expired,
     #[error("the record does not fit one pkarr packet")]
     TooLarge,
     #[error("the record found is malformed")]
@@ -556,6 +660,46 @@ pub enum ShortCodeRegistryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_restore_locator_is_public_signed_expiring_and_separate_from_bearer_codes() {
+        use hub_core::{
+            ids::IrohEndpointId, restore_locator::RestoreLocatorBody, wire::WireVersion,
+        };
+        let root=hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
+        let body = RestoreLocatorBody {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            claimant_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+            nonce: [5; 32],
+            issued_at_ms: 1000,
+            expires_at_ms: 301000,
+            direct_addresses: hub_core::manifest::DirectAddresses::new(vec![]).unwrap(),
+            relay_urls: hub_core::manifest::RelayUrls::new(vec![]).unwrap(),
+        };
+        let bytes = root.sign_restore_locator_packet(&body).unwrap();
+        let packet = SignedPacket::from_bytes(&bytes).unwrap();
+        assert_eq!(packet.public_key().as_bytes(), root.account_id().as_bytes());
+        assert_eq!(restore_locator_payload(&packet, 1000).unwrap(), body);
+        assert_eq!(
+            restore_locator_payload(&packet, 301000),
+            Err(ShortCodeRegistryError::Expired)
+        );
+        assert_eq!(
+            restore_locator_payload(&packet, 999),
+            Err(ShortCodeRegistryError::Expired)
+        );
+        assert!(short_code_payload(&packet).is_err());
+        let mut changed = bytes.clone();
+        changed[104] ^= 1;
+        assert!(SignedPacket::from_bytes(&changed).is_err());
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        assert!(SignedPacket::from_bytes(&changed).is_err());
+        let mut wrong = body;
+        wrong.account_id = hub_core::ids::AccountId::from_bytes([9; 32]);
+        assert!(root.sign_restore_locator_packet(&wrong).is_err());
+    }
 
     fn seed(byte: u8) -> [u8; 32] {
         [byte; 32]

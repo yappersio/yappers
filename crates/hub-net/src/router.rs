@@ -245,6 +245,9 @@ pub enum HubProtocol {
     ByteStream,
     LiveAudio,
     AccountRecovery,
+    AccountRecoveryPaged,
+    FriendRecovery,
+    RestoreRendezvous,
     ProfilePhoto,
 }
 
@@ -264,6 +267,9 @@ impl HubProtocol {
             Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
             Self::AccountRecovery => ALPN_ACCOUNT_RECOVERY,
+            Self::AccountRecoveryPaged => hub_core::ALPN_ACCOUNT_RECOVERY_PAGED,
+            Self::FriendRecovery => hub_core::ALPN_FRIEND_RECOVERY,
+            Self::RestoreRendezvous => hub_core::ALPN_RESTORE_RENDEZVOUS,
             Self::ProfilePhoto => ALPN_PROFILE_PHOTO,
         }
     }
@@ -283,6 +289,9 @@ impl HubProtocol {
             Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
             Self::AccountRecovery => "account-recovery",
+            Self::AccountRecoveryPaged => "account-recovery-paged",
+            Self::FriendRecovery => "friend-recovery",
+            Self::RestoreRendezvous => "restore-rendezvous",
             Self::ProfilePhoto => "profile-photo",
         }
     }

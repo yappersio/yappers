@@ -414,16 +414,18 @@ impl ProtocolLimits {
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
             HubProtocol::DmHistory => Self::dm_history(),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
-            HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
-                16,
-                4,
-                4,
-                10,
-                60,
-                15,
-                15,
-                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
-            ),
+            HubProtocol::Mailbox | HubProtocol::FriendRecovery => {
+                Self::authority_transfer_with_hard_max(
+                    16,
+                    4,
+                    4,
+                    10,
+                    60,
+                    15,
+                    15,
+                    ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+                )
+            }
             HubProtocol::DeviceCatalog => Self::authority_transfer_with_hard_max(
                 8,
                 2,
@@ -447,7 +449,10 @@ impl ProtocolLimits {
             HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
-            HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
+            HubProtocol::AccountRecovery | HubProtocol::RestoreRendezvous => {
+                Self::new(8, 2, 1, 5, 20, 10, 10)
+            }
+            HubProtocol::AccountRecoveryPaged => Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
             HubProtocol::ProfilePhoto => Self::profile_photo(),
         }
     }
@@ -1184,6 +1189,22 @@ mod authority_transfer_tests {
         assert!(duration > AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE);
         assert_eq!(duration, std::time::Duration::from_secs(9 * 60 + 32));
         assert!(duration <= AUTHORITY_TRANSFER_HARD_MAX);
+        let recovery_bytes = 2 * crate::ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES as u64;
+        let recovery_duration = policy
+            .admitted_exchange_duration(recovery_bytes, recovery_bytes)
+            .unwrap();
+        assert_eq!(recovery_duration, std::time::Duration::from_secs(1085));
+        assert!(
+            recovery_duration
+                <= ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged)
+                    .handler_timeout
+                    .unwrap()
+        );
+        assert_eq!(
+            ProtocolLimits::for_protocol(HubProtocol::AccountRecovery).handler_timeout,
+            Some(std::time::Duration::from_secs(20)),
+            "legacy recovery keeps its frozen deadline"
+        );
     }
 
     #[test]
