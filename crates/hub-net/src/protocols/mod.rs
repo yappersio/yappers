@@ -24,13 +24,13 @@ pub use friend_request::{
     FriendRequestHandler, FriendRequestService, FriendRequestServiceError, PreparedFriendReceipt,
 };
 pub use mailbox::{
-    MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError, MailboxFetchFrame,
-    MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames, MailboxItemFrame,
-    MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
-    MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchFrame,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
-    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components,
+    FetchedRecoveryClosure, MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError,
+    MailboxFetchFrame, MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames,
+    MailboxItemFrame, MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest,
+    MailboxProtocolResponse, MailboxProtocolService, MailboxProtocolServiceError,
+    RecoveryReadError, UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult,
+    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
+    reserve_fetch_response_bytes, reserve_fetch_response_components,
 };
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,

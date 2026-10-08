@@ -47,6 +47,68 @@ pub struct MailboxClient {
 }
 
 impl MailboxClient {
+    /// Fetch one immutable root-authorized history. This returns authenticated
+    /// framing and root signatures; Store/App still validate full folded authority.
+    pub async fn fetch_recovery_closure(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request: &hub_core::mailbox_recovery::RecoveryReadRequest,
+    ) -> Result<super::FetchedRecoveryClosure, super::RecoveryReadError> {
+        use super::{RecoveryReadError as Error, recovery::RecoveryClosureReader};
+        use hub_core::ids::IrohEndpointId;
+        let service = IrohEndpointId::from_bytes(*destination.id.as_bytes());
+        let claimant = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+        hub_crypto::verify_recovery_read(request, claimant, service)
+            .map_err(|_| Error::InvalidHistory)?;
+        if request.unsigned.after.is_some() {
+            return Err(Error::Incomplete);
+        }
+        let (connection, mut stream) = self
+            .open_stream(endpoint, destination)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let deadline =
+            AuthorityExchangeDeadline::start(self.deadline_policy).map_err(|_| Error::Limit)?;
+        let limits = self.dialer.limits();
+        let result=tokio::time::timeout_at(deadline.hard_deadline(),async {
+            let record=MailboxRecord::from_selected(MailboxRecordRole::REQUEST,MailboxOperation::RECOVERY_READ,request.unsigned.request_id,request).map_err(|_|Error::InvalidHistory)?;
+            write_record(&mut stream,&record,limits).await.map_err(|_|Error::Unavailable)?;
+            stream.finish_request().map_err(|_|Error::Unavailable)?;
+            let maximum=hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
+            let mut budget=AuthorityExchangeFrameBudget::new(maximum);
+            let phase=super::mailbox_phase_deadline(deadline,maximum as u64).map_err(|_|Error::Limit)?;
+            let carrier:MailboxCommand=read_response_wire_body(&mut stream,deadline,phase,&mut budget).await.map_err(|_|Error::Incomplete)?;
+            let record=carrier.decode_record().map_err(|_|Error::InvalidHistory)?;
+            if record.operation!=MailboxOperation::RECOVERY_READ || record.request_id!=request.unsigned.request_id {return Err(Error::InvalidHistory);}
+            let snapshot=match record.decode_payload().map_err(|_|Error::InvalidHistory)? {
+                DecodedMailboxRecord::RecoveryReadSnapshot(snapshot)=>snapshot,
+                DecodedMailboxRecord::OutcomeResponse(response) if response.outcome==hub_core::wire::MailboxOutcome::NOT_FOUND=>return Err(Error::HistoryNotFound),
+                DecodedMailboxRecord::OutcomeResponse(_)=>return Err(Error::Unavailable),
+                _=>return Err(Error::Incomplete),
+            };
+            if snapshot.request_id!=request.unsigned.request_id || snapshot.account_id!=request.unsigned.account_id || snapshot.nonce!=request.unsigned.nonce
+                || snapshot.service_endpoint_id!=service || snapshot.claimant_endpoint_id!=claimant {return Err(Error::InvalidHistory);}
+            if request.unsigned.expected.as_ref().is_some_and(|expected|expected!=&snapshot.commitment) {return Err(Error::SnapshotChanged);}
+            let max_pages=snapshot.commitment.operation_count as usize;
+            let mut reader=RecoveryClosureReader::new(snapshot)?;
+            let mut complete=false;
+            for _ in 0..max_pages {
+                let carrier:MailboxCommand=read_response_wire_body(&mut stream,deadline,phase,&mut budget).await.map_err(|_|Error::Incomplete)?;
+                let record=carrier.decode_record().map_err(|_|Error::InvalidHistory)?;
+                if record.operation!=MailboxOperation::RECOVERY_READ || record.request_id!=request.unsigned.request_id {return Err(Error::InvalidHistory);}
+                let DecodedMailboxRecord::RecoveryReadPage(page)=record.decode_payload().map_err(|_|Error::InvalidHistory)? else{return Err(Error::InvalidHistory);};
+                if page.envelopes.len()>usize::from(request.unsigned.limit) {return Err(Error::Limit);}
+                complete=page.complete;reader.accept(&page)?;if complete {break;}
+            }
+            if !complete {return Err(Error::Incomplete);}
+            stream.require_response_end(FINISH_TIMEOUT).await.map_err(|_|Error::Incomplete)?;
+            reader.finish()
+        }).await.unwrap_or(Err(Error::Unavailable));
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
+        result
+    }
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -487,6 +549,12 @@ async fn write_request(
 ) -> Result<(), MailboxClientError> {
     let (operation, request_id) = (request.operation(), request.request_id());
     let record = match request {
+        MailboxProtocolRequest::RecoveryRead { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
+            operation,
+            request_id,
+            request.as_ref(),
+        )?,
         MailboxProtocolRequest::Resolve { request, .. } => MailboxRecord::from_selected(
             MailboxRecordRole::REQUEST,
             operation,
@@ -599,6 +667,7 @@ async fn read_response(
     request_wire_bytes: u64,
 ) -> Result<PendingMailboxProtocolResponse, MailboxClientError> {
     match expectation {
+        ResponseExpectation::RecoveryRead(_) => Err(MailboxClientError::InvalidRequest),
         ResponseExpectation::Resolve(request_id, request) => {
             let mut frame_budget =
                 AuthorityExchangeFrameBudget::new(ARTIFACT_AUTHORITY_SESSION_BYTES);
@@ -1297,6 +1366,12 @@ fn mutation_session_wire_bytes(
 fn request_session_wire_bytes(request: &MailboxProtocolRequest) -> Result<u64, MailboxClientError> {
     let (operation, request_id) = (request.operation(), request.request_id());
     let record = match request {
+        MailboxProtocolRequest::RecoveryRead { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
+            operation,
+            request_id,
+            request.as_ref(),
+        )?,
         MailboxProtocolRequest::Resolve { request, .. } => MailboxRecord::from_selected(
             MailboxRecordRole::REQUEST,
             operation,
