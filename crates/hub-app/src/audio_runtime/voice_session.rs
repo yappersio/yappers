@@ -536,6 +536,9 @@ impl VoiceSession {
                     if let Some(reading) = self.core.engine.last_capture() {
                         self.settings.record_capture(reading);
                     }
+                    if self.core.engine.last_capture_speech() {
+                        self.settings.record_voice_activity();
+                    }
                     if self.core.engine.last_frame_voiced() {
                         self.core.activity.voiced_local(Instant::now());
                     }

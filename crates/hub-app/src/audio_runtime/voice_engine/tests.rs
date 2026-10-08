@@ -441,6 +441,36 @@ fn session_holds_74_peer_links_and_one_gateway() {
         .unwrap();
 }
 
+#[test]
+fn actual_capture_speech_is_independent_of_silence_packet_emission() {
+    let mut engine = engine();
+    let silence = [0; FRAME_SAMPLES_PER_CHANNEL];
+    for tick in 0..64 {
+        engine
+            .encode_capture(&silence, timestamp(tick), false)
+            .unwrap();
+        assert!(
+            !engine.last_capture_speech(),
+            "silence cannot reset idle whether Opus emits a packet or not"
+        );
+    }
+    engine
+        .encode_capture(&tone(440), timestamp(64), false)
+        .unwrap();
+    assert!(
+        engine.last_capture_speech(),
+        "positive capture through non-AI gate resets idle"
+    );
+    engine.set_muted(true);
+    engine
+        .encode_capture(&tone(440), timestamp(65), false)
+        .unwrap();
+    assert!(
+        !engine.last_capture_speech(),
+        "muted old capture metadata never resets idle"
+    );
+}
+
 /// Plan slice V8: a frame is voiced when it continues the packet before it,
 /// with or without a link to send it on; neither a muted frame nor the first
 /// packet after a pause is.

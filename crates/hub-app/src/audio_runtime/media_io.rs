@@ -317,6 +317,12 @@ impl LiveAudioMediaHandle {
         self.stop.is_cancelled()
     }
 
+    /// Actual DSP speech frames, independent of transport packets and UI meter consumption.
+    #[must_use]
+    pub fn voice_activity_counter(&self) -> u64 {
+        self.settings.voice_activity_counter()
+    }
+
     /// Who speaks in the voice session now (see [`MediaSpeaking`]).
     #[must_use]
     pub fn speaking(&self) -> MediaSpeaking {

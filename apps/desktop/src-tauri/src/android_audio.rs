@@ -45,6 +45,7 @@ pub(crate) fn notify_muted(key: u64, muted: bool, idle: bool) {
     }
 }
 pub(crate) fn ended(key: u64) {
+    crate::audio::end_android_idle(key);
     if let Some(control) = CONTROL.get() {
         control.ended(key);
     }

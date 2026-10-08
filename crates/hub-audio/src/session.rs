@@ -128,6 +128,7 @@ pub struct VoiceSender {
     suppressed: bool,
     /// What the capture chain made of the last frame.
     last_capture: MeterReading,
+    last_capture_speech: bool,
 }
 
 struct SenderLink {
@@ -177,6 +178,7 @@ impl VoiceSender {
             last_frame: None,
             suppressed: false,
             last_capture: MeterReading::default(),
+            last_capture_speech: false,
         })
     }
 
@@ -198,6 +200,12 @@ impl VoiceSender {
     #[must_use]
     pub const fn last_capture(&self) -> MeterReading {
         self.last_capture
+    }
+
+    /// Actual DSP speech in the last processed capture; unrelated to Opus packet emission.
+    #[must_use]
+    pub const fn last_capture_speech(&self) -> bool {
+        self.last_capture_speech
     }
 
     /// Starts sending to `link`. Its adaptation starts at the current shared
@@ -268,6 +276,7 @@ impl VoiceSender {
             return Err(VoiceMediaError::CaptureTimestamp);
         }
         let processed = self.capture.process(pcm, discontinuous)?;
+        self.last_capture_speech = processed.speech;
         self.last_capture = MeterReading {
             level: processed.level,
             open: processed.open,

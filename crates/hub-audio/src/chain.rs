@@ -29,6 +29,8 @@ pub struct ProcessedCapture {
     pub level: f32,
     /// The voice gate let the frame through.
     pub open: bool,
+    /// Speech observed by DSP for this frame, independent of encoded packet continuity.
+    pub speech: bool,
 }
 
 /// The capture chain (see the module doc).
@@ -133,7 +135,13 @@ impl CaptureChain {
             Some(frame) if open => frame,
             _ => [0; FRAME_SAMPLES_PER_CHANNEL],
         };
-        Ok(ProcessedCapture { pcm, level, open })
+        let speech = capture_speech(level, open, voice_probability);
+        Ok(ProcessedCapture {
+            pcm,
+            level,
+            open,
+            speech,
+        })
     }
 }
 
@@ -143,4 +151,35 @@ fn to_float_block(pcm: &[i16]) -> [f32; PROCESSING_BLOCK_SAMPLES] {
         *dest = pcm16_to_float(sample);
     }
     block
+}
+
+// AI probability ignores the gate's trailing hold. Without AI, positive processed audio
+// through the user's gate is the fallback; exact silence never counts even with gate zero.
+fn capture_speech(level: f32, open: bool, probability: Option<f32>) -> bool {
+    open && level.is_finite()
+        && level > 0.0
+        && probability.is_none_or(|p| p >= crate::gate::MIN_VOICE_PROBABILITY)
+}
+
+#[cfg(test)]
+mod speech_activity_tests {
+    use super::capture_speech;
+    #[test]
+    fn zero_frames_never_count_even_with_open_gate_or_continuous_packets() {
+        for _ in 0..1000 {
+            assert!(!capture_speech(0.0, true, None));
+            assert!(!capture_speech(0.0, true, Some(0.9)));
+        }
+        assert!(
+            !capture_speech(0.8, true, Some(0.1)),
+            "noise during gate hold is not speech"
+        );
+        assert!(!capture_speech(0.8, false, Some(0.9)));
+    }
+    #[test]
+    fn positive_speech_uses_dsp_probability_and_non_ai_gate_fallback() {
+        assert!(capture_speech(0.6, true, Some(0.3)));
+        assert!(capture_speech(0.6, true, None));
+        assert!(!capture_speech(f32::NAN, true, None));
+    }
 }
