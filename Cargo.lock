@@ -3133,6 +3133,7 @@ dependencies = [
  "hub-store",
  "hub-viewbase",
  "iroh",
+ "postcard",
  "redb",
  "tempfile",
  "tokio",
