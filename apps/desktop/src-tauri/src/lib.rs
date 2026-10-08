@@ -1,11 +1,18 @@
-mod app_health_commands;
+#[cfg(target_os = "android")]
+mod android_audio;
 #[cfg(target_os = "android")]
 mod android_vault;
+mod app_health_commands;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
 pub mod audio;
 mod commands;
 mod composer_attachment_commands;
@@ -79,7 +86,9 @@ pub fn run() {
         .map(|guard| guard.data_dir().to_path_buf());
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(android_vault::init());
+    let builder = builder
+        .plugin(android_vault::init())
+        .plugin(android_audio::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
         startup_guard

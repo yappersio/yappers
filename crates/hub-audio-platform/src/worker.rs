@@ -16,6 +16,10 @@ const CAPTURE_DRAIN_MILLIS: u32 = 40;
 const PLAYBACK_PULL_FRAMES: usize = 4;
 
 pub trait DesktopAudioBridge: Send + 'static {
+    /// A platform lifecycle/permission fault invalidates these streams while the media lives on.
+    fn platform_fault(&self) -> Option<AudioStreamFault> {
+        None
+    }
     fn is_muted(&self) -> bool;
     fn is_stopped(&self) -> bool;
     /// The worker ended on `error` (a device fault, among others), on its
@@ -139,6 +143,10 @@ fn run_worker(
     let mut previous_callback = streams.callback_report();
 
     while !stop.load(Ordering::Acquire) && !bridge.is_stopped() {
+        if let Some(fault) = bridge.platform_fault() {
+            let _ = streams.pause();
+            return Err(DesktopAudioWorkerError::StreamFault(fault));
+        }
         if let Some(fault) = streams.fault() {
             let _ = streams.pause();
             return Err(DesktopAudioWorkerError::StreamFault(fault));

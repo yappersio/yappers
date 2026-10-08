@@ -26,5 +26,13 @@
 -keep class computer.iroh.hub.VaultWrapArgs { *; }
 -keep class computer.iroh.hub.VaultUnwrapArgs { *; }
 
+# Registered by class name; permission callbacks and native JNI names are reflective.
+-keep class computer.iroh.hub.AndroidAudioPlugin {
+  public <init>(android.app.Activity);
+  @app.tauri.annotation.Command public *;
+  @app.tauri.annotation.PermissionCallback *;
+  native <methods>;
+}
+
 # Instrumentation runner references this existing transitive class in the target APK.
 -keep class androidx.tracing.Trace { *; }

@@ -66,6 +66,8 @@ pub(crate) struct PlatformVoiceAudio;
 
 impl VoiceAudioBackend for PlatformVoiceAudio {
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        crate::android_audio::ensure_initialized()?;
         let catalog = AudioDeviceCatalog::system_default().map_err(|error| match error {
             AudioDeviceCatalogError::UnsupportedPlatform => VoiceAudioError::Unsupported,
             AudioDeviceCatalogError::Enumeration => VoiceAudioError::Failed,
@@ -98,6 +100,16 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         gate: Arc<VoiceTransmitGate>,
         fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
+        #[cfg(target_os = "android")]
+        let lease = crate::android_audio::acquire()?;
+        #[cfg(target_os = "android")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
@@ -108,6 +120,8 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             gate,
             fault: Some(fault),
         };
+        #[cfg(target_os = "android")]
+        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let worker = DesktopAudioWorker::spawn(streams, bridge)
             .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformVoiceStreams { worker }))
@@ -119,9 +133,13 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         tuning: VoiceTuning,
         hearing: bool,
     ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        let lease = crate::android_audio::acquire()?;
         let controls = Arc::new(MicTestControls::new(tuning, hearing));
         let bridge =
             MicTestBridge::new(Arc::clone(&controls)).map_err(|_| VoiceAudioError::Failed)?;
+        #[cfg(target_os = "android")]
+        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),

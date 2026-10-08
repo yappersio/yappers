@@ -27,7 +27,12 @@ use tokio::sync::oneshot;
 /// One audio device the system offers, by the id a selection names it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )),
     allow(
         dead_code,
         reason = "only the Windows, macOS or Linux backend lists devices"
@@ -43,7 +48,12 @@ pub(crate) struct VoiceAudioDevice {
 /// Every capture and every playback device the system offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )),
     allow(
         dead_code,
         reason = "only the Windows, macOS or Linux backend lists devices"
@@ -66,7 +76,12 @@ pub(crate) struct VoiceDeviceSelection {
 /// Why audio devices could not be listed, opened or kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )),
     allow(
         dead_code,
         reason = "only the Windows, macOS or Linux backend meets device faults"
@@ -196,21 +211,41 @@ pub(crate) trait MicTestStreams: Send {
 
 /// This platform's voice audio.
 pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     {
         Arc::new(crate::audio::PlatformVoiceAudio)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     {
         Arc::new(UnsupportedVoiceAudio)
     }
 }
 
 /// Voice audio where `hub-audio-platform` has no devices yet.
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+)))]
 struct UnsupportedVoiceAudio;
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+)))]
 impl VoiceAudioBackend for UnsupportedVoiceAudio {
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
         Err(VoiceAudioError::Unsupported)
