@@ -572,6 +572,8 @@ pub struct ScopedImportReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedRoomError {
+    #[error("writer chain retained hostile evidence capacity {limit} reached")]
+    HostileChainCapacity { limit: usize },
     #[error("local account is not initialized")]
     AccountNotInitialized,
     #[error("local account governance or manifest could not be validated")]

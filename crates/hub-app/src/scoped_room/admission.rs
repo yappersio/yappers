@@ -285,6 +285,10 @@ pub enum ScopedAdmissionRejectReason {
     /// refused so before. Never stored; a peer may offer it again once the
     /// chain's store floor moves, which clears the refusal.
     RefusedAboveCut,
+    /// The retained suffix of an equivocated device chain reached its256
+    /// technical evidence rows. Existing evidence is preserved; retiring
+    /// causal heads does not reset this capacity.
+    HostileChainCapacity,
     /// ADR 0055 plan slice S46m: the GOVERNANCE operation came from a peer
     /// that sent the room more records its governance rejected than
     /// `governance::REJECTION_BUDGET` allows within
@@ -567,6 +571,7 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         | ScopedAdmissionRejectReason::PendingBufferFull
         | ScopedAdmissionRejectReason::DependencyDropped { .. }
         | ScopedAdmissionRejectReason::RefusedAboveCut
+        | ScopedAdmissionRejectReason::HostileChainCapacity
         | ScopedAdmissionRejectReason::GovernanceThrottled => ScopedRejectReason::InvalidPayload,
     }
 }
@@ -1651,6 +1656,12 @@ impl ScopedRoomUseCases {
                         report.rejected.push(ScopedAdmissionRejection {
                             operation_id,
                             reason: ScopedAdmissionRejectReason::RefusedAboveCut,
+                        });
+                    }
+                    ContentJudgment::HostileCapacity => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::HostileChainCapacity,
                         });
                     }
                 }

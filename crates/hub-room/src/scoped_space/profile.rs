@@ -313,6 +313,15 @@ pub struct LaneForks {
 }
 
 impl LaneForks {
+    /// Local retained-evidence quota quarantine. It grants no kept path from
+    /// an incomplete bounded sample and leaves the signed evidence intact.
+    #[must_use]
+    pub fn quarantined(floor: u64) -> Self {
+        Self {
+            floor: Some(floor),
+            kept: BTreeSet::new(),
+        }
+    }
     /// The chain's fork floor, `None` for a chain that never forked.
     #[must_use]
     pub fn floor(&self) -> Option<u64> {

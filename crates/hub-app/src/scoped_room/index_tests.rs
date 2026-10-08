@@ -1067,7 +1067,31 @@ fn forged_opened_at(
     previous: Option<RoomOperationId>,
     nonce: u8,
 ) -> SignedRoomScopedOperation {
-    let device = member.device();
+    forged_opened_by(
+        member,
+        member.device(),
+        room_id,
+        channel_id,
+        membership,
+        seq,
+        previous,
+        [nonce; 32],
+        Vec::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forged_opened_by(
+    member: &TestAccount,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    membership: RoomOperationId,
+    seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: [u8; 32],
+    causal_parents: Vec<RoomOperationId>,
+) -> SignedRoomScopedOperation {
     let writer = authoring::writer_scope(room_id, channel_id, member.account_id(), membership);
     let segment = RoomScopedSegmentIdBody {
         version: WireVersion::new(),
@@ -1079,7 +1103,7 @@ fn forged_opened_at(
         },
         segment_sequence: 1,
         predecessor_segment_ids: BoundedVec::new(Vec::new()).expect("no predecessor"),
-        branch_nonce: [nonce; 32],
+        branch_nonce: nonce,
     };
     let action = RoomScopedWriterOpenedAction {
         version: WireVersion::new(),
@@ -1103,7 +1127,7 @@ fn forged_opened_at(
         author_manifest_id: manifest_id,
         author_seq: seq,
         previous_operation_id: previous,
-        causal_parents: BoundedVec::new(Vec::new()).expect("no parent"),
+        causal_parents: BoundedVec::new(causal_parents).expect("bounded causal parents"),
         authority: authoring::writer_authority(room_id, channel_id, membership)
             .expect("the lane's authority"),
         created_at_ms: 1_150 + seq,
@@ -1119,6 +1143,244 @@ fn forged_opened_at(
             id_body,
         })
         .expect("sign the forged operation")
+}
+
+#[test]
+fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
+    use hub_core::{
+        governance::GovernanceRefs, ids::IrohEndpointId, room_scope::derive_room_scope_id,
+    };
+    use hub_crypto::VaultRecordKind;
+    let owner = TestAccount::create("n03-owner");
+    let member = TestAccount::create("n03-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1100)
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let account = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let parents = account.governance().reduction().governance_heads.clone();
+    let root = member
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(member.account_id(), VaultRecordKind::Root),
+            &VaultPassword::new("n03-member"),
+            1,
+        )
+        .unwrap();
+    let second = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let authorization = root
+        .root()
+        .authorize_device(
+            &second,
+            IrohEndpointId::from_bytes([72; 32]),
+            account.current_manifest().id_body.mailbox_inbox_id,
+            GovernanceRefs::new(parents.clone()).unwrap(),
+            1,
+        )
+        .unwrap();
+    member
+        .app
+        .store()
+        .governance()
+        .append(&authorization, &parents)
+        .unwrap();
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let scope_id = derive_room_scope_id(&scope).unwrap();
+    let generation = authoring::genesis_generation_id(scope_id).unwrap();
+    let knobs = owner.app.scoped_room_runtime.index_knobs();
+    knobs.reset_fork_scan_work();
+    let mut last_b = None;
+    let mut accepted_a = 0;
+    let mut rejected_a = 0;
+    let mut last_accepted = None;
+    for index in 0..300u32 {
+        let mut nonce = [81; 32];
+        nonce[..4].copy_from_slice(&index.to_le_bytes());
+        let a = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            1,
+            None,
+            nonce,
+            last_b.into_iter().collect(),
+        );
+        let a_id = a.unsigned.operation_id;
+        let report = owner
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![a], Vec::new())
+            .unwrap();
+        if report.admitted.contains(&a_id) {
+            accepted_a += 1;
+            last_accepted = Some(a_id);
+        } else {
+            rejected_a += 1;
+            assert!(
+                report.rejected.iter().any(|r| r.operation_id == a_id
+                    && r.reason == ScopedAdmissionRejectReason::HostileChainCapacity),
+                "{report:?}"
+            );
+            assert!(
+                authoring::find_scope_operation(owner.app.store(), scope, a_id)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut b_nonce = [82; 32];
+        b_nonce[..4].copy_from_slice(&index.to_le_bytes());
+        let b = forged_opened_by(
+            &member,
+            &second,
+            room_id,
+            channel_id,
+            incarnation,
+            u64::from(index) + 1,
+            last_b,
+            b_nonce,
+            last_accepted.into_iter().collect(),
+        );
+        let b_id = b.unsigned.operation_id;
+        let report = owner
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![b], Vec::new())
+            .unwrap();
+        assert!(
+            report.admitted.contains(&b_id),
+            "normal unforked second-device progress must remain admitted: {report:?}"
+        );
+        last_b = Some(b_id);
+        assert!(
+            owner
+                .app
+                .store()
+                .room_scoped_heads(scope_id, generation)
+                .unwrap()
+                .len()
+                <= 2,
+            "cross-device causal support retires the flood's old heads"
+        );
+    }
+    assert_eq!(
+        accepted_a, 255,
+        "the original opening plus retained alternatives fill256"
+    );
+    assert_eq!(rejected_a, 45);
+    let operations = authoring::fetch_scope_operations(owner.app.store(), scope).unwrap();
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|op| op.unsigned.id_body.author_device_id == member.device().device_id())
+            .count(),
+        256
+    );
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|op| op.unsigned.id_body.author_device_id == second.device_id())
+            .count(),
+        300
+    );
+    let (scan_rows, max_scan) = knobs.fork_scan_work();
+    assert!(
+        scan_rows > 0 && max_scan >= 256,
+        "the actual bounded lookup reaches the retained capacity"
+    );
+    assert!(
+        max_scan <= 257,
+        "actual fork-position probe work is bounded including one overflow sentinel: {max_scan}"
+    );
+    // First equivocation after a legitimately long unforked history preserves
+    // both signed proofs, and fails closed instead of truncating the old path.
+    let genuine_b = operations
+        .iter()
+        .find(|op| {
+            op.unsigned.id_body.author_device_id == second.device_id()
+                && op.unsigned.id_body.author_seq == 1
+        })
+        .unwrap()
+        .unsigned
+        .operation_id;
+    let opposing = forged_opened_by(
+        &member,
+        &second,
+        room_id,
+        channel_id,
+        incarnation,
+        1,
+        None,
+        [93; 32],
+        last_accepted.into_iter().collect(),
+    );
+    let opposing_id = opposing.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![opposing], Vec::new())
+        .unwrap();
+    assert!(
+        report.admitted.contains(&opposing_id),
+        "first opposing signature is retained as quarantine evidence: {report:?}"
+    );
+    for id in [genuine_b, opposing_id] {
+        assert!(
+            authoring::find_scope_operation(owner.app.store(), scope, id)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            standing(&owner, id),
+            ContentStanding::NoEffect(ScopedRejectReason::Equivocation)
+        );
+    }
+    let extra = forged_opened_by(
+        &member,
+        &second,
+        room_id,
+        channel_id,
+        incarnation,
+        301,
+        last_b,
+        [94; 32],
+        vec![opposing_id],
+    );
+    let extra_id = extra.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![extra], Vec::new())
+        .unwrap();
+    assert!(report.rejected.iter().any(|r| r.operation_id == extra_id
+        && r.reason == ScopedAdmissionRejectReason::HostileChainCapacity));
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), scope, extra_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        knobs.fork_scan_work().1 <= 257,
+        "legacy quarantine work also uses one bounded overflow probe"
+    );
 }
 
 /// The S46d review's major 1 (ADR 0055 plan slice S46g, design section

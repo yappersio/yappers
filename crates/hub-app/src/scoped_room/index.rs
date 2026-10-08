@@ -162,6 +162,7 @@ pub(super) type IndexRowSnapshot = BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec
 /// How many operations a lane chain stores above its store floor (design
 /// section 3.2, decision 94), beyond any a statement's cutoff keeps.
 const STORE_BOUND: u64 = 256;
+const HOSTILE_RETAINED_ROWS: usize = 256;
 
 /// The fallout rows an admission's own transaction writes (design section 5.8).
 const FIRST_CHUNK_ROWS: usize = 1_024;
@@ -1291,6 +1292,9 @@ pub(super) enum ContentJudgment {
     /// Above its chain's store floor plus [`STORE_BOUND`]: never stored,
     /// and asked for again only once the floor moves.
     Refused { store_floor: u64 },
+    /// Retained hostile evidence is at its technical capacity. Existing
+    /// signed rows stay intact; changing live causal heads cannot free it.
+    HostileCapacity,
 }
 
 /// How [`IndexBatch::judge`] judges an operation.
@@ -1930,10 +1934,20 @@ impl<'a> IndexBatch<'a> {
         let floor = chain_state.fork_floor.unwrap_or(0);
         let (start, end) = chain.positions(floor, u64::MAX);
         let mut operations = LaneChainOperations::default();
-        for (key, value) in self
-            .rows
-            .range(Table::ChainPositions, &start, &end, usize::MAX)?
-        {
+        let positions = self.rows.range(
+            Table::ChainPositions,
+            &start,
+            &end,
+            HOSTILE_RETAINED_ROWS + 1,
+        )?;
+        self.note_fork_scan(positions.len());
+        if positions.len() > HOSTILE_RETAINED_ROWS {
+            tracing::warn!(room=?self.room_id,scope=?chain.lane_scope,device=?chain.lane.device_id,floor,"scoped writer retained fork evidence is quarantined at capacity");
+            let forks = LaneForks::quarantined(floor);
+            self.forks.insert(chain, forks.clone());
+            return Ok(forks);
+        }
+        for (key, value) in positions {
             let (seq, operation_id) = position_of(&key)?;
             let (_, previous) = decode_position(&value)?;
             operations.insert(operation_id, seq, previous);
@@ -1941,6 +1955,58 @@ impl<'a> IndexBatch<'a> {
         let forks = operations.forks(&chain_state.profile.tips);
         self.forks.insert(chain, forks.clone());
         Ok(forks)
+    }
+
+    fn note_fork_scan(&self, rows: usize) {
+        #[cfg(test)]
+        self.app
+            .scoped_room_runtime
+            .index_knobs()
+            .note_fork_scan(rows);
+        #[cfg(not(test))]
+        let _ = rows;
+    }
+
+    /// First equivocation on a previously long unambiguous chain is retained
+    /// as real signed evidence, then quarantined. An already forked chain
+    /// cannot grow its retained suffix beyond capacity. No head count is used.
+    fn retained_fork_capacity(
+        &mut self,
+        chain: &IndexChain,
+        chain_state: &ChainState,
+        seq: u64,
+        operation_id: RoomOperationId,
+    ) -> Result<(bool, bool), ScopedRoomError> {
+        if chain_state.fork_floor.is_none() && chain_state.tip.is_none_or(|(tip, _)| seq > tip) {
+            return Ok((false, false));
+        }
+        if self.content(operation_id)?.is_some() {
+            return Ok((false, false));
+        }
+        let (at_start, at_end) = chain.positions(seq, seq);
+        let alternatives = self
+            .rows
+            .range(Table::ChainPositions, &at_start, &at_end, 1)?;
+        self.note_fork_scan(alternatives.len());
+        let forks_here = !alternatives.is_empty();
+        let floor = match (chain_state.fork_floor, forks_here) {
+            (Some(floor), true) => floor.min(seq),
+            (Some(floor), false) => floor,
+            (None, true) => seq,
+            (None, false) => return Ok((false, false)),
+        };
+        let (start, end) = chain.positions(floor, u64::MAX);
+        let retained = self.rows.range(
+            Table::ChainPositions,
+            &start,
+            &end,
+            HOSTILE_RETAINED_ROWS + 1,
+        )?;
+        self.note_fork_scan(retained.len());
+        Ok((
+            chain_state.fork_floor.is_some() && retained.len() >= HOSTILE_RETAINED_ROWS,
+            chain_state.fork_floor.is_none() && retained.len() >= HOSTILE_RETAINED_ROWS,
+        ))
     }
 
     /// J_reach for one operation (design section 3.2): its chain's `Reach` verdict
@@ -2216,10 +2282,17 @@ impl<'a> IndexBatch<'a> {
         let forks = self.forks(*chain, chain_state)?;
         let (start, end) = chain.positions(seq, seq.saturating_add(1));
         let mut on_path = BTreeSet::new();
-        for (key, value) in self
-            .rows
-            .range(Table::ChainPositions, &start, &end, usize::MAX)?
-        {
+        let positions = self.rows.range(
+            Table::ChainPositions,
+            &start,
+            &end,
+            HOSTILE_RETAINED_ROWS + 1,
+        )?;
+        self.note_fork_scan(positions.len());
+        if positions.len() > HOSTILE_RETAINED_ROWS {
+            return Ok(true);
+        }
+        for (key, value) in positions {
             let (position, stored) = position_of(&key)?;
             if forks.verdict(stored, position).is_some() {
                 continue;
@@ -2276,6 +2349,14 @@ impl<'a> IndexBatch<'a> {
         let chain = IndexChain::of(self.room_id, lane)?;
         let chain_state = self.chain_state(chain, &state)?;
         let seq = body.author_seq;
+        let (at_capacity, first_oversized_fork) = if self.judging == Judging::Admission {
+            self.retained_fork_capacity(&chain, &chain_state, seq, operation.unsigned.operation_id)?
+        } else {
+            (false, false)
+        };
+        if at_capacity {
+            return Ok(ContentJudgment::HostileCapacity);
+        }
         // The store bound comes before the dependencies: a position above it
         // is refused whether or not what it rests on is stored, so an
         // operation after a refused one is refused with it, never left
@@ -2320,7 +2401,7 @@ impl<'a> IndexBatch<'a> {
         let moderates = parsed.kind == ContentKind::Tombstone
             && segment.reach[ContentNeed::ModDelete.index()] == LaneVerdict::Admit;
         let operation_id = operation.unsigned.operation_id;
-        let standing = self.standing(
+        let mut standing = self.standing(
             &state,
             chain,
             &chain_state,
@@ -2329,6 +2410,13 @@ impl<'a> IndexBatch<'a> {
             parsed.kind,
             parsed.epoch,
         )?;
+        if first_oversized_fork {
+            // Preserve the first opposing signature, but never temporarily
+            // show it as effective while bounded fallout quarantines history.
+            standing = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+            tracing::warn!(room=?self.room_id,scope=?chain.lane_scope,device=?chain.lane.device_id,operation=?operation_id,
+                "first signed writer equivocation retained; oversized prior suffix quarantined");
+        }
         Ok(ContentJudgment::Store(ContentRow {
             chain,
             seq,
@@ -4514,6 +4602,11 @@ pub(super) fn require_content(
                 ScopedRejectReason::AfterDenialCutoff,
             ));
         }
+        ContentJudgment::HostileCapacity => {
+            return Err(ScopedRoomError::HostileChainCapacity {
+                limit: HOSTILE_RETAINED_ROWS,
+            });
+        }
     };
     batch.require_shown(operation, &row)
 }
@@ -5704,6 +5797,10 @@ impl AdmissionRows {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct IndexTestKnobs {
+    /// Actual ChainPositions row results read for fork capacity/verdicts,
+    /// including one overflow sentinel. No production atomic overhead.
+    fork_scan_rows: std::sync::atomic::AtomicUsize,
+    fork_scan_max: std::sync::atomic::AtomicUsize,
     first_chunk_rows: std::sync::atomic::AtomicUsize,
     drain_chunk_rows: std::sync::atomic::AtomicUsize,
     /// One more than the drain transactions a drain runs.
@@ -5725,6 +5822,23 @@ pub(super) struct IndexTestKnobs {
 
 #[cfg(test)]
 impl IndexTestKnobs {
+    fn note_fork_scan(&self, rows: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.fork_scan_rows.fetch_add(rows, Relaxed);
+        self.fork_scan_max.fetch_max(rows, Relaxed);
+    }
+    pub(super) fn reset_fork_scan_work(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.fork_scan_rows.store(0, Relaxed);
+        self.fork_scan_max.store(0, Relaxed);
+    }
+    pub(super) fn fork_scan_work(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.fork_scan_rows.load(Relaxed),
+            self.fork_scan_max.load(Relaxed),
+        )
+    }
     fn read(value: &std::sync::atomic::AtomicUsize) -> Option<usize> {
         match value.load(std::sync::atomic::Ordering::Relaxed) {
             0 => None,
