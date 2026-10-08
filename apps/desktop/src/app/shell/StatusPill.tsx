@@ -126,6 +126,14 @@ export function StatusPill({
   const { messages } = useI18n();
   const text = messages.shell.status;
   const details = useStatusDetails(detail);
+  const mailboxRecovery = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.mailboxRecovery ?? null
+      : null,
+  );
+  const mailboxLabel = mailboxRecovery === null ? null : mailboxRecovery.retrying
+    ? messages.recovery.mailboxRecoveryRetrying
+    : messages.recovery.mailboxRecoveryIncomplete;
   const revoked = useDeviceRevocation()?.revoked === true;
   const shownDetails = revoked ? [] : details;
   const refreshState = useCanonicalStore((state) => state.refreshState);
@@ -166,9 +174,9 @@ export function StatusPill({
     stopped: text.offline,
   };
   const tone: PillTone =
-    revoked ? "danger" : coarse.tone === "running" ? (storageDegraded ? "warning" : "positive") : coarse.tone === "pending" ? "pending" : "danger";
-  const label = revoked ? messages.devices.thisDeviceRevokedShort : storageDegraded && coarse.tone === "running" ? text.storageLimited : words[network];
-  const stack = [...new Set([...Object.values(words), text.storageLimited, messages.devices.thisDeviceRevokedShort])];
+    revoked ? "danger" : mailboxRecovery !== null ? "warning" : coarse.tone === "running" ? (storageDegraded ? "warning" : "positive") : coarse.tone === "pending" ? "pending" : "danger";
+  const label = revoked ? messages.devices.thisDeviceRevokedShort : mailboxLabel ?? (storageDegraded && coarse.tone === "running" ? text.storageLimited : words[network]);
+  const stack = [...new Set([...Object.values(words), messages.recovery.mailboxRecoveryRetrying, messages.recovery.mailboxRecoveryIncomplete, text.storageLimited, messages.devices.thisDeviceRevokedShort])];
   const spoken = [label, ...shownDetails.map((part) => part.spoken)].join(", ");
   if (hideHealthy && tone === "positive") return null;
   const pill = (

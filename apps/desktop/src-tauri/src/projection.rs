@@ -18,6 +18,14 @@ pub struct ReadyAccountSnapshot {
     pub devices: DeviceListSnapshot,
     pub is_admin: bool,
     pub backup_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mailbox_recovery: Option<MailboxRecoverySnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxRecoverySnapshot {
+    pub retrying: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,7 +142,7 @@ pub fn ready_account_snapshot(
     let backup_pending = app
         .account_backup_pending(identity.account_id())
         .map_err(|_| DesktopStateError::BackupProjection)?;
-    Ok(map_projection(
+    let mut snapshot = map_projection(
         identity,
         projection,
         devices,
@@ -142,7 +150,23 @@ pub fn ready_account_snapshot(
         is_admin,
         friend_invite,
         backup_pending,
-    ))
+    );
+    // account_restore_status corroborates retrying against the actual live App
+    // driver/service registration. A retained journal alone is never a retry.
+    snapshot.mailbox_recovery = app
+        .account_restore_status()
+        .map_err(|_| DesktopStateError::StateUnavailable)?
+        .filter(|status| {
+            status.phase != hub_app::AccountRestorePhase::Ready
+                && status.account_id == identity.account_id()
+                && status.device_id == identity.device_id()
+                && status.device_generation == identity.device_generation()
+                && status.endpoint_id == identity.iroh_endpoint_id()
+        })
+        .map(|status| MailboxRecoverySnapshot {
+            retrying: status.retrying,
+        });
+    Ok(snapshot)
 }
 
 fn map_projection(
@@ -220,6 +244,7 @@ fn map_projection(
         },
         is_admin,
         backup_pending,
+        mailbox_recovery: None,
     }
 }
 

@@ -21,6 +21,12 @@ export interface AccountRestoreStatus {
 }
 
 function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
+  // Older native builds and existing preview fixtures omit this optional field.
+  if (snapshot.account.state === "ready" && snapshot.account.mailboxRecovery != null) {
+    const mailbox = scopedRecord(snapshot.account.mailboxRecovery, "Mailbox recovery");
+    scopedExactKeys(mailbox, ["retrying"], "Mailbox recovery");
+    assertBoolean(mailbox.retrying, "Mailbox recovery retry ownership");
+  }
   if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null) return snapshot;
   const status = scopedRecord(snapshot.account.restoreStatus, "Account restore status");
   scopedExactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
@@ -50,6 +56,8 @@ export type AccountSnapshot =
       devices: DeviceListSnapshot;
       isAdmin: boolean;
       backupPending: boolean;
+      /** Incomplete hosted recovery; local account actions remain available. */
+      mailboxRecovery?: { retrying: boolean } | null;
     }
   | {
       state: "recovery_required";

@@ -210,17 +210,26 @@ impl DesktopState {
         {
             self.record_deadhand_presence(now);
         }
-        self.app_lock.set_locked(true);
-        if matches!(
-            *self
-                .account
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?,
-            super::StartupAccount::Restoring(_)
-        ) {
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let pending_local_restore = match account {
+            super::StartupAccount::Ready(identity) => {
+                self.app.account_restore_status().is_ok_and(|status| {
+                    status.is_some_and(|status| {
+                        status.phase != hub_app::AccountRestorePhase::Ready
+                            && super::restore_identity_matches(&status, identity)
+                    })
+                })
+            }
+            _ => false,
+        };
+        if matches!(account, super::StartupAccount::Restoring(_)) || pending_local_restore {
             self.app.lock_pending_account_restore();
             self.begin_network_generation();
         }
+        self.app_lock.set_locked(true);
         self.app_lock_status()
     }
 

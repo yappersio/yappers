@@ -41,6 +41,8 @@ export const recoveryMessages = {
   restoreIncomplete: "Restore incomplete",
   restoreRetrying: "Retrying automatically.",
   restorePaused: "Restore is paused.",
+  mailboxRecoveryRetrying: "Mailbox recovery incomplete, retrying",
+  mailboxRecoveryIncomplete: "Mailbox recovery incomplete",
   restoreReason: (reason: string | null): string => {
     switch (reason) {
       case "mailbox_unavailable": return "The mailbox cannot be reached.";

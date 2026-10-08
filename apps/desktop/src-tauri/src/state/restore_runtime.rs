@@ -1,7 +1,9 @@
 //! Native projection and cancellation of the App-owned restore driver.
 //! The journal attempt counter changes with progress; this owner binding does not.
 use super::*;
-use hub_app::{AccountRestorePhase, AccountRestoreRuntime, AccountRestoreStatus};
+use hub_app::{
+    AccountRestoreLocalHandoff, AccountRestorePhase, AccountRestoreRuntime, AccountRestoreStatus,
+};
 use hub_core::ids::{DeviceId, IrohEndpointId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,268 @@ mod tests {
     use hub_net::EndpointMode;
     use tokio::time::{Duration, timeout};
     const SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    // Native-boundary fixture: real signed history/Store verification and
+    // installed device credentials; friend transport itself is covered in App.
+    async fn installed_offline_restore() -> (tempfile::TempDir, Arc<DesktopState>) {
+        use hub_core::{
+            bounded::BoundedVec,
+            governance::GovernanceRefs,
+            hub_card::HubCardUnsigned,
+            ids::MailboxRequestId,
+            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
+            manifest_authority::ManifestAuthorityCommitment,
+            wire::{FriendSubmissionSecret, WireVersion},
+        };
+        use hub_crypto::{AccountMnemonic, DeviceKeyBundle, OsEntropy, VaultRecordKind};
+        let directory = tempfile::tempdir().unwrap();
+        let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(
+            hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public()),
+        )
+        .unwrap();
+        let state = Arc::new(
+            DesktopState::open_with_network(
+                Some(directory.path()),
+                Some(DesktopNetworkConfig::local(route.clone())),
+            )
+            .unwrap(),
+        );
+        state
+            .import_account_with_password(
+                SEED.to_owned(),
+                Some("native offline restore".to_owned()),
+            )
+            .await
+            .unwrap();
+        if state.app_password_keys_sealed() {
+            state
+                .app_unlock("native offline restore".to_owned())
+                .await
+                .unwrap();
+        }
+        let pending = state
+            .app
+            .store()
+            .pending_restore_material()
+            .unwrap()
+            .unwrap();
+        let status = pending.status();
+        let root = AccountMnemonic::import(SEED)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let inbox = AccountMnemonic::import(SEED)
+            .unwrap()
+            .derive_recovery_material()
+            .unwrap()
+            .mailbox_inbox_id();
+        let mut entropy = OsEntropy;
+        let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let old_endpoint = IrohEndpointId::from_bytes(
+            *hub_net::IrohSecretKey::from_bytes(&[241; 32])
+                .public()
+                .as_bytes(),
+        );
+        let governance = vec![
+            root.authorize_device(
+                &old,
+                old_endpoint,
+                inbox,
+                GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap(),
+        ];
+        let complete =
+            hub_viewbase::validate_complete_governance(status.account_id, &governance).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let card = old
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: status.account_id,
+                rotation_epoch: 1,
+                signer_device_id: old.device_id(),
+                signer_device_generation: old.generation(),
+                signer_public_key: old.signing_key().public_key(),
+                iroh_endpoint_id: old_endpoint,
+                route: None,
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                inline_manifest_proof: None,
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
+                    *route.destination().id.as_bytes(),
+                ),
+                mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
+                mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
+                mailbox_inbox_id: inbox,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([183; 16]),
+            })
+            .unwrap();
+        let snapshot = RecoveryReadSnapshot {
+            version: WireVersion::new(),
+            request_id: MailboxRequestId::from_bytes([185; 16]),
+            account_id: status.account_id,
+            service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+            claimant_endpoint_id: status.endpoint_id,
+            nonce: pending.nonce(),
+            commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &manifest,
+                &governance,
+            )
+            .unwrap(),
+            manifest: manifest.clone(),
+            card,
+            routes: RecoveryRoutes::new(vec![]).unwrap(),
+            ext: Default::default(),
+        };
+        let verified = state
+            .app
+            .store()
+            .prepare_account_restore_history(&snapshot, &governance)
+            .unwrap();
+        let opened = state
+            .app
+            .store()
+            .vault()
+            .unlock_device_password(
+                hub_store::VaultKey::new(status.account_id, VaultRecordKind::Device),
+                &hub_crypto::VaultPassword::new("native offline restore"),
+                100,
+            )
+            .unwrap();
+        let child = root
+            .authorize_device(
+                opened.device(),
+                status.endpoint_id,
+                inbox,
+                manifest.id_body.governance_heads.clone(),
+                1,
+            )
+            .unwrap();
+        let installed = state
+            .app
+            .store()
+            .finalize_account_restore(
+                status.attempt_generation,
+                &verified,
+                &child,
+                opened.opened_binding().unwrap(),
+                100,
+            )
+            .unwrap();
+        state
+            .app
+            .store()
+            .update_account_restore(
+                installed.status.attempt_generation,
+                hub_store::AccountRestoreJournalPhase::Incomplete,
+                Some(hub_store::AccountRestoreJournalReason::MailboxUnavailable),
+                None,
+                false,
+            )
+            .unwrap();
+        (directory, state)
+    }
+
+    #[tokio::test]
+    async fn native_verified_offline_restore_hands_off_once_and_restarts_without_mailbox_ready() {
+        timeout(Duration::from_secs(90), async {
+            let (directory, state) = installed_offline_restore().await;
+            let identity = state.app.store().local_identity().unwrap().unwrap();
+            state.start_network().await;
+            assert!(matches!(*state.account.lock().unwrap(), StartupAccount::Ready(current) if current == identity));
+            assert!(state.restore_owner.lock().unwrap().is_none());
+            assert_eq!(state.network.lock().await.running_identity(), Some(identity));
+            let status = state.app.account_restore_status().unwrap().unwrap();
+            assert_ne!(status.phase, AccountRestorePhase::Ready);
+            let AccountSnapshot::Ready(ready) = state.snapshot().unwrap().account else { panic!("local account must be usable"); };
+            assert!(ready.mailbox_recovery.is_some());
+            let stale = RestoreOwnerBinding { legacy: false, session_id: state.session_id,
+                network_generation: state.network_generation_value.load(Ordering::Acquire), owner_generation: 1,
+                account_id: status.account_id, device_id: status.device_id,
+                device_generation: status.device_generation, endpoint_id: status.endpoint_id };
+            assert!(!state.finish_account_restore(stale, &status).await);
+            state.start_network().await;
+            assert_eq!(state.network.lock().await.running_identity(), Some(identity));
+            // A Ready-local lock also cancels the live service retry epoch.
+            state.app_lock().unwrap();
+            assert!(!state.app.account_restore_status().unwrap().unwrap().retrying);
+            assert!(state.shutdown_network().await.is_clean());
+            let (_, mailbox) = state.network.lock().await.restore_bootstrap_config().unwrap();
+            drop(state);
+            let reopened = Arc::new(DesktopState::open_with_network(Some(directory.path()),
+                Some(DesktopNetworkConfig::local(mailbox))).unwrap());
+            assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Restoring(_)));
+            assert_ne!(reopened.app.account_restore_status().unwrap().unwrap().phase, AccountRestorePhase::Ready);
+            // The historical marker alone stays Restoring. Unlock/start creates
+            // a new owner and a fresh Store witness against current authority.
+            reopened.app_unlock("native offline restore".to_owned()).await.unwrap();
+            reopened.start_network().await;
+            assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Ready(current) if current == identity));
+            assert_eq!(reopened.network.lock().await.running_identity(), Some(identity));
+            assert_ne!(reopened.app.account_restore_status().unwrap().unwrap().phase, AccountRestorePhase::Ready);
+            assert!(reopened.shutdown_network().await.is_clean());
+        }).await.expect("native offline handoff must stop its temporary owner");
+    }
+
+    #[tokio::test]
+    async fn native_joined_local_handoff_rejects_lock_successor_and_stale_network_owner() {
+        timeout(Duration::from_secs(90), async {
+            for fence in [0, 1, 2] {
+                let (_directory, state) = installed_offline_restore().await;
+                let (mode, mailbox) = state
+                    .network
+                    .lock()
+                    .await
+                    .restore_bootstrap_config()
+                    .unwrap();
+                let runtime = AccountRestoreRuntime::start(Arc::clone(&state.app), mode, &mailbox)
+                    .await
+                    .unwrap();
+                let status = runtime.status();
+                let binding = RestoreOwnerBinding {
+                    legacy: false,
+                    session_id: state.session_id,
+                    network_generation: state.network_generation_value.load(Ordering::Acquire),
+                    owner_generation: runtime.owner_generation(),
+                    account_id: status.account_id,
+                    device_id: status.device_id,
+                    device_generation: status.device_generation,
+                    endpoint_id: status.endpoint_id,
+                };
+                *state.restore_owner.lock().unwrap() = Some(RestoreOwnerSnapshot { binding });
+                let handoff = runtime.shutdown_into_local_handoff().await.unwrap();
+                let successor = match fence {
+                    0 => {
+                        state.app_lock().unwrap();
+                        None
+                    }
+                    1 => Some(
+                        AccountRestoreRuntime::start(Arc::clone(&state.app), mode, &mailbox)
+                            .await
+                            .unwrap(),
+                    ),
+                    _ => {
+                        state.begin_network_generation();
+                        None
+                    }
+                };
+                let before = state.revision();
+                assert!(!state.finish_account_restore_local(binding, handoff).await);
+                assert_eq!(state.revision(), before);
+                assert!(!state.network.lock().await.is_running());
+                assert!(matches!(
+                    *state.account.lock().unwrap(),
+                    StartupAccount::Restoring(_)
+                ));
+                if let Some(successor) = successor {
+                    successor.shutdown().await.unwrap();
+                }
+            }
+        })
+        .await
+        .expect("joined local handoff must honor every native fence");
+    }
 
     #[tokio::test]
     async fn native_restore_owner_is_visible_and_shutdown_joins_without_ready() {
@@ -397,6 +661,55 @@ impl DesktopState {
         true
     }
 
+    async fn finish_account_restore_local(
+        &self,
+        binding: RestoreOwnerBinding,
+        handoff: AccountRestoreLocalHandoff,
+    ) -> bool {
+        let _operation = self.operations.lock().await;
+        let status = handoff.status();
+        if binding.legacy
+            || handoff.owner_generation() != binding.owner_generation
+            || !binding.matches_status(status)
+            || !self.restore_binding_is_current(binding)
+            || !self
+                .app
+                .account_restore_status()
+                .is_ok_and(|latest| latest.as_ref() == Some(status))
+        {
+            return false;
+        }
+        let Ok(mut account) = self.account.lock() else {
+            return false;
+        };
+        if !matches!(*account, StartupAccount::Restoring(id) if id == binding.account_id)
+            || !self.network_generation_is_current(binding.network_generation)
+            || self.shutting_down.load(Ordering::Acquire)
+            || self.app_locked() == Some(true)
+        {
+            return false;
+        }
+        // The joined capability revalidates current authority and the exact opened
+        // device vault. No credentials or recovery words enter native state.
+        let Ok(activated) = self.app.consume_account_restore_local_handoff(handoff) else {
+            return false;
+        };
+        if activated.identity.account_id() != binding.account_id
+            || activated.identity.device_id() != binding.device_id
+            || activated.identity.device_generation() != binding.device_generation
+            || activated.identity.iroh_endpoint_id() != binding.endpoint_id
+            || !self.network_generation_is_current(binding.network_generation)
+            || self.shutting_down.load(Ordering::Acquire)
+            || self.app_locked() == Some(true)
+        {
+            return false;
+        }
+        *account = StartupAccount::Ready(activated.identity);
+        drop(account);
+        self.announce_restore_progress();
+        true
+    }
+
     pub(super) async fn drive_account_restore(
         &self,
         generation: u64,
@@ -474,6 +787,7 @@ impl DesktopState {
         }
         let mut statuses = runtime.subscribe();
         let mut ready = None;
+        let mut local_handoff = false;
         let outcome = loop {
             if !self.restore_binding_is_current(binding) {
                 break RecoveryDriveOutcome::Stale;
@@ -484,6 +798,18 @@ impl DesktopState {
             }
             if status.phase == AccountRestorePhase::Ready {
                 ready = Some(status);
+                break RecoveryDriveOutcome::Ready;
+            }
+            // A mailbox outage may follow a real verified authority install.
+            // Only the App/Store capability can authorize its local handoff.
+            if !binding.legacy
+                && status.phase == AccountRestorePhase::Incomplete
+                && status.reason == Some(hub_app::AccountRestoreReason::MailboxUnavailable)
+                && self.app.store().local_identity().is_ok_and(|identity| {
+                    identity.is_some_and(|identity| restore_identity_matches(&status, identity))
+                })
+            {
+                local_handoff = true;
                 break RecoveryDriveOutcome::Ready;
             }
             self.apply_restore_progress(binding, &status).await;
@@ -497,8 +823,23 @@ impl DesktopState {
         };
         // Join the restoring transport before opening the normal account endpoint.
         // A generation/lock change during this join still invalidates the Ready watch.
-        let joined = runtime.shutdown().await.is_ok();
-        let outcome = if let Some(status) = ready {
+        let (joined, local) = if local_handoff {
+            match runtime.shutdown_into_local_handoff().await {
+                Ok(handoff) => (true, Some(handoff)),
+                Err(_) => (false, None),
+            }
+        } else {
+            (runtime.shutdown().await.is_ok(), None)
+        };
+        let outcome = if let Some(handoff) = local {
+            if self.finish_account_restore_local(binding, handoff).await {
+                RecoveryDriveOutcome::Ready
+            } else {
+                RecoveryDriveOutcome::Stale
+            }
+        } else if local_handoff {
+            RecoveryDriveOutcome::Stale
+        } else if let Some(status) = ready {
             if joined && self.finish_account_restore(binding, &status).await {
                 RecoveryDriveOutcome::Ready
             } else {

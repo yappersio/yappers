@@ -41,6 +41,8 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   restoreIncomplete: "Geri yükleme tamamlanamadı",
   restoreRetrying: "Otomatik olarak yeniden deneniyor.",
   restorePaused: "Geri yükleme duraklatıldı.",
+  mailboxRecoveryRetrying: "Posta kutusu kurtarması tamamlanmadı, yeniden deneniyor",
+  mailboxRecoveryIncomplete: "Posta kutusu kurtarması tamamlanmadı",
   restoreReason: (reason: string | null): string => {
     switch (reason) {
       case "mailbox_unavailable": return "Posta kutusuna ulaşılamıyor.";
