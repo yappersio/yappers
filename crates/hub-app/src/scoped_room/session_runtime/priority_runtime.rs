@@ -229,6 +229,18 @@ impl PriorityRuntime {
             )
         })
     }
+    fn visit_period(&self, room: RoomId) -> Duration {
+        if self
+            .inputs
+            .get(&room)
+            .is_some_and(|input| input.notification == NotificationPriority::All)
+        {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(60)
+        }
+    }
+
     pub(super) fn visit_rooms(
         &mut self,
         app: &Arc<HubApp>,
@@ -250,15 +262,7 @@ impl PriorityRuntime {
                 }
             }
             self.visit_cursor = Some(RoomId::from_bytes(bytes));
-            let period = if self
-                .inputs
-                .get(&room)
-                .is_some_and(|input| input.notification == NotificationPriority::All)
-            {
-                Duration::from_secs(10)
-            } else {
-                Duration::from_secs(60)
-            };
+            let period = self.visit_period(room);
             let (first, last) = room_session_bounds(room);
             if self
                 .visit_retry_until
@@ -479,6 +483,7 @@ impl PriorityRuntime {
         app: &Arc<HubApp>,
         targets: Vec<SessionKey>,
         protected: &BTreeSet<SessionKey>,
+        preferred: &BTreeSet<SessionKey>,
         sessions: &BTreeMap<SessionSlot, SessionEntry>,
         selected_sessions: &BTreeMap<SessionSlot, SessionEntry>,
         in_flight: &BTreeSet<SessionKey>,
@@ -497,6 +502,7 @@ impl PriorityRuntime {
         ranked.sort_by(|a, b| {
             self.book
                 .compare_priority(a.0, b.0)
+                .then_with(|| preferred.contains(b).cmp(&preferred.contains(a)))
                 .then_with(|| a.1.cmp(&b.1))
         });
         ranked.dedup();
@@ -556,7 +562,7 @@ impl PriorityRuntime {
                     && self
                         .last_visit
                         .get(&key.0)
-                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+                        .is_none_or(|at| at.elapsed() >= self.visit_period(key.0))
             } else {
                 *count < allocation.total_persistent_limit && total < base.saturating_sub(reserve)
             };

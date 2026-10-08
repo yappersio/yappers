@@ -886,6 +886,22 @@ async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_
         if delivered && snapshot.completed_visits >= 10 && snapshot.budget_enforced {
             break snapshot;
         }
+        if tokio::time::Instant::now() >= deadline {
+            let mut missing = Vec::new();
+            for room in &rooms {
+                let name = governance::state(&member.app, *room)
+                    .map(|state| state.name().map(|name| name.as_str().to_owned()));
+                if !matches!(&name, Ok(Some(name)) if name=="After opening") {
+                    missing.push((
+                        *room,
+                        name,
+                        runtime.session_budget_snapshot(Some(*room)).await,
+                        runtime.opening_diagnostics(*room).await,
+                    ));
+                }
+            }
+            eprintln!("30-room missing delivery details: {missing:?}");
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
             "all thirty real rooms must receive the newer operation through persistent sessions and completed bidirectional visits; authored={authored_after_opening}, snapshot={snapshot:?}, actual room names={:?}",

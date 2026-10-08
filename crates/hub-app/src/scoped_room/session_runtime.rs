@@ -1073,6 +1073,11 @@ enum RuntimeCommand {
     #[cfg(test)]
     PauseOutboundInstall { pause: OutboundInstallPause },
     #[cfg(test)]
+    OpeningDiagnostics {
+        room: RoomId,
+        reply: oneshot::Sender<Vec<String>>,
+    },
+    #[cfg(test)]
     InstalledSessionCount {
         room: RoomId,
         reply: oneshot::Sender<usize>,
@@ -1657,6 +1662,20 @@ impl ScopedRoomSessionClient {
         result
     }
     #[cfg(test)]
+    pub(crate) async fn opening_diagnostics(&self, room: RoomId) -> Vec<String> {
+        let (reply, receiver) = oneshot::channel();
+        if self
+            .commands
+            .send(RuntimeCommand::OpeningDiagnostics { room, reply })
+            .await
+            .is_err()
+        {
+            return vec!["runtime closed".to_owned()];
+        }
+        receiver.await.unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub(crate) async fn installed_session_count(&self, room: RoomId) -> usize {
         let (reply, receive) = oneshot::channel();
         self.commands
@@ -2164,6 +2183,8 @@ struct JoinLinkRedemptionOutcome {
 #[derive(Default)]
 struct PassPlan {
     protected: BTreeSet<SessionKey>,
+    /// Cover order is scheduling priority, not an exception to hard budgets.
+    preferred: BTreeSet<SessionKey>,
     /// The pass's dials, each room's in preference order.
     targets: Vec<SessionKey>,
     /// The endpoint a directory record hints at for each dial of a Space
@@ -2611,6 +2632,7 @@ async fn run(
                 &app,
                 targets,
                 &protected,
+                &plan.preferred,
                 &sessions,
                 &active_sessions,
                 &actual_in_flight,
@@ -3135,6 +3157,12 @@ async fn run(
                     Some(RuntimeCommand::MirrorPriority{room,mirrored,reply})=>{priorities.mirror(&app,room,mirrored);let _=reply.send(());}
                     #[cfg(test)]
                     Some(RuntimeCommand::PauseOutboundInstall{pause})=>outbound_install_pause=Some(pause),
+                    #[cfg(test)]
+                    Some(RuntimeCommand::OpeningDiagnostics { room, reply }) => {
+                        let (first,last)=room_session_bounds(room);
+                        let details=sessions.range(first..=last).take(8).map(|(slot,entry)| format!("peer={:?} outbound={} visit={} age={:?} {}",slot.1,entry.outbound,entry.visit,entry.established.elapsed(),entry.handle.opening_debug_for_test())).collect();
+                        let _=reply.send(details);
+                    }
                     #[cfg(test)]
                     Some(RuntimeCommand::InstalledSessionCount{room,reply})=>{let(first,last)=room_session_bounds(room);let _=reply.send(sessions.range(first..=last).count());}
                     #[cfg(any(test,feature="scale-lab"))]
@@ -4682,6 +4710,11 @@ fn reconcile_targets_with_budget(
             app.scoped_room_runtime
                 .viewing()
                 .cover_dials(room_id, &covered, &peers),
+        );
+        plan.preferred.extend(
+            cover_dials
+                .iter()
+                .map(|peer| (room_id, SessionPeer::Member(*peer))),
         );
         candidates.retain(|key| {
             key.1
