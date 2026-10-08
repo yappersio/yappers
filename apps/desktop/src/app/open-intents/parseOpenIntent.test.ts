@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   classifyScopedSpaceLink,
@@ -22,6 +22,28 @@ const longestJoinLink = `hubjoin1:${"B".repeat(5_847)}`;
 const oversizedJoinLink = `hubjoin1:${"B".repeat(5_848)}`;
 
 describe("validated app-open intents", () => {
+  it("parses a join link when WebView treats the app scheme as an opaque URL", () => {
+    const NativeURL = globalThis.URL;
+    class OpaqueAppURL extends NativeURL {
+      constructor(input: string | URL, base?: string | URL) {
+        super(input, base);
+        if (String(input).startsWith("iroh-hub://")) {
+          Object.defineProperties(this, {
+            hostname: { value: "" },
+            pathname: { value: String(input).slice("iroh-hub:".length).split(/[?#]/u)[0] },
+          });
+        }
+      }
+    }
+    vi.stubGlobal("URL", OpaqueAppURL);
+    try {
+      expect(parseOpenIntent(`iroh-hub://spaces/join?link=${encodeURIComponent(joinLink)}`))
+        .toEqual({ ok: true, intent: { kind: "join-space", link: joinLink } });
+      expect(parseOpenIntent(`iroh-hub://user@spaces/join?link=${encodeURIComponent(joinLink)}`))
+        .toEqual({ ok: false, error: "invalid-authority" });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each([
     [
       "iroh-hub://devices",
