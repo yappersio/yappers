@@ -270,6 +270,12 @@ pub(super) fn remove_record_in_write(
             delivery_id: record.delivery_id,
         },
     )?;
+    super::reactions::remove_target_in_write(
+        write,
+        record.account_id,
+        record.peer_account_id,
+        record.delivery_id,
+    )?;
     let edited = write
         .open_table(schema::MESSAGE_ARCHIVE_EDITS)
         .map_err(StoreError::from)?

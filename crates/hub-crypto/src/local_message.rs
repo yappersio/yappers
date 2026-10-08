@@ -18,6 +18,34 @@ use crate::{
     provider::{open_payload, seal_payload, unwrap_key_with_info, wrap_key_with_info},
 };
 
+/// Opaque device-local keyed index; the derivation key is never exported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalReactionEmojiIndex([u8; 32]);
+
+impl LocalReactionEmojiIndex {
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// Q5.1: an emoji is indexed with a device-key-derived keyed BLAKE3 digest.
+/// Callers persist only this opaque index and a device-sealed emoji body.
+pub fn local_reaction_emoji_index(
+    device: &DeviceKeyBundle,
+    emoji: &hub_core::channel_reaction::ChannelReactionEmoji,
+) -> Result<LocalReactionEmojiIndex, LocalMessageError> {
+    hub_core::channel_reaction::validate_reaction_emoji(emoji.as_str())
+        .map_err(|_| LocalMessageError::InvalidEncoding)?;
+    let secret = device.encryption_key().recipient_secret().secret_bytes();
+    let key = Zeroizing::new(blake3::derive_key(
+        "hub.message-archive-reaction-key.v1",
+        &secret[..],
+    ));
+    let mut hasher = Zeroizing::new(blake3::Hasher::new_keyed(&key));
+    hasher.update(emoji.as_str().as_bytes());
+    Ok(LocalReactionEmojiIndex(*hasher.finalize().as_bytes()))
+}
+
 const RECORD_MAGIC: &[u8; 8] = b"HUBMSG\0\0";
 const KEY_WRAP_INFO_DOMAIN: &[u8] = b"hub.local-message-key-wrap.v1";
 const KEY_AAD_DOMAIN: &[u8] = b"hub.local-message-key-aad.v1";
@@ -491,3 +519,41 @@ pub enum LocalMessageError {
 #[cfg(test)]
 #[path = "local_message/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod reaction_index_tests {
+    use super::*;
+    struct Entropy(u8);
+    impl EntropySource for Entropy {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), crate::EntropyError> {
+            bytes.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reaction_index_is_stable_but_device_and_emoji_specific() {
+        let mut entropy = Entropy(61);
+        let one = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let two = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let emoji = hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap();
+        let other = hub_core::channel_reaction::ChannelReactionEmoji::new("👎".to_owned()).unwrap();
+        let index = local_reaction_emoji_index(&one, &emoji).unwrap();
+        assert_eq!(index, local_reaction_emoji_index(&one, &emoji).unwrap());
+        assert_ne!(index, local_reaction_emoji_index(&two, &emoji).unwrap());
+        assert_ne!(index, local_reaction_emoji_index(&one, &other).unwrap());
+        assert_eq!(index.as_bytes().len(), 32);
+    }
+
+    #[test]
+    fn reaction_index_refuses_non_grapheme_input() {
+        let device = DeviceKeyBundle::generate(1, &mut Entropy(91)).unwrap();
+        let invalid =
+            hub_core::channel_reaction::ChannelReactionEmoji::new("two".to_owned()).unwrap();
+        assert_eq!(
+            local_reaction_emoji_index(&device, &invalid),
+            Err(LocalMessageError::InvalidEncoding)
+        );
+    }
+}

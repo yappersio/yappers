@@ -420,6 +420,8 @@ pub(crate) const MESSAGE_ARCHIVE_LOG_META: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_log_meta");
 pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_cursors");
+pub(crate) const MESSAGE_ARCHIVE_REACTIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_reactions");
 pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_edits");
 pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
@@ -493,7 +495,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 194] = [
+pub(crate) const TABLE_NAMES: [&str; 195] = [
+    "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
     "room_support_documents",

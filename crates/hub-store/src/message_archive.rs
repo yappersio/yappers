@@ -11,6 +11,9 @@ mod history;
 mod keys;
 mod model;
 mod rebuild;
+// Inactive until complete pending/history and audit/repair wiring is reviewed.
+#[allow(dead_code)]
+mod reactions;
 mod repair;
 mod repository;
 mod sibling_changes;

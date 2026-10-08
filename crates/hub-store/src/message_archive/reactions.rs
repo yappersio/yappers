@@ -1,0 +1,500 @@
+//! Inactive DM-reaction storage primitive for already archived targets only.
+//! App recognition, shared pending-change admission, MD5 log/read projection and
+//! audit/repair integration must land before enabling production reaction ingress.
+//! Existing winners are authenticated outside the writer; a bounded exact-group
+//! ciphertext CAS rejects a stale prepared plan. Presence stays only in ciphertext.
+use super::{
+    changes::{record_in_write, tombstone_in_write},
+    codec::{CHECKSUM_BYTES, SliceReader, checksum, decode_direction, direction_code},
+    model::MessageArchiveStoreError,
+};
+use crate::{Store, StoreError, schema};
+use hub_core::{
+    channel_reaction::ChannelReactionEmoji,
+    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    direct_message::DirectMessageReaction,
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
+};
+use hub_crypto::local_message::{LocalReactionEmojiIndex, local_reaction_emoji_index};
+use hub_crypto::{
+    DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
+    MAX_LOCAL_MESSAGE_BYTES, MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage,
+    open_local_message_body, seal_local_message_body,
+};
+use redb::{ReadableDatabase, ReadableTable};
+
+const MAX_EMOJI: usize = 20;
+const GROUP_BYTES: usize = 32 + 32 + 16 + 32;
+const TARGET_BYTES: usize = 32 + 32 + 16;
+const KEY_BYTES: usize = GROUP_BYTES + 32;
+const MAX_TARGET_ROWS: usize = MAX_EMOJI * 2;
+const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
+    + (MAX_SEALED_LOCAL_MESSAGE_BYTES - MAX_LOCAL_MESSAGE_BYTES);
+const BINDING_SEQ: u64 = u64::MAX - 1;
+const CHECKSUM_CONTEXT: &str = "hub.message-archive-reaction.v1";
+const MAX_VALUE_BYTES: usize =
+    2 + 32 + 4 + 1 + 16 + 32 + 8 + 8 + 4 + MAX_REACTION_SEALED_BYTES + CHECKSUM_BYTES;
+
+pub(super) struct ReactionChange<'a> {
+    pub account: AccountId,
+    pub peer: AccountId,
+    pub reactor: AccountId,
+    pub delivery: DeliveryId,
+    pub packet: PacketId,
+    pub reacted_at_ms: u64,
+    pub body: &'a DirectMessageReaction,
+}
+
+#[derive(Clone)]
+pub(super) struct PreparedReaction {
+    account: AccountId,
+    peer: AccountId,
+    reactor: AccountId,
+    target: DeliveryId,
+    emoji: ChannelReactionEmoji,
+    index: LocalReactionEmojiIndex,
+    device: DeviceId,
+    generation: u32,
+    direction: LocalMessageDirection,
+    delivery: DeliveryId,
+    packet: PacketId,
+    reacted_at_ms: u64,
+    admitted_at_ms: u64,
+    present: bool,
+    sealed: SealedLocalMessage,
+    observed_group: Vec<(Vec<u8>, Vec<u8>)>,
+    decision: ReactionOutcome,
+    evicted: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReactionOutcome {
+    Applied,
+    Older,
+    Tombstoned,
+    MissingTarget,
+    WrongConversation,
+    AtCapacity,
+    RetryPrepared,
+}
+
+pub(super) fn prepare_reaction(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    change: ReactionChange<'_>,
+    admitted_at_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedReaction, MessageArchiveStoreError> {
+    change
+        .body
+        .validate_shape()
+        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+    let direction = if change.reactor == change.account {
+        LocalMessageDirection::Outgoing
+    } else if change.reactor == change.peer {
+        LocalMessageDirection::Incoming
+    } else {
+        return Err(MessageArchiveStoreError::InvalidEnvelope);
+    };
+    if change.account == change.peer
+        || change.account.as_bytes() == &[0; 32]
+        || change.peer.as_bytes() == &[0; 32]
+        || change.delivery.as_bytes() == &[0; 16]
+        || change.packet.as_bytes() == &[0; 32]
+        || change.delivery == change.body.target
+        || change.reacted_at_ms == 0
+        || admitted_at_ms == 0
+    {
+        return Err(MessageArchiveStoreError::InvalidEnvelope);
+    }
+    let reacted_at_ms = change
+        .reacted_at_ms
+        .min(admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
+    let binding = LocalMessageBinding::new(
+        device,
+        change.account,
+        change.peer,
+        direction,
+        change.delivery,
+        change.packet,
+        reacted_at_ms,
+        admitted_at_ms,
+        BINDING_SEQ,
+    );
+    let body = encode_canonical_body(change.body)
+        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+    let sealed = seal_local_message_body(device, &binding, &body, entropy)?;
+    let mut row = PreparedReaction {
+        account: change.account,
+        peer: change.peer,
+        reactor: change.reactor,
+        target: change.body.target,
+        emoji: change.body.emoji.clone(),
+        index: local_reaction_emoji_index(device, &change.body.emoji)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?,
+        device: device.device_id(),
+        generation: device.generation(),
+        direction,
+        delivery: change.delivery,
+        packet: change.packet,
+        reacted_at_ms,
+        admitted_at_ms,
+        present: change.body.present,
+        sealed,
+        observed_group: Vec::new(),
+        decision: ReactionOutcome::Applied,
+        evicted: None,
+    };
+    // At most twenty values are authenticated/decrypted outside the writer.
+    // Apply rechecks their exact ciphertext snapshot before using this plan.
+    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    let prefix = group(row.account, row.peer, row.target, row.reactor);
+    row.observed_group = group_rows(&table, &prefix)?;
+    let own_key = key(&row);
+    let mut current = None;
+    let mut oldest: Option<((u64, DeliveryId, Vec<u8>), Vec<u8>)> = None;
+    for (key, value) in &row.observed_group {
+        let old = decode(
+            device,
+            row.account,
+            row.peer,
+            row.target,
+            row.reactor,
+            stored_index(key)?,
+            value,
+        )?;
+        if key == &own_key {
+            current = Some((old.reacted_at_ms, old.delivery));
+        }
+        if !old.present {
+            let rank = (old.reacted_at_ms, old.delivery, key.clone());
+            if oldest.as_ref().is_none_or(|(old, _)| rank < *old) {
+                oldest = Some((rank, key.clone()));
+            }
+        }
+    }
+    if current.is_some_and(|old| (row.reacted_at_ms, row.delivery) <= old) {
+        row.decision = ReactionOutcome::Older;
+    } else if current.is_none() && row.observed_group.len() == MAX_EMOJI {
+        if let Some((_, key)) = oldest {
+            row.evicted = Some(key);
+        } else {
+            row.decision = ReactionOutcome::AtCapacity;
+        }
+    }
+    Ok(row)
+}
+
+fn group(account: AccountId, peer: AccountId, target: DeliveryId, reactor: AccountId) -> Vec<u8> {
+    [
+        account.as_bytes().as_slice(),
+        peer.as_bytes().as_slice(),
+        target.as_bytes().as_slice(),
+        reactor.as_bytes().as_slice(),
+    ]
+    .concat()
+}
+
+fn key(row: &PreparedReaction) -> Vec<u8> {
+    let mut key = group(row.account, row.peer, row.target, row.reactor);
+    key.extend_from_slice(row.index.as_bytes());
+    key
+}
+
+pub(super) fn apply_reaction_in_write(
+    write: &redb::WriteTransaction,
+    row: &PreparedReaction,
+) -> Result<ReactionOutcome, MessageArchiveStoreError> {
+    // Deletion wins before target lookup, any group scan or mutation.
+    // No decrypt/encrypt operation runs under the write transaction.
+    if tombstone_in_write(write, row.account, row.target)?.is_some() {
+        return Ok(ReactionOutcome::Tombstoned);
+    }
+    let Some((message, _)) = record_in_write(write, row.account, row.target)? else {
+        // No isolated pending table: edits/deletes/reactions must share 1,024 later.
+        return Ok(ReactionOutcome::MissingTarget);
+    };
+    if message.peer_account_id != row.peer {
+        return Ok(ReactionOutcome::WrongConversation);
+    }
+    let prefix = group(row.account, row.peer, row.target, row.reactor);
+    let row_key = key(row);
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    if group_rows(&table, &prefix)? != row.observed_group {
+        return Ok(ReactionOutcome::RetryPrepared);
+    }
+    if row.decision != ReactionOutcome::Applied {
+        return Ok(row.decision);
+    }
+    if let Some(evicted) = &row.evicted {
+        table.remove(evicted.as_slice()).map_err(StoreError::from)?;
+    }
+    table
+        .insert(row_key.as_slice(), encode(row)?.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(ReactionOutcome::Applied)
+}
+
+fn group_rows(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    prefix: &[u8],
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MessageArchiveStoreError> {
+    let mut rows = Vec::new();
+    for item in table.range(prefix..).map_err(StoreError::from)? {
+        let (key, value) = item.map_err(StoreError::from)?;
+        if !key.value().starts_with(prefix) {
+            break;
+        }
+        if rows.len() == MAX_EMOJI {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "reaction group exceeds its bound",
+            ));
+        }
+        if key.value().len() != KEY_BYTES
+            || value.value().len() < 2 + CHECKSUM_BYTES
+            || value.value().len() > MAX_VALUE_BYTES
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        rows.push((key.value().to_vec(), value.value().to_vec()));
+    }
+    Ok(rows)
+}
+
+pub(super) fn remove_target_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<(), MessageArchiveStoreError> {
+    let prefix = [
+        account.as_bytes().as_slice(),
+        peer.as_bytes().as_slice(),
+        target.as_bytes().as_slice(),
+    ]
+    .concat();
+    debug_assert_eq!(prefix.len(), TARGET_BYTES);
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    let mut keys = Vec::new();
+    for item in table.range(prefix.as_slice()..).map_err(StoreError::from)? {
+        let (key, value) = item.map_err(StoreError::from)?;
+        if !key.value().starts_with(&prefix) {
+            break;
+        }
+        if keys.len() == MAX_TARGET_ROWS {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "reaction target exceeds two bounded groups",
+            ));
+        }
+        if key.value().len() != KEY_BYTES
+            || value.value().len() < 2 + CHECKSUM_BYTES
+            || value.value().len() > MAX_VALUE_BYTES
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        keys.push(key.value().to_vec());
+    }
+    for key in keys {
+        table.remove(key.as_slice()).map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
+pub(super) fn open_reaction(
+    device: &DeviceKeyBundle,
+    row: &PreparedReaction,
+) -> Result<DirectMessageReaction, MessageArchiveStoreError> {
+    if device.device_id() != row.device || device.generation() != row.generation {
+        return Err(MessageArchiveStoreError::WrongDevice);
+    }
+    let binding = LocalMessageBinding::new(
+        device,
+        row.account,
+        row.peer,
+        row.direction,
+        row.delivery,
+        row.packet,
+        row.reacted_at_ms,
+        row.admitted_at_ms,
+        BINDING_SEQ,
+    );
+    let bytes = open_local_message_body(device, &binding, &row.sealed)?;
+    let body: DirectMessageReaction =
+        decode_canonical_body(&bytes).map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    if body.target != row.target || body.emoji != row.emoji || body.present != row.present {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(body)
+}
+
+fn stored_index(key: &[u8]) -> Result<&[u8; 32], MessageArchiveStoreError> {
+    if key.len() != KEY_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    key[GROUP_BYTES..]
+        .try_into()
+        .map_err(|_| MessageArchiveStoreError::InvalidRecord)
+}
+
+fn encode(row: &PreparedReaction) -> Result<Vec<u8>, MessageArchiveStoreError> {
+    let sealed = row.sealed.encode()?;
+    if sealed.len() > MAX_REACTION_SEALED_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&1_u16.to_be_bytes());
+    bytes.extend_from_slice(row.device.as_bytes());
+    bytes.extend_from_slice(&row.generation.to_be_bytes());
+    bytes.push(direction_code(row.direction));
+    bytes.extend_from_slice(row.delivery.as_bytes());
+    bytes.extend_from_slice(row.packet.as_bytes());
+    bytes.extend_from_slice(&row.reacted_at_ms.to_be_bytes());
+    bytes.extend_from_slice(&row.admitted_at_ms.to_be_bytes());
+    bytes.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(&sealed);
+    let hash = checksum(CHECKSUM_CONTEXT, &bytes);
+    bytes.extend_from_slice(hash.as_bytes());
+    Ok(bytes)
+}
+
+fn decode(
+    device_key: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    reactor: AccountId,
+    index: &[u8; 32],
+    encoded: &[u8],
+) -> Result<PreparedReaction, MessageArchiveStoreError> {
+    if encoded.len() < 2 + CHECKSUM_BYTES || encoded.len() > MAX_VALUE_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes() != &encoded[body_len..] {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != 1 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let device = DeviceId::from_bytes(reader.array()?);
+    let generation = reader.u32()?;
+    let direction = decode_direction(reader.u8()?)?;
+    let delivery = DeliveryId::from_bytes(reader.array()?);
+    let packet = PacketId::from_bytes(reader.array()?);
+    let reacted_at_ms = reader.u64()?;
+    let admitted_at_ms = reader.u64()?;
+    let length = reader.u32()? as usize;
+    if length > MAX_REACTION_SEALED_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let sealed = SealedLocalMessage::decode(reader.take(length)?)?;
+    if reader.remaining() != 0
+        || generation == 0
+        || reacted_at_ms == 0
+        || admitted_at_ms == 0
+        || delivery == target
+        || delivery.as_bytes() == &[0; 16]
+        || packet.as_bytes() == &[0; 32]
+        || (reactor == account) != (direction == LocalMessageDirection::Outgoing)
+        || (reactor != account && reactor != peer)
+        || reacted_at_ms > admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    if device_key.device_id() != device || device_key.generation() != generation {
+        return Err(MessageArchiveStoreError::WrongDevice);
+    }
+    let binding = LocalMessageBinding::new(
+        device_key,
+        account,
+        peer,
+        direction,
+        delivery,
+        packet,
+        reacted_at_ms,
+        admitted_at_ms,
+        BINDING_SEQ,
+    );
+    let plaintext = open_local_message_body(device_key, &binding, &sealed)?;
+    let body: DirectMessageReaction =
+        decode_canonical_body(&plaintext).map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    let actual_index = local_reaction_emoji_index(device_key, &body.emoji)
+        .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    if body.target != target || actual_index.as_bytes() != index {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let row = PreparedReaction {
+        account,
+        peer,
+        reactor,
+        target,
+        emoji: body.emoji,
+        index: actual_index,
+        device,
+        generation,
+        direction,
+        delivery,
+        packet,
+        reacted_at_ms,
+        admitted_at_ms,
+        present: body.present,
+        sealed,
+        observed_group: Vec::new(),
+        decision: ReactionOutcome::Applied,
+        evicted: None,
+    };
+    Ok(row)
+}
+
+#[cfg(test)]
+pub(super) fn read_reaction(
+    device: &DeviceKeyBundle,
+    read: &redb::ReadTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    reactor: AccountId,
+    emoji: ChannelReactionEmoji,
+) -> Result<Option<PreparedReaction>, MessageArchiveStoreError> {
+    let mut key = group(account, peer, target, reactor);
+    let index = local_reaction_emoji_index(device, &emoji)
+        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+    key.extend_from_slice(index.as_bytes());
+    read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| {
+            decode(
+                device,
+                account,
+                peer,
+                target,
+                reactor,
+                index.as_bytes(),
+                value.value(),
+            )
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+impl PreparedReaction {
+    pub(super) fn rank(&self) -> (u64, DeliveryId) {
+        (self.reacted_at_ms, self.delivery)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn max_value_bytes() -> usize {
+    MAX_VALUE_BYTES
+}

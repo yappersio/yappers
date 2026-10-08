@@ -4,6 +4,8 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 106: empty inactive known-target DM-reaction winner table.
+/// Production recognition waits for pending-change/history/audit integration.
 /// Schema 105 (P-ACCOUNT-BACKUP): empty own-version reservation/observation table.
 /// No snapshot, trust grant or existing account state is changed by migration.
 /// Schema 102 (R01): independent receipt retention metadata, lazily indexed in bounded batches.
@@ -61,7 +63,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 105;
+pub const CURRENT_SCHEMA_VERSION: u64 = 106;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -80,7 +82,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 30] = [
+static MIGRATIONS: [Migration; 31] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -424,6 +426,15 @@ static MIGRATIONS: [Migration; 30] = [
             Ok(())
         },
     },
+    Migration {
+        from: 105,
+        added_tables: &["message_archive_reactions"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -610,6 +621,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
