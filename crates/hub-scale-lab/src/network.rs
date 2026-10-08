@@ -892,6 +892,7 @@ async fn liveness_inner(
     disk::sample_peak();
 
     let wire = WireCount::default();
+    wire.begin_presence_trace(spaces[0].room_id);
     let network = MemoryNetwork::new()
         .with_link_delay(spec.link_delay)
         .with_write_tap(wire.tap());
@@ -1036,6 +1037,7 @@ impl Run<'_> {
         }
         let settled_after = started.elapsed();
         let presence_after = self.presence(on_screen.room_id).await?;
+        self.wire.end_presence_trace();
 
         self.wire.start();
         tokio::time::sleep(IDLE_WINDOW).await;
@@ -1662,9 +1664,68 @@ impl Run<'_> {
                 return Ok(Some(start.elapsed()));
             }
             if start.elapsed() >= DELIVERY_BOUND {
+                self.diagnose_presence_failure(room_id, start.elapsed())
+                    .await;
                 return Ok(None);
             }
             tokio::time::sleep(VIEW_POLL).await;
+        }
+    }
+
+    async fn diagnose_presence_failure(&self, room_id: RoomId, elapsed: Duration) {
+        let accounts: BTreeSet<_> = self.nodes.iter().map(NetNode::account_id).collect();
+        let mut missing = Vec::new();
+        for (receiver, node) in self.nodes.iter().enumerate() {
+            if missing.len() == 16 {
+                break;
+            }
+            let rows = match node.app().and_then(|app| {
+                app.scoped_rooms()
+                    .space_presence(room_id)
+                    .lab("presence failure rows")
+            }) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    eprintln!(
+                        "presence diagnostic query failed: receiver={receiver}, error={error}"
+                    );
+                    continue;
+                }
+            };
+            for peer in &accounts {
+                if *peer == node.account_id() {
+                    continue;
+                }
+                let row = rows.iter().find(|row| row.account_id == *peer).copied();
+                if row.is_none_or(|row| !row.online) && missing.len() < 16 {
+                    missing.push((receiver, *peer, row));
+                }
+            }
+        }
+        let (traces, evictions) = self.wire.presence_traces();
+        eprintln!(
+            "presence failure: room={room_id:?}, immutable measured result=None, elapsed={elapsed:?}; actual missing-pair rows={missing:?}; signed wire retention evictions={evictions}"
+        );
+        for (receiver, peer, row) in missing {
+            let node = &self.nodes[receiver];
+            let written: Vec<_> = traces
+                .iter()
+                .filter(|trace| {
+                    trace.reader == node.identity.iroh_endpoint_id() && trace.account == peer
+                })
+                .map(PresenceWireTrace::summary)
+                .collect();
+            let connected = tokio::time::timeout(
+                Duration::from_millis(100),
+                self.runtimes[receiver].connected_peers(room_id),
+            )
+            .await;
+            eprintln!(
+                "presence pair: receiver={receiver}, peer={peer:?}, projected current member={}, actual online={}, actual last_seen_ms={:?}, actual connected peers={connected:?}; signed wire writes (not accepted/online evidence)={written:?}",
+                row.is_some(),
+                row.is_some_and(|row| row.online),
+                row.and_then(|row| row.last_seen_ms)
+            );
         }
     }
 
@@ -2088,6 +2149,87 @@ struct WireState {
     counting: bool,
     bytes: BTreeMap<String, u64>,
     frame_traces: VecDeque<OperationFrameTrace>,
+    presence_room: Option<RoomId>,
+    presence_traces: VecDeque<PresenceWireTrace>,
+    presence_evictions: u64,
+}
+
+#[derive(Clone)]
+struct PresenceWireTrace {
+    writer: IrohEndpointId,
+    reader: IrohEndpointId,
+    account: AccountId,
+    device: hub_core::ids::DeviceId,
+    generation: u32,
+    sequence: u64,
+    created_at_ms: u64,
+    expiry_ms: u64,
+    renewal_ms: u64,
+    flags: u8,
+    written_at: std::time::Instant,
+}
+impl PresenceWireTrace {
+    fn summary(&self) -> String {
+        format!(
+            "{:?}->{:?}, account={:?}, device={:?}, generation={}, sequence={}, created_at_ms={}, expiry_ms={}, renewal_ms={}, flags={}, write_completed_at={:?}",
+            self.writer,
+            self.reader,
+            self.account,
+            self.device,
+            self.generation,
+            self.sequence,
+            self.created_at_ms,
+            self.expiry_ms,
+            self.renewal_ms,
+            self.flags,
+            self.written_at
+        )
+    }
+}
+fn record_presence_frame(
+    traces: &mut VecDeque<PresenceWireTrace>,
+    evictions: &mut u64,
+    room: RoomId,
+    frame: &RoomScopedFrame,
+    writer: IrohEndpointId,
+    reader: IrohEndpointId,
+) {
+    let mut record = |state: &hub_core::presence_state::SignedPresenceState| {
+        let unsigned = &state.unsigned;
+        if unsigned.room_id != room {
+            return;
+        }
+        if traces.len() == 128 {
+            traces.pop_front();
+            *evictions = evictions.saturating_add(1);
+        }
+        traces.push_back(PresenceWireTrace {
+            writer,
+            reader,
+            account: unsigned.account_id,
+            device: unsigned.device_id,
+            generation: unsigned.device_generation,
+            sequence: unsigned.sequence,
+            created_at_ms: unsigned.created_at_ms,
+            expiry_ms: unsigned.expiry_ms(),
+            renewal_ms: unsigned.renewal_ms(),
+            flags: unsigned.flags.bits(),
+            written_at: Instant::now().into_std(),
+        });
+    };
+    match &frame.kind {
+        hub_core::room_scoped_session::RoomScopedFrameKind::PresenceState { states, .. } => {
+            for state in states.as_slice() {
+                record(state);
+            }
+        }
+        hub_core::room_scoped_session::RoomScopedFrameKind::PresencePush { entries, .. } => {
+            for entry in entries.as_slice() {
+                record(&entry.state);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Counts what every device writes over a [`MemoryNetwork`], by frame
@@ -2110,12 +2252,15 @@ impl WireCount {
         let counting = state.counting;
         let totals = &mut state.bytes;
         let frame_traces = &mut state.frame_traces;
+        let presence_room = state.presence_room;
+        let presence_traces = &mut state.presence_traces;
+        let presence_evictions = &mut state.presence_evictions;
         let cursor = state
             .cursors
             .entry((write.link, write.stream, write.writer))
             .or_default();
         cursor.feed(write.bytes, |body, frame_len| {
-            if !counting {
+            if !counting && presence_room.is_none() {
                 return;
             }
             let kind = if write.stream == 0 {
@@ -2123,19 +2268,53 @@ impl WireCount {
             } else {
                 frame_kind(body)
             };
-            *totals.entry(kind).or_default() += frame_len as u64;
+            if counting {
+                *totals.entry(kind).or_default() += frame_len as u64;
+            }
             if write.stream != 0 {
                 if let Ok(frame) = decode_canonical_body::<RoomScopedFrame>(body) {
-                    record_operation_frame_traces(
-                        frame_traces,
-                        &frame,
-                        write.writer,
-                        write.reader,
-                        Instant::now().into_std(),
-                    );
+                    if counting {
+                        record_operation_frame_traces(
+                            frame_traces,
+                            &frame,
+                            write.writer,
+                            write.reader,
+                            Instant::now().into_std(),
+                        );
+                    }
+                    if let Some(room) = presence_room {
+                        record_presence_frame(
+                            presence_traces,
+                            presence_evictions,
+                            room,
+                            &frame,
+                            write.writer,
+                            write.reader,
+                        );
+                    }
                 }
             }
         });
+    }
+
+    fn begin_presence_trace(&self, room: RoomId) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .presence_room = Some(room);
+    }
+    fn end_presence_trace(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .presence_room = None;
+    }
+    fn presence_traces(&self) -> (Vec<PresenceWireTrace>, u64) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            state.presence_traces.iter().cloned().collect(),
+            state.presence_evictions,
+        )
     }
 
     fn start(&self) {
