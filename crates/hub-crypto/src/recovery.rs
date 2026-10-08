@@ -280,7 +280,7 @@ mod hosted_read_tests {
             create_recovery_claim_header_fields_proof(capability, &header, &empty).unwrap(),
             proof
         );
-        let legacy_frame = postcard::to_stdvec(&(header.clone(), proof)).unwrap();
+        let legacy_frame = postcard::to_allocvec(&(header.clone(), proof)).unwrap();
         let frame = hub_core::recovery::RecoveryClaimHeader {
             body: header.clone(),
             proof,
