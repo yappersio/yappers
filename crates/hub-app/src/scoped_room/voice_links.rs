@@ -475,7 +475,7 @@ impl ScopedRoomUseCases {
         );
         let (dials, dials_rx) = mpsc::unbounded_channel();
         let (ended, ended_rx) = mpsc::unbounded_channel();
-        let (forward_inbox, forward_inbox_rx) = mpsc::unbounded_channel();
+        let (forward_inbox, forward_inbox_rx) = crate::audio_runtime::forward_control_inbox();
         let capacity = local_capacity(&self.app, 2);
         let manager = LinkManager {
             app: Arc::downgrade(&self.app),
@@ -967,6 +967,7 @@ struct Linked {
     heard: Arc<AtomicBool>,
     /// The link's number at the screen share hub, when it took the link.
     share_serial: Option<u64>,
+    forward_replies: crate::audio_runtime::ForwardReplyWriter,
 }
 
 impl Peer {
@@ -1068,7 +1069,7 @@ enum Step {
 /// What the voice session and the links tell the manager about a large
 /// call.
 struct Forwarding {
-    inbox: mpsc::UnboundedReceiver<ForwardInbound>,
+    inbox: crate::audio_runtime::ForwardControlReceiver,
     events: mpsc::UnboundedReceiver<ForwardEvent>,
 }
 
@@ -1091,7 +1092,7 @@ struct LinkManager {
     next_attempt: u64,
     dials: mpsc::UnboundedSender<DialOutcome>,
     ended: mpsc::UnboundedSender<SpaceLinkEnded>,
-    forward_inbox: mpsc::UnboundedSender<ForwardInbound>,
+    forward_inbox: crate::audio_runtime::ForwardControlInbox,
     call: LargeCall,
     /// In a large call, the participants a screen share links this device
     /// to beyond the forwarders, and until when (see the module doc).
@@ -1407,6 +1408,7 @@ impl LinkManager {
             return;
         };
         if let PeerState::Linked(linked) = peer.state {
+            drop(linked.forward_replies);
             self.detach_share(linked.share_serial);
             let _ = self.links.remove(linked.engine_link).await;
         }
@@ -1658,12 +1660,27 @@ impl LinkManager {
         match self.links.add_space_link(setup).await {
             Ok(engine_link) => {
                 if let Some(peer) = self.peers.get_mut(&key) {
+                    let forward_replies = crate::audio_runtime::ForwardReplyWriter::spawn({
+                        let link = Arc::clone(&link);
+                        move |control| {
+                            let link = Arc::clone(&link);
+                            async move {
+                                if link.send_forward_control(control).await.is_ok() {
+                                    true
+                                } else {
+                                    link.close(VoiceLinkCloseReason::DONE).await;
+                                    false
+                                }
+                            }
+                        }
+                    });
                     peer.state = PeerState::Linked(Linked {
                         link,
                         engine_link,
                         initiator,
                         heard,
                         share_serial,
+                        forward_replies,
                     });
                     peer.backoff = RETRY_BACKOFF_FIRST;
                 }
@@ -1963,15 +1980,9 @@ impl LinkManager {
 
     /// Sends `control` to `peer` when a link to it stands; whether it went.
     async fn send_forward(&self, peer: PeerKey, control: ForwardControl) -> bool {
-        let Some(link) = self.link_of(peer) else {
-            return false;
-        };
-        match link.send_forward_control(control).await {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::debug!(?error, "scoped voice links: a forward control did not go");
-                false
-            }
+        match self.peers.get(&peer).map(|peer| &peer.state) {
+            Some(PeerState::Linked(linked)) => linked.forward_replies.deliver(control),
+            _ => false,
         }
     }
 

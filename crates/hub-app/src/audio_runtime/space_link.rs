@@ -75,7 +75,7 @@ pub(crate) struct SpaceLinkSetup {
     /// took the link.
     pub(crate) stream_inbox: Option<StreamInbox>,
     /// Where the peer's forward attachment controls go (P-VOICE-FORWARDERS).
-    pub(crate) forward_inbox: mpsc::UnboundedSender<ForwardInbound>,
+    pub(crate) forward_inbox: super::ForwardControlInbox,
 }
 
 /// A forward attachment control the peer of `link` sent (P-VOICE-FORWARDERS).
@@ -440,7 +440,7 @@ fn spawn_space_link_tasks(
     transport_epoch: u32,
     events: mpsc::Sender<LinkEvent>,
     stream_inbox: Option<StreamInbox>,
-    forward_inbox: mpsc::UnboundedSender<ForwardInbound>,
+    forward_inbox: super::ForwardControlInbox,
 ) -> (mpsc::Sender<SpaceControl>, LinkTasks) {
     let (control_tx, mut control_rx) = mpsc::channel(CONTROL_OUTGOING_CAPACITY);
     let writer = {
@@ -461,6 +461,7 @@ fn spawn_space_link_tasks(
     let reader = {
         let (link, events) = (Arc::clone(&link), events.clone());
         tokio::spawn(async move {
+            let mut forward_admission = super::ForwardAdmission::new(tokio::time::Instant::now());
             loop {
                 let kind = match link.recv_control().await {
                     Ok(VoiceLinkControl::MediaKeyGrant(grant)) => {
@@ -477,7 +478,15 @@ fn spawn_space_link_tasks(
                         continue;
                     }
                     Ok(VoiceLinkControl::Forward(control)) => {
-                        let _ = forward_inbox.send(ForwardInbound { link: id, control });
+                        if !forward_admission.admit(tokio::time::Instant::now())
+                            || !forward_inbox.deliver(ForwardInbound { link: id, control })
+                        {
+                            // A flood or overflow closes only this authenticated link.
+                            // The manager never waits for its control write/close.
+                            link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
+                                .await;
+                            return;
+                        }
                         continue;
                     }
                     Ok(VoiceLinkControl::Unsupported { tag }) => {

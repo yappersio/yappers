@@ -48,6 +48,11 @@ pub use screen_share::{
     WatchTotals,
 };
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
+mod forward_control;
+pub(crate) use forward_control::{
+    ForwardAdmission, ForwardControlInbox, ForwardControlReceiver, ForwardReplyWriter,
+    forward_control_inbox,
+};
 pub(crate) use space_link::{ForwardInbound, SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,

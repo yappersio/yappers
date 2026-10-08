@@ -1,0 +1,250 @@
+//! Bounded forwarding control admission after authenticated voice-link decoding.
+
+use super::space_link::ForwardInbound;
+use hub_audio::VoiceLinkId;
+use hub_core::voice_link::ForwardControl;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::Notify,
+    task::JoinHandle,
+    time::{Duration, Instant},
+};
+
+const CONTROL_KINDS: usize = 4;
+const MAX_PENDING_FORWARD: usize = CONTROL_KINDS
+    * (super::voice_engine::MAX_VOICE_PEER_LINKS + super::voice_engine::MAX_VOICE_GATEWAY_LINKS);
+const FORWARD_BURST: u32 = 8;
+const FORWARD_WINDOW: Duration = Duration::from_secs(1);
+
+pub(crate) struct ForwardAdmission {
+    starts: Instant,
+    admitted: u32,
+}
+impl ForwardAdmission {
+    pub(crate) fn new(starts: Instant) -> Self {
+        Self {
+            starts,
+            admitted: 0,
+        }
+    }
+    pub(crate) fn admit(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.starts) >= FORWARD_WINDOW {
+            self.starts = now;
+            self.admitted = 0;
+        }
+        if self.admitted >= FORWARD_BURST {
+            return false;
+        }
+        self.admitted += 1;
+        true
+    }
+}
+
+type Key = (VoiceLinkId, u8);
+#[derive(Default)]
+struct InboxState {
+    controls: BTreeMap<Key, ForwardInbound>,
+    ready: VecDeque<Key>,
+    closed: bool,
+}
+struct Inbox {
+    state: Mutex<InboxState>,
+    wake: Notify,
+}
+#[derive(Clone)]
+pub(crate) struct ForwardControlInbox(Arc<Inbox>);
+pub(crate) struct ForwardControlReceiver(Arc<Inbox>);
+pub(crate) fn forward_control_inbox() -> (ForwardControlInbox, ForwardControlReceiver) {
+    let shared = Arc::new(Inbox {
+        state: Mutex::new(InboxState::default()),
+        wake: Notify::new(),
+    });
+    (
+        ForwardControlInbox(Arc::clone(&shared)),
+        ForwardControlReceiver(shared),
+    )
+}
+fn kind(control: &ForwardControl) -> u8 {
+    match control {
+        ForwardControl::Attach { .. } => 0,
+        ForwardControl::Attached { .. } => 1,
+        ForwardControl::Refused { .. } => 2,
+        ForwardControl::Detach { .. } => 3,
+    }
+}
+impl ForwardControlInbox {
+    pub(crate) fn deliver(&self, inbound: ForwardInbound) -> bool {
+        let key = (inbound.link, kind(&inbound.control));
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed {
+            return false;
+        }
+        if matches!(inbound.control, ForwardControl::Detach { .. }) {
+            let generation = inbound.control.generation();
+            state.controls.retain(|other, value| {
+                other == &key
+                    || value.link != inbound.link
+                    || value.control.generation() != generation
+            });
+            let kept: std::collections::BTreeSet<_> = state.controls.keys().copied().collect();
+            state.ready.retain(|other| kept.contains(other));
+        }
+        if !state.controls.contains_key(&key) {
+            if state.controls.len() >= MAX_PENDING_FORWARD {
+                return false;
+            }
+            state.ready.push_back(key);
+        }
+        // Generations are random tokens, not ordered counters. Last stream arrival wins.
+        state.controls.insert(key, inbound);
+        drop(state);
+        self.0.wake.notify_one();
+        true
+    }
+    #[cfg(test)]
+    fn pending(&self) -> usize {
+        self.0.state.lock().unwrap().controls.len()
+    }
+}
+impl ForwardControlReceiver {
+    pub(crate) async fn recv(&mut self) -> Option<ForwardInbound> {
+        loop {
+            let wake = self.0.wake.notified();
+            {
+                let mut state = self
+                    .0
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                while let Some(key) = state.ready.pop_front() {
+                    if let Some(control) = state.controls.remove(&key) {
+                        return Some(control);
+                    }
+                }
+                if state.closed {
+                    return None;
+                }
+            }
+            wake.await;
+        }
+    }
+}
+impl Drop for ForwardControlReceiver {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed = true;
+        state.controls.clear();
+        state.ready.clear();
+        drop(state);
+        self.0.wake.notify_one();
+    }
+}
+
+pub(crate) struct ForwardReplyWriter {
+    inbox: ForwardControlInbox,
+    task: JoinHandle<()>,
+}
+impl ForwardReplyWriter {
+    pub(crate) fn spawn<F, Fut>(mut send: F) -> Self
+    where
+        F: FnMut(ForwardControl) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
+    {
+        let (inbox, mut receiver) = forward_control_inbox();
+        let task = tokio::spawn(async move {
+            while let Some(inbound) = receiver.recv().await {
+                if !send(inbound.control).await {
+                    break;
+                }
+            }
+        });
+        Self { inbox, task }
+    }
+    pub(crate) fn deliver(&self, control: ForwardControl) -> bool {
+        self.inbox.deliver(ForwardInbound {
+            link: VoiceLinkId::new(0),
+            control,
+        })
+    }
+    #[cfg(test)]
+    fn pending(&self) -> usize {
+        self.inbox.pending()
+    }
+}
+impl Drop for ForwardReplyWriter {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{codec::OpaqueExtensions, voice_link::ForwardControl};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// N04's critical reproduction: one authorized peer floods while its reply
+    /// write cannot finish; admission stays bounded and revocation drops the
+    /// owned writer immediately instead of awaiting that remote write.
+    #[tokio::test]
+    async fn flood_and_slow_reply_are_bounded_and_revocation_remains_responsive() {
+        let (inbox, mut receiver) = forward_control_inbox();
+        let link = hub_audio::VoiceLinkId::new(1);
+        let at = tokio::time::Instant::now();
+        let mut admission = ForwardAdmission::new(at);
+        for generation in 1..=10_000 {
+            if admission.admit(at) {
+                assert!(inbox.deliver(ForwardInbound {
+                    link,
+                    control: ForwardControl::Attach {
+                        generation,
+                        ext: OpaqueExtensions::default()
+                    }
+                }));
+            }
+        }
+        assert_eq!(inbox.pending(), 1);
+        let accepted = receiver.recv().await.unwrap();
+        assert_eq!(accepted.control.generation(), FORWARD_BURST as u64);
+        let writes = Arc::new(AtomicUsize::new(0));
+        let blocked = Arc::new(tokio::sync::Notify::new());
+        let writer = ForwardReplyWriter::spawn({
+            let writes = Arc::clone(&writes);
+            let blocked = Arc::clone(&blocked);
+            move |_control| {
+                writes.fetch_add(1, Ordering::SeqCst);
+                let blocked = Arc::clone(&blocked);
+                async move {
+                    blocked.notified().await;
+                    true
+                }
+            }
+        });
+        assert!(writer.deliver(accepted.control));
+        tokio::task::yield_now().await;
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        for generation in 1..=10_000 {
+            assert!(writer.deliver(ForwardControl::Attached {
+                generation,
+                ext: OpaqueExtensions::default()
+            }));
+        }
+        assert_eq!(writer.pending(), 1);
+        let cancelled = writer.task.abort_handle();
+        drop(writer); // same owned-writer drop used when the manager revokes a peer
+        tokio::task::yield_now().await;
+        assert!(cancelled.is_finished());
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
+}
