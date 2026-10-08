@@ -176,6 +176,9 @@ impl Store {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::account_backup::ensure_absent(self)?;
+        if self.pending_account_restore()?.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
         if self.data_dir().join(super::JOURNAL_FILE).exists() {
             return Err(StoreError::IdentityInitConflict);
         }
@@ -215,6 +218,9 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.pending_account_restore()?.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
         if let Some(identity) = marker::load(self)? {
             if self
                 .pairing_bootstraps()

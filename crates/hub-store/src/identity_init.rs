@@ -89,6 +89,9 @@ impl Store {
         if pairing_attempt::load(self)?.is_some() {
             return Err(StoreError::IdentityInitConflict);
         }
+        if self.pending_account_restore()?.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
         if backup_pending {
             crate::account_backup::ensure_bound(self, account_id)?;
         } else {
@@ -163,7 +166,8 @@ pub(crate) fn has_pending_install(store: &Store) -> StoreResult<bool> {
     Ok(
         read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some()
             || paired::has_pending(store)?
-            || pairing_attempt::load(store)?.is_some(),
+            || pairing_attempt::load(store)?.is_some()
+            || store.pending_account_restore()?.is_some(),
     )
 }
 
@@ -216,7 +220,7 @@ fn durable_identity_exists(store: &Store, identity: &InitialIdentity) -> StoreRe
         .map_err(map_governance_error)
 }
 
-fn ensure_vault(store: &Store, record: &VaultRecord) -> StoreResult<()> {
+pub(crate) fn ensure_vault(store: &Store, record: &VaultRecord) -> StoreResult<()> {
     let key = VaultKey::new(record.account_id(), record.kind());
     match store.vault().load(key) {
         Ok(existing) => {

@@ -198,7 +198,7 @@ pub(super) fn load_and_audit(store: &Store) -> StoreResult<Option<LocalIdentity>
     let identity = load(store)?;
     if let Some(identity) = identity {
         audit_identity(store, identity)?;
-    } else if super::paired::has_pending(store)? {
+    } else if super::paired::has_pending(store)? || store.pending_account_restore()?.is_some() {
         return Ok(None);
     } else if store.vault().has_any_records()? {
         return Err(StoreError::IdentityInitCorrupt(

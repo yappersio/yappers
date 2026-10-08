@@ -90,6 +90,7 @@ impl Store {
         };
         // Identity and key material: without them the account cannot exist, so these stay fatal.
         crate::identity_init::recover_pending(&store)?;
+        crate::account_restore::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
         crate::pairing_bootstrap::state::audit(&store.database)?;

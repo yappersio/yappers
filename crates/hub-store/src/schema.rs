@@ -189,6 +189,8 @@ pub(crate) const ROOM_SCOPED_LANE_FLOORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_lane_floors");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
+pub(crate) const PENDING_ACCOUNT_RESTORE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("pending_account_restore");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_source_log");
 pub(crate) const LOCAL_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
@@ -472,7 +474,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 187] = [
+pub(crate) const TABLE_NAMES: [&str; 188] = [
+    "pending_account_restore",
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",

@@ -75,7 +75,8 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if session_id.as_bytes().iter().all(|byte| *byte == 0)
+        if self.pending_account_restore()?.is_some()
+            || session_id.as_bytes().iter().all(|byte| *byte == 0)
             || marker::load(self)?.is_some()
             || self.data_dir().join(super::JOURNAL_FILE).exists()
         {

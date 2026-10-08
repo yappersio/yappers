@@ -8,6 +8,7 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_blocks;
 mod account_evidence;
+mod account_restore;
 mod account_verified_signatures;
 mod account_view;
 mod audio_session;
@@ -363,6 +364,10 @@ pub use vault::{
 };
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
+pub use account_restore::{
+    AccountRestoreJournalPhase, AccountRestoreJournalReason, AccountRestoreJournalStatus,
+    PendingAccountRestore,
+};
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
