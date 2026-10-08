@@ -368,6 +368,20 @@ pub(crate) fn prepare_rebuilt_account_view(
     prepare_rebuilt_account_view_with_authority(store, account_id, None)
 }
 
+/// A staging gate forbids ordinary checkpoint publication, but growth admission
+/// still needs the complete signed current evidence. This preparation is used
+/// only to produce the Store's CAS-bound size proof, never to publish a view.
+pub(crate) fn prepare_growth_account_view(
+    store: &Store,
+    account_id: AccountId,
+    peer: Option<AccountId>,
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_growth_candidate(account_id, peer)?;
+    prepare_account_view_from_evidence(store, evidence, false, None)
+}
+
 pub(crate) fn prepare_rebuilt_account_view_with_authority(
     store: &Store,
     account_id: AccountId,

@@ -760,6 +760,19 @@ pub(super) fn member_count_metrics(
     })
 }
 
+/// A capacity reader never observes this thread's own uncommitted signing.
+pub(super) fn committed_state(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<Arc<GovernanceState>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(match &governance.uncommitted {
+            Some(pending) => Arc::clone(&pending.before),
+            None => governance.state(),
+        })
+    })
+}
+
 /// Runs `f` on `room_id`'s evaluator, loading it first when it is not in
 /// memory. An error drops it, so the next use reloads it from the store.
 fn with<T>(

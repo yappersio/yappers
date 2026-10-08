@@ -187,18 +187,32 @@ impl<'store> RelationshipDocumentRegistry<'store> {
             .reservations()
             .iter()
             .find(|reservation| reservation.document_id == persisted.descriptor.document_id);
-        let commit = self.store.relationships().commit_synced_document(
-            &persisted.descriptor,
-            persisted.revision,
-            expected_authority,
-            peer_frontier,
-            evidence.quarantine_frontier(),
-            reservation,
-            &usage_guard,
-            &mut candidate,
-            &reductions,
-            &peer_update,
+        let growth_view = crate::account_view_publication::prepare_growth_account_view(
+            self.store,
+            persisted.descriptor.account_id(),
+            Some(persisted.descriptor.id_body.peer_account),
         )?;
+        let growth = self.store.relationships().prepare_growth_admission(
+            &growth_view.evidence,
+            &growth_view.checkpoint,
+            persisted.descriptor.id_body.peer_account,
+        )?;
+        let commit = self
+            .store
+            .relationships()
+            .commit_synced_document_with_growth_admission(
+                &persisted.descriptor,
+                persisted.revision,
+                expected_authority,
+                peer_frontier,
+                evidence.quarantine_frontier(),
+                reservation,
+                &usage_guard,
+                &mut candidate,
+                &reductions,
+                &peer_update,
+                Some(&growth),
+            )?;
         if commit.document_changed {
             persisted.document = candidate;
         }

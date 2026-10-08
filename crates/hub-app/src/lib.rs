@@ -5,6 +5,8 @@ mod account_backup;
 mod account_checkpoint;
 mod account_core_recovery;
 mod account_friendship;
+mod action_limits;
+pub use action_limits::{FRIEND_SOFT_CAP, SPACE_SOFT_CAP};
 mod account_initialization;
 mod account_join_preview;
 mod account_network_runtime;
@@ -596,6 +598,7 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     network_route_changes: network_route_changes::NetworkRouteChanges,
+    action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
     /// A-12: the friend packet connections every delivery attempt reuses, one
@@ -723,6 +726,7 @@ impl HubApp {
             ),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
+            action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),

@@ -108,6 +108,15 @@ impl<'app> FriendRequestAuthoring<'app> {
         {
             return Ok(existing);
         }
+        let _slot = self
+            .app
+            .reserve_friend_action(local_account, peer_account)?;
+        let (growth_view, growth_receipt) = self.app.action_projection(local_account)?;
+        let growth = self
+            .app
+            .store()
+            .relationships()
+            .prepare_growth_admission_for_current(&growth_receipt, &growth_view, peer_account)?;
         let previous = lane_events
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
@@ -177,7 +186,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .store()
             .outbox()
-            .enqueue_new_with_authored_relationship(
+            .enqueue_new_with_authored_relationship_admission(
                 sender,
                 peer_account,
                 entropy,
@@ -217,6 +226,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 event.unsigned.event_id,
                 &reduction,
                 std::slice::from_ref(&record),
+                &growth,
             )?;
         let _ = self
             .app
@@ -266,6 +276,9 @@ impl<'app> FriendRequestAuthoring<'app> {
         if verified_card.card().unsigned.account_id != local_account {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }
+        let _slot = self
+            .app
+            .reserve_friend_action(local_account, peer_account)?;
         let requested_event = self.pending_request(local_account, peer_account, request_id)?;
         let peer_route = self
             .app
@@ -417,6 +430,12 @@ impl<'app> FriendRequestAuthoring<'app> {
     ) -> Result<(SignedRelationshipEvent, OutboxDelivery), AcceptFriendRequestError> {
         let local_account = local.manifest.id_body.account_id;
         let peer_account = draft.peer_account;
+        let (growth_view, growth_receipt) = self.app.action_projection(local_account)?;
+        let growth = self
+            .app
+            .store()
+            .relationships()
+            .prepare_growth_admission_for_current(&growth_receipt, &growth_view, peer_account)?;
         let selector = RelationshipLaneSelector {
             event_account: local_account,
             peer_account,
@@ -488,7 +507,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .store()
             .outbox()
-            .enqueue_new_with_authored_relationship(
+            .enqueue_new_with_authored_relationship_admission(
                 sender,
                 peer_account,
                 entropy,
@@ -528,6 +547,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 event.unsigned.event_id,
                 &reduction,
                 &records,
+                &growth,
             )?;
         let _ = self
             .app
@@ -894,6 +914,8 @@ pub struct AuthoredFriendRequest {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AcceptFriendRequestError {
+    #[error("Friend limit reached ({limit}); remove a friend to add another")]
+    FriendLimitReached { limit: usize },
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
     #[error(transparent)]

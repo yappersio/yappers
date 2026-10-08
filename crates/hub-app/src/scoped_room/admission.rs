@@ -2412,6 +2412,20 @@ impl ScopedRoomUseCases {
         // the issuer of a join exchange admits stays immediately durable,
         // since the issuer confirms it to the joiner. Each commit is timed
         // narrowly, by durability.
+        let changed = batch
+            .index
+            .writes()
+            .any(|(table, _, _)| table == hub_store::RoomScopedIndexTable::GovRecords);
+        let local = self.local_account_id()?;
+        let membership = if changed {
+            super::action_capacity::committed_membership(
+                &governance::state(&self.app, room_id)?,
+                local,
+            )
+        } else {
+            None
+        };
+        let mut occupancy = membership.map(|_| self.app.action_slots.space_commit(local));
         let outcome = if immediate {
             #[cfg(test)]
             let _timer =
@@ -2423,6 +2437,10 @@ impl ScopedRoomUseCases {
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDeferred);
             store.commit_room_scoped_relayed_admission(&batch, limit)?
         };
+        if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
+            occupancy.committed(room_id, live);
+        }
+        drop(occupancy);
         Ok(outcome.revision)
     }
 

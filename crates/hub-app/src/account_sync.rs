@@ -391,12 +391,27 @@ impl AccountSyncUseCases {
         // refreshing those peers draws on the relationship budget, never the room one, and their
         // documents commit into the reservation. A relationship past a local limit stays
         // unreserved and is skipped like any other peer.
-        match self
-            .app
-            .store()
-            .relationships()
-            .reserve_sibling_catalog(identity.account_id(), fetched.entries())
-        {
+        let growth_view = crate::account_view_publication::prepare_growth_account_view(
+            self.app.store(),
+            identity.account_id(),
+            None,
+        )
+        .map_err(RebuildAccountViewError::from)?;
+        let reservations = self.app.store().relationships();
+        let reserved = reservations
+            .prepare_catalog_growth_admission(
+                &growth_view.evidence,
+                &growth_view.checkpoint,
+                fetched.entries(),
+            )
+            .and_then(|proof| {
+                reservations.reserve_sibling_catalog_with_growth_admission(
+                    identity.account_id(),
+                    fetched.entries(),
+                    &proof,
+                )
+            });
+        match reserved {
             Ok(()) => {}
             Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
             Err(error) => tracing::warn!(

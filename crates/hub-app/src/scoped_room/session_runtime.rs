@@ -902,6 +902,10 @@ pub(crate) enum ScopedRoomSessionRuntimeError {
 /// the ADR 0055 plan's slice table) will need to name.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedInviteRedemptionError {
+    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    SpaceLimitReached { limit: usize },
+    #[error("local action admission changed; retry")]
+    ActionAdmissionUnavailable,
     /// `ticket.issuer_endpoint_hint` was `None`. G15's ticket carries no
     /// other way to find the issuer: `ScopedRoomUseCases::invite` leaves
     /// the hint for the device sharing the ticket to attach (see
@@ -987,6 +991,10 @@ pub enum ScopedJoinLinkRedemption {
 /// module's doc gives.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinLinkRedemptionError {
+    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    SpaceLimitReached { limit: usize },
+    #[error("local action admission changed; retry")]
+    ActionAdmissionUnavailable,
     /// The link's own endpoint hint could not be turned into a dialable
     /// address.
     #[error("the join link's endpoint is unusable: {0}")]
@@ -1076,6 +1084,8 @@ enum RuntimeCommand {
     },
     RedeemInvite {
         ticket: ScopedInviteTicket,
+        reservation: crate::action_limits::ActionReservation,
+        cancel: CancellationToken,
         reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
     },
     /// ADR 0055 plan slice S25b2, owner decision 23: redeem a join link --
@@ -1085,6 +1095,8 @@ enum RuntimeCommand {
     /// attempt by until the dial's own handshake authenticates a peer.
     RedeemJoinLink {
         join_link: ScopedJoinLink,
+        reservation: crate::action_limits::ActionReservation,
+        cancel: CancellationToken,
         display_name: Option<String>,
         note: Option<String>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
@@ -1175,6 +1187,7 @@ pub(crate) struct ScopedSessionServiceDemand {
 #[derive(Clone)]
 pub(crate) struct ScopedRoomSessionClient {
     commands: mpsc::Sender<RuntimeCommand>,
+    app: std::sync::Weak<HubApp>,
 }
 
 impl std::ops::Deref for ScopedRoomSessionRuntime {
@@ -1271,6 +1284,7 @@ impl ScopedRoomSessionRuntime {
         let task_cancel = cancel.clone();
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let relayed_flush = super::relayed_flush::spawn(Arc::clone(&app), cancel.clone());
+        let client_app = Arc::downgrade(&app);
         let join = tokio::spawn(run(
             app,
             identity,
@@ -1288,6 +1302,7 @@ impl ScopedRoomSessionRuntime {
             join,
             client: ScopedRoomSessionClient {
                 commands: commands_tx,
+                app: client_app,
             },
             relayed_flush,
         }
@@ -1343,9 +1358,28 @@ impl ScopedRoomSessionClient {
         &self,
         ticket: ScopedInviteTicket,
     ) -> Result<RoomId, ScopedInviteRedemptionError> {
+        let app = self
+            .app
+            .upgrade()
+            .ok_or(ScopedInviteRedemptionError::RuntimeShuttingDown)?;
+        let reservation =
+            app.reserve_space_action(ticket.room_id)
+                .map_err(|error| match error {
+                    ScopedRoomError::SpaceLimitReached { limit } => {
+                        ScopedInviteRedemptionError::SpaceLimitReached { limit }
+                    }
+                    _ => ScopedInviteRedemptionError::ActionAdmissionUnavailable,
+                })?;
+        let cancel = CancellationToken::new();
+        let _caller = crate::action_limits::ActionCancellation(cancel.clone());
         let (reply, reply_rx) = oneshot::channel();
         self.commands
-            .send(RuntimeCommand::RedeemInvite { ticket, reply })
+            .send(RuntimeCommand::RedeemInvite {
+                ticket,
+                reply,
+                reservation,
+                cancel,
+            })
             .await
             .map_err(|_send_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?;
         reply_rx
@@ -1371,6 +1405,20 @@ impl ScopedRoomSessionClient {
         display_name: Option<String>,
         note: Option<String>,
     ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
+        let app = self
+            .app
+            .upgrade()
+            .ok_or(ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
+        let reservation =
+            app.reserve_space_action(join_link.room_id)
+                .map_err(|error| match error {
+                    ScopedRoomError::SpaceLimitReached { limit } => {
+                        ScopedJoinLinkRedemptionError::SpaceLimitReached { limit }
+                    }
+                    _ => ScopedJoinLinkRedemptionError::ActionAdmissionUnavailable,
+                })?;
+        let cancel = CancellationToken::new();
+        let _caller = crate::action_limits::ActionCancellation(cancel.clone());
         let (reply, reply_rx) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::RedeemJoinLink {
@@ -1378,6 +1426,8 @@ impl ScopedRoomSessionClient {
                 display_name,
                 note,
                 reply,
+                reservation,
+                cancel,
             })
             .await
             .map_err(|_send_error| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
@@ -3072,7 +3122,7 @@ async fn run(
                     Some(RuntimeCommand::ReconcileWork {reset,reply}) => {
                         let _=reply.send(reconcile_work);if reset {reconcile_work=(0,0);}
                     }
-                    Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
+                    Some(RuntimeCommand::RedeemInvite { ticket, reply, reservation, cancel }) => {
                         let issuer = invite_issuer_account_id(&ticket);
                         // Plan slice S40: a blocked issuer is never dialed.
                         if blocks::is_blocked(&app, issuer) {
@@ -3080,12 +3130,16 @@ async fn run(
                             continue;
                         }
                         let key = (ticket.room_id, SessionPeer::Member(issuer));
-                        let abort_handle = outbound_attempts.spawn(redemption_attempt_outcome(
-                            Arc::clone(&app),
-                            Arc::clone(&dialer),
-                            Arc::clone(&device),
-                            ticket,
-                        ));
+                        let redeem_app = Arc::clone(&app);
+                        let redeem_dialer = Arc::clone(&dialer);
+                        let redeem_device = Arc::clone(&device);
+                        let abort_handle = outbound_attempts.spawn(async move {
+                            let _slot = reservation;
+                            tokio::select! { biased;
+                                _ = cancel.cancelled() => OutboundAttemptOutcome::Redemption(Err(ScopedInviteRedemptionError::RuntimeShuttingDown)),
+                                result = redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, ticket) => result,
+                            }
+                        });
                         in_flight.insert(abort_handle.id(), key);
                         dial_started.insert(abort_handle.id(), Instant::now());
                         redemption_replies.insert(abort_handle.id(), reply);
@@ -3100,16 +3154,19 @@ async fn run(
                         display_name,
                         note,
                         reply,
+                        reservation,
+                        cancel,
                     }) => {
-                        let abort_handle =
-                            outbound_attempts.spawn(join_link_redemption_attempt_outcome(
-                                Arc::clone(&app),
-                                Arc::clone(&dialer),
-                                Arc::clone(&device),
-                                join_link,
-                                display_name,
-                                note,
-                            ));
+                        let redeem_app = Arc::clone(&app);
+                        let redeem_dialer = Arc::clone(&dialer);
+                        let redeem_device = Arc::clone(&device);
+                        let abort_handle = outbound_attempts.spawn(async move {
+                            let _slot = reservation;
+                            tokio::select! { biased;
+                                _ = cancel.cancelled() => OutboundAttemptOutcome::JoinLinkRedemption(Err(ScopedJoinLinkRedemptionError::RuntimeShuttingDown)),
+                                result = join_link_redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, join_link, display_name, note) => result,
+                            }
+                        });
                         join_link_replies.insert(abort_handle.id(), reply);
                     }
                     Some(RuntimeCommand::RequestAttachmentPermit {

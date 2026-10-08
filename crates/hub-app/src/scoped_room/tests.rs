@@ -222,6 +222,140 @@ fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u6
     room_id
 }
 
+/// Occupancy comes from committed governance even without directory upkeep;
+/// a signed acceptance is neither occupancy nor a durable reservation.
+#[test]
+fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left_rooms() {
+    let owner = TestAccount::create("cap2-owner");
+    let mut member = TestAccount::create("cap2-member");
+    let joined = setup_space_membership(&owner, &member, 1_000);
+    let extra = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Later", 2_000)
+        .unwrap();
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(extra.room_id)
+            .unwrap(),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), extra.room_id, member.account_id(), 2_010)
+        .unwrap();
+    let imported = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            extra.room_id,
+            space_ops(&owner.app, extra.room_id),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(imported.rejected.is_empty());
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 2_020)
+        .unwrap();
+    let signed = member
+        .app
+        .scoped_rooms()
+        .sign_target_invite_acceptance(member.device(), &ticket, request, 2_030)
+        .unwrap();
+    assert!(
+        !governance::committed_state(&member.app, extra.room_id)
+            .unwrap()
+            .is_member(member.account_id())
+    );
+    for index in 1..crate::SPACE_SOFT_CAP {
+        member
+            .app
+            .scoped_rooms()
+            .create_space(member.device(), "Committed", 3_000 + index as u64)
+            .unwrap();
+    }
+    assert!(matches!(
+        member
+            .app
+            .scoped_rooms()
+            .create_space(member.device(), "Over cap", 4_000),
+        Err(ScopedRoomError::SpaceLimitReached {
+            limit: crate::SPACE_SOFT_CAP
+        })
+    ));
+    // Existing LIVE targets are exempt; sign-only never reserved this new target.
+    member.app.check_space_action(joined).unwrap();
+    assert!(matches!(
+        member.app.check_space_action(extra.room_id),
+        Err(ScopedRoomError::SpaceLimitReached { .. })
+    ));
+    // This already-signed incoming history is synchronized, never action-gated.
+    let imported = member
+        .app
+        .scoped_rooms()
+        .import_operations(extra.room_id, vec![signed.clone()], Vec::new())
+        .unwrap();
+    assert!(imported.admitted.contains(&signed.unsigned.operation_id));
+    assert!(
+        governance::committed_state(&member.app, extra.room_id)
+            .unwrap()
+            .is_member(member.account_id())
+    );
+    member = member.restart(5_000);
+    member.app.check_space_action(extra.room_id).unwrap();
+    assert!(matches!(
+        member
+            .app
+            .scoped_rooms()
+            .create_space(member.device(), "Still over cap", 5_010),
+        Err(ScopedRoomError::SpaceLimitReached { .. })
+    ));
+    member
+        .app
+        .scoped_rooms()
+        .leave_space(member.device(), joined, 5_020)
+        .unwrap();
+    assert!(matches!(
+        member.app.check_space_action(joined),
+        Err(ScopedRoomError::SpaceLimitReached { .. })
+    ));
+    member
+        .app
+        .scoped_rooms()
+        .leave_space(member.device(), extra.room_id, 5_030)
+        .unwrap();
+    // One remaining slot is reserved by target, shared by concurrent attempts,
+    // and released when both attempts are cancelled/dropped.
+    let first_target = RoomId::from_bytes([241; 32]);
+    let second_target = RoomId::from_bytes([242; 32]);
+    let first = member.app.reserve_space_action(first_target).unwrap();
+    let same = member.app.reserve_space_action(first_target).unwrap();
+    assert!(matches!(
+        member.app.reserve_space_action(second_target),
+        Err(ScopedRoomError::SpaceLimitReached { .. })
+    ));
+    drop(first);
+    assert!(matches!(
+        member.app.reserve_space_action(second_target),
+        Err(ScopedRoomError::SpaceLimitReached { .. })
+    ));
+    drop(same);
+    drop(member.app.reserve_space_action(second_target).unwrap());
+    member
+        .app
+        .scoped_rooms()
+        .create_space(member.device(), "Replacement", 5_040)
+        .unwrap();
+    assert!(matches!(
+        member.app.check_space_action(joined),
+        Err(ScopedRoomError::SpaceLimitReached { .. })
+    ));
+}
+
 /// Reads the message `operation_id` back out of `app`'s own writer-lane
 /// scope, resolves the key of the channel epoch its publication binds from
 /// `app`'s own store (ADR 0055 owner decision 20 and plan slice S32: the

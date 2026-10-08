@@ -48,6 +48,7 @@ mod attachment_tests;
 mod authoring;
 // ADR 0055 plan slice P3: accepted account authorities, cached while their
 // store inputs are unchanged, held by `registry::ScopedRoomRuntime`.
+mod action_capacity;
 mod authority_cache;
 #[cfg(test)]
 mod authority_cache_tests;
@@ -572,6 +573,10 @@ pub struct ScopedImportReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedRoomError {
+    #[error("Space limit reached ({limit}); leave a Space to join another")]
+    SpaceLimitReached { limit: usize },
+    #[error("local action admission changed; retry")]
+    ActionAdmissionUnavailable,
     #[error("writer chain retained hostile evidence capacity {limit} reached")]
     HostileChainCapacity { limit: usize },
     #[error("local account is not initialized")]
@@ -1228,6 +1233,7 @@ impl ScopedRoomUseCases {
             nonce,
         };
         let room_id = derive_room_scoped_room_id(&genesis)?;
+        let _slot = self.app.reserve_space_action(room_id)?;
 
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2489,6 +2495,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
         let room_id = ticket.room_id;
+        let _slot = self.app.reserve_space_action(room_id)?;
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -2583,6 +2590,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
         let room_id = ticket.room_id;
+        self.app.check_space_action(room_id)?;
         let state = governance::state(&self.app, room_id)?;
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
@@ -4156,9 +4164,23 @@ impl ScopedRoomUseCases {
         // A commit that does not land leaves its governance uncommitted,
         // which the room's lock drops (`governance::RoomLock`).
         let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
+        let membership = if authored_governance.is_empty() {
+            None
+        } else {
+            action_capacity::committed_membership(
+                &governance::state(&self.app, room_id)?,
+                author_account_id,
+            )
+        };
+        let mut occupancy =
+            membership.map(|_| self.app.action_slots.space_commit(author_account_id));
         self.app
             .store()
             .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?;
+        if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
+            occupancy.committed(room_id, live);
+        }
+        drop(occupancy);
         let commit_us = crate::latency_trace::micros_since(committing);
         governance::committed(&self.app, room_id, &authored_governance);
         // PERF1: read the fallout queue again only when the commit left any

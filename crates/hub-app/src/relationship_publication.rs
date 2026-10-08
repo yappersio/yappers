@@ -322,15 +322,26 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         )?;
         #[cfg(test)]
         run_recovery_before_publish_hook(candidate.marker.packet_id);
+        let growth_view = crate::account_view_publication::prepare_growth_account_view(
+            store,
+            candidate.marker.local_account,
+            Some(candidate.staging.relationship_descriptor.peer_account),
+        )?;
+        let growth = store.relationships().prepare_growth_admission(
+            &growth_view.evidence,
+            &growth_view.checkpoint,
+            candidate.staging.relationship_descriptor.peer_account,
+        )?;
         match self
             .app
             .store()
             .relationships()
-            .publish_recovered_staged_relationship(
+            .publish_recovered_staged_relationship_with_growth_admission(
                 &candidate,
                 &recovered.peer_governance,
                 &recovered.lane,
                 &publication,
+                &growth,
             ) {
             Ok(_) => {
                 let published = finalize_account_view(
@@ -411,8 +422,23 @@ pub(crate) fn publish_staged_relationship(
             }),
         candidate.staging.records.as_slice(),
     )?;
+    let growth_view = crate::account_view_publication::prepare_growth_account_view(
+        store,
+        local_account,
+        Some(candidate.staging.relationship_descriptor.peer_account),
+    )?;
+    let growth = repository.prepare_growth_admission(
+        &growth_view.evidence,
+        &growth_view.checkpoint,
+        candidate.staging.relationship_descriptor.peer_account,
+    )?;
     let published = repository
-        .publish_staged_relationship(&candidate, verified_lane, &publication)
+        .publish_staged_relationship_with_growth_admission(
+            &candidate,
+            verified_lane,
+            &publication,
+            &growth,
+        )
         .map_err(RelationshipPublicationError::from)?;
     let projection = finalize_account_view(store, local_account, packet_id)?;
     app.remember_network_route_projection(projection.projection, projection.receipt);

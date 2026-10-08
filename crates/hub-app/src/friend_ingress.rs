@@ -451,11 +451,24 @@ impl FriendRequestIngress {
 
         let admit_new_relationship =
             self.admits_new_relationship(envelope.to_account, envelope.from_account)?;
+        let (growth_view, growth_receipt) = self
+            .app
+            .action_projection(envelope.to_account)
+            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
+        let growth = self
+            .app
+            .store()
+            .relationships()
+            .prepare_growth_admission_for_current(
+                &growth_receipt,
+                &growth_view,
+                envelope.from_account,
+            )?;
         let received = self
             .app
             .store()
             .relationships()
-            .receive_staged_relationship_with_prepared_authority_and_hub_card(
+            .receive_staged_relationship_with_prepared_authority_and_hub_card_growth(
                 &verified_packet,
                 &prepared_authority,
                 &prepared_return_hub_card,
@@ -485,6 +498,7 @@ impl FriendRequestIngress {
                     verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                         .map_err(Into::into)
                 },
+                Some(&growth),
             )?;
         if received.staging == Some(RelationshipStagingDisposition::Muted) {
             // R-SYNC-2: acknowledged so the sender stops, and nothing of it kept.
