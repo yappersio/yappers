@@ -131,7 +131,7 @@ pub use pairing_recovery::{
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 pub use recovery::{
     create_recovery_probe_proof, create_recovery_proof, verify_recovery_probe_proof,
-    verify_recovery_proof,
+    verify_recovery_proof, verify_recovery_read,
 };
 pub use room_scoped_session::{
     ROOM_SCOPED_SESSION_EXPORTER_LABEL, RoomScopedSessionExporterSecret,

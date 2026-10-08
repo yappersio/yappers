@@ -44,6 +44,7 @@ pub mod ids;
 pub mod key_bundle;
 pub mod limits;
 pub mod mailbox;
+pub mod mailbox_recovery;
 mod mailbox_resolver_governance;
 pub mod manifest;
 pub mod manifest_authority;

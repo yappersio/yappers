@@ -1088,6 +1088,7 @@ closed_u16_registry!(
         REFRESH = 7,
         DELETE = 8,
         REQUEST_POLICY_UPDATE = 9,
+        RECOVERY_READ = 15,
         // 10 to 14 named the Space mailbox operations, gone with P2.3 (ADR 0057 D1); never reuse
         // them.
     }

@@ -47,6 +47,21 @@ impl RootSigningKey {
         sign_root_governance(&self.signing_key, unsigned)
     }
 
+    pub fn sign_recovery_read(
+        &self,
+        unsigned: hub_core::mailbox_recovery::RecoveryReadUnsigned,
+    ) -> Result<hub_core::mailbox_recovery::RecoveryReadRequest, CryptoError> {
+        if unsigned.account_id != self.account_id() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let message = crate::recovery::recovery_read_signing_bytes(&unsigned)?;
+        Ok(hub_core::mailbox_recovery::RecoveryReadRequest {
+            version: hub_core::wire::WireVersion::new(),
+            unsigned,
+            root_signature: self.signing_key.sign(&message),
+        })
+    }
+
     pub fn sign_manifest_checkpoint(
         &self,
         unsigned: DeviceManifestCheckpointUnsigned,
