@@ -130,11 +130,13 @@ pub use pairing_recovery::{
 };
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 pub use recovery::{
-    create_recovery_ancestry_header_proof, create_recovery_ancestry_page_proof,
-    create_recovery_ancestry_request_proof, create_recovery_claim_header_proof,
+    create_recovery_ancestry_header_fields_proof, create_recovery_ancestry_header_proof,
+    create_recovery_ancestry_page_proof, create_recovery_ancestry_request_proof,
+    create_recovery_claim_header_fields_proof, create_recovery_claim_header_proof,
     create_recovery_claim_page_proof, create_recovery_probe_proof, create_recovery_proof,
-    verify_recovery_ancestry_header_proof, verify_recovery_ancestry_page_proof,
-    verify_recovery_ancestry_request_proof, verify_recovery_claim_header_proof,
+    verify_recovery_ancestry_header_fields_proof, verify_recovery_ancestry_header_proof,
+    verify_recovery_ancestry_page_proof, verify_recovery_ancestry_request_proof,
+    verify_recovery_claim_header_fields_proof, verify_recovery_claim_header_proof,
     verify_recovery_claim_page_proof, verify_recovery_probe_proof, verify_recovery_proof,
     verify_recovery_read,
 };

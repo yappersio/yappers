@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, extensions, private},
     governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, IrohEndpointId, RecoveryTopicId},
     message::MessageType,
@@ -164,6 +164,32 @@ pub enum RecoveryClaimShapeError {
 /// fragment count nor an authenticated fragment alone proves device authority.
 pub const MAX_RECOVERY_CHAIN_OPERATIONS: usize = 100_000;
 pub const MAX_RECOVERY_CHAIN_BYTES: usize = 64 * 1024 * 1024;
+pub const RECOVERY_HEADER_EXTENSION_BYTES: usize = 2_064;
+pub type RecoveryAuthorityHeads = BoundedVec<crate::ids::GovernanceOpId, 64>;
+extensions! {
+    /// Current authority roots are distinct from the claimant fragment. They
+    /// are MAC-bound dialing/ancestry hints, never unverified authority grants.
+    pub struct RecoveryHeaderExt {
+        2 => authority_heads: RecoveryAuthorityHeads,
+    }
+}
+impl RecoveryHeaderExt {
+    pub fn validate_shape(&self) -> Result<(), RecoveryClaimShapeError> {
+        if self.encoded_len() > RECOVERY_HEADER_EXTENSION_BYTES
+            || self.authority_heads.as_ref().is_some_and(|heads| {
+                heads.is_empty()
+                    || heads.as_slice().windows(2).any(|pair| pair[0] >= pair[1])
+                    || heads
+                        .as_slice()
+                        .iter()
+                        .any(|head| head.as_bytes() == &[0; 32])
+            })
+        {
+            return Err(RecoveryClaimShapeError::InvalidClaim);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryClaimHeaderBody {
@@ -184,6 +210,7 @@ pub struct RecoveryClaimHeaderBody {
 pub struct RecoveryClaimHeader {
     pub body: RecoveryClaimHeaderBody,
     pub proof: RecoveryProof,
+    pub ext: RecoveryHeaderExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +254,7 @@ pub struct RecoveryAncestryRequest {
 pub struct RecoveryAncestryHeader {
     pub body: RecoveryClaimHeaderBody,
     pub proof: RecoveryProof,
+    pub ext: RecoveryHeaderExt,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryAncestryPage {
@@ -381,13 +409,43 @@ recovery_body!(
     RecoveryAncestryRequestBody,
     "account-recovery-ancestry-request-body-v2"
 );
-recovery_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v2");
+macro_rules! recovery_header_frame {
+    ($ty:ty, $name:literal) => {
+        impl $ty {
+            pub fn validate_shape(&self) -> Result<(), RecoveryClaimShapeError> {
+                self.body.validate_shape()?;
+                self.ext.validate_shape()?;
+                if self.proof.as_bytes() == &[0; 32] {
+                    return Err(RecoveryClaimShapeError::InvalidClaim);
+                }
+                Ok(())
+            }
+        }
+        impl private::Sealed for $ty {}
+        impl CanonicalBody for $ty {
+            const BODY_NAME: &'static str = $name;
+            const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
+            const MAX_EXTENSION_BYTES: usize = RECOVERY_HEADER_EXTENSION_BYTES;
+            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+                Some(&self.ext)
+            }
+            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+                self.validate_shape()
+                    .map_err(|_| CanonicalShapeError::new("invalid recovery header"))
+            }
+        }
+        impl WireBody for $ty {
+            const MESSAGE_TYPE: MessageType = MessageType::AccountRecovery;
+        }
+    };
+}
+recovery_header_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v2");
 recovery_frame!(RecoveryClaimPage, "account-recovery-claim-page-v2");
 recovery_frame!(
     RecoveryAncestryRequest,
     "account-recovery-ancestry-request-v2"
 );
-recovery_frame!(
+recovery_header_frame!(
     RecoveryAncestryHeader,
     "account-recovery-ancestry-header-v2"
 );

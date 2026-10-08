@@ -138,9 +138,9 @@ impl AccountProtocolServer {
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let unlocked = app.unlock_local_device_platform_user().await?;
-        let recovery = if mode != EndpointMode::LocalOnly
-            && app.has_local_root(unlocked.identity().account_id())?
-        {
+        // Direct capability-authenticated recovery also works on local-only
+        // endpoints. Discovery remains separately disabled in LocalOnly mode.
+        let recovery = if app.has_local_root(unlocked.identity().account_id())? {
             // The recovery service is optional: a device that cannot offer it still runs
             // every other protocol.
             match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {

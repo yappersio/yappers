@@ -47,6 +47,7 @@ impl ExchangeBudget {
 pub(super) struct Fragment {
     pub(super) header: RecoveryClaimHeaderBody,
     pub(super) operations: Vec<RootGovernanceEnvelope>,
+    authority_heads: Vec<GovernanceOpId>,
 }
 
 fn header(
@@ -100,19 +101,32 @@ async fn send_fragment(
     operations: &[RootGovernanceEnvelope],
     ancestry: bool,
 ) -> Result<(), AccountRecoveryError> {
+    let mut ext = RecoveryHeaderExt::default();
+    if !ancestry {
+        ext.authority_heads = Some(RecoveryAuthorityHeads::new(
+            context.authority_heads.clone(),
+        )?);
+    }
     if ancestry {
-        let proof = create_recovery_ancestry_header_proof(context.material.capability(), &body)?;
+        let proof = create_recovery_ancestry_header_fields_proof(
+            context.material.capability(),
+            &body,
+            &ext,
+        )?;
         let frame = RecoveryAncestryHeader {
             body: body.clone(),
             proof,
+            ext,
         };
         budget.add(true, &frame)?;
         budget.io.write(stream.send_mut(), &frame).await?;
     } else {
-        let proof = create_recovery_claim_header_proof(context.material.capability(), &body)?;
+        let proof =
+            create_recovery_claim_header_fields_proof(context.material.capability(), &body, &ext)?;
         let frame = RecoveryClaimHeader {
             body: body.clone(),
             proof,
+            ext,
         };
         budget.add(true, &frame)?;
         budget.io.write(stream.send_mut(), &frame).await?;
@@ -186,24 +200,34 @@ async fn receive_fragment(
     nonce: [u8; 32],
     ancestry: bool,
 ) -> Result<Fragment, AccountRecoveryError> {
-    let header = if ancestry {
+    let (header, authority_heads) = if ancestry {
         let header: RecoveryAncestryHeader = budget.io.read(stream.recv_mut()).await?;
         budget.add(false, &header)?;
-        verify_recovery_ancestry_header_proof(
+        verify_recovery_ancestry_header_fields_proof(
             context.material.capability(),
             &header.body,
+            &header.ext,
             header.proof,
         )?;
-        header.body
+        (header.body, Vec::new())
     } else {
         let header: RecoveryClaimHeader = budget.io.read(stream.recv_mut()).await?;
         budget.add(false, &header)?;
-        verify_recovery_claim_header_proof(
+        verify_recovery_claim_header_fields_proof(
             context.material.capability(),
             &header.body,
+            &header.ext,
             header.proof,
         )?;
-        header.body
+        // Older v2 peers omitted this additive field. Their claimant and
+        // missing-parent fragment still undergo full root/authority validation;
+        // advertised roots, when present, are all additionally requested.
+        let heads = header
+            .ext
+            .authority_heads
+            .map(|heads| heads.into_inner())
+            .unwrap_or_default();
+        (header.body, heads)
     };
     header
         .validate_shape()
@@ -288,7 +312,11 @@ async fn receive_fragment(
     {
         return Err(AccountRecoveryError::InvalidClaim);
     }
-    Ok(Fragment { header, operations })
+    Ok(Fragment {
+        header,
+        operations,
+        authority_heads,
+    })
 }
 
 fn missing(
@@ -307,6 +335,7 @@ fn missing(
         .operations
         .iter()
         .flat_map(|op| op.unsigned.id_body.parents.as_slice().iter().copied())
+        .chain(fragment.authority_heads.iter().copied())
         .filter(|id| !known.contains(id))
         .collect::<BTreeSet<_>>()
         .into_iter()

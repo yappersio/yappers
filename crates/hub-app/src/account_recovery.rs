@@ -32,6 +32,7 @@ pub(crate) struct AccountRecoveryContext {
     device_id: DeviceId,
     device_generation: u32,
     governance: Vec<RootGovernanceEnvelope>,
+    authority_heads: Vec<hub_core::ids::GovernanceOpId>,
 }
 
 impl AccountRecoveryContext {
@@ -53,6 +54,12 @@ impl AccountRecoveryContext {
             identity.device_id(),
             identity.device_generation(),
         )?;
+        let authority_heads = governance
+            .complete()
+            .reduction()
+            .governance_heads
+            .as_slice()
+            .to_vec();
         let governance = governance
             .operations()
             .iter()
@@ -71,6 +78,7 @@ impl AccountRecoveryContext {
             device_id: identity.device_id(),
             device_generation: identity.device_generation(),
             governance,
+            authority_heads,
         })
     }
 

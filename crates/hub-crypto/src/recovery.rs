@@ -1,7 +1,7 @@
 //! Same-account recovery capability proofs.
 
 use hub_core::{
-    codec::encode_canonical_body,
+    codec::{ExtensionRegion, encode_canonical_body},
     recovery::{RecoveryClaimBody, RecoveryProbeBody},
     wire::{RecoveryCapability, RecoveryProof},
 };
@@ -104,6 +104,62 @@ fn verify_proof(expected: RecoveryProof, proof: RecoveryProof) -> Result<(), Cry
         Err(CryptoError::InvalidSignature)
     }
 }
+
+fn create_header_fields_proof(
+    capability: RecoveryCapability,
+    domain: &[u8],
+    body: &hub_core::recovery::RecoveryClaimHeaderBody,
+    ext: &hub_core::recovery::RecoveryHeaderExt,
+) -> Result<RecoveryProof, CryptoError> {
+    // Empty appended fields retain the exact originally signed MAC bytes.
+    if ext.is_empty() {
+        return create_proof(capability, domain, body);
+    }
+    ext.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if ext.unknown_critical().is_some() {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let core = encode_canonical_body(body).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let fields = postcard::to_stdvec(ext).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let mut bytes = Vec::with_capacity(domain.len() + core.len() + fields.len());
+    bytes.extend_from_slice(domain);
+    bytes.extend_from_slice(&core);
+    bytes.extend_from_slice(&fields);
+    Ok(RecoveryProof::from_bytes(
+        *blake3::keyed_hash(capability.as_bytes(), &bytes).as_bytes(),
+    ))
+}
+
+macro_rules! header_fields_proof {
+    ($create:ident, $verify:ident, $domain:literal) => {
+        pub fn $create(
+            capability: RecoveryCapability,
+            body: &hub_core::recovery::RecoveryClaimHeaderBody,
+            ext: &hub_core::recovery::RecoveryHeaderExt,
+        ) -> Result<RecoveryProof, CryptoError> {
+            create_header_fields_proof(capability, $domain, body, ext)
+        }
+        pub fn $verify(
+            capability: RecoveryCapability,
+            body: &hub_core::recovery::RecoveryClaimHeaderBody,
+            ext: &hub_core::recovery::RecoveryHeaderExt,
+            proof: RecoveryProof,
+        ) -> Result<(), CryptoError> {
+            verify_proof($create(capability, body, ext)?, proof)
+        }
+    };
+}
+header_fields_proof!(
+    create_recovery_claim_header_fields_proof,
+    verify_recovery_claim_header_fields_proof,
+    b"hub.account-recovery-claim-header.v2"
+);
+header_fields_proof!(
+    create_recovery_ancestry_header_fields_proof,
+    verify_recovery_ancestry_header_fields_proof,
+    b"hub.account-recovery-ancestry-header.v2"
+);
 
 macro_rules! paging_proof {
     ($create:ident, $verify:ident, $ty:ty, $domain:literal) => {
@@ -216,8 +272,67 @@ mod hosted_read_tests {
         let mut changed = header.clone();
         changed.nonce[0] ^= 1;
         assert!(verify_recovery_claim_header_proof(capability, &changed, proof).is_err());
-        changed = header;
+        changed = header.clone();
         changed.chain_digest[0] ^= 1;
         assert!(verify_recovery_claim_header_proof(capability, &changed, proof).is_err());
+        let empty = hub_core::recovery::RecoveryHeaderExt::default();
+        assert_eq!(
+            create_recovery_claim_header_fields_proof(capability, &header, &empty).unwrap(),
+            proof
+        );
+        let legacy_frame = postcard::to_stdvec(&(header.clone(), proof)).unwrap();
+        let frame = hub_core::recovery::RecoveryClaimHeader {
+            body: header.clone(),
+            proof,
+            ext: empty,
+        };
+        assert_eq!(
+            encode_canonical_body(&frame).unwrap(),
+            legacy_frame,
+            "empty appended region keeps legacy frame bytes"
+        );
+        assert_eq!(
+            hub_core::codec::decode_canonical_body::<hub_core::recovery::RecoveryClaimHeader>(
+                &legacy_frame
+            )
+            .unwrap(),
+            frame
+        );
+        let mut ext = hub_core::recovery::RecoveryHeaderExt::default();
+        ext.authority_heads = Some(
+            hub_core::recovery::RecoveryAuthorityHeads::new(vec![
+                hub_core::ids::GovernanceOpId::from_bytes([2; 32]),
+                hub_core::ids::GovernanceOpId::from_bytes([3; 32]),
+            ])
+            .unwrap(),
+        );
+        let bound = create_recovery_claim_header_fields_proof(capability, &header, &ext).unwrap();
+        verify_recovery_claim_header_fields_proof(capability, &header, &ext, bound).unwrap();
+        assert!(
+            verify_recovery_claim_header_fields_proof(capability, &header, &ext, proof).is_err()
+        );
+        ext.authority_heads = Some(
+            hub_core::recovery::RecoveryAuthorityHeads::new(vec![
+                hub_core::ids::GovernanceOpId::from_bytes([4; 32]),
+            ])
+            .unwrap(),
+        );
+        assert!(
+            verify_recovery_claim_header_fields_proof(capability, &header, &ext, bound).is_err()
+        );
+        ext.authority_heads = Some(
+            hub_core::recovery::RecoveryAuthorityHeads::new(vec![
+                hub_core::ids::GovernanceOpId::from_bytes([2; 32]),
+                hub_core::ids::GovernanceOpId::from_bytes([2; 32]),
+            ])
+            .unwrap(),
+        );
+        assert!(create_recovery_claim_header_fields_proof(capability, &header, &ext).is_err());
+        assert!(
+            hub_core::recovery::RecoveryAuthorityHeads::new(
+                vec![hub_core::ids::GovernanceOpId::from_bytes([2; 32]); 65]
+            )
+            .is_err()
+        );
     }
 }
