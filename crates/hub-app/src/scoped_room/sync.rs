@@ -5701,9 +5701,9 @@ fn lane_answer(
                     let asked = want.lowest.saturating_sub(1);
                     if forked {
                         Some((asked, RoomOperationId::from_bytes([u8::MAX; 32])))
-                    } else if let Some(tip) =
-                        want.range_tip.filter(|tip| peer.held.contains(&tip.1))
-                    {
+                    } else if let Some(tip) = want.range_tip {
+                        // The range request itself names this held low tip;
+                        // it need not arrive first in a separate heads round.
                         Some(tip)
                     } else if want.chased {
                         peer.shown_position(&key).map(|position| {
