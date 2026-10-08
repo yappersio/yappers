@@ -3954,7 +3954,7 @@ pub(super) fn send_want_ops_with_held_tips(
         // Coalesce by topic and honor the existing announcement batch bound.
         // The responder already stores these tips, so they create no graft.
         for chunk in
-            tips.chunks(hub_core::room_scoped_session::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS)
+            tips.chunks(hub_core::limits::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS)
         {
             let announcements = RoomScopedGossipAnnouncements::new(chunk.to_vec())?;
             if !queue.enqueue_required(RoomScopedFrame {
