@@ -65,7 +65,7 @@ impl HubApp {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct DeliveryRetryRoute {
     local_device: Arc<hub_crypto::DeviceKeyBundle>,
     local_account: AccountId,
@@ -75,6 +75,28 @@ pub struct DeliveryRetryRoute {
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
     owned_removals_only: bool,
     mailbox_only: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROUTE_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for DeliveryRetryRoute {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        ROUTE_CLONES.set(ROUTE_CLONES.get() + 1);
+        Self {
+            local_device: Arc::clone(&self.local_device),
+            local_account: self.local_account,
+            peer_account: self.peer_account,
+            destination: self.destination.clone(),
+            mailbox: self.mailbox.clone(),
+            manifest_refresh: self.manifest_refresh.clone(),
+            owned_removals_only: self.owned_removals_only,
+            mailbox_only: self.mailbox_only,
+        }
+    }
 }
 
 impl DeliveryRetryRoute {

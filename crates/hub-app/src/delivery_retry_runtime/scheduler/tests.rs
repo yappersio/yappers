@@ -10,6 +10,111 @@ use super::{
     run_cancellable_peer_work,
 };
 
+#[test]
+fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
+    use super::super::{DeliveryRetryRoute, ROUTE_CLONES};
+    use super::{PendingRouteSelector, initial_route_map};
+    use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
+    use std::sync::Arc;
+    struct Entropy(u8);
+    impl EntropySource for Entropy {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+            bytes.fill(self.0);
+            self.0 += 1;
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = crate::HubApp::open(Some(dir.path())).unwrap();
+    let local = AccountId::from_bytes([1; 32]);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut Entropy(10)).unwrap());
+    let mut costs = Vec::new();
+    for count in [64, 512] {
+        let routes = (0..count)
+            .map(|index| {
+                let mut peer = [0; 32];
+                peer[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                DeliveryRetryRoute {
+                    local_device: Arc::clone(&device),
+                    local_account: local,
+                    peer_account: AccountId::from_bytes(peer),
+                    destination: hub_net::IrohEndpointAddr::new(
+                        hub_net::IrohSecretKey::from_bytes(&[30; 32]).public(),
+                    ),
+                    mailbox: None,
+                    manifest_refresh: None,
+                    owned_removals_only: false,
+                    mailbox_only: false,
+                }
+            })
+            .collect();
+        let routes = initial_route_map(routes).unwrap();
+        assert_eq!(routes.len(), count);
+        let mut selector = PendingRouteSelector::default();
+        for key in routes.keys().copied() {
+            selector.add(key);
+        }
+        assert_eq!(selector.locals[&local], count);
+        ROUTE_CLONES.set(0);
+        let mut owners = PeerOwnerQueue::default();
+        for _ in 0..3 {
+            owners.queue(
+                selector.due(&app, u64::MAX).unwrap(),
+                DeliveryRetryTrigger::Interval,
+            );
+        }
+        for trigger in [
+            DeliveryRetryTrigger::EndpointAddressChanged,
+            DeliveryRetryTrigger::RecoveryCoalesced,
+        ] {
+            selector.recover_all(trigger);
+            while !selector.recovery.is_empty() {
+                let (keys, trigger) = selector.recovery_page(&app).unwrap();
+                owners.queue(keys, trigger);
+            }
+        }
+        let selected = owners.take_available(8, |key| routes.get(key).cloned());
+        assert!(selected.is_empty());
+        assert!(owners.pending.is_empty());
+        costs.push((selector.examined_rows, ROUTE_CLONES.get(), selected.len()));
+    }
+    assert_eq!(costs, [(0, 0, 0), (0, 0, 0)]);
+}
+
+#[test]
+fn pending_selector_removes_last_sender_and_coalesces_one_trailing_recovery() {
+    use super::PendingRouteSelector;
+    let dir = tempfile::tempdir().unwrap();
+    let app = crate::HubApp::open(Some(dir.path())).unwrap();
+    let key = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let mut selector = PendingRouteSelector::default();
+    selector.add(key);
+    selector.add((key.0, AccountId::from_bytes([3; 32])));
+    selector.recover_local(key.0, DeliveryRetryTrigger::RecoveryCoalesced);
+    for _ in 0..20 {
+        selector.recover_local(key.0, DeliveryRetryTrigger::EndpointAddressChanged);
+    }
+    assert_eq!(selector.recovery.len(), 1);
+    assert_eq!(
+        selector.recovery_page(&app).unwrap().1,
+        DeliveryRetryTrigger::EndpointAddressChanged
+    );
+    assert_eq!(selector.recovery.len(), 1);
+    assert!(!selector.recovery[&key.0].rerun);
+    assert!(selector.recovery_page(&app).unwrap().0.is_empty());
+    assert!(selector.recovery.is_empty());
+    selector.remove(key);
+    assert_eq!(selector.locals[&key.0], 1);
+    selector.recover_all(DeliveryRetryTrigger::RecoveryCoalesced);
+    selector.remove((key.0, AccountId::from_bytes([3; 32])));
+    assert!(selector.locals.is_empty());
+    assert!(selector.recovery.is_empty());
+    assert!(selector.due(&app, 0).unwrap().is_empty());
+}
+
 use crate::{
     DeliveryRetryReport, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket, ExactDeliveryFailure,
     ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryRetryOutcome,

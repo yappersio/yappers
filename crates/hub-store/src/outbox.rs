@@ -193,6 +193,7 @@ mod terminal;
 
 pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
+pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
     audit_pending_index, migrate_to_87_in_write, rebuild_pending_index,
 };
@@ -384,6 +385,121 @@ mod tests {
             decode_evidence_usage(&encode_evidence_usage(1_000_001)).unwrap(),
             1_000_001
         );
+    }
+
+    #[test]
+    fn pending_peer_pages_follow_committed_enqueue_backoff_and_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"pending selection",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        HISTORY_ROWS_READ.set(0);
+        let due = store
+            .outbox()
+            .due_route_peers(local, 1000, 1, 128, None)
+            .unwrap();
+        assert_eq!(due.peers, [peer]);
+        assert_eq!(due.examined_rows, 1);
+        assert!(due.next_cursor.is_some());
+        assert_eq!(HISTORY_ROWS_READ.get(), 0);
+        assert!(
+            store
+                .outbox()
+                .due_route_peers(peer, u64::MAX, 8, 128, None)
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+        let target = queued.envelope.delivery_id;
+        // Exercise the same transactional index update every retry/deadline transition uses.
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::OUTBOX).unwrap();
+            let value = table.get(target.as_bytes().as_slice()).unwrap().unwrap();
+            let mut meta = decode_meta(value.value()).unwrap();
+            drop(value);
+            meta.next_retry_at_ms = 5000;
+            table
+                .insert(target.as_bytes().as_slice(), encode_meta(meta).as_slice())
+                .unwrap();
+            reindex_pending_in_write(&write, target, &meta).unwrap();
+        }
+        write.commit().unwrap();
+        assert!(
+            store
+                .outbox()
+                .due_route_peers(local, 4999, 8, 128, None)
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .outbox()
+                .pending_route_peers(local, 8, 128, None)
+                .unwrap()
+                .peers,
+            [peer]
+        );
+        store
+            .outbox()
+            .cancel_pending_for_route(local, peer, target, 2000)
+            .unwrap();
+        let empty = store
+            .outbox()
+            .pending_route_peers(local, 8, 128, due.next_cursor)
+            .unwrap();
+        assert!(empty.peers.is_empty());
+        assert_eq!(empty.next_cursor, None);
+        assert!(
+            store
+                .outbox()
+                .due_route_peers(local, u64::MAX, 8, 128, None)
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+        store.outbox().audit(sender).unwrap();
     }
 
     fn terminal_meta(

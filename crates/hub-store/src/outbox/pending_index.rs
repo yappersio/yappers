@@ -10,6 +10,107 @@ use redb::ReadableTableMetadata;
 
 const PENDING_INDEX_KEY_BYTES: usize = 2 * AccountId::BYTE_LEN + DeliveryId::BYTE_LEN;
 
+/// Continuation within one sender's pending rows. It carries no delivery metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingRouteCursor([u8; PENDING_INDEX_KEY_BYTES]);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRoutePeerPage {
+    pub peers: Vec<AccountId>,
+    /// Actual index rows examined, including future deadlines filtered out.
+    pub examined_rows: usize,
+    /// None at the end of this sender's prefix; the next sweep starts at its beginning.
+    pub next_cursor: Option<PendingRouteCursor>,
+}
+
+impl OutboxRepository<'_> {
+    pub fn due_route_peers(
+        &self,
+        local: AccountId,
+        now_ms: u64,
+        limit: usize,
+        examined_budget: usize,
+        cursor: Option<PendingRouteCursor>,
+    ) -> Result<PendingRoutePeerPage, OutboxStoreError> {
+        self.pending_route_peer_page(local, Some(now_ms), limit, examined_budget, cursor)
+    }
+
+    /// Recovery may reset backoff, so it selects pending routes regardless of their deadline.
+    pub fn pending_route_peers(
+        &self,
+        local: AccountId,
+        limit: usize,
+        examined_budget: usize,
+        cursor: Option<PendingRouteCursor>,
+    ) -> Result<PendingRoutePeerPage, OutboxStoreError> {
+        self.pending_route_peer_page(local, None, limit, examined_budget, cursor)
+    }
+
+    fn pending_route_peer_page(
+        &self,
+        local: AccountId,
+        due_at: Option<u64>,
+        limit: usize,
+        examined_budget: usize,
+        cursor: Option<PendingRouteCursor>,
+    ) -> Result<PendingRoutePeerPage, OutboxStoreError> {
+        if limit == 0 || limit > 100 || examined_budget == 0 || examined_budget > 256 {
+            return Err(OutboxStoreError::InvalidQueryLimit);
+        }
+        let start = pending_index_key(
+            local,
+            AccountId::from_bytes([0; 32]),
+            DeliveryId::from_bytes([0; 16]),
+        );
+        let end = pending_index_key(
+            local,
+            AccountId::from_bytes([0xff; 32]),
+            DeliveryId::from_bytes([0xff; 16]),
+        );
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let index = read
+            .open_table(schema::OUTBOX_PENDING_ROUTES)
+            .map_err(StoreError::from)?;
+        // A cursor from another sender cannot escape the requested prefix.
+        let mut after = cursor
+            .map(|cursor| cursor.0)
+            .filter(|key| *key >= start && *key <= end);
+        let mut page = PendingRoutePeerPage {
+            peers: Vec::new(),
+            examined_rows: 0,
+            next_cursor: None,
+        };
+        while page.examined_rows < examined_budget && page.peers.len() < limit {
+            use std::ops::Bound::{Excluded, Included};
+            let lower = after
+                .as_ref()
+                .map_or(Included(start.as_slice()), |key| Excluded(key.as_slice()));
+            let mut rows = index
+                .range::<&[u8]>((lower, Included(end.as_slice())))
+                .map_err(StoreError::from)?;
+            let Some(row) = rows.next() else {
+                page.next_cursor = None;
+                return Ok(page);
+            };
+            let (key, deadline) = row.map_err(StoreError::from)?;
+            page.examined_rows += 1;
+            let (_, peer, delivery) = decode_pending_index_key(key.value())?;
+            after = Some(pending_index_key(local, peer, delivery));
+            if due_at.is_none_or(|now| deadline.value() <= now) {
+                page.peers.push(peer);
+                // The owner flushes this route, so skip its remaining rows without decoding them.
+                after = Some(pending_route_bounds(local, peer).1);
+            }
+            page.next_cursor = after.map(PendingRouteCursor);
+        }
+        Ok(page)
+    }
+}
+
 fn pending_index_key(
     from_account: AccountId,
     to_account: AccountId,
@@ -152,4 +253,116 @@ fn decodable_pending_row(key: &[u8], value: &[u8]) -> Option<([u8; PENDING_INDEX
             meta.next_retry_at_ms,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed(store: &Store, local: AccountId, rows: &[(AccountId, u16, u64)]) {
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut index = write.open_table(schema::OUTBOX_PENDING_ROUTES).unwrap();
+            for &(peer, number, deadline) in rows {
+                let mut id = [0; 16];
+                id[..2].copy_from_slice(&number.to_be_bytes());
+                let key = pending_index_key(local, peer, DeliveryId::from_bytes(id));
+                index.insert(key.as_slice(), deadline).unwrap();
+            }
+        }
+        write.commit().unwrap();
+    }
+
+    #[test]
+    fn due_peer_pages_bound_examined_rows_and_reach_a_sparse_tail_after_future_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let future_peer = AccountId::from_bytes([2; 32]);
+        let due_peer = AccountId::from_bytes([3; 32]);
+        let mut rows = (0..257).map(|n| (future_peer, n, 1000)).collect::<Vec<_>>();
+        rows.push((due_peer, 1, 10));
+        seed(&store, local, &rows);
+        let mut cursor = None;
+        let mut examined = Vec::new();
+        let mut peers = Vec::new();
+        for _ in 0..3 {
+            let page = store
+                .outbox()
+                .due_route_peers(local, 10, 8, 128, cursor)
+                .unwrap();
+            assert!(page.examined_rows <= 128);
+            examined.push(page.examined_rows);
+            peers.extend(page.peers);
+            cursor = page.next_cursor;
+        }
+        assert_eq!(examined, [128, 128, 2]);
+        assert_eq!(peers, [due_peer]);
+        assert_eq!(cursor, None);
+        let wrapped = store
+            .outbox()
+            .due_route_peers(local, 1000, 8, 128, cursor)
+            .unwrap();
+        assert_eq!(wrapped.peers, [future_peer, due_peer]);
+        assert_eq!(wrapped.examined_rows, 2);
+    }
+
+    #[test]
+    fn full_output_continues_at_the_next_peer_and_cursors_stay_sender_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let other = AccountId::from_bytes([9; 32]);
+        let rows = (1_u8..=20)
+            .flat_map(|p| (0..40).map(move |n| (AccountId::from_bytes([p; 32]), n, 0)))
+            .collect::<Vec<_>>();
+        seed(&store, local, &rows);
+        let first = store
+            .outbox()
+            .due_route_peers(local, 0, 8, 128, None)
+            .unwrap();
+        assert_eq!(first.peers.len(), 8);
+        assert_eq!(first.examined_rows, 8);
+        let second = store
+            .outbox()
+            .due_route_peers(local, 0, 8, 128, first.next_cursor)
+            .unwrap();
+        assert_eq!(
+            second.peers,
+            (9..=16)
+                .map(|p| AccountId::from_bytes([p; 32]))
+                .collect::<Vec<_>>()
+        );
+        let third = store
+            .outbox()
+            .due_route_peers(local, 0, 8, 128, second.next_cursor)
+            .unwrap();
+        assert_eq!(
+            third.peers,
+            (17..=20)
+                .map(|p| AccountId::from_bytes([p; 32]))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(third.next_cursor, None);
+        let foreign = store
+            .outbox()
+            .due_route_peers(other, u64::MAX, 8, 128, first.next_cursor)
+            .unwrap();
+        assert!(foreign.peers.is_empty());
+        assert_eq!(foreign.examined_rows, 0);
+        seed(&store, other, &[(AccountId::from_bytes([2; 32]), 1, 500)]);
+        let pending = store
+            .outbox()
+            .pending_route_peers(other, 8, 128, first.next_cursor)
+            .unwrap();
+        assert_eq!(pending.peers, [AccountId::from_bytes([2; 32])]);
+        assert!(
+            store
+                .outbox()
+                .due_route_peers(other, 499, 8, 128, None)
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+    }
 }

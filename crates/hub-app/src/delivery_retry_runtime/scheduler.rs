@@ -24,7 +24,167 @@ use super::mailbox_recovery::MailboxRecoveryAttachment;
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
 const MAX_CANDIDATES_PER_CLASS_QUANTUM: usize = 1;
 const MAX_PENDING_EXPLICIT_DELIVERIES: usize = 64;
+const MAX_PENDING_INDEX_ROWS_PER_TURN: usize = 128;
 type RetryRouteKey = (AccountId, AccountId);
+
+struct RecoveryScan {
+    cursor: Option<hub_store::PendingRouteCursor>,
+    trigger: DeliveryRetryTrigger,
+    rerun: bool,
+}
+
+/// Sender membership and scan continuation change with route commands, never a periodic route clone.
+#[derive(Default)]
+struct PendingRouteSelector {
+    locals: BTreeMap<AccountId, usize>,
+    due_after: Option<AccountId>,
+    due_cursors: BTreeMap<AccountId, hub_store::PendingRouteCursor>,
+    recovery: BTreeMap<AccountId, RecoveryScan>,
+    #[cfg(test)]
+    examined_rows: usize,
+}
+
+impl PendingRouteSelector {
+    fn add(&mut self, key: RetryRouteKey) {
+        *self.locals.entry(key.0).or_default() += 1;
+    }
+
+    fn remove(&mut self, key: RetryRouteKey) {
+        if let Some(count) = self.locals.get_mut(&key.0) {
+            *count -= 1;
+            if *count == 0 {
+                self.locals.remove(&key.0);
+                self.due_cursors.remove(&key.0);
+                self.recovery.remove(&key.0);
+            }
+        }
+    }
+
+    fn recover_local(&mut self, local: AccountId, trigger: DeliveryRetryTrigger) {
+        if self.locals.contains_key(&local) {
+            match self.recovery.entry(local) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(RecoveryScan {
+                        cursor: None,
+                        trigger,
+                        rerun: false,
+                    });
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    let scan = entry.get_mut();
+                    scan.rerun = true;
+                    scan.trigger = trigger;
+                }
+            }
+        }
+    }
+
+    fn recover_all(&mut self, trigger: DeliveryRetryTrigger) {
+        let mut after = None;
+        loop {
+            use std::ops::Bound::{Excluded, Unbounded};
+            let next = match after {
+                Some(local) => self.locals.range((Excluded(local), Unbounded)).next(),
+                None => self.locals.first_key_value(),
+            }
+            .map(|(local, _)| *local);
+            let Some(local) = next else {
+                break;
+            };
+            self.recover_local(local, trigger);
+            after = Some(local);
+        }
+    }
+
+    fn due(
+        &mut self,
+        app: &HubApp,
+        now_ms: u64,
+    ) -> Result<Vec<RetryRouteKey>, hub_store::OutboxStoreError> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let local = self
+            .due_after
+            .and_then(|after| {
+                self.locals
+                    .range((Excluded(after), Unbounded))
+                    .next()
+                    .map(|(local, _)| *local)
+            })
+            .or_else(|| self.locals.keys().next().copied());
+        let Some(local) = local else {
+            return Ok(Vec::new());
+        };
+        self.due_after = Some(local);
+        let page = app.store().outbox().due_route_peers(
+            local,
+            now_ms,
+            MAX_ROUTES_PER_TRIGGER,
+            MAX_PENDING_INDEX_ROWS_PER_TURN,
+            self.due_cursors.get(&local).copied(),
+        )?;
+        #[cfg(test)]
+        {
+            self.examined_rows += page.examined_rows;
+        }
+        match page.next_cursor {
+            Some(cursor) => {
+                self.due_cursors.insert(local, cursor);
+            }
+            None => {
+                self.due_cursors.remove(&local);
+            }
+        }
+        Ok(page.peers.into_iter().map(|peer| (local, peer)).collect())
+    }
+
+    fn recovery_page(
+        &mut self,
+        app: &HubApp,
+    ) -> Result<(Vec<RetryRouteKey>, DeliveryRetryTrigger), hub_store::OutboxStoreError> {
+        let (&local, scan) = self
+            .recovery
+            .first_key_value()
+            .expect("recovery branch is guarded");
+        let (cursor, trigger) = (scan.cursor, scan.trigger);
+        let page = match app.store().outbox().pending_route_peers(
+            local,
+            MAX_ROUTES_PER_TRIGGER,
+            MAX_PENDING_INDEX_ROWS_PER_TURN,
+            cursor,
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                self.recovery.remove(&local);
+                return Err(error);
+            }
+        };
+        #[cfg(test)]
+        {
+            self.examined_rows += page.examined_rows;
+        }
+        match page.next_cursor {
+            Some(cursor) => {
+                self.recovery
+                    .get_mut(&local)
+                    .expect("selected scan exists")
+                    .cursor = Some(cursor);
+            }
+            None => {
+                let scan = self.recovery.get_mut(&local).expect("selected scan exists");
+                if scan.rerun {
+                    scan.cursor = None;
+                    scan.rerun = false;
+                } else {
+                    self.recovery.remove(&local);
+                }
+            }
+        }
+        Ok((
+            page.peers.into_iter().map(|peer| (local, peer)).collect(),
+            trigger,
+        ))
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
@@ -174,7 +334,10 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         startup_reply,
     } = inputs;
     let mut mailbox_recovery: Option<MailboxRecoveryAttachment> = None;
-    let mut route_cursor = 0_usize;
+    let mut selector = PendingRouteSelector::default();
+    for key in routes.keys().copied() {
+        selector.add(key);
+    }
     let mut flushes = tokio::task::JoinSet::new();
     let mut owners = PeerOwnerQueue::default();
     let mut active_cancellations = BTreeMap::new();
@@ -226,7 +389,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         let changed = routes
                             .get(&key)
                             .is_none_or(|existing| !existing.same_route_as(&route));
-                        routes.insert(key, *route);
+                        if routes.insert(key, *route).is_none() {
+                            selector.add(key);
+                        }
                         Ok(changed)
                     };
                     let _ = reply.send(result);
@@ -236,6 +401,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     let mut reply = Some(reply);
                     let mut deferred_reply = None;
                     if removed {
+                        selector.remove(key);
                         owners.remove(&key);
                         finish_batch_key(&mut active_batches, key, None);
                         fail_explicit_route(&mut explicit_retries, key);
@@ -341,9 +507,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         let attachment=mailbox_recovery.as_mut().expect("mailbox receiver is present");
                         if attachment.state.observe(snapshot) {
                             let local=attachment.registration.local_account;
-                            owners.queue(routes.keys().copied().filter(|key|key.0==local),DeliveryRetryTrigger::RecoveryCoalesced);
-                            spawn_available_peer_owners(&mut flushes,&mut owners,&app,&endpoint,&routes,
-                                &explicit_retries,&mut active_cancellations,config);
+                            selector.recover_local(local, DeliveryRetryTrigger::RecoveryCoalesced);
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => mailbox_recovery.as_mut().expect("receiver is present").state.lost_events(),
@@ -368,30 +532,27 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    owners.queue(
-                        routes.keys().copied(),
-                        DeliveryRetryTrigger::RecoveryCoalesced,
-                    );
-                    spawn_available_peer_owners(
-                        &mut flushes,
-                        &mut owners,
-                        &app,
-                        &endpoint,
-                        &routes,
-                        &explicit_retries,
-                        &mut active_cancellations,
-                        config,
-                    );
+                    selector.recover_all(DeliveryRetryTrigger::RecoveryCoalesced);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             },
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
-                owners.queue(
-                    routes.keys().copied(),
-                    DeliveryRetryTrigger::EndpointAddressChanged,
-                );
+                selector.recover_all(DeliveryRetryTrigger::EndpointAddressChanged);
+            },
+            _ = tokio::task::yield_now(), if !selector.recovery.is_empty() => {
+                match selector.recovery_page(&app) {
+                    Ok((keys, trigger)) => {
+                        let keys = keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>();
+                        if keys.is_empty() {
+                            publish_snapshot(&snapshots, trigger, DeliveryRetryRuntimeReport::default());
+                        } else {
+                            owners.queue(keys, trigger);
+                        }
+                    }
+                    Err(error) => tracing::warn!(?error, "delivery retry: pending recovery selection failed"),
+                }
                 spawn_available_peer_owners(
                     &mut flushes,
                     &mut owners,
@@ -404,10 +565,13 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 );
             },
             _ = interval.tick() => {
-                let selected = select_interval_routes(&routes, &mut route_cursor)
-                    .into_iter()
-                    .map(|route| route.key())
-                    .collect::<Vec<_>>();
+                let selected = match selector.due(&app, unix_time_ms()) {
+                    Ok(keys) => keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>(),
+                    Err(error) => {
+                        tracing::warn!(?error, "delivery retry: due route selection failed");
+                        Vec::new()
+                    }
+                };
                 if selected.is_empty() {
                     publish_snapshot(
                         &snapshots,
@@ -470,28 +634,6 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             },
         }
     }
-}
-
-fn select_interval_routes(
-    routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
-    cursor: &mut usize,
-) -> Vec<DeliveryRetryRoute> {
-    let candidates = routes.values().cloned().collect::<Vec<_>>();
-    if candidates.is_empty() {
-        *cursor = 0;
-        return Vec::new();
-    }
-    let start = *cursor % candidates.len();
-    let count = candidates.len().min(MAX_ROUTES_PER_TRIGGER);
-    let selected = candidates
-        .iter()
-        .cycle()
-        .skip(start)
-        .take(count)
-        .cloned()
-        .collect();
-    *cursor = (start + count) % candidates.len();
-    selected
 }
 
 #[allow(clippy::too_many_arguments)]
