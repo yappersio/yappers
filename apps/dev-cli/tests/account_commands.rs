@@ -42,12 +42,21 @@ fn account_import_reads_stdin_and_json_never_echoes_mnemonic() {
     assert!(!stdout.contains(MNEMONIC));
     assert!(!stderr.contains(MNEMONIC));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["account_initialized"], true);
-    assert_eq!(value["account_ready"], true);
-    assert_eq!(value["account_admin"], true);
-    assert_eq!(value["root_protector"], "windows_user_dpapi");
-    assert_eq!(value["device_protector"], "windows_user_dpapi");
-    for field in ["account_id", "device_id", "iroh_endpoint_id", "manifest_id"] {
+    // Import stages sealed credentials; it cannot invent a second governance
+    // root or claim readiness before authenticated history is recovered.
+    assert_eq!(value["account_initialized"], false);
+    assert_eq!(value["account_ready"], false);
+    assert_eq!(value["restore_phase"], "pending");
+    assert_eq!(value["restore_retrying"], false);
+    for field in [
+        "account_admin",
+        "manifest_id",
+        "root_protector",
+        "device_protector",
+    ] {
+        assert!(!value.as_object().unwrap().contains_key(field));
+    }
+    for field in ["account_id", "device_id", "iroh_endpoint_id"] {
         assert_eq!(value[field].as_str().unwrap().len(), 64);
     }
 
@@ -59,6 +68,28 @@ fn account_import_reads_stdin_and_json_never_echoes_mnemonic() {
     let after_restart: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(after_restart["account_id"], value["account_id"]);
     assert_eq!(after_restart["iroh_endpoint_id"], value["iroh_endpoint_id"]);
+    assert_eq!(after_restart["account_initialized"], false);
+    assert_eq!(after_restart["account_ready"], false);
+    assert_eq!(after_restart["restore_phase"], "pending");
+    let app = hub_app::HubApp::open(Some(directory.path())).unwrap();
+    let pending = app.store().pending_restore_material().unwrap().unwrap();
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert_eq!(
+        pending.root_vault().protector_kind(),
+        hub_crypto::VaultProtectorKind::WindowsUserDpapi
+    );
+    assert_eq!(
+        pending.device_vault().protector_kind(),
+        hub_crypto::VaultProtectorKind::WindowsUserDpapi
+    );
+    assert!(
+        app.store()
+            .governance()
+            .load_page(pending.status().account_id, None, 1)
+            .unwrap()
+            .operations
+            .is_empty()
+    );
 }
 
 #[cfg(windows)]
