@@ -154,6 +154,44 @@ pub(super) fn assert_contact_state(state: &DesktopState, expected: &str) {
     );
 }
 
+/// CF3 removes an exactly retired pair from the live projection, while
+/// retaining the original private IGNORE authority for idempotent replay.
+pub(super) async fn assert_retired_ignored(state: &DesktopState, peer: &str, request: &str) {
+    let peer =
+        hub_core::ids::AccountId::from_bytes(super::scoped_spaces::decode_hex_32(peer).unwrap());
+    let request = super::parse_request_id(request).unwrap();
+    let identity = state.app.store().local_identity().unwrap().unwrap();
+    assert!(
+        state
+            .app
+            .store()
+            .relationships()
+            .peer_is_retired(identity.account_id(), peer)
+            .unwrap()
+    );
+    let AccountSnapshot::Ready(account) = state.snapshot().unwrap().account else {
+        panic!("friend command account should remain ready");
+    };
+    assert!(
+        serde_json::to_value(account).unwrap()["contacts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let device = state.app.unlock_local_device_platform_user().await.unwrap();
+    let outcome = state
+        .app
+        .friend_private_decisions()
+        .ignore(device.signing_device(), peer, request, 1)
+        .unwrap();
+    assert_eq!(outcome.peer_account, peer);
+    assert_eq!(outcome.kind, hub_app::FriendPrivateDecisionKind::Ignored);
+    assert_eq!(
+        outcome.write,
+        hub_app::FriendPrivateDecisionWrite::AlreadyApplied
+    );
+}
+
 #[tokio::test]
 async fn friend_request_and_accept_release_operations_during_network_work() {
     tokio::time::timeout(Duration::from_secs(60), async {

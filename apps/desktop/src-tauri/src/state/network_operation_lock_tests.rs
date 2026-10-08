@@ -11,7 +11,7 @@ use super::{
     NetworkOperationTestGate, NetworkOperationTestGates,
     friend_control_tests::{
         COMMAND_WAIT, FriendPair, SHORT_WAIT, assert_contact_state,
-        assert_operations_queries_progress,
+        assert_operations_queries_progress, assert_retired_ignored,
     },
 };
 
@@ -410,7 +410,7 @@ async fn contact_ignore_and_block_release_operations_during_network_refresh() {
             .expect("contact ignore must finish after gate release")
             .unwrap()
             .unwrap();
-        assert_contact_state(&pair.state_b, "ignored");
+        assert_retired_ignored(&pair.state_b, &pair.account_a_id, &requested.request_id).await;
 
         // `block` accepts a transition out of `ignored`, so the same peer
         // (no fresh request) exercises the block command's lock extraction
@@ -489,7 +489,7 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
         // The durable local decision already stands even though this call
         // reported the stale rejection, matching the friendship/delivery/
         // pairing command contract.
-        assert_contact_state(&pair.state_b, "ignored");
+        assert_retired_ignored(&pair.state_b, &pair.account_a_id, &requested.request_id).await;
 
         let block_gate = NetworkOperationTestGate::default();
         *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates {
