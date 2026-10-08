@@ -19,6 +19,8 @@ import type {
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileSpaceAdmin.css";
 
 import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
@@ -221,7 +223,7 @@ export function ScopedSpaceSettingsSections({
 
   return (
     <>
-      <HubAccordion mode="multiple" items={items} value={open} onValueChange={setOpen} />
+      <HubAccordion mode={isMobileRuntime() ? "single" : "multiple"} items={items} value={open} onValueChange={setOpen} />
       {can.deleteSpace && <ScopedSpaceDeleteZone spaceId={spaceId} spaceName={spaceName} />}
       {can.manageChannels && (
         <ScopedCategoryManagerDialog

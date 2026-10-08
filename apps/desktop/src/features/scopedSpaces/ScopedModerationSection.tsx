@@ -12,6 +12,9 @@ import { ScopedWordFilterEditor } from "./ScopedWordFilterEditor";
 import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { ScopedModerationLog } from "./ScopedModerationLog";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { useMobileCopy } from "../../mobile/mobileCopy";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 
 export function ScopedModerationSection({
   spaceId,
@@ -30,6 +33,8 @@ export function ScopedModerationSection({
   rolesEntry: ScopedQueryEntry | null;
 }) {
   const { messages } = useI18n();
+  const copy = useMobileCopy();
+  const mobile = isMobileRuntime();
   const members = membersEntry?.kind === "members" ? membersEntry.members : null;
   const memberNames = useMemo(() => scopedMemberNames(members ?? []), [members]);
   // Authors are named as the timeline names them: the reader's own name, a friend's, the member's.
@@ -69,8 +74,9 @@ export function ScopedModerationSection({
     <div data-scope="word-filter" data-part="section"
       className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-section"
     >
+      {mobile && <HubCallout tone="info" title={messages.spaceAdmin.sectionTitles.moderation}>{copy.advancedModerationDesktop}</HubCallout>}
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
-      {canModerateMessages && <>
+      {canModerateMessages && !mobile && <>
         <ScopedReviewQueue
           spaceId={spaceId}
           accountId={accountId}
