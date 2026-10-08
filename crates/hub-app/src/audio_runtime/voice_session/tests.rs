@@ -1,12 +1,486 @@
 //! What a voice session does with the media settings: a person's volume
 //! reaches the links their account holds, the moment a link comes up and
-//! whenever the volume changes. The links here are engine links with no
-//! transport, wired to their accounts the way `SessionCore::insert_link` does.
+//! whenever the volume changes. Legacy volume tests use engine links with no
+//! transport. The fairness scenario uses real encrypted MemoryVoiceNetwork
+//! links and the actor with a virtual scheduler clock, not wall-clock latency.
 
 use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, PeerVolume, VoiceSender};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+
+/// Predefined participants are the authority seam here. The real exporter proof,
+/// media grants/AEAD, signed bundles and VoiceSession actor are exercised below;
+/// this fixture does not claim to test the application's membership fold.
+#[derive(Clone)]
+struct FairnessAuthority {
+    local: hub_net::voice_link::VoiceLinkParticipant,
+    peer: hub_net::voice_link::VoiceLinkParticipant,
+    peer_endpoint: hub_core::ids::IrohEndpointId,
+}
+impl FairnessAuthority {
+    fn matches(&self, hello: &hub_core::voice_link::VoiceLinkHello) -> bool {
+        hello.room_id == self.peer.room_id
+            && hello.channel_id == self.peer.channel_id
+            && hello.account_id == self.peer.account_id
+            && hello.device_id == self.peer.device.device_id()
+            && hello.device_generation == self.peer.device.generation()
+            && hello.join_id == self.peer.join_id
+            && hello.manifest_id == self.peer.manifest_id
+            && hello.device_signing_public_key == self.peer.device.signing_key().public_key()
+    }
+}
+impl hub_net::voice_link::VoiceLinkAuthority for FairnessAuthority {
+    fn now_ms(&self) -> u64 {
+        runtime_time_ms().unwrap()
+    }
+    async fn local_participant(
+        &self,
+        hello: &hub_core::voice_link::VoiceLinkHello,
+    ) -> Result<hub_net::voice_link::VoiceLinkParticipant, hub_core::voice_link::VoiceLinkCloseReason>
+    {
+        if self.matches(hello) {
+            Ok(self.local.clone())
+        } else {
+            Err(hub_core::voice_link::VoiceLinkCloseReason::UNAUTHORIZED)
+        }
+    }
+    async fn admit_peer(
+        &self,
+        peer: hub_net::AuthenticatedTransportPeer,
+        transcript: &hub_core::voice_link::VoiceLinkTranscript,
+        role: hub_core::voice_link::VoiceLinkRole,
+    ) -> Result<(), hub_core::voice_link::VoiceLinkCloseReason> {
+        let hello = if role == hub_core::voice_link::VoiceLinkRole::INITIATOR {
+            &transcript.responder
+        } else {
+            &transcript.initiator
+        };
+        if peer.endpoint_id() == self.peer_endpoint && self.matches(hello) {
+            Ok(())
+        } else {
+            Err(hub_core::voice_link::VoiceLinkCloseReason::UNAUTHORIZED)
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_remove_and_stop() {
+    use super::super::{
+        live_audio_media_channel,
+        media_crypto::{AudioMediaCipher, MediaPeer, MediaScope},
+        voice_engine::OwnFrame,
+        voice_forwarding::plan::{Directed, LinkRole, LocalSpeech},
+    };
+    use hub_core::{
+        ids::{ManifestId, RoomChannelId, RoomId},
+        voice_bundle::{decode_voice_bundle, encode_voice_bundle},
+        wire::AudioCodecProfile,
+    };
+    use hub_crypto::{
+        DeviceKeyBundle, IrohEndpointSecret, OsEntropy, verify_voice_frame_signature,
+    };
+    use hub_net::voice_link::{
+        MemoryVoiceNetwork, VoiceLinkCapacity, VoiceLinkControl, VoiceLinkParticipant,
+        accept_voice_link, dial_voice_link,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    let room = RoomId::from_bytes([21; 32]);
+    let channel = RoomChannelId::from_bytes([22; 32]);
+    let participants: Vec<_> = (1..=3u8)
+        .map(|marker| VoiceLinkParticipant {
+            room_id: room,
+            channel_id: channel,
+            account_id: account(marker),
+            manifest_id: ManifestId::from_bytes([marker; 32]),
+            join_id: VoiceJoinId::from_bytes([marker; 16]),
+            device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+        })
+        .collect();
+    let endpoints: Vec<_> = (1..=3u8)
+        .map(|marker| IrohEndpointSecret::from_bytes([marker; 32]).endpoint_id())
+        .collect();
+    let local = participants[0].clone();
+    let speaker = participants[1].clone();
+    let listener = participants[2].clone();
+    let network = MemoryVoiceNetwork::new();
+    let incoming = network.listen(endpoints[0]);
+    let capacity = VoiceLinkCapacity::new();
+    let mut pairs = Vec::new();
+    for index in [1usize, 2] {
+        let remote_capacity = VoiceLinkCapacity::new();
+        let dialer = network.dialer(endpoints[index]);
+        let local_authority = FairnessAuthority {
+            local: local.clone(),
+            peer: participants[index].clone(),
+            peer_endpoint: endpoints[index],
+        };
+        let remote_authority = FairnessAuthority {
+            local: participants[index].clone(),
+            peer: local.clone(),
+            peer_endpoint: endpoints[0],
+        };
+        let (dialed, accepted) = tokio::join!(
+            dial_voice_link(
+                dialer.as_ref(),
+                hub_net::endpoint_addr_from_id(endpoints[0]).unwrap(),
+                &remote_capacity,
+                &participants[index],
+                &remote_authority
+            ),
+            async {
+                accept_voice_link(
+                    incoming.accept().await.unwrap(),
+                    &capacity,
+                    &local_authority,
+                )
+                .await
+            }
+        );
+        pairs.push((Arc::new(accepted.unwrap()), Arc::new(dialed.unwrap())));
+    }
+    // Fresh isolated evidence profile, retained after the test; never a user's profile.
+    let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/evidence/day-2026-10-07")
+        .join(format!(
+            "n11-media-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    std::fs::create_dir_all(&data).unwrap();
+    let app = HubApp::open(Some(&data)).unwrap();
+    let (handle, media) = live_audio_media_channel();
+    let handle = Arc::new(handle);
+    let (mut session, links) = start_voice_session(&app, local.device.device_id(), media).unwrap();
+    let events = session.core.event_sender.clone();
+    let mut ids = Vec::new();
+    let mut forward_receivers = Vec::new();
+    for (index, (link, _)) in pairs.iter().enumerate() {
+        let (forward_inbox, forward_receiver) =
+            super::super::forward_control::forward_control_inbox();
+        forward_receivers.push(forward_receiver);
+        let (ended, _) = mpsc::unbounded_channel();
+        ids.push(
+            session
+                .core
+                .add_space_link(SpaceLinkSetup {
+                    link: Arc::clone(link),
+                    local_device: Arc::clone(&local.device),
+                    peer_encryption_public_key: participants[index + 1]
+                        .device
+                        .encryption_key()
+                        .public_key(),
+                    peer_heard: Arc::new(AtomicBool::new(true)),
+                    ended,
+                    stream_inbox: None,
+                    forward_inbox,
+                })
+                .unwrap(),
+        );
+    }
+    let local_speech = LocalSpeech {
+        device: Arc::clone(&local.device),
+        speaker: VoiceSpeaker {
+            account_id: local.account_id,
+            device_id: local.device.device_id(),
+        },
+        room_id: room,
+        channel_id: channel,
+        join_id: local.join_id,
+    };
+    let speaker_id = VoiceSpeaker {
+        account_id: speaker.account_id,
+        device_id: speaker.device.device_id(),
+    };
+    let listener_id = VoiceSpeaker {
+        account_id: listener.account_id,
+        device_id: listener.device.device_id(),
+    };
+    let (forward_events, _) = mpsc::unbounded_channel();
+    let plan_local = local_speech.clone();
+    let plan_events = forward_events.clone();
+    let plan_ids = ids.clone();
+    let plan_speaker = speaker.clone();
+    let plan_listener = listener.clone();
+    let plan = move || ForwardingPlan {
+        local: plan_local.clone(),
+        forwarding: true,
+        roles: BTreeMap::from([
+            (plan_ids[0], LinkRole::Passive),
+            (
+                plan_ids[1],
+                LinkRole::Listener {
+                    speaker: listener_id,
+                    deafened: false,
+                },
+            ),
+        ]),
+        directory: BTreeMap::from([
+            (
+                plan_speaker.join_id,
+                Directed {
+                    speaker: speaker_id,
+                    signing_key: plan_speaker.device.signing_key().public_key(),
+                    speaks: true,
+                    heard: true,
+                },
+            ),
+            (
+                plan_listener.join_id,
+                Directed {
+                    speaker: listener_id,
+                    signing_key: plan_listener.device.signing_key().public_key(),
+                    speaks: false,
+                    heard: true,
+                },
+            ),
+        ]),
+        events: plan_events.clone(),
+    };
+    session.core.set_forwarding(Some(plan()));
+    let peer = MediaPeer {
+        account_id: local.account_id,
+        device_id: local.device.device_id(),
+        device_generation: local.device.generation(),
+        signing_public_key: local.device.signing_key().public_key(),
+        encryption_public_key: local.device.encryption_key().public_key(),
+    };
+    let make_cipher = |participant: &VoiceLinkParticipant,
+                       link: &Arc<hub_net::voice_link::VoiceLink>| {
+        AudioMediaCipher::bootstrap_in(
+            Arc::clone(&participant.device),
+            participant.account_id,
+            peer,
+            MediaScope {
+                session_id: link.media_session_id(),
+                room_id: room,
+                channel_id: channel,
+                codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+            },
+            &mut OsEntropy,
+            runtime_time_ms().unwrap(),
+        )
+        .unwrap()
+    };
+    let (mut speaker_cipher, speaker_grant) = make_cipher(&speaker, &pairs[0].1);
+    pairs[0]
+        .1
+        .send_media_key_grant(speaker_grant)
+        .await
+        .unwrap();
+    let (mut listener_cipher, listener_grant) = make_cipher(&listener, &pairs[1].1);
+    pairs[1]
+        .1
+        .send_media_key_grant(listener_grant)
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let flushed = Arc::new(Mutex::new(Vec::new()));
+    let consumer_handle = Arc::clone(&handle);
+    let observed = Arc::clone(&output);
+    let consumer = tokio::spawn(async move {
+        while let Some(frame) = consumer_handle.next_playout().await {
+            observed.lock().unwrap().push((
+                Instant::now(),
+                frame.sequence(),
+                frame.pcm().iter().any(|sample| *sample != 0),
+            ));
+        }
+    });
+    let listener_link = Arc::clone(&pairs[1].1);
+    let observe_flush = Arc::clone(&flushed);
+    let stop_listener = stop.clone();
+    let speaker_key = speaker.device.signing_key().public_key();
+    let speaker_device = speaker.device.device_id();
+    let observer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                ()=stop_listener.cancelled()=>break,
+                control=listener_link.recv_control()=>match control {
+                    Ok(VoiceLinkControl::MediaKeyGrant(grant))=>{
+                        if let Some(reply)=listener_cipher.install_peer_grant(&grant,runtime_time_ms().unwrap(),&mut OsEntropy).unwrap() {if listener_link.send_media_key_grant(reply).await.is_err(){break;}}
+                    },Ok(_)=>{},Err(_)=>break,
+                },
+                media=listener_link.recv_media()=> {
+                    let Ok(media)=media else{break;};
+                    if let Ok(plain)=listener_cipher.open_frame(&media,runtime_time_ms().unwrap()) {
+                        for entry in decode_voice_bundle(&plain).unwrap() {
+                            verify_voice_frame_signature(speaker_key,&entry.origin(room,channel,speaker_device),entry.signature).unwrap();
+                            observe_flush.lock().unwrap().push((Instant::now(),entry.sequence));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let speaker_link = Arc::clone(&pairs[0].1);
+    let control_link = Arc::clone(&speaker_link);
+    let stop_control = stop.clone();
+    let speaker_controls = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                ()=stop_control.cancelled()=>break,
+                control=control_link.recv_control()=>if control.is_err(){break;},
+            }
+        }
+    });
+    let signed_speech = LocalSpeech {
+        device: Arc::clone(&speaker.device),
+        speaker: speaker_id,
+        room_id: room,
+        channel_id: channel,
+        join_id: speaker.join_id,
+    };
+    let (speech_events, _) = mpsc::unbounded_channel();
+    let signer = ForwardingState::new(
+        ForwardingPlan {
+            local: signed_speech,
+            forwarding: false,
+            roles: BTreeMap::new(),
+            directory: BTreeMap::new(),
+            events: speech_events,
+        },
+        0,
+    );
+    let sent = Arc::new(AtomicU64::new(0));
+    let sent_packets = Arc::clone(&sent);
+    let stop_media = stop.clone();
+    let flood = tokio::spawn(async move {
+        let mut source = Remote::new(3);
+        let mut sequence = 0;
+        while !stop_media.is_cancelled() {
+            let packet = source.frame(sequence);
+            let entry = signer
+                .sign_own(&OwnFrame {
+                    sequence,
+                    capture_timestamp_us: packet.capture_timestamp_us,
+                    flags: packet.flags,
+                    level: 20,
+                    voiced: true,
+                    payload: packet.payload,
+                })
+                .unwrap();
+            let plain = encode_voice_bundle(&[entry]).unwrap();
+            let envelope = speaker_cipher
+                .seal_frame_as(
+                    &plain,
+                    AudioCodecProfile::VOICE_BUNDLE_OPUS_20MS,
+                    runtime_time_ms().unwrap(),
+                )
+                .unwrap();
+            if speaker_link.send_media(&envelope).is_err() {
+                break;
+            }
+            sent_packets.fetch_add(1, Ordering::Relaxed);
+            sequence += 1;
+            tokio::task::yield_now().await;
+        }
+    });
+    let stop_commands = stop.clone();
+    let commands = links.commands.clone();
+    let command_count = Arc::new(AtomicUsize::new(0));
+    let generated_commands = Arc::clone(&command_count);
+    let command_flood = tokio::spawn(async move {
+        while !stop_commands.is_cancelled() {
+            if commands
+                .send(LinkCommand::Forwarding {
+                    plan: Some(Box::new(plan())),
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+            generated_commands.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+        }
+    });
+    let started = Instant::now();
+    let actor = tokio::spawn(session.run());
+    let mut least_capacity = LINK_EVENT_CAPACITY;
+    for _ in 0..600 {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        least_capacity = least_capacity.min(events.capacity());
+    }
+    assert!(sent.load(Ordering::Relaxed) > u64::try_from(LINK_EVENT_CAPACITY).unwrap());
+    assert!(command_count.load(Ordering::Relaxed) > LINK_COMMAND_CAPACITY);
+    assert!(
+        least_capacity < LINK_EVENT_CAPACITY,
+        "real encrypted ingress reached the actor queue"
+    );
+    let played = output.lock().unwrap().clone();
+    let bundles = flushed.lock().unwrap().clone();
+    assert!(
+        played.len() >= 20,
+        "silent local capture still receives real remote playout during flood"
+    );
+    assert!(
+        played.iter().any(|(_, _, nonzero)| *nonzero),
+        "the mixer played decoded remote media"
+    );
+    assert!(
+        bundles.len() >= 20,
+        "actual encrypted, signed forwarding bundles flushed during flood"
+    );
+    let service_bound = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS) * 2);
+    for window in played.windows(2) {
+        assert!(
+            window[1].0.duration_since(window[0].0) <= service_bound,
+            "actual playout consumer gap exceeded two frame ticks"
+        );
+        assert_eq!(window[1].1, window[0].1 + 1);
+    }
+    for window in bundles.windows(2) {
+        assert!(
+            window[1].0.duration_since(window[0].0) <= service_bound,
+            "real nonempty bundle flush was starved"
+        );
+        assert!(window[1].1 > window[0].1);
+    }
+    assert!(
+        played[0].0.duration_since(started) < Duration::from_millis(200),
+        "playout began while traffic remained continuously active"
+    );
+    let remove_links = links.clone();
+    let removed = ids[0];
+    let removal = tokio::spawn(async move { remove_links.remove(removed).await });
+    for _ in 0..100 {
+        if removal.is_finished() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        removal.is_finished(),
+        "authority-owner removal command remains serviceable under ready network/command lanes"
+    );
+    removal.await.unwrap().unwrap();
+    handle.stop();
+    for _ in 0..100 {
+        if actor.is_finished() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        actor.is_finished(),
+        "dedicated stop retains terminal priority under flood"
+    );
+    actor.await.unwrap().unwrap();
+    stop.cancel();
+    for task in [consumer, observer, speaker_controls, flood, command_flood] {
+        task.await.unwrap();
+    }
+}
 
 const EPOCH: u32 = 7;
 const START_US: u64 = 1_000_000;

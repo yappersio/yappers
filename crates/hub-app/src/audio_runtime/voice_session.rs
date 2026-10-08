@@ -41,7 +41,7 @@ use tokio::{
 };
 
 use super::{
-    AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, LiveAudioSessionEnd,
+    AudioCaptureFrame, AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, LiveAudioSessionEnd,
     LiveAudioSessionReport, LiveAudioTransportError,
     media_settings::VoiceMediaSettings,
     runtime_time_ms,
@@ -231,6 +231,19 @@ pub struct VoiceSession {
     commands: Option<mpsc::Receiver<LinkCommand>>,
     events: mpsc::Receiver<LinkEvent>,
     _claim: VoiceDeviceClaim,
+}
+
+// Keep media inline on this one-turn dispatch path; no allocation per received packet.
+#[allow(clippy::large_enum_variant)]
+enum VoiceWork {
+    Command(Option<LinkCommand>),
+    Capture(AudioCaptureFrame),
+    Event(Option<LinkEvent>),
+    Playout,
+    Flush,
+    Volumes,
+    Report,
+    Rotate,
 }
 
 struct SessionCore {
@@ -487,21 +500,32 @@ impl VoiceSession {
             tokio::select! {
                 biased;
                 () = self.media.stop_token().cancelled() => break Ok(()),
-                command = next_command(&mut commands) => {
-                    let Some(command) = command else {
-                        commands = None;
-                        continue;
-                    };
-                    if let Err(error) = self.core.handle_command(command) {
-                        break Err(error);
-                    }
-                }
                 _ = recheck_tick.tick() => {
                     if let Err(error) = self.core.recheck_links() {
                         break Err(error);
                     }
                 }
-                capture = self.media.next_capture() => {
+                work = async {tokio::select! {
+                    biased;
+                    // Due bounded timer work cannot be hidden by a ready media or
+                    // nonterminal command lane. Flush/report/rotation precede burst
+                    // playout catch-up, so delayed playout cannot starve them either.
+                    ()=until(self.core.flush_due())=>VoiceWork::Flush,
+                    _=report_tick.tick()=>VoiceWork::Report,
+                    _=rotation_tick.tick()=>VoiceWork::Rotate,
+                    _=playout_tick.tick()=>VoiceWork::Playout,
+                    input=async {tokio::select! {
+                        command=next_command(&mut commands)=>VoiceWork::Command(command),
+                        capture=self.media.next_capture()=>VoiceWork::Capture(capture),
+                        event=self.events.recv()=>VoiceWork::Event(event),
+                        ()=self.settings.volumes_changed()=>VoiceWork::Volumes,
+                    }}=>input,
+                }} => match work {
+                VoiceWork::Command(command)=> {
+                    let Some(command)=command else{commands=None;continue;};
+                    if let Err(error)=self.core.handle_command(command){break Err(error);}
+                }
+                VoiceWork::Capture(capture) => {
                     if self.media.stop_token().is_cancelled() {
                         break Ok(());
                     }
@@ -550,7 +574,7 @@ impl VoiceSession {
                         break Err(error);
                     }
                 }
-                event = self.events.recv() => {
+                VoiceWork::Event(event) => {
                     // The session holds a sender itself, so the channel never closes.
                     let Some(LinkEvent { link, kind }) = event else {
                         break Err(LiveAudioTransportError::ControlClosed);
@@ -559,7 +583,7 @@ impl VoiceSession {
                         break Err(error);
                     }
                 }
-                _ = playout_tick.tick() => {
+                VoiceWork::Playout => {
                     self.core.engine.set_deafened(self.media.is_deafened());
                     self.core.engine.set_stream_volume(self.stream_audio.volume());
                     // Taken every tick, deafened or not, so the stream's
@@ -579,24 +603,25 @@ impl VoiceSession {
                         break Err(error);
                     }
                 }
-                () = until(self.core.flush_due()) => {
+                VoiceWork::Flush => {
                     if let Err(error) = self.core.flush_forwarding() {
                         break Err(error);
                     }
                 }
-                () = self.settings.volumes_changed() => {
+                VoiceWork::Volumes => {
                     self.core.apply_volumes();
                 }
-                _ = report_tick.tick() => {
+                VoiceWork::Report => {
                     if let Err(error) = self.core.send_reports() {
                         break Err(error);
                     }
                 }
-                _ = rotation_tick.tick() => {
+                VoiceWork::Rotate => {
                     if let Err(error) = self.core.rotate_keys() {
                         break Err(error);
                     }
                 }
+                },
             }
         };
 
