@@ -1022,19 +1022,37 @@ async fn a_request_to_an_account_that_blocked_the_sender_stays_blocked() {
         let network_b = start_network(&app_b, &route, prompt_config()).await;
         tokio::time::timeout(CONTACT_WAIT, async {
             loop {
-                let receipt = app_b
+                let observed = app_b
                     .store()
-                    .inbox()
-                    .lookup_receipt(requested.delivery.packet_id)
+                    .local_diagnostics()
+                    .recent_for_protocol(
+                        account_b,
+                        hub_app::LocalDiagnosticProtocol::FriendRequest,
+                        1,
+                    )
                     .unwrap();
-                if receipt.is_some() {
+                if observed.iter().any(|record| {
+                    record.observation.direction == hub_app::LocalDiagnosticDirection::Inbound
+                        && record.observation.outcome
+                            == hub_app::LocalDiagnosticOutcome::RateLimited
+                        && record.observation.byte_count > 0
+                }) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
-        .expect("the blocked sender's request must still reach the recipient");
+        .expect("the blocked sender's actual mailbox request must reach refusal admission");
+        assert!(
+            app_b
+                .store()
+                .inbox()
+                .lookup_receipt(requested.delivery.packet_id)
+                .unwrap()
+                .is_none(),
+            "refused requests leave no permanent replay receipt"
+        );
         let contacts = app_b
             .project_account(account_b, current_time_ms())
             .unwrap()
