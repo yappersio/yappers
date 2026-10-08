@@ -10,6 +10,8 @@ mod reduction;
 mod repository;
 pub(crate) mod reservation;
 pub(crate) mod retirement;
+#[cfg(all(test, windows))]
+mod retirement_tests;
 mod sync;
 pub use retirement::RelationshipLegacyInboundOrderPage;
 
