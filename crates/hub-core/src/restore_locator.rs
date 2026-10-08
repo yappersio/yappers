@@ -44,8 +44,12 @@ impl CanonicalBody for RecoveryHolderHint {
                 .direct_addresses
                 .as_slice()
                 .windows(2)
-                .any(|w| w[0] >= w[1])
-            || self.relay_urls.as_slice().windows(2).any(|w| w[0] >= w[1])
+                .any(|w| w[0].as_str() >= w[1].as_str())
+            || self
+                .relay_urls
+                .as_slice()
+                .windows(2)
+                .any(|w| w[0].as_str() >= w[1].as_str())
         {
             return Err(CanonicalShapeError::new("invalid recovery holder hint"));
         }
@@ -95,8 +99,12 @@ impl CanonicalBody for RestoreLocatorBody {
                 .direct_addresses
                 .as_slice()
                 .windows(2)
-                .any(|w| w[0] >= w[1])
-            || self.relay_urls.as_slice().windows(2).any(|w| w[0] >= w[1])
+                .any(|w| w[0].as_str() >= w[1].as_str())
+            || self
+                .relay_urls
+                .as_slice()
+                .windows(2)
+                .any(|w| w[0].as_str() >= w[1].as_str())
         {
             return Err(CanonicalShapeError::new("invalid restore locator"));
         }
