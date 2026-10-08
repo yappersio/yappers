@@ -179,8 +179,25 @@ impl<'app> DocumentSyncSession<'app> {
         &mut self,
         incoming: &AutomergeSyncMessage,
     ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
-        let prepared = self.prepare_receive(incoming)?;
-        self.commit_receive(prepared)
+        // Preparation runs outside the owner lock. Another peer of the same
+        // document may commit in that interval without changing this peer's
+        // sync state. Reapply the same input to the fresh durable document,
+        // charging and revalidating every attempt; never retry a peer-state
+        // or authority conflict.
+        const MAX_RECEIVE_ATTEMPTS: usize = 4;
+        for attempt in 0..MAX_RECEIVE_ATTEMPTS {
+            let prepared = self.prepare_receive(incoming)?;
+            match self.commit_receive(prepared) {
+                Err(DocumentSyncSessionError::Registry(DocumentRegistryError::Store(
+                    hub_store::DocumentStoreError::DocumentConflict { .. },
+                )))
+                | Err(DocumentSyncSessionError::Store(
+                    hub_store::DocumentStoreError::DocumentConflict { .. },
+                )) if attempt + 1 < MAX_RECEIVE_ATTEMPTS => continue,
+                result => return result,
+            }
+        }
+        unreachable!("the final receive attempt returns its result")
     }
 
     pub(super) fn prepare_receive(
