@@ -1034,6 +1034,9 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::AuthorityRestartRequired { .. } => {
             AccountNetworkFailureClass::AuthorityRestartRequired
         }
+        AccountNetworkRuntimeError::AccountRestore(_) => {
+            AccountNetworkFailureClass::LocalAccountActivation
+        }
         AccountNetworkRuntimeError::Protocol(_) => AccountNetworkFailureClass::Protocol,
         AccountNetworkRuntimeError::RebuildAccountView(error) => classify_rebuild_failure(error),
         AccountNetworkRuntimeError::ManifestAuthority(_) => {

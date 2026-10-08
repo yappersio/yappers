@@ -2905,6 +2905,7 @@ dependencies = [
  "hub-audio",
  "hub-core",
  "hub-crypto",
+ "hub-mailbox",
  "hub-net",
  "hub-room",
  "hub-store",

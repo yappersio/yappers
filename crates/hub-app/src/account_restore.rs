@@ -9,6 +9,7 @@ use hub_store::VaultKey;
 pub(crate) mod friends;
 mod legacy;
 mod runtime;
+pub(crate) mod service;
 pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -21,6 +22,13 @@ pub(crate) struct RestoreCredentials {
     pub(crate) nonce: [u8; 32],
 }
 
+pub(crate) struct AccountRestoreServiceOwner {
+    generation: u64,
+    identity: hub_store::LocalIdentity,
+    nonce: [u8; 32],
+    cancel: tokio_util::sync::CancellationToken,
+}
+
 #[derive(Default)]
 pub(crate) struct AccountRestoreState {
     credentials: Mutex<Option<Arc<RestoreCredentials>>>,
@@ -28,6 +36,7 @@ pub(crate) struct AccountRestoreState {
     pub(crate) owner: AtomicU64,
     pub(crate) cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
     pub(crate) transient: Mutex<Option<(u64, AccountRestoreStatus)>>,
+    service: Mutex<Option<AccountRestoreServiceOwner>>,
 }
 
 impl AccountRestoreState {
@@ -76,6 +85,15 @@ impl crate::HubApp {
         let generation = self.account_restore.owner.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(cancel) = slot.take() {
             cancel.cancel();
+        }
+        if let Some(service) = self
+            .account_restore
+            .service
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            service.cancel.cancel();
         }
         self.account_restore
             .credentials
@@ -394,31 +412,60 @@ impl crate::HubApp {
         }
     }
     pub fn account_restore_status(&self) -> hub_store::StoreResult<Option<AccountRestoreStatus>> {
-        let live = self
+        // Same order as lock, service registration and service commits.
+        let slot = self
             .account_restore
             .cancel
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|owner| !owner.is_cancelled());
-        if let Some((generation, status)) = self
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = self.account_restore.owner.load(Ordering::Acquire);
+        let driver_live = slot.as_ref().is_some_and(|owner| !owner.is_cancelled());
+        if let Some((owner, status)) = self
             .account_restore
             .transient
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            && *generation == self.account_restore.owner.load(Ordering::Acquire)
+            && *owner == generation
         {
             let mut status = status.clone();
-            status.retrying &= live;
+            status.retrying &= driver_live;
             return Ok(Some(status));
         }
-        self.store().pending_account_restore().map(|status| {
-            status.map(|status| {
-                let mut status: AccountRestoreStatus = status.into();
-                status.retrying &= live;
-                status
-            })
-        })
+        let Some(journal) = self.store().pending_account_restore()? else {
+            return Ok(None);
+        };
+        let mut projected: AccountRestoreStatus = journal.into();
+        let service = self
+            .account_restore
+            .service
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let service_live = if let Some(service) = service.as_ref()
+            && service.generation == generation
+            && !service.cancel.is_cancelled()
+            && service.identity.account_id() == projected.account_id
+            && service.identity.device_id() == projected.device_id
+            && service.identity.device_generation() == projected.device_generation
+            && service.identity.iroh_endpoint_id() == projected.endpoint_id
+            && let Some(pending) = self.store().pending_restore_material()?
+            && pending.nonce() == service.nonce
+            && let Some(keys) = self.account_restore.credentials(service.nonce)
+            && let Some(binding) = keys.device.opened_binding()
+        {
+            let vault = self
+                .store()
+                .vault()
+                .load(VaultKey::new(projected.account_id, VaultRecordKind::Device))?;
+            binding.matches_record(pending.device_vault())
+                && binding.matches_record(vault.record())
+                && binding.device_id() == projected.device_id
+                && binding.generation() == projected.device_generation
+                && binding.endpoint_id() == projected.endpoint_id
+        } else {
+            false
+        };
+        projected.retrying &= driver_live || service_live;
+        Ok(Some(projected))
     }
 }

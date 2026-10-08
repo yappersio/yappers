@@ -480,6 +480,13 @@ struct JoinedFriendRestoreFixture {
 
 #[cfg(windows)]
 async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
+    joined_friend_restore_fixture_with_mailbox(None).await
+}
+
+#[cfg(windows)]
+async fn joined_friend_restore_fixture_with_mailbox(
+    override_mailbox: Option<crate::DefaultMailboxRoute>,
+) -> JoinedFriendRestoreFixture {
     use hub_core::{restore_locator::RecoveryHolderHint, wire::WireVersion};
     use hub_net::{EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, write_wire_body};
     use std::{
@@ -508,7 +515,8 @@ async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
         .unwrap();
     let unreachable =
         hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public());
-    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
+    let mailbox = override_mailbox
+        .unwrap_or_else(|| crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap());
     let card = owner_node
         .prepare_local_hub_card(&owner, &mailbox, now())
         .unwrap()
@@ -753,15 +761,28 @@ async fn joined_friend_restore_handoff_starts_normal_p2p_without_claiming_mailbo
             .unwrap();
         assert_eq!(history.snapshot().account_id, identity.account_id());
         assert_eq!(history.governance(), fixture.old_governance.as_slice());
-        let status = fixture.restored.account_restore_status().unwrap().unwrap();
+        let status = timeout(Duration::from_secs(90), async {
+            loop {
+                let status = fixture.restored.account_restore_status().unwrap().unwrap();
+                if status.phase == AccountRestorePhase::Incomplete
+                    && status.reason == Some(crate::AccountRestoreReason::MailboxUnavailable)
+                    && status.retrying
+                {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert_ne!(status.phase, AccountRestorePhase::Ready);
         assert_eq!(
             status.reason,
             Some(crate::AccountRestoreReason::MailboxUnavailable)
         );
         assert!(
-            !status.retrying,
-            "this slice has not installed the mailbox retry child"
+            status.retrying,
+            "the normal runtime owns the actual mailbox retry child"
         );
         assert!(
             fixture
@@ -835,4 +856,172 @@ async fn joined_local_handoff_is_rejected_after_lock_or_a_new_restore_owner() {
     })
     .await
     .expect("a joined local handoff must not cross a lock or owner replacement");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+    use std::{num::NonZeroU16, sync::Arc};
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(240), async {
+        let mailbox_dir = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(Some(mailbox_dir.path()), EndpointMode::LocalOnly)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let address = mailbox.endpoint_addr();
+        let port = NonZeroU16::new(address.ip_addrs().next().unwrap().port()).unwrap();
+        let route = crate::DefaultMailboxRoute::from_endpoint_addr(address).unwrap();
+        mailbox.shutdown().await.unwrap();
+
+        let fixture = joined_friend_restore_fixture_with_mailbox(Some(route.clone())).await;
+        let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+        let activated = fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        let mut network = crate::AccountNetworkRuntime::start(
+            Arc::clone(&fixture.restored),
+            EndpointMode::LocalOnly,
+            &route,
+        )
+        .await
+        .unwrap();
+        let before = network.endpoint_addr();
+        assert!(
+            fixture
+                .restored
+                .account_restore_status()
+                .unwrap()
+                .unwrap()
+                .retrying
+        );
+        assert!(
+            fixture
+                .restored
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        assert_ne!(
+            fixture
+                .restored
+                .account_restore_status()
+                .unwrap()
+                .unwrap()
+                .phase,
+            AccountRestorePhase::Ready
+        );
+
+        // Same durable service key and pinned port: existing clients' endpoint
+        // hints now reach the actual mailbox, with no replacement device endpoint.
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(Some(mailbox_dir.path()), EndpointMode::LocalOnly)
+                .unwrap()
+                .with_bind_port(port),
+        )
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(120), async {
+            loop {
+                let status = fixture.restored.account_restore_status().unwrap().unwrap();
+                if status.phase == AccountRestorePhase::Ready {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("real publication and inbox must complete after reconnect");
+        network.reconcile_routes().await.unwrap();
+        let after = network.endpoint_addr();
+        assert_eq!(before.id, after.id);
+        assert_eq!(
+            before.ip_addrs().copied().collect::<Vec<_>>(),
+            after.ip_addrs().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(network.identity(), activated.identity);
+        let status = fixture.restored.account_restore_status().unwrap().unwrap();
+        assert_eq!(status.phase, AccountRestorePhase::Ready);
+        assert!(!status.retrying);
+        assert!(
+            fixture
+                .restored
+                .store()
+                .pending_restore_material()
+                .unwrap()
+                .is_none()
+        );
+        network.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the owned completion child must recover without replacing the normal endpoint");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn normal_restore_service_lock_cancels_and_shutdown_joins_without_ready() {
+    use hub_net::EndpointMode;
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = joined_friend_restore_fixture().await;
+        let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+        fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        let network = crate::AccountNetworkRuntime::start(
+            Arc::clone(&fixture.restored),
+            EndpointMode::LocalOnly,
+            &fixture.mailbox,
+        )
+        .await
+        .unwrap();
+        assert!(
+            fixture
+                .restored
+                .account_restore_status()
+                .unwrap()
+                .unwrap()
+                .retrying
+        );
+        fixture.restored.lock_pending_account_restore();
+        assert!(
+            !fixture
+                .restored
+                .account_restore_status()
+                .unwrap()
+                .unwrap()
+                .retrying
+        );
+        timeout(Duration::from_secs(30), network.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        let status = fixture.restored.account_restore_status().unwrap().unwrap();
+        assert_ne!(status.phase, AccountRestorePhase::Ready);
+        assert!(!status.retrying);
+        assert!(
+            fixture
+                .restored
+                .store()
+                .pending_restore_material()
+                .unwrap()
+                .is_some()
+        );
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+    })
+    .await
+    .expect("lock must invalidate and join the actual service exchange without false Ready");
 }
