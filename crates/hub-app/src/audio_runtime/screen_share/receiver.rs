@@ -161,6 +161,46 @@ pub(super) struct Reordered {
 }
 
 /// A viewer's reorder buffer (see the module doc).
+/// Inner-origin admission is independent of the hop's AEAD replay window.
+/// One machine word retains recent out-of-order frames without an unbounded set.
+#[derive(Default)]
+pub(super) struct OriginWindow {
+    highest: Option<u64>,
+    seen: u64,
+}
+impl OriginWindow {
+    /// `Some(true)` advances the origin; reordered fresh frames return false.
+    pub(super) fn accept(&mut self, sequence: u64) -> Option<bool> {
+        let Some(highest) = self.highest else {
+            self.highest = Some(sequence);
+            self.seen = 1;
+            return Some(true);
+        };
+        if sequence > highest {
+            let distance = sequence - highest;
+            self.seen = if distance >= u64::from(u64::BITS) {
+                1
+            } else {
+                (self.seen << distance) | 1
+            };
+            self.highest = Some(sequence);
+            Some(true)
+        } else {
+            let distance = highest - sequence;
+            if distance >= u64::from(u64::BITS) {
+                return None;
+            }
+            let bit = 1u64 << distance;
+            if self.seen & bit != 0 {
+                return None;
+            }
+            self.seen |= bit;
+            Some(false)
+        }
+    }
+}
+
+/// A viewer's reorder buffer (see the module doc).
 pub(super) struct ReorderBuffer {
     next: Option<u64>,
     waiting_keyframe: bool,
@@ -170,6 +210,9 @@ pub(super) struct ReorderBuffer {
 }
 
 impl ReorderBuffer {
+    pub(super) fn admits(&self, sequence: u64) -> bool {
+        self.next.is_none_or(|next| sequence >= next) && !self.buffered.contains_key(&sequence)
+    }
     pub(super) fn new() -> Self {
         Self {
             next: None,

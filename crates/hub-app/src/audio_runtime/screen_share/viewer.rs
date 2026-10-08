@@ -27,7 +27,7 @@ use super::{
     frame::ShareFrame,
     hub::ShareHub,
     rate::relayed_children_for,
-    receiver::{InboundFrame, ReorderBuffer, Reordered},
+    receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
     sender::Pushed,
     tree::Capacity,
 };
@@ -70,6 +70,9 @@ pub(super) struct Viewer {
     /// count the moves.
     last_placement: Option<Option<StreamPeer>>,
     pub(super) reorder: ReorderBuffer,
+    /// Only the two declared video codecs and stereo sound enter this map.
+    /// Sound has its own sequence space; parent/key changes do not reset origins.
+    origins: BTreeMap<u16, OriginWindow>,
     /// The children this device relays the stream to.
     children: BTreeSet<StreamPeer>,
     /// A placement under a relaying viewer this device holds no link to
@@ -113,6 +116,7 @@ impl Viewer {
             depth: None,
             last_placement: None,
             reorder: ReorderBuffer::new(),
+            origins: BTreeMap::new(),
             children: BTreeSet::new(),
             awaiting_parent: None,
             awaiting_children: BTreeMap::new(),
@@ -348,6 +352,40 @@ impl ShareHub {
             }
             return;
         }
+        let Some(committed_parent) = parent.map(|parent| parent.unwrap_or(viewer.sharer)) else {
+            return;
+        };
+        if self.peers.get(&committed_parent).copied() != Some(serial)
+            || self.is_blocked(committed_parent)
+            || self.is_blocked(viewer.sharer)
+        {
+            return;
+        }
+        let Some(info) = viewer.info else {
+            return;
+        };
+        let sound = origin.codec.is_stream_audio();
+        if (sound && !info.audio) || (!sound && origin.codec != info.codec) {
+            return;
+        }
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        if !sound && !viewer.reorder.admits(frame.sequence()) {
+            return;
+        }
+        let Some(progress) = viewer
+            .origins
+            .entry(origin.codec.code())
+            .or_default()
+            .accept(frame.sequence())
+        else {
+            return;
+        };
+        if !sound && progress {
+            viewer.last_frame = Some(Instant::now());
+            viewer.highest_received = Some(frame.sequence());
+        }
         if frame.origin.codec.is_stream_audio() {
             self.viewer_sound(&frame, generation);
             return;
@@ -382,8 +420,6 @@ impl ShareHub {
             return;
         };
         let now = Instant::now();
-        viewer.last_frame = Some(now);
-        viewer.highest_received = viewer.highest_received.max(Some(frame.sequence()));
         viewer.received_frames = viewer.received_frames.saturating_add(1);
         let bytes = u32::try_from(frame.len()).unwrap_or(u32::MAX);
         viewer.received_bytes = viewer.received_bytes.saturating_add(bytes);

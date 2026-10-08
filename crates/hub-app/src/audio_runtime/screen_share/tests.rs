@@ -1317,6 +1317,235 @@ fn connect_raw(node: &Node, raw: &RawPeer) -> RawLink {
 }
 
 #[tokio::test(start_paused = true)]
+async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_admission() {
+    use hub_core::video_media::{ChildAction, StreamChild, StreamProgress};
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let sharer = RawPeer::new(0);
+    let parent = RawPeer::new(2);
+    let child = RawPeer::new(3);
+    let stranger = RawPeer::new(4);
+    let mut to_sharer = connect_raw(&viewer, &sharer);
+    let to_parent = connect_raw(&viewer, &parent);
+    let to_child = connect_raw(&viewer, &child);
+    let to_stranger = connect_raw(&viewer, &stranger);
+    let mut watch = viewer.runtime.watch(sharer.peer, both()).await.unwrap();
+    assert!(matches!(
+        to_sharer.next_control().await,
+        StreamControl::Watch(_)
+    ));
+    let generation = 79;
+    to_sharer.inbox.deliver(StreamControl::Info(StreamInfo {
+        generation,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        width: 1280,
+        height: 720,
+        fps: 30,
+        audio: true,
+    }));
+    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
+        generation,
+        parent: Some(parent.peer),
+        depth: 2,
+    }));
+    to_sharer.inbox.deliver(StreamControl::Child(StreamChild {
+        generation,
+        child: child.peer,
+        action: ChildAction::ADD,
+    }));
+    let keys = |peer: &RawPeer, link: &RawLink| LinkKeys {
+        local_device: Arc::clone(&peer.device),
+        local_account_id: peer.peer.account_id,
+        peer: viewer.carrier_peer(),
+        session_id: link.end.session,
+        room_id: ROOM,
+        channel_id: CHANNEL,
+    };
+    let (mut parent_sealer, parent_grant) =
+        VideoSealer::new(keys(&parent, &to_parent), 1, runtime_time_ms().unwrap()).unwrap();
+    let (mut stranger_sealer, stranger_grant) =
+        VideoSealer::new(keys(&stranger, &to_stranger), 1, runtime_time_ms().unwrap()).unwrap();
+    to_parent
+        .inbox
+        .deliver(StreamControl::KeyGrant(parent_grant));
+    to_stranger
+        .inbox
+        .deliver(StreamControl::KeyGrant(stranger_grant));
+    let video = |sequence, keyframe| {
+        ShareFrame::sign(
+            &sharer.device,
+            (ROOM, CHANNEL),
+            generation,
+            sequence,
+            EncodedVideoFrame {
+                keyframe,
+                capture_timestamp_us: 1 + sequence * 33_333,
+                codec: AudioCodecProfile::H264_ANNEXB,
+                payload: vec![0x33; 100],
+            },
+        )
+        .unwrap()
+    };
+    let first = video(0, true);
+    to_parent
+        .send_frame(&parent_sealer.seal(&first, Instant::now()).unwrap())
+        .await;
+    assert_eq!(next_frame(&mut watch).await.sequence, 0);
+    let second = video(1, false);
+    // Authentic inner media from a non-parent must not consume its origin id.
+    to_stranger
+        .send_frame(&stranger_sealer.seal(&second, Instant::now()).unwrap())
+        .await;
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        viewer
+            .runtime
+            .watch_status()
+            .await
+            .unwrap()
+            .totals
+            .received_frames,
+        1
+    );
+    to_parent
+        .send_frame(&parent_sealer.seal(&second, Instant::now()).unwrap())
+        .await;
+    assert_eq!(next_frame(&mut watch).await.sequence, 1);
+    let tone = StreamAudioEncoder::new()
+        .unwrap()
+        .encode(&tone_frame(0))
+        .unwrap();
+    let sound = ShareFrame::sign(
+        &sharer.device,
+        (ROOM, CHANNEL),
+        generation,
+        0,
+        EncodedVideoFrame {
+            keyframe: false,
+            capture_timestamp_us: 1,
+            codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+            payload: tone,
+        },
+    )
+    .unwrap();
+    // Sound origin 0 is independent of already received video origins 0 and 1.
+    to_parent
+        .send_frame(&parent_sealer.seal(&sound, Instant::now()).unwrap())
+        .await;
+    sleep(Duration::from_millis(100)).await;
+    let mut uploaded = to_child.end.streams_in.lock().await;
+    let mut initial_upload = 0;
+    while uploaded.try_recv().is_ok() {
+        initial_upload += 1;
+    }
+    assert_eq!(
+        initial_upload, 3,
+        "two video frames and one independent sound frame reach the child"
+    );
+    let baseline = viewer.runtime.watch_status().await.unwrap().totals;
+    assert_eq!(baseline.received_frames, 2);
+    assert_eq!(baseline.relayed_frames, 2);
+    let stalled = Instant::now();
+    to_sharer
+        .inbox
+        .deliver(StreamControl::Progress(StreamProgress {
+            generation,
+            sequence: 2,
+        }));
+    for _ in 0..10 {
+        // Each seal uses a new hop sequence, while the valid signed origins repeat.
+        to_parent
+            .send_frame(&parent_sealer.seal(&first, Instant::now()).unwrap())
+            .await;
+        to_parent
+            .send_frame(&parent_sealer.seal(&sound, Instant::now()).unwrap())
+            .await;
+        sleep(Duration::from_millis(250)).await;
+    }
+    let after = viewer.runtime.watch_status().await.unwrap().totals;
+    assert_eq!(after.received_frames, baseline.received_frames);
+    assert_eq!(after.received_bytes, baseline.received_bytes);
+    assert_eq!(after.relayed_frames, baseline.relayed_frames);
+    assert!(
+        uploaded.try_recv().is_err(),
+        "replayed inner origins never upload to the child"
+    );
+    while let Ok(event) = watch.events.try_recv() {
+        assert!(
+            !matches!(event, ViewerEvent::Frame(_)),
+            "the old keyframe is not decoded again"
+        );
+    }
+    loop {
+        if let StreamControl::Reparent(request) = to_sharer.next_control().await {
+            assert_eq!(request.parent, parent.peer);
+            assert_eq!(request.reason, ReparentReason::STALLED);
+            break;
+        }
+    }
+    assert!(
+        stalled.elapsed() <= Duration::from_secs(3),
+        "authenticated replay cannot postpone the real stall deadline"
+    );
+    let replacement = RawPeer::new(5);
+    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
+        generation,
+        parent: Some(replacement.peer),
+        depth: 2,
+    }));
+    sleep(Duration::from_millis(50)).await;
+    let during_wait = video(2, false);
+    to_parent
+        .send_frame(&parent_sealer.seal(&during_wait, Instant::now()).unwrap())
+        .await;
+    assert_eq!(
+        next_frame(&mut watch).await.sequence,
+        2,
+        "old committed parent stays valid while replacement has no link"
+    );
+    let to_replacement = connect_raw(&viewer, &replacement);
+    let (mut replacement_sealer, grant) = VideoSealer::new(
+        keys(&replacement, &to_replacement),
+        1,
+        runtime_time_ms().unwrap(),
+    )
+    .unwrap();
+    to_replacement.inbox.deliver(StreamControl::KeyGrant(grant));
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        viewer.runtime.watch_status().await.unwrap().parent,
+        Some(WatchParent::Relay(replacement.peer))
+    );
+    let after_handoff = video(3, false);
+    to_parent
+        .send_frame(&parent_sealer.seal(&after_handoff, Instant::now()).unwrap())
+        .await;
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        viewer
+            .runtime
+            .watch_status()
+            .await
+            .unwrap()
+            .totals
+            .received_frames,
+        3,
+        "old parent loses admission exactly at handoff"
+    );
+    to_replacement
+        .send_frame(
+            &replacement_sealer
+                .seal(&after_handoff, Instant::now())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        next_frame(&mut watch).await.sequence,
+        3,
+        "the old parent's rejection did not poison the new parent's origin window"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_changed_frame_is_dropped_and_its_relay_left() {
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     let sharer = RawPeer::new(0);
