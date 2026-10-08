@@ -19,6 +19,10 @@
   .mobile-space-art-relay { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); background: var(--hub-accent-primary); }
   .mobile-space-art-relay .hub-scope-relay-door.hub-part-art { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
   .hub-exp-relay .mobile-header { background: var(--hub-surface-chrome-solid); border-bottom: 1px solid var(--relay-line-lime); }
+  .hub-exp-relay .mobile-header-title,
+  .hub-exp-relay .mobile-route-header,
+  .hub-exp-relay .mobile-header-title [data-mobile-host="stageHeader"],
+  .hub-exp-relay .mobile-page-title { background: transparent; border: 0; box-shadow: none; }
   .hub-exp-relay .mobile-tabs button[aria-current] { background: var(--hub-surface-nav-solid); color: var(--hub-accent-primary); box-shadow: inset 0 3px var(--hub-accent-primary); }
   .hub-exp-relay .mobile-space-row { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
   :root[data-mobile-runtime].hub-exp-pixel .mobile-menu-sheet { border: 2px solid var(--hub-border-strong); border-radius: 0; box-shadow: 0 -4px 0 var(--hub-border-strong); }

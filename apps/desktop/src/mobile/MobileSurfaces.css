@@ -8,6 +8,7 @@
     --hub-control-default: 48px;
   }
   :root[data-mobile-runtime] body { overscroll-behavior-x: none; }
+  :root[data-mobile-runtime] :is(button, a, label, input, textarea, [role="button"], [role="radio"]) { -webkit-tap-highlight-color: transparent; }
   :root[data-mobile-runtime] :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]) {
     min-block-size: 48px;
     min-inline-size: 48px;

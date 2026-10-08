@@ -33,6 +33,8 @@ import {
   type ProfilePhotoChange,
 } from "../profile/profilePhoto";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileProfileFields, MobileProfileHeader } from "../../mobile/MobileProfileHeader";
 
 /** The refusals a field shows as its own error; the save's result line then says nothing more. */
 const FIELD_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -54,7 +56,9 @@ export function SettingsProfileSection({
   onSnapshot(snapshot: AppSnapshot): void;
   onRefresh(): Promise<void>;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
+  const mobile = isMobileRuntime();
+  const FieldsGroup = mobile ? MobileProfileFields : SettingsGroup;
   const copy = messages.onboarding;
   const offline = useNetworkOffline();
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
@@ -158,7 +162,11 @@ export function SettingsProfileSection({
       );
       setResult({
         tone: "success",
-        message: messages.settings.profileSaved,
+        message: mobile
+          ? locale === "tr"
+            ? offline ? "Bu cihazda kaydedildi. Bağlantı gelince paylaşılacak." : "Bu cihazda kaydedildi. Kişilerinle paylaşılıyor."
+            : offline ? "Saved on this device. Will share when you're online." : "Saved on this device. Sharing with your contacts."
+          : messages.settings.profileSaved,
         code: null,
       });
     } catch (error) {
@@ -235,6 +243,11 @@ export function SettingsProfileSection({
     }
   }
 
+  const photoEditor = <ProfilePhotoEditor
+    accountId={accountId} name={displayName.trim() || messages.common.unknownPeer}
+    hasPhoto={profile?.hasAvatar === true} blockedReason={stale ? messages.photos.profileChangedElsewhere : null}
+    offline={offline} hint={messages.photos.profileHint} onChange={changePhoto} compact={mobile}
+  />;
   return (
     <SettingsPage
       titleId="settings-profile-title"
@@ -251,7 +264,11 @@ export function SettingsProfileSection({
           <div data-scope="settings-profile" data-part="preview" aria-label={messages.profile.editProfile}
             className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-preview"
           >
-            <section data-scope="person-card" data-part="root"
+            {mobile ? <MobileProfileHeader accountId={accountId}
+              name={displayName.trim() || messages.common.unknownPeer} banner={banner} label={messages.profile.editProfile}
+              about={about} status={statusDraft} aboutLabel={messages.people.aboutLabel}>
+              {photoEditor}
+            </MobileProfileHeader> : <section data-scope="person-card" data-part="root"
               className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
             >
               <ProfileSummary
@@ -263,19 +280,11 @@ export function SettingsProfileSection({
                 aboutLabel={messages.people.aboutLabel}
                 banner={banner}
               />
-            </section>
+            </section>}
           </div>
-          <SettingsGroup>
+          <FieldsGroup>
             <HubFieldGroup>
-              <ProfilePhotoEditor
-                accountId={accountId}
-                name={displayName.trim() || messages.common.unknownPeer}
-                hasPhoto={profile?.hasAvatar === true}
-                blockedReason={stale ? messages.photos.profileChangedElsewhere : null}
-                offline={offline}
-                hint={messages.photos.profileHint}
-                onChange={changePhoto}
-              />
+              {!mobile && photoEditor}
               <HubField
                 label={messages.profile.displayName}
                 description={copy.displayNameHelp}
@@ -340,7 +349,7 @@ export function SettingsProfileSection({
                 />
               </HubField>
             </HubFieldGroup>
-          </SettingsGroup>
+          </FieldsGroup>
         </div>
         <SettingsGroup>
           <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look}
