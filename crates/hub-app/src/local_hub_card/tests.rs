@@ -31,7 +31,7 @@ async fn preparation_is_durable_idempotent_and_preserves_code_across_route_chang
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("local-hub-card-test");
     assert!(matches!(
-        app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
             .unwrap(),
         AccountInitializationOutcome::Ready(_)
     ));
@@ -91,7 +91,7 @@ async fn preferred_route_rejects_historical_card_after_manifest_advance() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("historical-local-hub-card-test");
     let initialized = app
-        .import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap()
         .into_account();
     let account_id = initialized.identity().account_id();
@@ -227,7 +227,7 @@ async fn refreshed_device_route_is_not_persisted_before_atomic_hub_card_install(
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("local-hub-card-atomic-test");
     assert!(matches!(
-        app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
             .unwrap(),
         AccountInitializationOutcome::Ready(_)
     ));
@@ -345,7 +345,7 @@ async fn proofless_local_card_builds_bounded_resolver_governance_pages() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("proofless-resolver-pages-test");
     assert!(matches!(
-        app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
             .unwrap(),
         AccountInitializationOutcome::Ready(_)
     ));

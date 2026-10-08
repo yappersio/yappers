@@ -133,10 +133,10 @@ impl HubApp {
         &self,
         words: &str,
         device_password: Option<&VaultPassword>,
-    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+    ) -> Result<crate::AccountRestoreOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::import(words)?;
         let mut entropy = OsEntropy;
-        self.initialize_account_platform_user(mnemonic, device_password, false, false, &mut entropy)
+        self.stage_restore_platform_user(mnemonic, device_password, &mut entropy)
             .await
     }
 
@@ -152,10 +152,124 @@ impl HubApp {
         &self,
         words: &str,
         protector: InitialVaultProtector<'_>,
-    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+    ) -> Result<crate::AccountRestoreOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::import(words)?;
         let mut entropy = OsEntropy;
-        self.initialize_account(mnemonic, protector, false, false, &mut entropy)
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let material = prepare_restore_material(&mnemonic, &mut entropy)?;
+        let (root_vault, device_vault) = seal_vaults(
+            &mnemonic,
+            material.account_id,
+            &material.device,
+            &material.endpoint_secret,
+            protector,
+            &mut entropy,
+        )?;
+        let mut nonce = [0; 32];
+        entropy.fill(&mut nonce)?;
+        let pending = hub_store::PendingAccountRestore::new(
+            root_vault,
+            device_vault,
+            material.account_id,
+            material.device.device_id(),
+            material.device.generation(),
+            material.endpoint_id,
+            nonce,
+        )?;
+        let status = self.store().stage_account_restore(&pending)?;
+        Ok(crate::AccountRestoreOutcome::Pending(status.into()))
+    }
+
+    async fn stage_restore_platform_user(
+        &self,
+        mnemonic: AccountMnemonic,
+        device_password: Option<&VaultPassword>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<crate::AccountRestoreOutcome, AccountInitializationError> {
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let material = prepare_restore_material(&mnemonic, entropy)?;
+        let root = VaultRecord::seal_root_platform_user(&mnemonic, entropy).await?;
+        let device = match device_password {
+            Some(password) => VaultRecord::seal_device_password(
+                material.account_id,
+                &material.device,
+                &material.endpoint_secret,
+                password,
+                entropy,
+            )
+            .map(InitialDeviceVault::Password),
+            None => VaultRecord::seal_device_platform_user(
+                material.account_id,
+                &material.device,
+                &material.endpoint_secret,
+                entropy,
+            )
+            .await
+            .map(InitialDeviceVault::Platform),
+        };
+        let device = match device {
+            Ok(device) => device,
+            Err(error) => {
+                let _ = root.discard().await;
+                return Err(error.into());
+            }
+        };
+        let mut nonce = [0; 32];
+        if let Err(error) = entropy.fill(&mut nonce) {
+            discard_pending_vaults(root, device).await;
+            return Err(error.into());
+        }
+        let pending = match hub_store::PendingAccountRestore::new(
+            root.record().clone(),
+            device.record().clone(),
+            material.account_id,
+            material.device.device_id(),
+            material.device.generation(),
+            material.endpoint_id,
+            nonce,
+        ) {
+            Ok(pending) => pending,
+            Err(error) => {
+                discard_pending_vaults(root, device).await;
+                return Err(error.into());
+            }
+        };
+        let result = self.store().stage_account_restore(&pending);
+        // A committed journal durably owns the platform credentials even when later file recovery failed.
+        let owned = self
+            .store()
+            .pending_restore_material()
+            .map(|stored| {
+                stored.is_some_and(|stored| {
+                    match (
+                        stored.root_vault().encode(),
+                        pending.root_vault().encode(),
+                        stored.device_vault().encode(),
+                        pending.device_vault().encode(),
+                    ) {
+                        (
+                            Ok(stored_root),
+                            Ok(pending_root),
+                            Ok(stored_device),
+                            Ok(pending_device),
+                        ) => stored_root == pending_root && stored_device == pending_device,
+                        // Do not discard platform credentials when durable ownership is uncertain.
+                        _ => true,
+                    }
+                })
+            })
+            .unwrap_or(true);
+        if owned {
+            let _ = root.commit();
+            device.commit();
+        } else {
+            discard_pending_vaults(root, device).await;
+        }
+        Ok(crate::AccountRestoreOutcome::Pending(result?.into()))
     }
 
     pub fn activate_local_account(
@@ -193,7 +307,7 @@ impl HubApp {
     }
 
     #[cfg(test)]
-    fn import_account_with_entropy(
+    fn create_seeded_account_with_entropy(
         &self,
         words: &str,
         protector: InitialVaultProtector<'_>,
@@ -201,6 +315,33 @@ impl HubApp {
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::import(words)?;
         self.initialize_account(mnemonic, protector, false, false, entropy)
+    }
+
+    /// Explicit fresh-account setup for fixtures that need a known root. This uses
+    /// the normal create initializer; it is never a branch of the user restore API.
+    #[cfg(test)]
+    pub(crate) fn create_seeded_account_fixture(
+        &self,
+        words: &str,
+        protector: InitialVaultProtector<'_>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        self.create_seeded_account_with_entropy(words, protector, &mut OsEntropy)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn create_seeded_account_platform_fixture(
+        &self,
+        words: &str,
+        device_password: Option<&VaultPassword>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        self.initialize_account_platform_user(
+            AccountMnemonic::import(words)?,
+            device_password,
+            false,
+            false,
+            &mut OsEntropy,
+        )
+        .await
     }
 
     fn initialize_account(
@@ -517,16 +658,43 @@ struct InitialAccountMaterial {
     authorization: hub_core::governance::RootGovernanceEnvelope,
 }
 
+/// Credentials are prepared before discovery. This carries no governance record and
+/// therefore cannot establish a second root while existing history is unavailable.
+struct RestoreAccountMaterial {
+    account_id: AccountId,
+    device: DeviceKeyBundle,
+    endpoint_secret: IrohEndpointSecret,
+    endpoint_id: IrohEndpointId,
+}
+
+fn prepare_restore_material(
+    mnemonic: &AccountMnemonic,
+    entropy: &mut impl EntropySource,
+) -> Result<RestoreAccountMaterial, AccountInitializationError> {
+    let account_id = mnemonic.derive_root_signing_key()?.account_id();
+    let device = DeviceKeyBundle::generate(1, entropy)?;
+    let endpoint_secret = IrohEndpointSecret::generate(entropy)?;
+    let endpoint_id = endpoint_id(&endpoint_secret);
+    Ok(RestoreAccountMaterial {
+        account_id,
+        device,
+        endpoint_secret,
+        endpoint_id,
+    })
+}
+
 fn prepare_account_material(
     mnemonic: &AccountMnemonic,
     entropy: &mut impl EntropySource,
 ) -> Result<InitialAccountMaterial, AccountInitializationError> {
     let root = mnemonic.derive_root_signing_key()?;
     let recovery = mnemonic.derive_recovery_material()?;
-    let account_id = root.account_id();
-    let device = DeviceKeyBundle::generate(1, entropy)?;
-    let endpoint_secret = IrohEndpointSecret::generate(entropy)?;
-    let endpoint_id = endpoint_id(&endpoint_secret);
+    let RestoreAccountMaterial {
+        account_id,
+        device,
+        endpoint_secret,
+        endpoint_id,
+    } = prepare_restore_material(mnemonic, entropy)?;
     let authorization = root.authorize_device(
         &device,
         endpoint_id,

@@ -140,7 +140,7 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("local-device-test");
     let initialized = app
-        .import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap();
     assert!(matches!(
         initialized,
@@ -403,7 +403,7 @@ async fn windows_device_unlock_reuses_endpoint_across_restart() {
     {
         let app = HubApp::open(Some(directory.path())).unwrap();
         let initialized = app
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         identity = initialized.account().identity();
     }
@@ -468,7 +468,7 @@ fn windows_root_unlock_matches_the_durable_account_and_relocks_explicitly() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let initialized = app
-        .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
         .unwrap();
     let identity = initialized.account().identity();
 

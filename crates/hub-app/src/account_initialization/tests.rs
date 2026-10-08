@@ -70,7 +70,7 @@ fn password_account_creation_installs_exact_device_and_endpoint() {
 
 #[cfg(windows)]
 #[test]
-fn mnemonic_import_uses_windows_vault_without_reexporting_words() {
+fn seeded_fresh_account_uses_windows_vault_without_reexporting_words() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let expected = AccountMnemonic::import(MNEMONIC)
@@ -79,7 +79,7 @@ fn mnemonic_import_uses_windows_vault_without_reexporting_words() {
         .unwrap()
         .account_id();
     let outcome = app
-        .import_account_with_entropy(
+        .create_seeded_account_with_entropy(
             MNEMONIC,
             InitialVaultProtector::WindowsUser,
             &mut PatternEntropy(31),
@@ -164,7 +164,7 @@ fn existing_identity_rejects_second_account_initialization() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("account-init-conflict");
-    app.import_account_with_entropy(
+    app.create_seeded_account_with_entropy(
         MNEMONIC,
         InitialVaultProtector::Password(&password),
         &mut PatternEntropy(61),
@@ -183,7 +183,7 @@ fn existing_identity_rejects_second_account_initialization() {
 }
 
 #[test]
-fn same_seed_imports_form_distinct_devices_on_one_convergent_genesis() {
+fn legacy_independent_same_seed_starts_form_distinct_devices_on_one_convergent_genesis() {
     let first_directory = tempfile::tempdir().unwrap();
     let second_directory = tempfile::tempdir().unwrap();
     let first = HubApp::open(Some(first_directory.path())).unwrap();
@@ -191,7 +191,7 @@ fn same_seed_imports_form_distinct_devices_on_one_convergent_genesis() {
     let password = VaultPassword::new("same-seed-genesis");
 
     let first_identity = first
-        .import_account_with_entropy(
+        .create_seeded_account_with_entropy(
             MNEMONIC,
             InitialVaultProtector::Password(&password),
             &mut PatternEntropy(11),
@@ -200,7 +200,7 @@ fn same_seed_imports_form_distinct_devices_on_one_convergent_genesis() {
         .account()
         .identity();
     let second_identity = second
-        .import_account_with_entropy(
+        .create_seeded_account_with_entropy(
             MNEMONIC,
             InitialVaultProtector::Password(&password),
             &mut PatternEntropy(91),

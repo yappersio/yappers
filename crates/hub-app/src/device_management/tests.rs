@@ -54,7 +54,7 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("device-management-test");
     let AccountInitializationOutcome::Ready(initialized) = app
-        .import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap()
     else {
         panic!("fresh store must create account");
@@ -155,7 +155,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("stale-revoke-ceremony");
     let AccountInitializationOutcome::Ready(initialized) = app
-        .import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap()
     else {
         panic!("fresh store must create account");
@@ -399,7 +399,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("relationship-freeze-test");
     let AccountInitializationOutcome::Ready(initialized) = app
-        .import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap()
     else {
         panic!("fresh store must create account");

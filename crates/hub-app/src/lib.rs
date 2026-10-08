@@ -15,6 +15,9 @@ mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
+mod account_restore;
+#[cfg(test)]
+mod account_restore_tests;
 mod account_scoped_sessions;
 mod account_short_codes;
 mod account_sync;
@@ -172,6 +175,9 @@ pub use account_projection::{
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
+pub use account_restore::{
+    AccountRestoreOutcome, AccountRestorePhase, AccountRestoreReason, AccountRestoreStatus,
+};
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError};
 pub use account_sync::{

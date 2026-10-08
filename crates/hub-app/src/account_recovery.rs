@@ -475,10 +475,10 @@ mod tests {
             let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
             let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
             first
-                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
                 .unwrap();
             let second_identity = second
-                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
                 .unwrap()
                 .account()
                 .identity();
@@ -533,12 +533,12 @@ mod tests {
         let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
         let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
         let first_identity = first
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
             .account()
             .identity();
         let second_identity = second
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
             .account()
             .identity();
@@ -659,7 +659,7 @@ mod tests {
         let third_directory = tempfile::tempdir().unwrap();
         let third = Arc::new(HubApp::open(Some(third_directory.path())).unwrap());
         let third_identity = third
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap()
             .account()
             .identity();

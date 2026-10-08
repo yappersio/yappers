@@ -401,7 +401,7 @@ mod tests {
         let reopened = HubApp::open(Some(directory.path())).unwrap();
         assert!(
             reopened
-                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
                 .unwrap()
                 .is_ready()
         );

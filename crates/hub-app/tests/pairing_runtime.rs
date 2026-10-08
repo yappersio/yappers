@@ -12,6 +12,10 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, VaultPassword};
 use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 
+#[path = "support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+use seeded_fresh_account::SeededFreshAccountFixture as _;
+
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -32,7 +36,7 @@ async fn approver_preparation_binds_offer_to_current_local_authority() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("pairing-runtime-test");
-    app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+    app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap();
     let node = app
         .unlock_local_device_password(&password, 1)
@@ -72,7 +76,7 @@ async fn pairing_route_commit_includes_matching_local_hub_card_and_restart_recon
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("pairing-route-card-atomicity");
-    app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+    app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
         .unwrap();
     let node = app
         .unlock_local_device_password(&password, 1)

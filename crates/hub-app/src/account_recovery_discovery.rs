@@ -580,10 +580,10 @@ mod tests {
         let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
         let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
         first
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         second
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let material = AccountMnemonic::import(MNEMONIC)
             .unwrap()

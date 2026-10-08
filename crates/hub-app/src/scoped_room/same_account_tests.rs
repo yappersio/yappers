@@ -170,7 +170,7 @@ impl Device {
         let vault_password = VaultPassword::new(password);
         let protector = InitialVaultProtector::Password(&vault_password);
         let outcome = match seed {
-            Some(words) => app.import_account(words, protector),
+            Some(words) => app.create_seeded_account_fixture(words, protector),
             None => app.create_account(protector),
         }
         .expect("initialize the account");

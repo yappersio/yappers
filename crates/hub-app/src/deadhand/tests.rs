@@ -558,7 +558,7 @@ async fn two_devices_of_one_account_keep_their_own_deadhand() {
     let second = tempfile::tempdir().unwrap();
     for directory in [first.path(), second.path()] {
         let app = HubApp::open(Some(directory)).unwrap();
-        app.import_account(
+        app.create_seeded_account_fixture(
             MNEMONIC,
             InitialVaultProtector::Password(&password("app password")),
         )

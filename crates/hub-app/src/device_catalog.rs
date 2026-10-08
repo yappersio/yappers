@@ -1595,7 +1595,7 @@ mod tests {
         let app = HubApp::open(Some(directory.path())).unwrap();
         let password = hub_crypto::VaultPassword::new("device-catalog-checkpoint-test");
         let AccountInitializationOutcome::Ready(initialized) = app
-            .import_account(
+            .create_seeded_account_fixture(
                 "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
                 InitialVaultProtector::Password(&password),
             )

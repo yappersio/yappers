@@ -261,7 +261,7 @@ async fn spawn_real_iroh_owner_with_seed(mailbox_marker: u8, seed: Option<&str>)
     let dir = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
     match seed {
-        Some(seed) => app.import_account(seed, InitialVaultProtector::WindowsUser),
+        Some(seed) => app.create_seeded_account_fixture(seed, InitialVaultProtector::WindowsUser),
         None => app.create_account(InitialVaultProtector::WindowsUser),
     }
     .unwrap();
@@ -344,7 +344,7 @@ async fn spawn_real_iroh_member_with_seed(
     let vault_password = VaultPassword::new(password);
     let protector = InitialVaultProtector::Password(&vault_password);
     match seed {
-        Some(seed) => app.import_account(seed, protector),
+        Some(seed) => app.create_seeded_account_fixture(seed, protector),
         None => app.create_account(protector),
     }
     .unwrap();

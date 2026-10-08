@@ -1,3 +1,7 @@
+#[path = "../support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+use seeded_fresh_account::SeededFreshAccountFixture as _;
+
 use std::sync::{Arc, Mutex};
 
 use hub_app::{AccountProtocolServer, InitialVaultProtector};
@@ -12,7 +16,7 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
     let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
     let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
     sender_app
-        .import_account(SENDER_MNEMONIC, InitialVaultProtector::WindowsUser)
+        .create_seeded_account_fixture(SENDER_MNEMONIC, InitialVaultProtector::WindowsUser)
         .unwrap();
     let sender_root = AccountMnemonic::import(SENDER_MNEMONIC)
         .unwrap()

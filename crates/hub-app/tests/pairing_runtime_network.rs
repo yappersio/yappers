@@ -1,5 +1,9 @@
 #![cfg(windows)]
 
+#[path = "support/seeded_fresh_account.rs"]
+mod seeded_fresh_account;
+use seeded_fresh_account::SeededFreshAccountFixture as _;
+
 use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -54,7 +58,7 @@ async fn local_root_and_joiner_pair_catch_up_and_adopt_device_only_identity() {
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
         let pending = tokio::time::timeout(
@@ -197,7 +201,7 @@ async fn pairing_over_512_operations_completes_and_account_syncs() {
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
@@ -313,7 +317,7 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
@@ -536,7 +540,7 @@ async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_impor
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
         let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
@@ -680,7 +684,7 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let mailbox =
             EndpointConfig::new(SecretKey::from_bytes(&[91; 32]), EndpointMode::LocalOnly)
@@ -739,7 +743,7 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let mailbox =
             EndpointConfig::new(SecretKey::from_bytes(&[93; 32]), EndpointMode::LocalOnly)
@@ -894,7 +898,7 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
-            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
         let mailbox =
             EndpointConfig::new(SecretKey::from_bytes(&[95; 32]), EndpointMode::LocalOnly)

@@ -391,7 +391,7 @@ mod tests {
             let joiner_directory = tempfile::tempdir().unwrap();
             let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
             approver
-                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
                 .unwrap();
             let account_id = approver
                 .store()

@@ -206,7 +206,10 @@ async fn two_devices_of_one_account_keep_their_own_app_passwords() {
     ] {
         let app = HubApp::open(Some(directory)).unwrap();
         let outcome = app
-            .import_account(MNEMONIC, InitialVaultProtector::Password(&password(value)))
+            .create_seeded_account_fixture(
+                MNEMONIC,
+                InitialVaultProtector::Password(&password(value)),
+            )
             .unwrap();
         identities.push(outcome.account().identity());
     }
@@ -401,7 +404,7 @@ mod windows {
             .identity();
         let imported = HubApp::open(Some(imported_directory.path())).unwrap();
         let imported_identity = imported
-            .import_account_platform_user(MNEMONIC, Some(&chosen))
+            .create_seeded_account_platform_fixture(MNEMONIC, Some(&chosen))
             .await
             .unwrap()
             .account()
