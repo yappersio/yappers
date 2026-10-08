@@ -1,4 +1,4 @@
-﻿use std::{
+use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::Path,
@@ -11,6 +11,7 @@ use hub_core::{
 };
 use hub_crypto::VaultRecordKind;
 use hub_viewbase::validate_complete_governance;
+use redb::ReadableDatabase;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -39,9 +40,48 @@ pub struct LocalIdentity {
 pub enum LocalIdentityKind {
     Root = 1,
     Paired = 2,
+    Restored = 3,
 }
 
 impl LocalIdentity {
+    pub(crate) fn from_restored_authority(
+        authorization: &RootGovernanceEnvelope,
+        manifest: &DeviceManifest,
+    ) -> StoreResult<Self> {
+        let payload = hub_core::codec::decode_canonical_body::<
+            hub_core::governance::DeviceAuthorizedPayload,
+        >(authorization.unsigned.id_body.action_payload.as_slice())
+        .map_err(|_| StoreError::IdentityInitCorrupt("restored device authorization payload"))?;
+        let device = manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|device| {
+                device.device_id == payload.device_id
+                    && device.device_generation == payload.device_generation
+            })
+            .ok_or(StoreError::IdentityInitCorrupt(
+                "restored device is not active",
+            ))?;
+        if authorization.unsigned.id_body.account_id != manifest.id_body.account_id
+            || authorization.unsigned.id_body.parents.is_empty()
+            || device.iroh_endpoint_id != payload.iroh_endpoint_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "restored authority has no old history",
+            ));
+        }
+        Ok(Self {
+            kind: LocalIdentityKind::Restored,
+            account_id: manifest.id_body.account_id,
+            device_id: device.device_id,
+            device_generation: device.device_generation,
+            governance_op_id: authorization.unsigned.governance_op_id,
+            manifest_id: manifest.manifest_id,
+            iroh_endpoint_id: device.iroh_endpoint_id,
+        })
+    }
     pub(super) fn from_initial_authority(
         authorization: &RootGovernanceEnvelope,
         manifest: &DeviceManifest,
@@ -156,7 +196,7 @@ impl LocalIdentity {
     }
 }
 
-pub(super) fn ensure(store: &Store, identity: &LocalIdentity) -> StoreResult<()> {
+pub(crate) fn ensure(store: &Store, identity: &LocalIdentity) -> StoreResult<()> {
     let encoded = encode(identity)?;
     let path = store.data_dir().join(MARKER_FILE);
     if let Some(existing) = read_optional(&path)? {
@@ -219,7 +259,10 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
     store
         .vault()
         .load(VaultKey::new(identity.account_id, VaultRecordKind::Device))?;
-    if identity.kind == LocalIdentityKind::Root {
+    if matches!(
+        identity.kind,
+        LocalIdentityKind::Root | LocalIdentityKind::Restored
+    ) {
         store
             .vault()
             .load(VaultKey::new(identity.account_id, VaultRecordKind::Root))?;
@@ -239,6 +282,24 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
             "local identity manifest is missing",
         ))?;
     let durable = match identity.kind {
+        LocalIdentityKind::Restored => {
+            let read = store.database().begin_read()?;
+            let snapshot = crate::governance::snapshot_in_read(&read, identity.account_id)
+                .map_err(super::map_governance_error)?;
+            let complete = validate_complete_governance(identity.account_id, &snapshot.operations)
+                .map_err(|_| StoreError::IdentityInitCorrupt("restored complete authority"))?;
+            if !complete
+                .reduction()
+                .accepted
+                .iter()
+                .any(|op| op.governance_op_id == identity.governance_op_id)
+            {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "restored authorization is ineffective",
+                ));
+            }
+            LocalIdentity::from_restored_authority(&authorization, &manifest)?
+        }
         LocalIdentityKind::Root => {
             LocalIdentity::from_initial_authority(&authorization, &manifest)?
         }
@@ -316,6 +377,7 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
     let kind = match wire.kind {
         1 => LocalIdentityKind::Root,
         2 => LocalIdentityKind::Paired,
+        3 => LocalIdentityKind::Restored,
         _ => {
             return Err(StoreError::IdentityInitCorrupt(
                 "invalid local identity marker kind",

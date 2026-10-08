@@ -1,4 +1,4 @@
-﻿use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -27,6 +27,91 @@ const MAX_LOCAL_ROUTE_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 const MAX_LOCAL_ROUTE_GUARD_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES + 16 * 1024;
 const PREPARED_LOCAL_ROUTE_DOMAIN: &str = "hub.prepared-local-mailbox-route.v1";
 const TRUSTED_MANIFEST_GLOBAL_STATE_KEY: &[u8] = b"global";
+
+/// Restore-only seeding from an already complete verified historical authority.
+/// The normal refresh flow needs this global mailbox epoch and submission secret
+/// even though its old signer is different from the newly restored device.
+pub(crate) fn seed_restored_route_in_write(
+    write: &redb::WriteTransaction,
+    manifest: &ValidatedManifest,
+    verified: &hub_crypto::CryptographicallyVerifiedHubCard,
+) -> Result<(), HubCardStoreError> {
+    if manifest.manifest() != verified.resolved_manifest() {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    let card = verified.card();
+    let mut routes = write
+        .open_table(schema::LOCAL_MAILBOX_ROUTES)
+        .map_err(StoreError::from)?;
+    let previous = audit_routes(&routes)?;
+    if let Some(existing) = previous.get(&card.unsigned.account_id) {
+        if existing != card {
+            return Err(HubCardStoreError::AuthorityMismatch);
+        }
+        return Ok(());
+    }
+    let bytes = encode_value(&encode_canonical_body(card)?)?;
+    let total = previous.values().try_fold(bytes.len(), |total, existing| {
+        total
+            .checked_add(encode_value(&encode_canonical_body(existing)?)?.len())
+            .ok_or(HubCardStoreError::AuthorityMismatch)
+    })?;
+    if previous.len() >= MAX_LOCAL_ROUTES_TOTAL || total > MAX_LOCAL_ROUTE_BYTES_TOTAL {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    routes
+        .insert(
+            card.unsigned.account_id.as_bytes().as_slice(),
+            bytes.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+/// An initialized legacy restore may already have a fresh-root route. The
+/// authenticated historical route supplies its preserved account inbox; a
+/// strictly newer local mailbox epoch is never rolled back.
+pub(crate) fn seed_recovery_route_floor_in_write(
+    write: &redb::WriteTransaction,
+    manifest: &ValidatedManifest,
+    verified: &hub_crypto::CryptographicallyVerifiedHubCard,
+) -> Result<(), HubCardStoreError> {
+    if manifest.manifest() != verified.resolved_manifest() {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    let card = verified.card();
+    let mut routes = write
+        .open_table(schema::LOCAL_MAILBOX_ROUTES)
+        .map_err(StoreError::from)?;
+    let previous = audit_routes(&routes)?;
+    if previous.get(&card.unsigned.account_id).is_some_and(|old| {
+        old.unsigned.rotation_epoch > card.unsigned.rotation_epoch || old == card
+    }) {
+        return Ok(());
+    }
+    let bytes = encode_value(&encode_canonical_body(card)?)?;
+    let total = previous
+        .iter()
+        .filter(|(account, _)| **account != card.unsigned.account_id)
+        .try_fold(bytes.len(), |total, (_, old)| {
+            total
+                .checked_add(encode_value(&encode_canonical_body(old)?)?.len())
+                .ok_or(HubCardStoreError::AuthorityMismatch)
+        })?;
+    if (!previous.contains_key(&card.unsigned.account_id)
+        && previous.len() >= MAX_LOCAL_ROUTES_TOTAL)
+        || total > MAX_LOCAL_ROUTE_BYTES_TOTAL
+    {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    routes
+        .insert(
+            card.unsigned.account_id.as_bytes().as_slice(),
+            bytes.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
 
 #[derive(Clone)]
 struct StoredGraceRoute {

@@ -167,7 +167,9 @@ pub(crate) fn has_pending_install(store: &Store) -> StoreResult<bool> {
         read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some()
             || paired::has_pending(store)?
             || pairing_attempt::load(store)?.is_some()
-            || store.pending_account_restore()?.is_some(),
+            || store
+                .pending_account_restore()?
+                .is_some_and(|status| status.phase != crate::AccountRestoreJournalPhase::Ready),
     )
 }
 

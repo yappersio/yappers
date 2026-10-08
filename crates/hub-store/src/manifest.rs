@@ -698,6 +698,28 @@ pub(crate) fn prepare_trusted_in_read(
     )
 }
 
+pub(crate) fn prepare_trusted_in_write(
+    write: &redb::WriteTransaction,
+    validated: &ValidatedManifest,
+) -> Result<PreparedTrustedManifestInsert, ManifestStoreError> {
+    prepare_trusted_from_tables(
+        &write
+            .open_table(schema::MANIFESTS)
+            .map_err(StoreError::from)?,
+        &write
+            .open_table(schema::MANIFEST_CANDIDATES)
+            .map_err(StoreError::from)?,
+        &write
+            .open_table(schema::MANIFEST_STATE)
+            .map_err(StoreError::from)?,
+        &write
+            .open_table(schema::MANIFEST_CANDIDATE_STATE)
+            .map_err(StoreError::from)?,
+        validated.manifest(),
+        false,
+    )
+}
+
 fn prepare_candidate_promotion_in_read(
     read: &redb::ReadTransaction,
     validated: &ValidatedManifest,

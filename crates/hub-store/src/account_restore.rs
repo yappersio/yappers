@@ -6,9 +6,12 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 
 const KEY: &[u8] = b"pending";
+const INSTALLED_KEY: &[u8] = b"installed";
 const MAX_JOURNAL_BYTES: usize = 512 * 1024;
 #[cfg(test)]
 thread_local! { static FAIL_AFTER_JOURNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+thread_local! { static FAIL_AFTER_INSTALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountRestoreJournalPhase {
@@ -116,6 +119,646 @@ struct Journal {
     status: AccountRestoreJournalStatus,
     nonce: [u8; 32],
 }
+
+pub struct VerifiedAccountRestoreHistory {
+    snapshot: hub_core::mailbox_recovery::RecoveryReadSnapshot,
+    governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    manifest: hub_viewbase::ValidatedManifest,
+    card: hub_crypto::CryptographicallyVerifiedHubCard,
+}
+impl VerifiedAccountRestoreHistory {
+    pub fn snapshot(&self) -> &hub_core::mailbox_recovery::RecoveryReadSnapshot {
+        &self.snapshot
+    }
+    pub fn governance(&self) -> &[hub_core::governance::RootGovernanceEnvelope] {
+        &self.governance
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalizedAccountRestore {
+    pub identity: crate::LocalIdentity,
+    pub status: AccountRestoreJournalStatus,
+}
+#[derive(Serialize, Deserialize)]
+struct InstalledRestore {
+    version: u16,
+    nonce: [u8; 32],
+    authorization: hub_core::ids::GovernanceOpId,
+    manifest: hub_core::ids::ManifestId,
+}
+fn restored_identity(
+    store: &Store,
+    pending: &PendingAccountRestore,
+    installed: &InstalledRestore,
+) -> StoreResult<crate::LocalIdentity> {
+    if installed.version != 1 || installed.nonce != pending.nonce {
+        return Err(StoreError::IdentityInitCorrupt("restored journal binding"));
+    }
+    let authorization = store
+        .governance()
+        .get(pending.status.account_id, installed.authorization)
+        .map_err(|_| StoreError::IdentityInitCorrupt("restored authorization missing"))?
+        .ok_or(StoreError::IdentityInitCorrupt(
+            "restored authorization missing",
+        ))?;
+    let manifest = store
+        .manifests()
+        .get_trusted(pending.status.account_id, installed.manifest)
+        .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest missing"))?
+        .ok_or(StoreError::IdentityInitCorrupt("restored manifest missing"))?;
+    let identity = crate::identity_init::marker::LocalIdentity::from_restored_authority(
+        &authorization,
+        &manifest,
+    )?;
+    if identity.account_id() != pending.status.account_id
+        || identity.device_id() != pending.status.device_id
+        || identity.device_generation() != pending.status.device_generation
+        || identity.iroh_endpoint_id() != pending.status.endpoint_id
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "restored selectors mismatch",
+        ));
+    }
+    Ok(identity)
+}
+
+impl Store {
+    /// Existing complete authority needs no further AUTHORIZE to retry route
+    /// publication. Accept only an exact already-adopted historical subset.
+    pub fn refresh_initialized_account_recovery_route(
+        &self,
+        history: &VerifiedAccountRestoreHistory,
+        binding: &hub_crypto::OpenedDeviceVaultBinding,
+    ) -> StoreResult<()> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = self
+            .local_identity()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        let account = identity.account_id();
+        let vault = self
+            .vault()
+            .load(crate::VaultKey::new(account, VaultRecordKind::Device))?;
+        if history.snapshot.account_id != account
+            || history.snapshot.claimant_endpoint_id != identity.iroh_endpoint_id()
+            || !binding.matches_record(vault.record())
+            || binding.device_id() != identity.device_id()
+            || binding.generation() != identity.device_generation()
+            || binding.endpoint_id() != identity.iroh_endpoint_id()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let local = crate::governance::snapshot_in_write(&write, account)
+            .map_err(|_| StoreError::IdentityInitCorrupt("recovery route local history"))?;
+        let indexed: std::collections::BTreeMap<_, _> = local
+            .operations
+            .iter()
+            .map(|op| (op.unsigned.governance_op_id, op))
+            .collect();
+        if history.governance.iter().any(|op| {
+            indexed
+                .get(&op.unsigned.governance_op_id)
+                .is_none_or(|stored| **stored != *op)
+        }) {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let complete = hub_viewbase::validate_complete_governance(account, &local.operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("recovery route complete authority"))?;
+        let authority = complete
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("recovery route current authority"))?;
+        let manifest = authority.manifest();
+        if !(manifest == &history.snapshot.manifest
+            || manifest.id_body.generation > history.snapshot.manifest.id_body.generation)
+            || manifest.id_body.mailbox_inbox_id
+                != history.snapshot.manifest.id_body.mailbox_inbox_id
+            || !manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|device| {
+                    device.device_id == identity.device_id()
+                        && device.device_generation == identity.device_generation()
+                        && device.iroh_endpoint_id == identity.iroh_endpoint_id()
+                        && device.signing_public_key == binding.signing_public_key()
+                        && device.encryption_public_key == binding.encryption_public_key()
+                })
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        crate::hub_card::local_route::seed_recovery_route_floor_in_write(
+            &write,
+            &history.manifest,
+            &history.card,
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("recovery route mailbox floor"))?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// The account owner proves knowledge of its root before any friend-held
+    /// record is looked up. Friendship alone grants no read capability.
+    pub fn prepare_peer_account_restore_history(
+        &self,
+        local_account: AccountId,
+        request: &hub_core::mailbox_recovery::RecoveryReadRequest,
+        authenticated_claimant: IrohEndpointId,
+        service_endpoint: IrohEndpointId,
+    ) -> StoreResult<Option<VerifiedAccountRestoreHistory>> {
+        hub_crypto::verify_recovery_read(request, authenticated_claimant, service_endpoint)
+            .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery root proof"))?;
+        let account = request.unsigned.account_id;
+        if account == local_account || request.unsigned.after.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let Some(peer) = self
+            .peer_governance()
+            .snapshot(local_account, account)
+            .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery peer closure"))?
+        else {
+            return Ok(None);
+        };
+        let Some(current) = self
+            .hub_cards()
+            .current(account)
+            .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery current card"))?
+        else {
+            return Ok(None);
+        };
+        let Some(card) = current.cards().first() else {
+            return Ok(None);
+        };
+        let commitment =
+            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                current.manifest(),
+                &peer.operations,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery closure commitment"))?;
+        if request
+            .unsigned
+            .expected
+            .as_ref()
+            .is_some_and(|expected| *expected != commitment)
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let snapshot = hub_core::mailbox_recovery::RecoveryReadSnapshot {
+            version: hub_core::wire::WireVersion::new(),
+            request_id: request.unsigned.request_id,
+            account_id: account,
+            service_endpoint_id: service_endpoint,
+            claimant_endpoint_id: authenticated_claimant,
+            nonce: request.unsigned.nonce,
+            commitment,
+            manifest: current.manifest().clone(),
+            card: card.clone(),
+            routes: hub_core::mailbox_recovery::RecoveryRoutes::new(
+                current.device_routes().to_vec(),
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery route bound"))?,
+            ext: Default::default(),
+        };
+        self.prepare_account_restore_history(&snapshot, &peer.operations)
+            .map(Some)
+    }
+
+    /// Repairs an older word import that already installed its own root. The
+    /// immutable local identity remains its historical credential proof; the
+    /// current authority becomes a real child of both authenticated histories.
+    pub fn repair_initialized_account_recovery(
+        &self,
+        history: &VerifiedAccountRestoreHistory,
+        authorization: &hub_core::governance::RootGovernanceEnvelope,
+        binding: &hub_crypto::OpenedDeviceVaultBinding,
+        _now_ms: u64,
+    ) -> StoreResult<hub_core::manifest::DeviceManifest> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = self
+            .local_identity()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        let account = identity.account_id();
+        let vault = self
+            .vault()
+            .load(crate::VaultKey::new(account, VaultRecordKind::Device))?;
+        if history.snapshot.account_id != account
+            || history.snapshot.claimant_endpoint_id != identity.iroh_endpoint_id()
+            || !binding.matches_record(vault.record())
+            || binding.device_id() != identity.device_id()
+            || binding.generation() != identity.device_generation()
+            || binding.endpoint_id() != identity.iroh_endpoint_id()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let payload = hub_core::codec::decode_canonical_body::<
+            hub_core::governance::DeviceAuthorizedPayload,
+        >(authorization.unsigned.id_body.action_payload.as_slice())
+        .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair authorization shape"))?;
+        if authorization.unsigned.id_body.account_id != account
+            || authorization.unsigned.id_body.action_kind
+                != hub_core::wire::GovernanceActionKind::AUTHORIZE
+            || payload.device_id != identity.device_id()
+            || payload.device_generation != identity.device_generation()
+            || payload.iroh_endpoint_id != identity.iroh_endpoint_id()
+            || payload.signing_public_key != binding.signing_public_key()
+            || payload.encryption_public_key != binding.encryption_public_key()
+            || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "legacy repair credential mismatch",
+            ));
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        let local = crate::governance::snapshot_in_write(&write, account)
+            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair local history"))?;
+        let mut union = std::collections::BTreeMap::new();
+        for op in local.operations.iter().chain(history.governance.iter()) {
+            if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone()) {
+                if old != *op {
+                    return Err(StoreError::IdentityInitCorrupt(
+                        "legacy repair history collision",
+                    ));
+                }
+            }
+        }
+        let mut operations: Vec<_> = union.into_values().collect();
+        let before = hub_viewbase::validate_complete_governance(account, &operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair incomplete union"))?;
+        let before_authority = before
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair union authority"))?;
+        if !before_authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| {
+                device.device_id == identity.device_id()
+                    && device.device_generation == identity.device_generation()
+                    && device.iroh_endpoint_id == identity.iroh_endpoint_id()
+                    && device.signing_public_key == binding.signing_public_key()
+                    && device.encryption_public_key == binding.encryption_public_key()
+            })
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "legacy repair cannot resurrect or replace current device authority",
+            ));
+        }
+        let heads =
+            hub_core::governance::GovernanceRefs::new(before.reduction().governance_heads.clone())
+                .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair union frontier"))?;
+        let height = operations
+            .iter()
+            .map(|op| op.unsigned.id_body.logical_height)
+            .max()
+            .ok_or(StoreError::IdentityInitConflict)?
+            .checked_add(1)
+            .ok_or(StoreError::IdentityInitConflict)?;
+        if authorization.unsigned.id_body.parents != heads
+            || authorization.unsigned.id_body.logical_height != height
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "legacy repair is not exact union descendant",
+            ));
+        }
+        operations.push(authorization.clone());
+        let complete = hub_viewbase::validate_complete_governance(account, &operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair child history"))?;
+        if !complete
+            .reduction()
+            .accepted
+            .iter()
+            .any(|op| op.governance_op_id == authorization.unsigned.governance_op_id)
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "legacy repair child ineffective",
+            ));
+        }
+        let manifest = complete
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair child authority"))?
+            .manifest()
+            .clone();
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&manifest, &operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair manifest proof"))?;
+        let trusted = catalog
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(StoreError::IdentityInitConflict)?;
+        crate::governance::merge_closure_in_write(
+            &write,
+            &operations,
+            manifest.id_body.governance_heads.as_slice(),
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair closure commit"))?;
+        for validated in [&history.manifest, &trusted] {
+            let prepared = crate::manifest::prepare_trusted_in_write(&write, validated)
+                .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair manifest prepare"))?;
+            crate::manifest::apply_prepared_trusted_in_write(&write, &prepared)
+                .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair manifest commit"))?;
+        }
+        crate::hub_card::local_route::seed_recovery_route_floor_in_write(
+            &write,
+            &history.manifest,
+            &history.card,
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair mailbox floor"))?;
+        write.commit()?;
+        Ok(manifest)
+    }
+
+    pub fn prepare_account_restore_history(
+        &self,
+        snapshot: &hub_core::mailbox_recovery::RecoveryReadSnapshot,
+        governance: &[hub_core::governance::RootGovernanceEnvelope],
+    ) -> StoreResult<VerifiedAccountRestoreHistory> {
+        snapshot
+            .validate_shape()
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid restore snapshot"))?;
+        if hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &snapshot.manifest,
+            governance,
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("restore closure commitment"))?
+            != snapshot.commitment
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "restore closure commitment",
+            ));
+        }
+        let complete = hub_viewbase::validate_complete_governance(snapshot.account_id, governance)
+            .map_err(|_| StoreError::IdentityInitCorrupt("restore closure incomplete"))?;
+        let authority = complete
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("restore authority"))?;
+        if authority.manifest() != &snapshot.manifest {
+            return Err(StoreError::IdentityInitCorrupt("restore manifest mismatch"));
+        }
+        let card = hub_crypto::verify_hub_card(&snapshot.card, &snapshot.manifest)
+            .map_err(|_| StoreError::IdentityInitCorrupt("restore card signature"))?;
+        let mut selectors = std::collections::BTreeSet::new();
+        for route in snapshot.routes.as_slice() {
+            let signer = snapshot
+                .manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|device| {
+                    device.device_id == route.unsigned.device_id
+                        && device.device_generation == route.unsigned.device_generation
+                })
+                .ok_or(StoreError::IdentityInitCorrupt("restore route signer"))?;
+            if route.unsigned.account_id != snapshot.account_id
+                || !selectors.insert((signer.device_id, signer.device_generation))
+            {
+                return Err(StoreError::IdentityInitCorrupt("restore route selector"));
+            }
+            hub_crypto::verify_device_route_signature(signer.signing_public_key, route)
+                .map_err(|_| StoreError::IdentityInitCorrupt("restore route signature"))?;
+        }
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&snapshot.manifest, governance)
+            .map_err(|_| StoreError::IdentityInitCorrupt("restore manifest proof"))?;
+        let manifest = catalog
+            .validated_manifest(snapshot.manifest.manifest_id)
+            .ok_or(StoreError::IdentityInitCorrupt("restore manifest proof"))?;
+        Ok(VerifiedAccountRestoreHistory {
+            snapshot: snapshot.clone(),
+            governance: governance.to_vec(),
+            manifest,
+            card,
+        })
+    }
+
+    pub fn finalize_account_restore(
+        &self,
+        expected_generation: u64,
+        history: &VerifiedAccountRestoreHistory,
+        authorization: &hub_core::governance::RootGovernanceEnvelope,
+        device_binding: &hub_crypto::OpenedDeviceVaultBinding,
+        _now_ms: u64,
+    ) -> StoreResult<FinalizedAccountRestore> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self
+            .pending_restore_material()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        if pending.status.attempt_generation != expected_generation
+            || pending.status.account_id != history.snapshot.account_id
+            || history.snapshot.claimant_endpoint_id != pending.status.endpoint_id
+            || history.snapshot.nonce != pending.nonce
+            || matches!(
+                pending.status.phase,
+                AccountRestoreJournalPhase::Activating | AccountRestoreJournalPhase::Ready
+            )
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let account = pending.status.account_id;
+        if !device_binding.matches_record(&pending.device_vault)
+            || device_binding.device_id() != pending.status.device_id
+            || device_binding.generation() != pending.status.device_generation
+            || device_binding.endpoint_id() != pending.status.endpoint_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "restored credential provenance mismatch",
+            ));
+        }
+        if authorization.unsigned.id_body.account_id != account
+            || authorization.unsigned.id_body.action_kind
+                != hub_core::wire::GovernanceActionKind::AUTHORIZE
+            || authorization.unsigned.id_body.parents
+                != history.snapshot.commitment.target_governance_heads
+            || authorization.unsigned.id_body.logical_height
+                != history
+                    .governance
+                    .iter()
+                    .map(|op| op.unsigned.id_body.logical_height)
+                    .max()
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or(StoreError::IdentityInitConflict)?
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "restored authorization is not an exact child",
+            ));
+        }
+        let payload = hub_core::codec::decode_canonical_body::<
+            hub_core::governance::DeviceAuthorizedPayload,
+        >(authorization.unsigned.id_body.action_payload.as_slice())
+        .map_err(|_| StoreError::IdentityInitCorrupt("restore authorization shape"))?;
+        if payload.device_id != pending.status.device_id
+            || payload.device_generation != pending.status.device_generation
+            || payload.iroh_endpoint_id != pending.status.endpoint_id
+            || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
+            || payload.signing_public_key != device_binding.signing_public_key()
+            || payload.encryption_public_key != device_binding.encryption_public_key()
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "restore device selector mismatch",
+            ));
+        }
+        let mut operations = history.governance.clone();
+        operations.push(authorization.clone());
+        let complete = hub_viewbase::validate_complete_governance(account, &operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("restored child governance"))?;
+        if !complete
+            .reduction()
+            .accepted
+            .iter()
+            .any(|node| node.governance_op_id == authorization.unsigned.governance_op_id)
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "restored child ineffective",
+            ));
+        }
+        let manifest = complete
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("restored child authority"))?
+            .manifest()
+            .clone();
+        let identity = crate::identity_init::marker::LocalIdentity::from_restored_authority(
+            authorization,
+            &manifest,
+        )?;
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&manifest, &operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("restored trusted manifest"))?;
+        let trusted = catalog
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(StoreError::IdentityInitCorrupt("restored trusted manifest"))?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        crate::governance::merge_closure_in_write(
+            &write,
+            &operations,
+            manifest.id_body.governance_heads.as_slice(),
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("restored closure commit"))?;
+        for validated in [&history.manifest, &trusted] {
+            let prepared = crate::manifest::prepare_trusted_in_write(&write, validated)
+                .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest prepare"))?;
+            crate::manifest::apply_prepared_trusted_in_write(&write, &prepared)
+                .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest commit"))?;
+        }
+        crate::hub_card::local_route::seed_restored_route_in_write(
+            &write,
+            &history.manifest,
+            &history.card,
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("restored mailbox route seed"))?;
+        pending.status.attempt_generation = pending
+            .status
+            .attempt_generation
+            .checked_add(1)
+            .ok_or(StoreError::IdentityInitConflict)?;
+        pending.status.phase = AccountRestoreJournalPhase::Activating;
+        pending.status.reason = None;
+        pending.status.retrying = false;
+        pending.status.retry_at_ms = None;
+        let installed = InstalledRestore {
+            version: 1,
+            nonce: pending.nonce,
+            authorization: authorization.unsigned.governance_op_id,
+            manifest: manifest.manifest_id,
+        };
+        let mut table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
+        table.insert(KEY, encode(&pending)?.as_slice())?;
+        table.insert(
+            INSTALLED_KEY,
+            postcard::to_allocvec(&installed)
+                .map_err(|_| StoreError::IdentityInitCorrupt("restore installed encode"))?
+                .as_slice(),
+        )?;
+        drop(table);
+        write.commit()?;
+        #[cfg(test)]
+        if FAIL_AFTER_INSTALL.with(|fail| fail.replace(false)) {
+            return Err(StoreError::IdentityInitCorrupt(
+                "injected failure after restored authority commit",
+            ));
+        }
+        // If marker publication fails, the committed installed journal repairs
+        // it at next open. It never signs another authorization.
+        crate::identity_init::marker::ensure(self, &identity)?;
+        Ok(FinalizedAccountRestore {
+            identity,
+            status: pending.status,
+        })
+    }
+
+    /// App calls this only after successful resolver publication and inbox fetch.
+    /// Store corroborates local durable identity/card; it does not manufacture a
+    /// claim that local state proves the remote mailbox exchange succeeded.
+    pub fn complete_account_restore(
+        &self,
+        expected_generation: u64,
+    ) -> StoreResult<AccountRestoreJournalStatus> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self
+            .pending_restore_material()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        if pending.status.attempt_generation != expected_generation
+            || pending.status.phase != AccountRestoreJournalPhase::Activating
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let identity = self
+            .local_identity()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        if identity.account_id() != pending.status.account_id
+            || identity.device_id() != pending.status.device_id
+            || identity.iroh_endpoint_id() != pending.status.endpoint_id
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let card = self
+            .hub_cards()
+            .local_route_for_authority_refresh(identity.account_id())
+            .map_err(|_| StoreError::IdentityInitConflict)?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        if card.unsigned.signer_device_id != identity.device_id()
+            || card.unsigned.signer_device_generation != identity.device_generation()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        pending.status.attempt_generation = pending
+            .status
+            .attempt_generation
+            .checked_add(1)
+            .ok_or(StoreError::IdentityInitConflict)?;
+        pending.status.phase = AccountRestoreJournalPhase::Ready;
+        pending.status.reason = None;
+        pending.status.retrying = false;
+        pending.status.retry_at_ms = None;
+        let write = self.database().begin_write()?;
+        write
+            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+            .insert(KEY, encode_ready(&pending)?.as_slice())?;
+        write.commit()?;
+        Ok(pending.status)
+    }
+}
 fn encode(pending: &PendingAccountRestore) -> StoreResult<Vec<u8>> {
     pending.validate()?;
     let value = Journal {
@@ -157,19 +800,82 @@ fn decode(bytes: &[u8]) -> StoreResult<PendingAccountRestore> {
     Ok(value)
 }
 
+fn encode_ready(pending: &PendingAccountRestore) -> StoreResult<Vec<u8>> {
+    let value = Journal {
+        version: 1,
+        root: vec![],
+        device: vec![],
+        status: pending.status.clone(),
+        nonce: pending.nonce,
+    };
+    postcard::to_allocvec(&value)
+        .map_err(|_| StoreError::IdentityInitCorrupt("ready restore journal encode"))
+}
+
 impl Store {
-    pub fn pending_restore_material(&self) -> StoreResult<Option<PendingAccountRestore>> {
+    fn restore_journal(&self) -> StoreResult<Option<PendingAccountRestore>> {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
-        if table.len()? > 1 {
+        if table.len()? > 2 {
             return Err(StoreError::IdentityInitCorrupt("multiple pending restores"));
         }
-        table.get(KEY)?.map(|row| decode(row.value())).transpose()
+        let Some(row) = table.get(KEY)? else {
+            return Ok(None);
+        };
+        let journal: Journal = postcard::from_bytes(row.value())
+            .map_err(|_| StoreError::IdentityInitCorrupt("restore journal decode"))?;
+        if journal.status.phase == AccountRestoreJournalPhase::Ready {
+            if !journal.root.is_empty() || !journal.device.is_empty() {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "ready restore retains credentials",
+                ));
+            }
+            return Ok(None);
+        }
+        decode(row.value()).map(Some)
+    }
+    pub fn pending_restore_material(&self) -> StoreResult<Option<PendingAccountRestore>> {
+        Ok(self
+            .restore_journal()?
+            .filter(|pending| pending.status.phase != AccountRestoreJournalPhase::Ready))
     }
     pub fn pending_account_restore(&self) -> StoreResult<Option<AccountRestoreJournalStatus>> {
-        Ok(self
-            .pending_restore_material()?
-            .map(|pending| pending.status))
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
+        let Some(row) = table.get(KEY)? else {
+            return Ok(None);
+        };
+        if row.value().len() > MAX_JOURNAL_BYTES {
+            return Err(StoreError::IdentityInitCorrupt("restore journal too large"));
+        }
+        let journal: Journal = postcard::from_bytes(row.value())
+            .map_err(|_| StoreError::IdentityInitCorrupt("restore journal decode"))?;
+        if journal.version != 1 {
+            return Err(StoreError::IdentityInitCorrupt("restore journal version"));
+        }
+        if journal.status.phase == AccountRestoreJournalPhase::Ready {
+            if !journal.root.is_empty() || !journal.device.is_empty() {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "ready restore retains credentials",
+                ));
+            }
+            let identity = crate::identity_init::current_identity_marker(self)?.ok_or(
+                StoreError::IdentityInitCorrupt("ready restore identity missing"),
+            )?;
+            if identity.kind() != crate::LocalIdentityKind::Restored
+                || identity.account_id() != journal.status.account_id
+                || identity.device_id() != journal.status.device_id
+                || identity.device_generation() != journal.status.device_generation
+                || identity.iroh_endpoint_id() != journal.status.endpoint_id
+            {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "ready restore identity mismatch",
+                ));
+            }
+        } else {
+            decode(row.value())?;
+        }
+        Ok(Some(journal.status))
     }
     pub fn stage_account_restore(
         &self,
@@ -272,6 +978,561 @@ mod tests {
             self.0 = self.0.wrapping_add(1);
             Ok(())
         }
+    }
+
+    #[test]
+    fn verified_history_installs_a_child_crash_recovers_and_ready_drops_old_credentials() {
+        use hub_core::{
+            bounded::BoundedVec,
+            governance::GovernanceRefs,
+            hub_card::HubCardUnsigned,
+            ids::MailboxRequestId,
+            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
+            manifest_authority::ManifestAuthorityCommitment,
+            wire::{FriendSubmissionSecret, WireVersion},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let mut entropy = Entropy(30);
+        let words = AccountMnemonic::generate(&mut entropy).unwrap();
+        let root = words.derive_root_signing_key().unwrap();
+        let account = root.account_id();
+        let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let old_endpoint = IrohEndpointId::from_bytes([35; 32]);
+        let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+        let old_authorization = root
+            .authorize_device(
+                &old,
+                old_endpoint,
+                inbox,
+                GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap();
+        let history = vec![old_authorization];
+        let complete = hub_viewbase::validate_complete_governance(account, &history).unwrap();
+        let old_manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let card_body = HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: account,
+            rotation_epoch: 7,
+            signer_device_id: old.device_id(),
+            signer_device_generation: 1,
+            signer_public_key: old.signing_key().public_key(),
+            iroh_endpoint_id: old_endpoint,
+            route: None,
+            manifest_id: old_manifest.manifest_id,
+            manifest_generation: old_manifest.id_body.generation,
+            inline_manifest_proof: None,
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
+            mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
+            mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
+            mailbox_inbox_id: inbox,
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([37; 16]),
+        };
+        let old_card = old.sign_hub_card(card_body.clone()).unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let endpoint = IrohEndpointSecret::generate(&mut entropy).unwrap();
+        let password = VaultPassword::new("restore-finalization");
+        let root_vault = VaultRecord::seal_root_password(&words, &password, &mut entropy).unwrap();
+        let device_vault =
+            VaultRecord::seal_device_password(account, &device, &endpoint, &password, &mut entropy)
+                .unwrap();
+        let pending = PendingAccountRestore::new(
+            root_vault,
+            device_vault,
+            account,
+            device.device_id(),
+            1,
+            endpoint.endpoint_id(),
+            [38; 32],
+        )
+        .unwrap();
+        store.stage_account_restore(&pending).unwrap();
+        let snapshot = RecoveryReadSnapshot {
+            version: WireVersion::new(),
+            request_id: MailboxRequestId::from_bytes([39; 16]),
+            account_id: account,
+            service_endpoint_id: card_body.mailbox_service_endpoint_id,
+            claimant_endpoint_id: endpoint.endpoint_id(),
+            nonce: pending.nonce(),
+            commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &old_manifest,
+                &history,
+            )
+            .unwrap(),
+            manifest: old_manifest.clone(),
+            card: old_card.clone(),
+            routes: RecoveryRoutes::new(vec![]).unwrap(),
+            ext: Default::default(),
+        };
+        let verified = store
+            .prepare_account_restore_history(&snapshot, &history)
+            .unwrap();
+        let device_key = crate::VaultKey::new(account, VaultRecordKind::Device);
+        assert!(
+            store
+                .vault()
+                .unlock_device_password(device_key, &VaultPassword::new("wrong password"), 100)
+                .is_err()
+        );
+        let opened = store
+            .vault()
+            .unlock_device_password(device_key, &password, 1000)
+            .unwrap();
+        let duplicated = opened.duplicate().unwrap();
+        let device_binding = duplicated.opened_binding().unwrap();
+        assert!(
+            device_binding.matches_record(pending.device_vault()),
+            "mutable password throttle does not change credential provenance"
+        );
+        let competing = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                inbox,
+                GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap();
+        assert!(
+            store
+                .finalize_account_restore(1, &verified, &competing, device_binding, 100)
+                .is_err()
+        );
+        assert!(store.governance().frontier(account).unwrap().is_empty());
+        assert!(store.local_identity().unwrap().is_none());
+        let child = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                inbox,
+                old_manifest.id_body.governance_heads.clone(),
+                1,
+            )
+            .unwrap();
+        let wrong_keys = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        for wrong_signing in [true, false] {
+            let mut body = child.unsigned.id_body.clone();
+            let mut payload = hub_core::codec::decode_canonical_body::<
+                hub_core::governance::DeviceAuthorizedPayload,
+            >(body.action_payload.as_slice())
+            .unwrap();
+            if wrong_signing {
+                payload.signing_public_key = wrong_keys.signing_key().public_key();
+            } else {
+                payload.encryption_public_key = wrong_keys.encryption_key().public_key();
+            }
+            body.action_payload = hub_core::bounded::BoundedBytes::new(
+                hub_core::codec::encode_canonical_body(&payload).unwrap(),
+            )
+            .unwrap();
+            let wrong = root
+                .sign_governance(hub_core::governance::RootGovernanceUnsigned {
+                    version: WireVersion::new(),
+                    governance_op_id: hub_core::governance::derive_governance_op_id(&body).unwrap(),
+                    id_body: body,
+                })
+                .unwrap();
+            assert!(
+                store
+                    .finalize_account_restore(1, &verified, &wrong, device_binding, 100)
+                    .is_err(),
+                "same random selector with wrong public key must fail before effects"
+            );
+            assert!(store.governance().frontier(account).unwrap().is_empty());
+            assert!(store.local_identity().unwrap().is_none());
+            assert_eq!(
+                store
+                    .pending_account_restore()
+                    .unwrap()
+                    .unwrap()
+                    .attempt_generation,
+                1
+            );
+        }
+        // A store created by the old word-import path already has a competing
+        // root. It needs an actual union descendant, not a pending journal.
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy = Store::open(Some(legacy_dir.path())).unwrap();
+        let initial = crate::InitialIdentity::new(
+            pending.root_vault().clone(),
+            pending.device_vault().clone(),
+            competing.clone(),
+        )
+        .unwrap();
+        legacy.install_initial_identity(&initial).unwrap();
+        let original_identity = legacy.local_identity().unwrap().unwrap();
+        let original_heads = legacy.governance().frontier(account).unwrap();
+        assert!(
+            legacy
+                .repair_initialized_account_recovery(&verified, &child, device_binding, 100)
+                .is_err(),
+            "remote-only parents cannot discard the already initialized root"
+        );
+        assert_eq!(
+            legacy.governance().frontier(account).unwrap(),
+            original_heads
+        );
+        let mut union_heads = old_manifest.id_body.governance_heads.as_slice().to_vec();
+        union_heads.push(competing.unsigned.governance_op_id);
+        union_heads.sort();
+        union_heads.dedup();
+        // A genuine authenticated revocation of this exact legacy device is
+        // not the competing-root bug and must not be undone automatically.
+        let revoked = root
+            .revoke_device(
+                device.device_id(),
+                device.generation(),
+                0,
+                None,
+                GovernanceRefs::new(union_heads.clone()).unwrap(),
+                1,
+            )
+            .unwrap();
+        let mut revoked_operations = history.clone();
+        revoked_operations.extend([competing.clone(), revoked.clone()]);
+        let revoked_complete =
+            hub_viewbase::validate_complete_governance(account, &revoked_operations).unwrap();
+        let revoked_manifest = revoked_complete
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let mut revoked_card_body = card_body.clone();
+        revoked_card_body.manifest_id = revoked_manifest.manifest_id;
+        revoked_card_body.manifest_generation = revoked_manifest.id_body.generation;
+        let mut revoked_snapshot = snapshot.clone();
+        revoked_snapshot.manifest = revoked_manifest.clone();
+        revoked_snapshot.card = old.sign_hub_card(revoked_card_body).unwrap();
+        revoked_snapshot.commitment =
+            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &revoked_manifest,
+                &revoked_operations,
+            )
+            .unwrap();
+        let revoked_history = legacy
+            .prepare_account_restore_history(&revoked_snapshot, &revoked_operations)
+            .unwrap();
+        let resurrection = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                inbox,
+                revoked_manifest.id_body.governance_heads.clone(),
+                2,
+            )
+            .unwrap();
+        assert!(
+            legacy
+                .repair_initialized_account_recovery(
+                    &revoked_history,
+                    &resurrection,
+                    device_binding,
+                    100
+                )
+                .is_err(),
+            "authenticated union revocation cannot be undone with same-generation authorization"
+        );
+        assert_eq!(
+            legacy.governance().frontier(account).unwrap(),
+            original_heads
+        );
+        assert!(
+            legacy
+                .hub_cards()
+                .local_route_for_authority_refresh(account)
+                .unwrap()
+                .is_none()
+        );
+        let revoked_dir = tempfile::tempdir().unwrap();
+        let revoked_store = Store::open(Some(revoked_dir.path())).unwrap();
+        revoked_store.install_initial_identity(&initial).unwrap();
+        revoked_store
+            .governance()
+            .merge_closure(
+                &revoked_operations,
+                revoked_manifest.id_body.governance_heads.as_slice(),
+            )
+            .unwrap();
+        assert!(
+            revoked_store
+                .refresh_initialized_account_recovery_route(&revoked_history, device_binding)
+                .is_err(),
+            "floor-only path also rejects a genuinely revoked exact device"
+        );
+        assert!(
+            revoked_store
+                .hub_cards()
+                .local_route_for_authority_refresh(account)
+                .unwrap()
+                .is_none()
+        );
+        let union_child = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                inbox,
+                GovernanceRefs::new(union_heads.clone()).unwrap(),
+                1,
+            )
+            .unwrap();
+        let repaired = legacy
+            .repair_initialized_account_recovery(&verified, &union_child, device_binding, 100)
+            .unwrap();
+        assert_eq!(
+            legacy.governance().frontier(account).unwrap(),
+            vec![union_child.unsigned.governance_op_id]
+        );
+        assert_eq!(
+            repaired.id_body.governance_heads.as_slice(),
+            &[union_child.unsigned.governance_op_id]
+        );
+        assert_eq!(legacy.local_identity().unwrap(), Some(original_identity));
+        assert!(legacy.pending_account_restore().unwrap().is_none());
+        assert_eq!(
+            legacy
+                .hub_cards()
+                .local_route_for_authority_refresh(account)
+                .unwrap(),
+            Some(old_card.clone())
+        );
+        drop(legacy);
+        let legacy = Store::open(Some(legacy_dir.path())).unwrap();
+        assert_eq!(legacy.local_identity().unwrap(), Some(original_identity));
+        assert_eq!(
+            legacy
+                .governance()
+                .get(account, union_child.unsigned.governance_op_id)
+                .unwrap()
+                .unwrap()
+                .unsigned
+                .id_body
+                .parents
+                .as_slice(),
+            union_heads.as_slice()
+        );
+        FAIL_AFTER_INSTALL.with(|fail| fail.set(true));
+        assert!(
+            store
+                .finalize_account_restore(1, &verified, &child, device_binding, 100)
+                .is_err()
+        );
+        assert_eq!(
+            store.pending_account_restore().unwrap().unwrap().phase,
+            AccountRestoreJournalPhase::Activating
+        );
+        assert!(
+            crate::identity_init::current_identity_marker(&store)
+                .unwrap()
+                .is_none(),
+            "the injected crash precedes marker publication"
+        );
+        drop(store);
+        let store = Store::open(Some(dir.path())).unwrap();
+        let identity = store.local_identity().unwrap().unwrap();
+        assert_eq!(identity.kind(), crate::LocalIdentityKind::Restored);
+        assert_eq!(identity.device_id(), device.device_id());
+        assert_eq!(
+            store.governance().frontier(account).unwrap(),
+            vec![child.unsigned.governance_op_id]
+        );
+        assert_eq!(
+            store
+                .hub_cards()
+                .local_route_for_authority_refresh(account)
+                .unwrap(),
+            Some(old_card)
+        );
+        assert!(
+            store.complete_account_restore(2).is_err(),
+            "old signer route is not activation completion"
+        );
+        let manifest = store
+            .manifests()
+            .get_trusted(account, identity.manifest_id())
+            .unwrap()
+            .unwrap();
+        let mut new_body = card_body;
+        new_body.signer_device_id = device.device_id();
+        new_body.signer_public_key = device.signing_key().public_key();
+        new_body.iroh_endpoint_id = endpoint.endpoint_id();
+        new_body.manifest_id = manifest.manifest_id;
+        new_body.manifest_generation = manifest.id_body.generation;
+        let new_card = device.sign_hub_card(new_body).unwrap();
+        let mut operations = history;
+        operations.push(child);
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        let trusted = catalog.validated_manifest(manifest.manifest_id).unwrap();
+        let verified_card = hub_crypto::verify_hub_card(&new_card, &manifest).unwrap();
+        store
+            .hub_cards()
+            .put_current_local_route(&trusted, &verified_card, 101)
+            .unwrap();
+        let ready = store.complete_account_restore(2).unwrap();
+        assert_eq!(ready.phase, AccountRestoreJournalPhase::Ready);
+        assert_eq!(ready.attempt_generation, 3);
+        assert!(store.pending_restore_material().unwrap().is_none());
+        assert!(!crate::identity_init::has_pending_install(&store).unwrap());
+        let read = store.database().begin_read().unwrap();
+        let raw = read
+            .open_table(schema::PENDING_ACCOUNT_RESTORE)
+            .unwrap()
+            .get(KEY)
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        drop(read);
+        let journal: Journal = postcard::from_bytes(&raw).unwrap();
+        assert!(journal.root.is_empty() && journal.device.is_empty());
+        // A later normal password reseal changes vault bytes. Ready startup
+        // must not reinstall the journal's old encrypted credential copies.
+        let root_key = crate::VaultKey::new(account, VaultRecordKind::Root);
+        let root_session = store
+            .vault()
+            .unlock_root_password(root_key, &password, 200)
+            .unwrap();
+        let replacement_password = VaultPassword::new("restore-finalization-resealed");
+        let resealed =
+            VaultRecord::seal_root_password(&words, &replacement_password, &mut entropy).unwrap();
+        // The public vault reseal API performs the normal revision CAS.
+        let expected = store.vault().load(root_key).unwrap();
+        store.vault().replace_exact(&expected, &resealed).unwrap();
+        drop(root_session);
+        drop(store);
+        let reopened = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(reopened.pending_account_restore().unwrap(), Some(ready));
+        assert!(reopened.pending_restore_material().unwrap().is_none());
+        assert_eq!(
+            reopened
+                .vault()
+                .load(root_key)
+                .unwrap()
+                .record()
+                .encode()
+                .unwrap(),
+            resealed.encode().unwrap()
+        );
+    }
+
+    fn initialized_schema_100_store() -> (tempfile::TempDir, AccountId, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let mut entropy = Entropy(70);
+        let words = AccountMnemonic::generate(&mut entropy).unwrap();
+        let root = words.derive_root_signing_key().unwrap();
+        let account = root.account_id();
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let endpoint = IrohEndpointSecret::generate(&mut entropy).unwrap();
+        let password = VaultPassword::new("schema-100-restore-upgrade");
+        let root_vault = VaultRecord::seal_root_password(&words, &password, &mut entropy).unwrap();
+        let device_vault =
+            VaultRecord::seal_device_password(account, &device, &endpoint, &password, &mut entropy)
+                .unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                words.derive_recovery_material().unwrap().mailbox_inbox_id(),
+                hub_core::governance::GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap();
+        let identity = crate::InitialIdentity::new(
+            root_vault.clone(),
+            device_vault.clone(),
+            authorization.clone(),
+        )
+        .unwrap();
+        store.install_initial_identity(&identity).unwrap();
+        let operation = hub_core::codec::encode_canonical_body(&authorization).unwrap();
+        let write = store.database().begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 100);
+        write.commit().unwrap();
+        drop(store);
+        (
+            dir,
+            account,
+            root_vault.encode().unwrap(),
+            device_vault.encode().unwrap(),
+            operation,
+        )
+    }
+    fn assert_initialized_upgrade(
+        store: &Store,
+        account: AccountId,
+        root: &[u8],
+        device: &[u8],
+        authorization: &[u8],
+    ) {
+        assert_eq!(store.schema_version().unwrap(), 101);
+        assert!(store.pending_account_restore().unwrap().is_none());
+        let identity = store.local_identity().unwrap().unwrap();
+        assert_eq!(identity.account_id(), account);
+        assert_eq!(
+            store
+                .vault()
+                .load(crate::VaultKey::new(account, VaultRecordKind::Root))
+                .unwrap()
+                .record()
+                .encode()
+                .unwrap(),
+            root
+        );
+        assert_eq!(
+            store
+                .vault()
+                .load(crate::VaultKey::new(account, VaultRecordKind::Device))
+                .unwrap()
+                .record()
+                .encode()
+                .unwrap(),
+            device
+        );
+        assert_eq!(
+            hub_core::codec::encode_canonical_body(
+                &store
+                    .governance()
+                    .get(account, identity.governance_op_id())
+                    .unwrap()
+                    .unwrap()
+            )
+            .unwrap(),
+            authorization
+        );
+    }
+    #[test]
+    fn schema_100_to_101_keeps_initialized_identity_credentials_and_governance() {
+        let (dir, account, root, device, authorization) = initialized_schema_100_store();
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_initialized_upgrade(&store, account, &root, &device, &authorization);
+    }
+    #[test]
+    fn failed_restore_journal_migration_keeps_schema_100_and_retries_without_data_loss() {
+        let (dir, account, root, device, authorization) = initialized_schema_100_store();
+        crate::schema_init::fail_next_migration();
+        assert!(Store::open(Some(dir.path())).is_err());
+        let database = redb::Database::open(dir.path().join("hub.redb")).unwrap();
+        let read = database.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(schema::META)
+                .unwrap()
+                .get(schema::SCHEMA_VERSION_KEY)
+                .unwrap()
+                .unwrap()
+                .value(),
+            100
+        );
+        assert!(
+            read.open_table(schema::PENDING_ACCOUNT_RESTORE).is_err(),
+            "failed migration leaves the exact old table set"
+        );
+        drop(read);
+        drop(database);
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_initialized_upgrade(&store, account, &root, &device, &authorization);
     }
     #[test]
     fn sealed_restore_stages_without_authority_survives_restart_and_rejects_stale_attempts() {
@@ -401,11 +1662,28 @@ mod tests {
     }
 }
 pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
-    let Some(pending) = store.pending_restore_material()? else {
+    let Some(pending) = store.restore_journal()? else {
         return Ok(());
     };
-    crate::identity_init::ensure_vault(store, &pending.root_vault)?;
-    crate::identity_init::ensure_vault(store, &pending.device_vault)?;
+    if pending.status.phase == AccountRestoreJournalPhase::Ready {
+        return Ok(());
+    }
+    ensure_restore_vault(store, &pending.root_vault)?;
+    ensure_restore_vault(store, &pending.device_vault)?;
+    let read = store.database().begin_read()?;
+    let installed = read
+        .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+        .get(INSTALLED_KEY)?
+        .map(|row| {
+            postcard::from_bytes::<InstalledRestore>(row.value())
+                .map_err(|_| StoreError::IdentityInitCorrupt("installed restore decode"))
+        })
+        .transpose()?;
+    drop(read);
+    if let Some(installed) = installed {
+        let identity = restored_identity(store, &pending, &installed)?;
+        crate::identity_init::marker::ensure(store, &identity)?;
+    }
     if pending.status.retrying {
         let mut stopped = pending;
         stopped.status.retrying = false;
@@ -416,4 +1694,25 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
         write.commit()?;
     }
     Ok(())
+}
+
+// Unlock attempts update revision/throttle metadata while this journal remains
+// active. Recovery requires the exact sealed credentials, not unused metadata.
+fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<()> {
+    let key = crate::VaultKey::new(record.account_id(), record.kind());
+    match store.vault().load(key) {
+        Ok(existing) => {
+            if existing.record().encode().map_err(StoreError::VaultCodec)?
+                != record.encode().map_err(StoreError::VaultCodec)?
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            Ok(())
+        }
+        Err(StoreError::VaultNotFound) => store
+            .vault()
+            .create(record, hub_crypto::UnlockThrottle::default())
+            .map(drop),
+        Err(error) => Err(error),
+    }
 }
