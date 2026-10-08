@@ -14,6 +14,8 @@
   .mobile-shell[data-platform="mobile"] .mobile-header-action-space { box-sizing: border-box; flex: 0 0 48px; inline-size: 48px; min-inline-size: 48px; max-inline-size: 48px; block-size: 48px; min-block-size: 48px; max-block-size: 48px; padding: 0; margin: 0; border: 0; box-shadow: none; background: transparent; color: var(--hub-text-body); }
   .mobile-shell[data-platform="mobile"] .mobile-header-title { flex: 1; min-inline-size: 0; max-block-size: 48px; padding: 0; margin: 0; border: 0; box-shadow: none; background: transparent; color: var(--hub-text-body); }
   .mobile-shell[data-platform="mobile"] .mobile-title-fallback { display: block; margin: 0; padding: 0; font: 600 18px/24px var(--hub-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-shell[data-platform="mobile"] :is(.mobile-title-fallback, .mobile-header-primary)[hidden] { display: none; }
+  .mobile-header-primary, .mobile-header-primary > [data-mobile-host] { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 48px; }
   .mobile-shell[data-platform="mobile"] .mobile-route-header[hidden] { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search[hidden] { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search { flex: 0 0 48px; min-inline-size: 0; block-size: 48px; }
@@ -50,6 +52,9 @@
   .mobile-main-list { flex: 1; min-block-size: 0; overflow-y: auto; padding: var(--hub-space-3); }
   .mobile-shell[data-list="messages"] .mobile-stage-content { display: none; }
   .mobile-shell[data-list="spaces"] .mobile-stage-content { display: none; }
+  .mobile-shell:has(.mobile-home-actions) .mobile-stage-content { flex-direction: column; }
+  .mobile-shell[data-page="open"] .mobile-stage-content { flex-direction: column; }
+  :root[data-mobile-keyboard="open"] .mobile-tabs { display: none; }
   .mobile-shell[data-list="spaces"] .mobile-stage > .hub-scope-switcher.hub-part-root { flex: 1; min-block-size: 0; inline-size: 100%; block-size: auto; display: flex; align-items: stretch; justify-content: flex-start; overflow-y: auto; padding: 0; }
   .mobile-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); min-block-size: 56px; padding-block-end: var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)); flex: none; border-top: 1px solid var(--hub-border-quiet); background: var(--hub-surface-nav-solid); }
   .mobile-tabs button { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: var(--hub-space-1); min-inline-size: 0; min-block-size: 56px; padding: var(--hub-space-1); border: 0; background: transparent; color: var(--hub-text-secondary); font: var(--hub-type-caption); }

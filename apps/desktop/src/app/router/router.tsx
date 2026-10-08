@@ -1,6 +1,8 @@
 import { Navigate, createMemoryRouter, type RouteObject } from "react-router";
 
 import { DesktopShell } from "../shell/DesktopShell";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileYou } from "../../mobile/MobileYou";
 import { RouteError } from "./RouteError";
 import {
   productLocationState,
@@ -28,6 +30,10 @@ const retiredSettings = Object.keys(settingsRedirects) as RetiredSettingsSection
  * failure of the shell itself replaces the whole window.
  */
 const productRoutes: RouteObject[] = [
+  {
+    path: "you",
+    element: isMobileRuntime() ? <MobileYou /> : <Navigate to={productRoutePaths.home} replace />,
+  },
   {
     index: true,
     element: <Navigate to={productRoutePaths.home} replace />,
