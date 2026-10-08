@@ -563,6 +563,10 @@ export const scopedSpacesMessages = {
         return "The Space rejected this action.";
       case "scoped_space_full":
         return "This Space is full";
+      case "scoped_space_limit_reached":
+        return "Space limit reached (200). Leave a Space to join another.";
+      case "scoped_action_changed":
+        return "Things changed while this action was being prepared. Try again.";
       case "scoped_network_unavailable":
         return "The network is unavailable right now.";
       case "attachment_fetch_intent_changed":

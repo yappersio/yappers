@@ -538,6 +538,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Space bu işlemi reddetti.";
       case "scoped_space_full":
         return "Bu Space dolu";
+      case "scoped_space_limit_reached":
+        return "Space sınırına ulaştın (200). Başka birine katılmak için bir Space'ten ayrıl.";
+      case "scoped_action_changed":
+        return "Bu işlem hazırlanırken durum değişti. Tekrar dene.";
       case "scoped_network_unavailable":
         return "Ağ şu anda kullanılamıyor.";
       case "attachment_fetch_intent_changed":

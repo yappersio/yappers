@@ -160,6 +160,8 @@ export const peopleMessages = {
         return "This old short friend code is no longer supported. Ask for a new friend invite.";
       case "friend_network_unavailable":
         return "Connection is not ready.";
+      case "friend_limit_reached":
+        return "Friend limit reached (3,000). Remove a friend to add another.";
       case "friend_invite_service_unreachable":
         return "Your personal mailbox could not be reached. Keep Hub open and try again.";
       case "friend_invite_registration_rejected":

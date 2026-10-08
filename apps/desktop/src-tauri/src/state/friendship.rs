@@ -435,6 +435,11 @@ impl DesktopState {
 
     fn map_friend_network_error(&self, error: DesktopFriendNetworkError) -> DesktopStateError {
         self.revision.fetch_add(1, Ordering::AcqRel);
+        if let DesktopFriendNetworkError::Friend(ref error) = error
+            && friend_limit_reached(error)
+        {
+            return DesktopStateError::FriendLimitReached;
+        }
         if matches!(error, DesktopFriendNetworkError::Unconfigured) {
             DesktopStateError::FriendNetworkUnavailable
         } else {
@@ -462,6 +467,20 @@ impl DesktopState {
             delivery_state_degraded: delivery.delivery_state_degraded,
             network_refresh_failed,
         })
+    }
+}
+
+fn friend_limit_reached(error: &AccountFriendControlError) -> bool {
+    match error {
+        AccountFriendControlError::OperationAndRefreshFailed { operation, .. } => {
+            friend_limit_reached(operation)
+        }
+        AccountFriendControlError::Outbound(outbound) => matches!(
+            outbound.as_ref(),
+            hub_app::FriendControlOutboundError::Authoring(error)
+                if matches!(error.as_ref(), hub_app::AcceptFriendRequestError::FriendLimitReached { .. })
+        ),
+        _ => false,
     }
 }
 

@@ -151,6 +151,8 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Bu eski kısa arkadaş kodu artık desteklenmiyor. Yeni bir arkadaş daveti iste.";
       case "friend_network_unavailable":
         return "Bağlantı hazır değil.";
+      case "friend_limit_reached":
+        return "Arkadaş sınırına ulaştın (3.000). Yeni biri eklemek için bir arkadaşını çıkar.";
       case "friend_invite_service_unreachable":
         return "Kişisel posta kutuna ulaşılamadı. Hub'ı açık tut ve tekrar dene.";
       case "friend_invite_registration_rejected":

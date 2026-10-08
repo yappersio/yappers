@@ -50,6 +50,8 @@ pub(crate) enum ScopedErrorKind {
     NotFound,
     Rejected,
     SpaceFull,
+    SpaceLimitReached,
+    ActionChanged,
     NetworkUnavailable,
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
@@ -97,6 +99,8 @@ impl ScopedErrorKind {
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
             Self::SpaceFull => "scoped_space_full",
+            Self::SpaceLimitReached => "scoped_space_limit_reached",
+            Self::ActionChanged => "scoped_action_changed",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
@@ -805,6 +809,8 @@ pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError
 pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind {
     use ScopedRoomError as E;
     match error {
+        E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
+        E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
