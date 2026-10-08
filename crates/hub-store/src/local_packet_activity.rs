@@ -21,7 +21,7 @@ use hub_core::{
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
-use crate::{Store, StoreError, schema};
+use crate::{Store, StoreError, StoreResult, schema};
 
 /// The rows an account keeps; past it the oldest row is dropped in the same write (D3).
 pub const MAX_PACKET_ACTIVITY_ROWS: u64 = 20_000;
@@ -197,10 +197,15 @@ pub(crate) fn insert_in_write(
 ) -> Result<(), StoreError> {
     let encoded = encode_value(record)?;
     let mut table = write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
-    let replaced = table
+    let previous = table
         .insert(record.key().as_slice(), encoded.as_slice())?
-        .is_some();
-    if replaced {
+        .map(|value| decode_row(record.key().as_slice(), value.value()))
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("replaced packet activity row"))?;
+    if let Some(previous) = previous {
+        if previous.packet_id != record.packet_id {
+            crate::inbox::activity_receipts::evicted(write, &previous, &table)?;
+        }
         return Ok(());
     }
     let mut count = read_count(&table, record.account_id)?
@@ -214,11 +219,17 @@ pub(crate) fn insert_in_write(
             ))?
             .next_back()
             .transpose()?
-            .map(|(key, _)| key.value().to_vec())
+            .map(|(key, value)| {
+                let row = decode_row(key.value(), value.value())
+                    .map_err(|_| StoreError::Corrupt("evicted packet activity row"))?;
+                Ok::<_, StoreError>((key.value().to_vec(), row))
+            })
+            .transpose()?
             .ok_or(StoreError::Corrupt(
                 "packet activity count exceeds its rows",
             ))?;
-        table.remove(oldest.as_slice())?;
+        table.remove(oldest.0.as_slice())?;
+        crate::inbox::activity_receipts::evicted(write, &oldest.1, &table)?;
         count -= 1;
     }
     write_count(&mut table, record.account_id, count)
@@ -262,9 +273,15 @@ fn remove_in_write(
 ) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
     let key = row_key(account_id, created_at_ms, delivery_id, direction);
-    if table.remove(key.as_slice())?.is_none() {
+    let removed = table
+        .remove(key.as_slice())?
+        .map(|value| decode_row(key.as_slice(), value.value()))
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("removed packet activity row"))?;
+    let Some(removed) = removed else {
         return Ok(());
-    }
+    };
+    crate::inbox::activity_receipts::evicted(write, &removed, &table)?;
     let count = read_count(&table, account_id)?
         .checked_sub(1)
         .ok_or(StoreError::Corrupt(
@@ -529,3 +546,42 @@ pub enum PacketActivityStoreError {
 #[cfg(test)]
 #[path = "local_packet_activity_tests.rs"]
 mod tests;
+
+fn receipt_activity_key(receipt: &Receipt) -> [u8; ROW_KEY_BYTES] {
+    row_key(
+        receipt.unsigned.receiver_account,
+        receipt.unsigned.received_at_ms,
+        receipt.unsigned.delivery_id,
+        ActivityDirection::RECEIVED,
+    )
+}
+fn receipt_activity_matches(record: &PacketActivityRecord, receipt: &Receipt) -> bool {
+    record.direction == ActivityDirection::RECEIVED
+        && record.packet_id == receipt.unsigned.packet_id
+        && record.delivery_revision == receipt.unsigned.delivery_revision
+        && record.peer_account == receipt.unsigned.sender_account
+        && record.author_device_id == receipt.unsigned.receiving_device
+        && record.author_device_generation == receipt.unsigned.receiving_device_generation
+}
+pub(crate) fn has_received_receipt_in_table(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    receipt: &Receipt,
+) -> StoreResult<bool> {
+    let key = receipt_activity_key(receipt);
+    Ok(table
+        .get(key.as_slice())?
+        .and_then(|value| decode_row(key.as_slice(), value.value()).ok())
+        .is_some_and(|record| receipt_activity_matches(&record, receipt)))
+}
+pub(crate) fn has_received_receipt_in_write(
+    write: &WriteTransaction,
+    receipt: &Receipt,
+) -> StoreResult<bool> {
+    has_received_receipt_in_table(&write.open_table(schema::LOCAL_PACKET_ACTIVITY)?, receipt)
+}
+pub(crate) fn has_received_receipt_in_read(
+    read: &redb::ReadTransaction,
+    receipt: &Receipt,
+) -> StoreResult<bool> {
+    has_received_receipt_in_table(&read.open_table(schema::LOCAL_PACKET_ACTIVITY)?, receipt)
+}

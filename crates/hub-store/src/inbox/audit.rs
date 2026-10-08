@@ -214,11 +214,11 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     let mut expected_compaction = std::collections::BTreeMap::new();
     for entry in inbox.iter()? {
         let (key, value) = entry?;
-        inbox_bytes = inbox_bytes
-            .checked_add(value.value().len() as u64)
-            .ok_or(StoreError::Corrupt("inbox byte count overflow"))?;
         match key.value().first() {
             Some(&PACKET_KEY_PREFIX) => {
+                inbox_bytes = inbox_bytes
+                    .checked_add(value.value().len() as u64)
+                    .ok_or(StoreError::Corrupt("inbox byte count overflow"))?;
                 packet_count += 1;
                 let record = decode_inbox_record(value.value())
                     .map_err(|_| StoreError::Corrupt("inbox packet record is invalid"))?;
@@ -311,9 +311,6 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         if key.value().len() != 32 {
             return Err(StoreError::Corrupt("inbox receipt key is invalid"));
         }
-        inbox_bytes = inbox_bytes
-            .checked_add(value.value().len() as u64)
-            .ok_or(StoreError::Corrupt("inbox byte count overflow"))?;
         let indexed = super::codec::decode_indexed_receipt(value.value())
             .map_err(|_| StoreError::Corrupt("inbox receipt is invalid"))?;
         let receipt = indexed.receipt;

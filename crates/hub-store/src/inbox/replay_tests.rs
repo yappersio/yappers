@@ -1973,8 +1973,10 @@ fn replay_compaction_restart() {
 }
 
 #[test]
-fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
-    const TOTAL_PACKETS: u64 = 12_500;
+fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_receipts_and_bounded_activity()
+ {
+    let live_limit = super::usage::test_live_byte_limit(256 * 1024);
+    const TOTAL_PACKETS: u64 = 21_000;
     const BATCH_SIZE: usize = 100;
     const BATCH_SIZE_U64: u64 = BATCH_SIZE as u64;
     const TYPED_INTERVAL: u64 = 20;
@@ -2160,15 +2162,7 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
                 .expect("live receipt index row must exist")
                 .value()
                 .len();
-            let usage = apply_usage_delta(
-                load_usage_in_write(&write).unwrap(),
-                0,
-                0,
-                0,
-                u64::try_from(removed_receipt_bytes).unwrap(),
-            )
-            .unwrap();
-            store_usage_in_write(&write, usage).unwrap();
+            assert!(removed_receipt_bytes > 0);
             write.commit().unwrap();
         }
 
@@ -2214,21 +2208,37 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.highest_seen, TOTAL_PACKETS);
-    // R-FRIEND-5: only the sender's window keeps its bindings once their packets are compacted;
-    // the older packets still answer from their receipts below.
+    // R01/ADR0056: compacted generic receipt evidence ends with its replay window.
     assert_eq!(snapshot.binding_count, super::repository::REPLAY_WINDOW);
     for (packet, expected_receipt) in &samples {
-        let duplicate = store
-            .inbox()
-            .receive_with_hook(
-                packet,
-                |_| panic!("compacted duplicate must not build a receipt"),
-                |_| Ok(()),
-                |_| panic!("compacted duplicate must not apply a payload effect"),
-            )
-            .unwrap();
-        assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
-        assert_eq!(&duplicate.receipt, expected_receipt);
+        if packet.envelope().packet_seq <= TOTAL_PACKETS - super::repository::REPLAY_WINDOW {
+            assert!(
+                store
+                    .inbox()
+                    .lookup_receipt(packet.envelope().packet_id)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                store
+                    .inbox()
+                    .lookup_authoritative_receipt(packet)
+                    .unwrap()
+                    .is_none()
+            );
+        } else {
+            let duplicate = store
+                .inbox()
+                .receive_with_hook(
+                    packet,
+                    |_| panic!("retained duplicate must not build a receipt"),
+                    |_| Ok(()),
+                    |_| panic!("retained duplicate must not apply a payload effect"),
+                )
+                .unwrap();
+            assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+            assert_eq!(&duplicate.receipt, expected_receipt);
+        }
     }
     assert_eq!(
         typed_effects.load(Ordering::SeqCst),
@@ -2237,9 +2247,9 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
 
     let read = store.database().begin_read().unwrap();
     let inbox = read.open_table(schema::INBOX).unwrap();
-    assert_eq!(inbox.len().unwrap(), TOTAL_PACKETS);
+    assert_eq!(inbox.len().unwrap(), super::repository::REPLAY_WINDOW);
     let receipts = read.open_table(INBOX_RECEIPTS).unwrap();
-    assert_eq!(receipts.len().unwrap(), TOTAL_PACKETS);
+    assert_eq!(receipts.len().unwrap(), super::repository::REPLAY_WINDOW);
     let bindings = read.open_table(REPLAY_BINDINGS).unwrap();
     assert_eq!(bindings.len().unwrap(), super::repository::REPLAY_WINDOW);
     let allocators = read.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
@@ -2261,6 +2271,115 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
             .count(),
         0
     );
+    drop(processing);
+    drop(compaction);
+    drop(allocator);
+    drop(allocators);
+    drop(bindings);
+    drop(receipts);
+    drop(inbox);
+    let live = super::usage::load_usage_in_read(&read).unwrap();
+    assert_eq!(live.packet_rows, 0);
+    assert_eq!(live.total_bytes, 0);
+    let (metadata, complete) = super::retention::snapshot_for_test(&read);
+    assert!(complete);
+    assert_eq!(metadata[0], super::repository::REPLAY_WINDOW);
+    assert_eq!(metadata[3], 0);
+    assert!(metadata[2] > 256 * 1024);
+    eprintln!(
+        "R01 live_bytes={} window_receipts={} metadata_bytes={} proof_receipts={}",
+        live.total_bytes, metadata[0], metadata[2], metadata[3]
+    );
+    let display = super::activity_receipts::snapshot(&read);
+    assert!(display[0] <= crate::MAX_PACKET_ACTIVITY_ROWS);
+    assert_eq!(
+        display[0],
+        crate::MAX_PACKET_ACTIVITY_ROWS - super::repository::REPLAY_WINDOW
+    );
+    drop(read);
+    assert!(
+        store
+            .inbox()
+            .lookup_activity_display_receipt(samples[0].0.envelope().packet_id)
+            .unwrap()
+            .is_none(),
+        "activity eviction retained an unreferenced display copy"
+    );
+    let display_receipt = store
+        .inbox()
+        .lookup_activity_display_receipt(samples[1].0.envelope().packet_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(display_receipt, samples[1].1);
+    verify_receipt_for_manifest(&display_receipt, &fixture.receiver_manifest).unwrap();
+    assert!(
+        store
+            .inbox()
+            .lookup_authoritative_receipt(&samples[0].0)
+            .unwrap()
+            .is_none()
+    );
+    let payload = vec![41u8; 20 * 1024];
+    let first = fixture.packet_with_payload(
+        TOTAL_PACKETS + 1,
+        201,
+        0,
+        "application/octet-stream",
+        &payload,
+    );
+    let first_outcome = store
+        .inbox()
+        .receive(&first, |context| Ok(fixture.verified_receipt(context)))
+        .unwrap();
+    let read = store.database().begin_read().unwrap();
+    let first_bytes = super::usage::load_usage_in_read(&read).unwrap().total_bytes;
+    drop(read);
+    live_limit.set(first_bytes * 4);
+    for index in 2..=4 {
+        let packet = fixture.packet_with_payload(
+            TOTAL_PACKETS + index,
+            200 + index as u8,
+            0,
+            "application/octet-stream",
+            &payload,
+        );
+        fixture.receive(&store, &packet);
+    }
+    let read = store.database().begin_read().unwrap();
+    assert_eq!(
+        super::usage::load_usage_in_read(&read).unwrap().total_bytes,
+        first_bytes * 4
+    );
+    drop(read);
+    let overflow = fixture.packet_with_payload(
+        TOTAL_PACKETS + 5,
+        205,
+        0,
+        "application/octet-stream",
+        &payload,
+    );
+    assert!(matches!(
+        store
+            .inbox()
+            .receive(&overflow, |context| Ok(fixture.verified_receipt(context))),
+        Err(InboxStoreError::ByteQuotaExceeded)
+    ));
+    let claims = store
+        .inbox()
+        .claim_pending_processing(40_000, 50_000, 100)
+        .unwrap();
+    for claim in claims {
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+    }
+    assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 4);
+    fixture.receive(&store, &overflow);
+    assert!(first_outcome.receipt.unsigned.receipt_seq > TOTAL_PACKETS);
+    super::audit_inbox(store.database()).unwrap();
 }
 
 fn replay_authoritative_bytes(read: &redb::ReadTransaction) -> u64 {
@@ -2407,9 +2526,9 @@ fn a_flood_of_distinct_senders_leaves_a_new_sender_admitted() {
 }
 
 /// R-FRIEND-5, R-STORE-5: a delivery refused in its own transaction leaves no replay row and no
-/// activity record, and a repeat of it is answered from the receipt index.
+/// activity record or permanent receipt. A repeat is decided anew.
 #[test]
-fn a_refused_delivery_keeps_only_its_receipt() {
+fn a_refused_delivery_keeps_no_packet_binding_receipt_or_activity_and_can_be_decided_again() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -2431,12 +2550,19 @@ fn a_refused_delivery_keeps_only_its_receipt() {
             .unwrap(),
         0
     );
+    assert!(
+        store
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
     let repeat = store
         .inbox()
         .receive(&packet, |context| Ok(fixture.verified_receipt(context)))
         .unwrap();
-    assert_eq!(repeat.kind, InboxReceiveKind::DuplicateDelivery);
-    assert_eq!(repeat.receipt, receipt);
+    assert_eq!(repeat.kind, InboxReceiveKind::NewDelivery);
+    assert!(repeat.receipt.unsigned.receipt_seq > receipt.unsigned.receipt_seq);
     super::audit_inbox(store.database()).unwrap();
 }
 
@@ -2676,4 +2802,207 @@ fn manifest(
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
+}
+
+#[test]
+fn schema_101_retention_upgrade_rolls_back_then_backfills_orphans_and_retries_only_ambiguous_delivery()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let old = fixture.packet(1, 181, 0);
+    let old_receipt = fixture.receive(&store, &old);
+    let saved_delivery = {
+        let read = store.database().begin_read().unwrap();
+        read.open_table(schema::INBOX)
+            .unwrap()
+            .get(delivery_key(old.envelope().delivery_id).as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec()
+    };
+    let claims = store
+        .inbox()
+        .claim_pending_processing(10_000, 20_000, 100)
+        .unwrap();
+    for claim in claims {
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+    }
+    assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 1);
+    let high = fixture.packet(super::repository::REPLAY_WINDOW + 2, 182, 0);
+    fixture.receive(&store, &high);
+    let claims = store
+        .inbox()
+        .claim_pending_processing(10_000, 20_000, 100)
+        .unwrap();
+    for claim in claims {
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+    }
+    assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 1);
+    let database_path = store.database_path().to_path_buf();
+    drop(store);
+    // Exact schema101 encodings from genuinely received packets: old transport
+    // metadata outlived its replay binding in that schema, without a live payload.
+    let database = redb::Database::create(&database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    write.delete_table(schema::INBOX_RETENTION).unwrap();
+    let encoded = super::codec::encode_receipt_bytes(
+        &hub_core::codec::encode_canonical_body(&old_receipt).unwrap(),
+        super::codec::derive_envelope_commitment(old.envelope()).unwrap(),
+    )
+    .unwrap();
+    write
+        .open_table(schema::INBOX_RECEIPTS)
+        .unwrap()
+        .insert(
+            old.envelope().packet_id.as_bytes().as_slice(),
+            encoded.as_slice(),
+        )
+        .unwrap();
+    write
+        .open_table(schema::INBOX)
+        .unwrap()
+        .insert(
+            delivery_key(old.envelope().delivery_id).as_slice(),
+            saved_delivery.as_slice(),
+        )
+        .unwrap();
+    write
+        .open_table(schema::META)
+        .unwrap()
+        .insert(schema::SCHEMA_VERSION_KEY, 101)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    crate::schema_init::fail_next_migration();
+    assert!(Store::open(Some(temp.path())).is_err());
+    let database = redb::Database::create(&database_path).unwrap();
+    {
+        let read = database.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(schema::META)
+                .unwrap()
+                .get(schema::SCHEMA_VERSION_KEY)
+                .unwrap()
+                .unwrap()
+                .value(),
+            101
+        );
+        assert_eq!(
+            read.open_table(schema::INBOX_RECEIPTS)
+                .unwrap()
+                .get(old.envelope().packet_id.as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+            encoded.as_slice()
+        );
+    }
+    drop(database);
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::schema_init::CURRENT_SCHEMA_VERSION
+    );
+    let read = store.database().begin_read().unwrap();
+    let usage = super::usage::load_usage_in_read(&read).unwrap();
+    assert_eq!(usage.packet_rows, 0);
+    assert_eq!(usage.total_bytes, 0);
+    assert!(super::retention::pending_in_read(&read).unwrap());
+    drop(read);
+    assert!(
+        store
+            .inbox()
+            .lookup_authoritative_receipt(&old)
+            .unwrap()
+            .is_none(),
+        "legacy orphan receipt became authoritative"
+    );
+    let same_delivery = fixture.packet(super::repository::REPLAY_WINDOW + 3, 181, 1);
+    assert!(matches!(
+        store.inbox().receive(&same_delivery, |_| panic!(
+            "backfill ambiguity must not sign a receipt"
+        )),
+        Err(InboxStoreError::RetentionBackfillPending)
+    ));
+    let unrelated = fixture.packet(super::repository::REPLAY_WINDOW + 4, 183, 0);
+    fixture.receive(&store, &unrelated); // fresh IDs do not wait for unrelated historical metadata.
+    for _ in 0..16 {
+        let read = store.database().begin_read().unwrap();
+        let pending = super::retention::pending_in_read(&read).unwrap();
+        drop(read);
+        if !pending {
+            break;
+        }
+        store.inbox().compact_processed_payloads(100).unwrap();
+    }
+    let read = store.database().begin_read().unwrap();
+    assert!(!super::retention::pending_in_read(&read).unwrap());
+    drop(read);
+    assert!(
+        store
+            .inbox()
+            .lookup_receipt(old.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
+    let accepted = store
+        .inbox()
+        .receive(&same_delivery, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap();
+    assert_eq!(accepted.kind, InboxReceiveKind::NewDelivery);
+    assert!(accepted.receipt.unsigned.receipt_seq > old_receipt.unsigned.receipt_seq);
+    let duplicate = store
+        .inbox()
+        .receive(&same_delivery, |_| {
+            panic!("retained receipt must be reused")
+        })
+        .unwrap();
+    assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+    assert_eq!(duplicate.receipt, accepted.receipt);
+    super::audit_inbox(store.database()).unwrap();
+    // A corrupt derived header resets only cache indexes, boundedly. Signed
+    // receipt/payload/replay evidence remains available throughout and across open.
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::INBOX_RETENTION)
+        .unwrap()
+        .insert(b"usage".as_slice(), &[99u8][..])
+        .unwrap();
+    write.commit().unwrap();
+    drop(store);
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .inbox()
+            .lookup_authoritative_receipt(&same_delivery)
+            .unwrap(),
+        Some(accepted.receipt)
+    );
+    for _ in 0..16 {
+        let read = reopened.database().begin_read().unwrap();
+        let pending = super::retention::pending_in_read(&read).unwrap();
+        drop(read);
+        if !pending {
+            break;
+        }
+        reopened.inbox().compact_processed_payloads(100).unwrap();
+    }
+    let read = reopened.database().begin_read().unwrap();
+    assert!(!super::retention::pending_in_read(&read).unwrap());
+    drop(read);
+    super::audit_inbox(reopened.database()).unwrap();
 }

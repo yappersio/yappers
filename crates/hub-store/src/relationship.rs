@@ -11,7 +11,9 @@ pub(crate) mod reservation;
 mod sync;
 
 pub(crate) use audit::audit;
-pub(crate) use publication::publish_authored_relationship_in_write;
+pub(crate) use publication::{
+    publish_authored_relationship_in_write, receipt_pin_for_publication_row,
+};
 pub(crate) use repository::{
     durable_write, persist_usage, read_account_usage, read_directory_usage,
 };

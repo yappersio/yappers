@@ -401,12 +401,13 @@ fn validate_prepared_sender_authority(
 #[allow(clippy::too_many_arguments)]
 /// Keeps nothing of a new delivery its caller refused in the same transaction -- a friend
 /// request muted at a limit (R-FRIEND-5, R-STORE-5): its inbox packet and delivery rows, its
-/// replay binding and its queued activity publication go, and only its receipt and the receipt
-/// sequence stay, so a repeat of the packet is still answered from the receipt index.
+/// replay binding, cached receipt and queued activity publication go. Only the local
+/// receipt-sequence allocator stays; a retried refused packet is decided anew.
 pub(crate) fn forget_refused_delivery_in_write(
     write: &WriteTransaction,
     envelope: &PacketEnvelope,
 ) -> Result<(), InboxStoreError> {
+    super::retention::forget_refused(write, envelope.packet_id)?;
     let packet_key = packet_key(envelope.packet_id);
     let delivery_key = delivery_key(envelope.delivery_id);
     let (record, removed_bytes) = {
@@ -423,7 +424,8 @@ pub(crate) fn forget_refused_delivery_in_write(
             .remove(delivery_key.as_slice())
             .map_err(StoreError::from)?
             .map_or(0, |value| value.value().len());
-        (record, packet_bytes + delivery)
+        let _ = delivery;
+        (record, packet_bytes)
     };
     if record.envelope != *envelope {
         return Err(InboxStoreError::PacketConflict);
@@ -1612,6 +1614,7 @@ impl<'store> InboxRepository<'store> {
         let receiver = verified.receiver_selector();
         let envelope = verified.envelope();
         validate_receiver(envelope, receiver)?;
+        super::retention::maintain_in_write(write, super::retention::TURN_ROWS)?;
         let canonical_envelope = encode_canonical_body(envelope)?;
         let packet_key = packet_key(envelope.packet_id);
         let existing = {
@@ -1674,7 +1677,7 @@ impl<'store> InboxRepository<'store> {
                 kind: InboxReceiveKind::DuplicateDelivery,
             });
         }
-        // A packet whose binding was pruned, or never kept because it was refused, still answers
+        // Explicit class3 publication proof can outlive the generic replay window and answers
         // from its permanent receipt.
         if let Some(receipt) = lookup_indexed_receipt(write, envelope)? {
             validate_receipt(envelope, receiver, None, &receipt)?;
@@ -1693,6 +1696,12 @@ impl<'store> InboxRepository<'store> {
                 .map_err(StoreError::from)?
                 .map(|value| decode_delivery_binding(value.value()))
                 .transpose()?
+        };
+        let prior_delivery = match prior_delivery {
+            Some(prior) if super::retention::delivery_retained(write, envelope.delivery_id)? => {
+                Some(prior)
+            }
+            _ => None,
         };
         let expected_delivery = DeliveryBinding {
             sender,
@@ -1750,13 +1759,8 @@ impl<'store> InboxRepository<'store> {
         let encoded_delivery = prior_delivery
             .is_none()
             .then(|| encode_delivery_binding(expected_delivery));
-        let added_bytes = u64::try_from(complete.len())
-            .and_then(|bytes| u64::try_from(encoded_receipt.len()).map(|receipt| bytes + receipt))
-            .and_then(|bytes| {
-                u64::try_from(encoded_delivery.as_ref().map_or(0, |bytes| bytes.len()))
-                    .map(|delivery| bytes + delivery)
-            })
-            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
+        let added_bytes =
+            u64::try_from(complete.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
         let usage =
             reserve_inbox_usage_for_new_rows(write, 1, added_bytes, disposition.capacity_class())?;
 
@@ -1792,8 +1796,8 @@ impl<'store> InboxRepository<'store> {
                 ));
             }
         }
-        record_replay_in_write(write, envelope, packet_binding)?;
         persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded_receipt)?;
+        record_replay_in_write(write, envelope, packet_binding)?;
         persist_receipt_sequence(write, receiver, receipt_seq)?;
         store_usage_in_write(write, usage)?;
         crate::local_packet_activity::insert_in_write(
@@ -1820,6 +1824,33 @@ impl<'store> InboxRepository<'store> {
             .transpose()
     }
 
+    /// Signed copies for the bounded local activity feed only. This is never
+    /// admission, duplicate-delivery or mailbox acknowledgement evidence.
+    pub fn lookup_activity_display_receipt(
+        &self,
+        packet_id: PacketId,
+    ) -> Result<Option<Receipt>, InboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let receipt = read
+            .open_table(schema::INBOX_RECEIPTS)
+            .map_err(StoreError::from)?
+            .get(packet_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_receipt(value.value()))
+            .transpose()?;
+        if let Some(receipt) = receipt
+            && crate::local_packet_activity::has_received_receipt_in_read(&read, &receipt)
+                .map_err(InboxStoreError::Store)?
+        {
+            return Ok(Some(receipt));
+        }
+        super::activity_receipts::lookup(&read, packet_id).map_err(InboxStoreError::Store)
+    }
+
     pub fn lookup_authoritative_receipt(
         &self,
         verified: &VerifiedPacket,
@@ -1838,6 +1869,8 @@ impl<'store> InboxRepository<'store> {
     /// Caller must validate the immutable authority carrier against `envelope`
     /// before using this receipt. No freshness or current-authority check belongs
     /// here: successful admission already made this exact envelope authoritative.
+    /// The generic receipt must still be retained by its replay window, live
+    /// packet or genuine publication proof. Display-only copies never qualify.
     pub fn lookup_authoritative_receipt_for_exact_envelope(
         &self,
         envelope: &PacketEnvelope,
@@ -1879,6 +1912,19 @@ impl<'store> InboxRepository<'store> {
             return Ok(Some(record.receipt));
         }
         drop(inbox);
+        if !super::retention::pinned_in_read(&read, envelope.packet_id)? {
+            let bindings = read
+                .open_table(schema::REPLAY_BINDINGS)
+                .map_err(StoreError::from)?;
+            let binding = bindings
+                .get(replay_binding_key(sender_selector(envelope), envelope.packet_seq).as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_packet_binding(value.value()))
+                .transpose()?;
+            if binding != Some(packet_binding(envelope)) {
+                return Ok(None);
+            }
+        }
         let receipts = read
             .open_table(schema::INBOX_RECEIPTS)
             .map_err(StoreError::from)?;
@@ -2303,7 +2349,14 @@ impl<'store> InboxRepository<'store> {
         if !(1..=100).contains(&limit) {
             return Err(InboxStoreError::InvalidQueryLimit);
         }
-        // Nothing processed waits for compaction: an idle pass commits nothing (A-4).
+        let retention_pending = super::retention::pending_in_read(
+            &self
+                .store
+                .database()
+                .begin_read()
+                .map_err(StoreError::from)?,
+        )?;
+        // Nothing processed or backfill pending: an idle pass commits nothing (A-4).
         if self
             .store
             .database()
@@ -2314,10 +2367,12 @@ impl<'store> InboxRepository<'store> {
             .first()
             .map_err(StoreError::from)?
             .is_none()
+            && !retention_pending
         {
             return Ok(0);
         }
         let write = durable_write(self.store.database())?;
+        super::retention::maintain_in_write(&write, super::retention::TURN_ROWS)?;
         let indexed = {
             let index = write
                 .open_table(schema::INBOX_COMPACTION)
@@ -2503,6 +2558,8 @@ pub enum InboxStoreError {
     ReceiptSequenceExhausted,
     #[error("prepared receipt sequence changed before inbox commit")]
     PreparedReceiptStateChanged,
+    #[error("legacy receipt retention is being indexed; retry this delivery later")]
+    RetentionBackfillPending,
     #[error("inbox packet count quota exceeded")]
     CountQuotaExceeded,
     #[error("inbox byte quota exceeded")]

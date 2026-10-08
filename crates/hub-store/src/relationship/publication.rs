@@ -1967,6 +1967,13 @@ fn stage_in_write(
             .insert(event_key.as_slice(), event_bytes.as_slice())
             .map_err(StoreError::from)?;
     }
+    let mut receipt_witness = vec![if created_event_publication { 0 } else { 1 }];
+    receipt_witness.extend_from_slice(if created_event_publication {
+        event_key.as_slice()
+    } else {
+        packet_key.as_slice()
+    });
+    crate::inbox::retention::pin_receipt(write, staging.packet_id, &receipt_witness)?;
     quarantine::advance_frontier(write, frontier)?;
     persist_usage(write, &account_usage, &directory_usage)?;
     Ok(RelationshipStagingDisposition::Staged)
@@ -2606,5 +2613,30 @@ mod prepared_authority_source_tests {
                     .expect("HubCard prepare")
         );
         assert!(card_writer.contains("apply_prepared_sender_authority_in_write("));
+    }
+}
+
+/// Decodes one committed proof reference for bounded retention-index backfill.
+pub(crate) fn receipt_pin_for_publication_row(
+    key: &[u8],
+    value: &[u8],
+    event: bool,
+) -> Result<PacketId, RelationshipStoreError> {
+    if event {
+        let (local, event) = keys::decode_event_key(key)?;
+        Ok(decode_event_publication(key, value, local, event)?.first_packet_id)
+    } else {
+        let (local, packet) = keys::decode_publication_key(key)?;
+        let marker = decode_canonical_body::<RelationshipPublication>(value)
+            .map_err(|_| RelationshipStoreError::Corrupt("publication receipt pin marker"))?;
+        marker
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::Corrupt("publication receipt pin shape"))?;
+        if marker.local_account != local || marker.packet_id != packet {
+            return Err(RelationshipStoreError::Corrupt(
+                "publication receipt pin selector",
+            ));
+        }
+        Ok(packet)
     }
 }

@@ -58,7 +58,8 @@ pub(super) fn durable_write(
 /// its inbox packet does or while it is within [`REPLAY_WINDOW`] sequence numbers of the
 /// sender's highest: each new binding prunes the sender's bindings that left the window and
 /// whose packet is compacted, and compaction prunes its own out-of-window ones. An exact repeat
-/// of a pruned packet still answers from the permanent receipt index. So the replay state stays
+/// of a pruned generic packet is no longer covered; class3 publication evidence is kept
+/// separately. So the replay state stays
 /// bounded per sender, and no global count can lock out a new sender.
 pub(super) fn record_replay_in_write(
     write: &redb::WriteTransaction,
@@ -80,6 +81,11 @@ pub(super) fn record_replay_in_write(
             encoded.as_slice(),
         )
         .map_err(StoreError::from)?;
+    super::retention::anchor(
+        write,
+        envelope.packet_id,
+        replay_binding_key(sender, envelope.packet_seq).as_slice(),
+    )?;
     state.highest_seen = highest_seen;
     state.binding_count = increment(state.binding_count)?;
     usage.binding_rows = increment(usage.binding_rows)?;
@@ -260,10 +266,17 @@ fn remove_binding(
         .map_err(StoreError::from)?
         .remove(replay_binding_key(sender, sequence).as_slice())
         .map_err(StoreError::from)?
-        .map(|value| value.value().len() as u64);
-    let Some(bytes) = removed else {
+        .map(|value| {
+            Ok::<_, InboxStoreError>((
+                value.value().len() as u64,
+                decode_packet_binding(value.value())?,
+            ))
+        })
+        .transpose()?;
+    let Some((bytes, binding)) = removed else {
         return Ok(false);
     };
+    super::retention::forget_receipt(write, binding.packet_id)?;
     state.binding_count = state
         .binding_count
         .checked_sub(1)
@@ -343,6 +356,25 @@ pub(super) fn lookup_indexed_receipt_evidence(
     write: &redb::WriteTransaction,
     envelope: &PacketEnvelope,
 ) -> Result<Option<IndexedReceipt>, InboxStoreError> {
+    let live = write
+        .open_table(schema::INBOX)
+        .map_err(StoreError::from)?
+        .get(packet_key(envelope.packet_id).as_slice())
+        .map_err(StoreError::from)?
+        .is_some();
+    if !live && !super::retention::pinned_in_write(write, envelope.packet_id)? {
+        let bindings = write
+            .open_table(schema::REPLAY_BINDINGS)
+            .map_err(StoreError::from)?;
+        let binding = bindings
+            .get(replay_binding_key(sender_selector(envelope), envelope.packet_seq).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_packet_binding(value.value()))
+            .transpose()?;
+        if binding != Some(packet_binding(envelope)) {
+            return Ok(None);
+        }
+    }
     let receipts = write
         .open_table(schema::INBOX_RECEIPTS)
         .map_err(StoreError::from)?;
@@ -378,7 +410,7 @@ pub(super) fn persist_missing_receipt(
     write: &redb::WriteTransaction,
     envelope: &PacketEnvelope,
     receipt: &Receipt,
-    capacity_class: InboxCapacityClass,
+    _capacity_class: InboxCapacityClass,
 ) -> Result<bool, InboxStoreError> {
     if let Some(indexed) = lookup_indexed_receipt(write, envelope)? {
         if indexed != *receipt {
@@ -388,14 +420,7 @@ pub(super) fn persist_missing_receipt(
     }
     let canonical = encode_canonical_body(receipt)?;
     let encoded = encode_receipt_bytes(&canonical, derive_envelope_commitment(envelope)?)?;
-    let usage = reserve_inbox_usage_for_new_rows(
-        write,
-        0,
-        u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
-        capacity_class,
-    )?;
     persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded)?;
-    store_usage_in_write(write, usage)?;
     Ok(true)
 }
 
@@ -410,6 +435,9 @@ pub(super) fn persist_preaccounted_new_receipt_bytes(
     receipts
         .insert(packet_id.as_bytes().as_slice(), encoded)
         .map_err(StoreError::from)?;
+    drop(receipts);
+    let receipt = decode_indexed_receipt(encoded)?.receipt;
+    super::retention::register_receipt(write, &receipt, encoded.len())?;
     Ok(())
 }
 

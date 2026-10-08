@@ -145,7 +145,12 @@ impl<'app> NetworkActivityUseCases<'app> {
         account_id: AccountId,
         record: &PacketActivityRecord,
     ) -> Result<Option<LocalActivityFact>, NetworkActivityError> {
-        let Some(receipt) = self.app.store().inbox().lookup_receipt(record.packet_id)? else {
+        let Some(receipt) = self
+            .app
+            .store()
+            .inbox()
+            .lookup_activity_display_receipt(record.packet_id)?
+        else {
             return Ok(None);
         };
         let unsigned = &receipt.unsigned;

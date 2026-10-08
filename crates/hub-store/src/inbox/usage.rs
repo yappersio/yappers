@@ -165,11 +165,34 @@ pub(super) const fn admission_limits(capacity_class: InboxCapacityClass) -> (u64
     }
 }
 
+#[cfg(test)]
+thread_local! { static TEST_LIVE_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+pub(super) struct TestLiveByteLimit(Option<u64>);
+#[cfg(test)]
+impl TestLiveByteLimit {
+    pub(super) fn set(&self, bytes: u64) {
+        TEST_LIVE_BYTES.set(Some(bytes));
+    }
+}
+#[cfg(test)]
+impl Drop for TestLiveByteLimit {
+    fn drop(&mut self) {
+        TEST_LIVE_BYTES.set(self.0);
+    }
+}
+#[cfg(test)]
+pub(super) fn test_live_byte_limit(bytes: u64) -> TestLiveByteLimit {
+    TestLiveByteLimit(TEST_LIVE_BYTES.replace(Some(bytes)))
+}
+
 pub(super) fn enforce_usage_limits(
     usage: InboxUsage,
     capacity_class: InboxCapacityClass,
 ) -> Result<(), InboxStoreError> {
     let (packet_limit, byte_limit) = admission_limits(capacity_class);
+    #[cfg(test)]
+    let byte_limit = TEST_LIVE_BYTES.get().unwrap_or(byte_limit);
     if usage.packet_rows > packet_limit {
         return Err(InboxStoreError::CountQuotaExceeded);
     }
@@ -182,22 +205,22 @@ pub(super) fn enforce_usage_limits(
 fn derive_usage_in_write(write: &redb::WriteTransaction) -> StoreResult<InboxUsage> {
     let inbox = write.open_table(schema::INBOX)?;
     let mut usage = InboxUsage::zero();
-    for entry in inbox.iter()? {
-        let (key, value) = entry?;
-        usage.total_bytes = checked_add_bytes(usage.total_bytes, value.value().len())?;
-        if key.value().first() == Some(&PACKET_KEY_PREFIX) {
-            usage.packet_rows = usage
-                .packet_rows
-                .checked_add(1)
-                .ok_or(StoreError::Corrupt("inbox packet usage count overflow"))?;
-        }
-    }
-
-    let receipts = write.open_table(schema::INBOX_RECEIPTS)?;
-    for entry in receipts.iter()? {
+    let start = [PACKET_KEY_PREFIX];
+    let mut end = [0xff; 33];
+    end[0] = PACKET_KEY_PREFIX;
+    let range: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
+        std::ops::Bound::Included(start.as_slice()),
+        std::ops::Bound::Included(end.as_slice()),
+    );
+    for entry in inbox.range::<&[u8]>(range)? {
         let (_, value) = entry?;
         usage.total_bytes = checked_add_bytes(usage.total_bytes, value.value().len())?;
+        usage.packet_rows = usage
+            .packet_rows
+            .checked_add(1)
+            .ok_or(StoreError::Corrupt("inbox packet usage count overflow"))?;
     }
+
     Ok(usage)
 }
 

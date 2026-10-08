@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 188] = [
+const EXPECTED_TABLES: [&str; 189] = [
     "pending_account_restore",
     "room_support_documents",
     "room_support_selectors",
@@ -127,6 +127,7 @@ const EXPECTED_TABLES: [&str; 188] = [
     "inbox_processing",
     "inbox_compaction",
     "inbox_usage",
+    "inbox_retention",
     "replay",
     "replay_bindings",
     "replay_usage",
@@ -263,7 +264,7 @@ const EXPECTED_TABLES: [&str; 188] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 101);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 102);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

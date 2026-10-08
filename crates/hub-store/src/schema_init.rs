@@ -4,6 +4,7 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 102 (R01): independent receipt retention metadata, lazily indexed in bounded batches.
 /// Schema 101 (R-PAIR-5): sealed pending restore journal, empty; migration authorizes no device.
 /// Schema 100 (MC2): optional bounded member-count cache rows; starts empty and never
 /// scans history or changes governance standings while opening a store.
@@ -58,7 +59,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 101;
+pub const CURRENT_SCHEMA_VERSION: u64 = 102;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -77,7 +78,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 26] = [
+static MIGRATIONS: [Migration; 27] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -378,6 +379,15 @@ static MIGRATIONS: [Migration; 26] = [
             Ok(())
         },
     },
+    Migration {
+        from: 101,
+        added_tables: &["inbox_retention"],
+        removed_tables: &[],
+        apply: |write| {
+            crate::inbox::retention::initialize_in_write(write, false)?;
+            crate::inbox::usage::initialize_or_repair_usage_in_write(write, false)
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -446,6 +456,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     if fresh {
         rebuild_inbox_derived_rows_in_write(&write, true)?;
     }
+    crate::inbox::retention::initialize_in_write(&write, fresh)?;
     crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
     initialize_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
@@ -502,6 +513,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PACKET_EVIDENCE_USAGE)?;
     write.open_table(schema::INBOX)?;
     write.open_table(schema::INBOX_USAGE)?;
+    write.open_table(schema::INBOX_RETENTION)?;
     write.open_table(schema::INBOX_PROCESSING)?;
     write.open_table(schema::INBOX_COMPACTION)?;
     write.open_table(schema::REPLAY)?;

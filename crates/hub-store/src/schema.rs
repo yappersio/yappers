@@ -243,6 +243,8 @@ pub(crate) const PACKET_SEQUENCES: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("packet_evidence_usage");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
+pub(crate) const INBOX_RETENTION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("inbox_retention");
 pub(crate) const INBOX_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_usage");
 pub(crate) const INBOX_PROCESSING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("inbox_processing");
@@ -474,7 +476,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 188] = [
+pub(crate) const TABLE_NAMES: [&str; 189] = [
     "pending_account_restore",
     "room_support_documents",
     "room_support_selectors",
@@ -529,6 +531,7 @@ pub(crate) const TABLE_NAMES: [&str; 188] = [
     "packet_evidence_usage",
     "inbox",
     "inbox_usage",
+    "inbox_retention",
     "inbox_processing",
     "inbox_compaction",
     "replay",
