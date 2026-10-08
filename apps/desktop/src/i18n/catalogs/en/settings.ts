@@ -58,7 +58,7 @@ export const settingsMessages = {
   motionSystem: "System",
   motionFull: "Full",
   motionReduced: "Reduced",
-  motionDescription: "How much Hub animates.",
+  motionDescription: "How much Yappers animates.",
   portals: "Portal transitions",
   portalsFull: "Full",
   portalsQuick: "Quick",

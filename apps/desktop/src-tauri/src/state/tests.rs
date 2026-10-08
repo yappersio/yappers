@@ -1,6 +1,34 @@
 use super::*;
 
 #[cfg(windows)]
+#[tokio::test]
+async fn yappers_migration_keeps_legacy_account_and_recovery_words() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("IrohHub");
+    let new = root.path().join("io.yappers.app/store");
+    let state = DesktopState::open(Some(&old)).unwrap();
+    let created = state.create_account().await.unwrap();
+    let AccountSnapshot::Ready(before) = &created.snapshot.account else {
+        panic!("ready account")
+    };
+    let account_id = before.account_id.clone();
+    let words = created.backup_words.clone();
+    drop(created);
+    drop(state);
+    let result = crate::data_migration::migrate(&old, &new);
+    let reopened = DesktopState::open(Some(&result.path)).unwrap();
+    let AccountSnapshot::Ready(after) = reopened.snapshot().unwrap().account else {
+        panic!("account preserved")
+    };
+    assert_eq!(after.account_id, account_id);
+    assert_eq!(
+        reopened.resume_account_backup().await.unwrap().backup_words,
+        words
+    );
+    result.opened();
+}
+
+#[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 
 #[cfg(windows)]

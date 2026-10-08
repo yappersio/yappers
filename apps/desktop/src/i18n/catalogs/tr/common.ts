@@ -1,8 +1,8 @@
 import type { MessageCatalog } from "../../types";
 
 export const commonMessages: MessageCatalog["common"] = {
-  appName: "Hub",
-  appMark: "H",
+  appName: "Yappers",
+  appMark: "Y",
   close: "Kapat",
   back: "Geri",
   save: "Kaydet",

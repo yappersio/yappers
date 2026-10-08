@@ -8,6 +8,8 @@ pub mod audio;
 mod commands;
 mod composer_attachment_commands;
 mod content_signals;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod data_migration;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
@@ -68,13 +70,18 @@ pub fn run() {
     // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
     // the store open below meets the same failure and the startup error screen names it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let startup_guard = single_instance::prepare_context(&mut context)
+    let mut startup_guard = single_instance::prepare_context(&mut context)
         .inspect_err(|error| tracing::error!(%error, "desktop data folder could not be prepared"))
         .ok();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_data_dir = startup_guard
         .as_ref()
-        .map(|guard| guard.data_dir().to_path_buf());
+        .map(|guard| guard.data_dir().to_path_buf())
+        .or_else(data_migration::fallback_store_path);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let startup_migration = startup_guard
+        .as_mut()
+        .and_then(|guard| guard.migration.take());
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let startup_data_dir: Option<std::path::PathBuf> = None;
     let builder = tauri::Builder::default();
@@ -126,6 +133,8 @@ pub fn run() {
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            startup.set_migration(startup_migration);
             // R-DESK-3: a failed open never fails setup; the window opens on the startup error
             // screen, whose Retry opens the state again (`startup_recovery.rs`).
             let opened = tauri::async_runtime::block_on(startup.open());

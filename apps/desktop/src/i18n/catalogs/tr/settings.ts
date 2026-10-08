@@ -57,7 +57,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   motionSystem: "Sistem",
   motionFull: "Tam",
   motionReduced: "Azaltılmış",
-  motionDescription: "Hub'ın ne kadar hareket kullandığı.",
+  motionDescription: "Yappers'ın ne kadar hareket kullandığı.",
   portals: "Portal geçişleri",
   portalsFull: "Tam",
   portalsQuick: "Hızlı",
