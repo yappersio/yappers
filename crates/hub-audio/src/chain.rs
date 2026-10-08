@@ -177,6 +177,36 @@ mod speech_activity_tests {
         assert!(!capture_speech(0.8, false, Some(0.9)));
     }
     #[test]
+    fn actual_default_capture_chain_never_counts_subfloor_dither_as_speech() {
+        let mut chain = super::CaptureChain::new(crate::VoiceProcessingConfig::default()).unwrap();
+        chain.set_tuning(crate::VoiceTuning::default()).unwrap();
+        let mut noise = 0x9e37_79b9_u32;
+        let mut pcm = [0_i16; crate::FRAME_SAMPLES_PER_CHANNEL];
+        // Magnitudes 4..6 PCM16 have approximately -76dB RMS, below the existing
+        // -60dB input floor. Keep default RNNoise + AGC active, including warmup.
+        for tick in 0..600 {
+            for sample in &mut pcm {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let magnitude = 4 + (noise % 3) as i16;
+                *sample = if noise & 0x8000_0000 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                };
+            }
+            let frame = chain.process(&pcm, tick == 0).unwrap();
+            if tick >= 200 {
+                assert!(
+                    !frame.speech,
+                    "subfloor dither became speech after DSP warmup at frame {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn positive_speech_uses_dsp_probability_and_non_ai_gate_fallback() {
         assert!(capture_speech(0.6, true, Some(0.3)));
         assert!(capture_speech(0.6, true, None));
