@@ -14,13 +14,19 @@ export function installMobileNativeMetrics(): () => void {
   const root = document.documentElement;
   let nativeHeight: number | null = null;
   function publish() {
+    let fontChanged = false;
     try {
       const insets = native ? JSON.parse(native.insets()) as Record<string, number> : {};
       for (const side of ["top", "bottom", "left", "right"] as const) {
         const value = insets[side];
         if (Number.isFinite(value) && value >= 0 && value < 1000) root.style.setProperty(`--hub-mobile-safe-${side}`, `${value}px`);
       }
-      if (Number.isFinite(insets.fontScale)) root.dataset.mobileFont = insets.fontScale! >= 1.3 ? "large" : "normal";
+      if (Number.isFinite(insets.fontScale) && insets.fontScale! >= .5 && insets.fontScale! <= 3) {
+        const scale = String(insets.fontScale);
+        fontChanged = root.style.getPropertyValue("--hub-mobile-font-scale") !== scale;
+        root.style.setProperty("--hub-mobile-font-scale", scale);
+        root.dataset.mobileFont = insets.fontScale! >= 1.3 ? "large" : "normal";
+      }
       if (Number.isFinite(insets.ime) && Number.isFinite(insets.screenHeight)) {
         const available = Math.max(0, insets.screenHeight! - insets.ime!);
         root.dataset.mobileKeyboard = insets.ime! > 0 ? "open" : "closed";
@@ -30,7 +36,7 @@ export function installMobileNativeMetrics(): () => void {
     } catch { /* Keep the existing env/fallback values until the native window has insets. */ }
     const available = Math.min(window.visualViewport?.height ?? window.innerHeight, nativeHeight ?? Infinity);
     const height = `${Math.max(0, available)}px`;
-    if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height) {
+    if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height || fontChanged) {
       root.style.setProperty("--hub-mobile-viewport-height", height);
       window.dispatchEvent(new Event("hub:mobile-viewport"));
     }

@@ -1,12 +1,12 @@
 <resources>
-  <string name="voice_service_space">Hub voice channel</string>
-  <string name="voice_service_direct">Hub call</string>
+  <string name="voice_service_space">Yappers · Voice channel</string>
+  <string name="voice_service_direct">Yappers · Call</string>
   <string name="voice_service_active">Call active · Microphone on</string>
   <string name="voice_service_muted">Call active · Microphone off</string>
   <string name="voice_service_idle_muted">Microphone off after 10 minutes without voice</string>
   <string name="voice_service_end">End call</string>
   <string name="voice_service_mute">Mute</string>
   <string name="voice_service_unmute">Unmute</string>
-  <string name="voice_service_reconnecting">Connecting audio � Microphone off</string>
+  <string name="voice_service_reconnecting">Connecting audio · Microphone off</string>
   <string name="voice_service_public">Call in progress</string>
 </resources>
