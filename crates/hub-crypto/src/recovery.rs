@@ -105,6 +105,54 @@ fn verify_proof(expected: RecoveryProof, proof: RecoveryProof) -> Result<(), Cry
     }
 }
 
+macro_rules! paging_proof {
+    ($create:ident, $verify:ident, $ty:ty, $domain:literal) => {
+        pub fn $create(
+            capability: RecoveryCapability,
+            body: &$ty,
+        ) -> Result<RecoveryProof, CryptoError> {
+            create_proof(capability, $domain, body)
+        }
+        pub fn $verify(
+            capability: RecoveryCapability,
+            body: &$ty,
+            proof: RecoveryProof,
+        ) -> Result<(), CryptoError> {
+            verify_proof($create(capability, body)?, proof)
+        }
+    };
+}
+paging_proof!(
+    create_recovery_claim_header_proof,
+    verify_recovery_claim_header_proof,
+    hub_core::recovery::RecoveryClaimHeaderBody,
+    b"hub.account-recovery-claim-header.v2"
+);
+paging_proof!(
+    create_recovery_claim_page_proof,
+    verify_recovery_claim_page_proof,
+    hub_core::recovery::RecoveryClaimPageBody,
+    b"hub.account-recovery-claim-page.v2"
+);
+paging_proof!(
+    create_recovery_ancestry_request_proof,
+    verify_recovery_ancestry_request_proof,
+    hub_core::recovery::RecoveryAncestryRequestBody,
+    b"hub.account-recovery-ancestry-request.v2"
+);
+paging_proof!(
+    create_recovery_ancestry_header_proof,
+    verify_recovery_ancestry_header_proof,
+    hub_core::recovery::RecoveryClaimHeaderBody,
+    b"hub.account-recovery-ancestry-header.v2"
+);
+paging_proof!(
+    create_recovery_ancestry_page_proof,
+    verify_recovery_ancestry_page_proof,
+    hub_core::recovery::RecoveryClaimPageBody,
+    b"hub.account-recovery-ancestry-page.v2"
+);
+
 #[cfg(test)]
 mod hosted_read_tests {
     use super::*;
@@ -146,5 +194,30 @@ mod hosted_read_tests {
         }
         assert!(verify_recovery_read(&request, service, service).is_err());
         assert!(verify_recovery_read(&request, claimant, claimant).is_err());
+        // Claim fragments cannot be replayed as their separately fetched
+        // ancestry, even though the bounded header layouts are shared.
+        let capability = hub_core::wire::RecoveryCapability::from_bytes([12; 32]);
+        let header = hub_core::recovery::RecoveryClaimHeaderBody {
+            version: WireVersion::new(),
+            kind: hub_core::recovery::RecoveryClaimKind::Request,
+            account_id: root.account_id(),
+            topic_id: hub_core::ids::RecoveryTopicId::from_bytes([13; 32]),
+            device_id: hub_core::ids::DeviceId::from_bytes([14; 32]),
+            device_generation: 1,
+            endpoint_id: claimant,
+            nonce: [5; 32],
+            operation_count: 1,
+            aggregate_bytes: 1,
+            chain_digest: [15; 32],
+        };
+        let proof = create_recovery_claim_header_proof(capability, &header).unwrap();
+        verify_recovery_claim_header_proof(capability, &header, proof).unwrap();
+        assert!(verify_recovery_ancestry_header_proof(capability, &header, proof).is_err());
+        let mut changed = header.clone();
+        changed.nonce[0] ^= 1;
+        assert!(verify_recovery_claim_header_proof(capability, &changed, proof).is_err());
+        changed = header;
+        changed.chain_digest[0] ^= 1;
+        assert!(verify_recovery_claim_header_proof(capability, &changed, proof).is_err());
     }
 }

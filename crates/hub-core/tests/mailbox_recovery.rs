@@ -32,6 +32,37 @@ fn recovery_unsigned_binding_has_additive_exact_wire_bytes_and_rejects_unsafe_cu
         decode_canonical_body::<RecoveryReadUnsigned>(&bytes).unwrap(),
         value
     );
+    // These additive goldens cover the selected signed body and both existing
+    // carrier layers; existing protocol vectors remain unchanged.
+    let signed = hub_core::mailbox_recovery::RecoveryReadRequest {
+        version: WireVersion::new(),
+        unsigned: value.clone(),
+        root_signature: hub_core::wire::Ed25519Signature::from_bytes([7; 64]),
+    };
+    let record = hub_core::mailbox::MailboxRecord::from_selected(
+        hub_core::wire::MailboxRecordRole::REQUEST,
+        hub_core::wire::MailboxOperation::RECOVERY_READ,
+        value.request_id,
+        &signed,
+    )
+    .unwrap();
+    let carrier = hub_core::control::MailboxCommand::from_record(&record).unwrap();
+    for (name, actual) in [
+        ("read-signed", encode_canonical_body(&signed).unwrap()),
+        ("read-record", encode_canonical_body(&record).unwrap()),
+        ("read-carrier", encode_canonical_body(&carrier).unwrap()),
+    ] {
+        let prefix = format!("{name}=");
+        let hex = include_str!("../../../testdata/wire-protocol/mailbox-recovery-vectors.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .unwrap();
+        let golden = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, golden, "{name}");
+    }
     let mut invalid = value.clone();
     invalid.after = Some(hub_core::ids::GovernanceOpId::from_bytes([1; 32]));
     assert!(encode_canonical_body(&invalid).is_err());

@@ -71,6 +71,7 @@ pub mod relationship_proof;
 pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
+pub mod restore_locator;
 pub mod room;
 pub mod room_category;
 pub mod room_channel;
@@ -122,6 +123,9 @@ pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
 pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
 pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
 pub const ALPN_ACCOUNT_RECOVERY: &[u8] = b"/hub/account-recovery/1";
+pub const ALPN_ACCOUNT_RECOVERY_PAGED: &[u8] = b"/hub/account-recovery/2";
+pub const ALPN_FRIEND_RECOVERY: &[u8] = b"/hub/friend-recovery/1";
+pub const ALPN_RESTORE_RENDEZVOUS: &[u8] = b"/hub/restore-rendezvous/1";
 
 pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
 pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";
