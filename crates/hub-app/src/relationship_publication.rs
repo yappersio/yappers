@@ -188,16 +188,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         for _ in 0..MAX_RECONCILE_RACE_RETRIES {
             match self.reconcile_once(local_account, packet_id) {
                 Err(error) if error.is_publication_race() => continue,
-                Ok(outcome) => {
-                    if matches!(
-                        outcome,
-                        RelationshipPublicationRecoveryOutcome::StagedCompleted
-                            | RelationshipPublicationRecoveryOutcome::PublishedCompleted
-                    ) {
-                        notify_relationship_state_changed(self.app, local_account);
-                    }
-                    return Ok(outcome);
-                }
+                Ok(outcome) => return Ok(outcome),
                 Err(error) => return Err(error),
             }
         }
@@ -283,12 +274,18 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 self.reconcile_staged(candidate)
             }
             Some(RelationshipPublicationState::PUBLISHED) => {
-                finalize_account_view(store, local_account, packet_id)?;
+                let published = finalize_account_view(store, local_account, packet_id)?;
+                self.app
+                    .remember_network_route_projection(published.projection, published.receipt);
+                self.app
+                    .notify_peer_account_state_changed(local_account, published.peer);
                 Ok(RelationshipPublicationRecoveryOutcome::PublishedCompleted)
             }
             Some(_) => Err(RelationshipPublicationError::InvalidPublicationState),
             None => {
-                reconcile_rebuilt_checkpoint(store, local_account)?;
+                let projection = reconcile_rebuilt_checkpoint(store, local_account)?;
+                self.app
+                    .remember_network_route_projection(projection.0, projection.1);
                 Ok(RelationshipPublicationRecoveryOutcome::AlreadyReconciled)
             }
         }
@@ -303,7 +300,11 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             Ok(recovered) => recovered,
             Err(error) if error.is_retryable() => return Err(error),
             Err(error) if error.is_terminal_authority() => {
-                return terminate_with_hold(store, &candidate.marker);
+                return terminate_with_hold(
+                    self.app,
+                    &candidate.marker,
+                    candidate.staging.relationship_descriptor.peer_account,
+                );
             }
             Err(error) => return Err(error),
         };
@@ -332,16 +333,24 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 &publication,
             ) {
             Ok(_) => {
-                finalize_account_view(
+                let published = finalize_account_view(
                     store,
                     candidate.marker.local_account,
                     candidate.marker.packet_id,
                 )?;
+                self.app
+                    .remember_network_route_projection(published.projection, published.receipt);
+                self.app.notify_peer_account_state_changed(
+                    candidate.marker.local_account,
+                    published.peer,
+                );
                 Ok(RelationshipPublicationRecoveryOutcome::StagedCompleted)
             }
-            Err(RelationshipStoreError::InvalidStagingAuthority) => {
-                terminate_with_hold(store, &candidate.marker)
-            }
+            Err(RelationshipStoreError::InvalidStagingAuthority) => terminate_with_hold(
+                self.app,
+                &candidate.marker,
+                candidate.staging.relationship_descriptor.peer_account,
+            ),
             Err(error) => Err(error.into()),
         }
     }
@@ -378,12 +387,16 @@ pub(crate) fn publish_staged_relationship(
         else {
             return Ok(None);
         };
-        finalize_account_view(store, local_account, packet_id)?;
+        let projection = finalize_account_view(store, local_account, packet_id)?;
+        app.remember_network_route_projection(projection.projection, projection.receipt);
         let published = PublishedRelationshipPublication {
             marker: recovery.marker,
             document: recovery.document,
         };
-        notify_relationship_state_changed(app, local_account);
+        app.notify_peer_account_state_changed(
+            local_account,
+            published.document.descriptor.id_body.peer_account,
+        );
         return Ok(Some(published));
     };
     let publication = prepare_relationship_document_publication(
@@ -401,20 +414,13 @@ pub(crate) fn publish_staged_relationship(
     let published = repository
         .publish_staged_relationship(&candidate, verified_lane, &publication)
         .map_err(RelationshipPublicationError::from)?;
-    finalize_account_view(store, local_account, packet_id)?;
-    notify_relationship_state_changed(app, local_account);
-    Ok(Some(published))
-}
-
-fn notify_relationship_state_changed(app: &crate::HubApp, local_account: AccountId) {
-    let _ = app.publish_state_invalidation(
+    let projection = finalize_account_view(store, local_account, packet_id)?;
+    app.remember_network_route_projection(projection.projection, projection.receipt);
+    app.notify_peer_account_state_changed(
         local_account,
-        [
-            crate::StateInvalidationScope::AccountProjection,
-            crate::StateInvalidationScope::NetworkRoutes,
-        ],
+        published.document.descriptor.id_body.peer_account,
     );
-    app.notify_legacy_account_state_changed(local_account);
+    Ok(Some(published))
 }
 
 fn reconstruct_current_lane(
@@ -531,17 +537,22 @@ fn proof_parts(
 }
 
 fn terminate_with_hold(
-    store: &Store,
+    app: &crate::HubApp,
     marker: &RelationshipPublication,
+    peer: AccountId,
 ) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
+    let store = app.store();
     if store
         .relationships()
         .terminate_publication_with_hold(marker, RelationshipPeerHoldReason::AUTHORITY_CHANGED)?
     {
-        reconcile_rebuilt_checkpoint(store, marker.local_account)?;
+        let projection = reconcile_rebuilt_checkpoint(store, marker.local_account)?;
+        app.remember_network_route_projection(projection.0, projection.1);
+        app.notify_peer_account_state_changed(marker.local_account, peer);
         Ok(RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled)
     } else {
-        reconcile_rebuilt_checkpoint(store, marker.local_account)?;
+        let projection = reconcile_rebuilt_checkpoint(store, marker.local_account)?;
+        app.remember_network_route_projection(projection.0, projection.1);
         Ok(RelationshipPublicationRecoveryOutcome::AlreadyReconciled)
     }
 }
@@ -549,20 +560,32 @@ fn terminate_with_hold(
 fn reconcile_rebuilt_checkpoint(
     store: &Store,
     local_account: AccountId,
-) -> Result<(), RelationshipPublicationError> {
+) -> Result<
+    (
+        std::sync::Arc<hub_viewbase::ValidatedAccountViewCheckpoint>,
+        hub_store::PublishedAccountViewReceipt,
+    ),
+    RelationshipPublicationError,
+> {
     let prepared = prepare_rebuilt_account_view(store, local_account)?;
-    store
+    let receipt = store
         .account_views()
-        .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-    Ok(())
+        .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    Ok((prepared.checkpoint, receipt))
+}
+
+struct PublishedRouteProjection {
+    projection: std::sync::Arc<hub_viewbase::ValidatedAccountViewCheckpoint>,
+    peer: AccountId,
+    receipt: hub_store::PublishedAccountViewReceipt,
 }
 
 fn finalize_account_view(
     store: &Store,
     local_account: AccountId,
     packet_id: PacketId,
-) -> Result<(), RelationshipPublicationError> {
-    store
+) -> Result<PublishedRouteProjection, RelationshipPublicationError> {
+    let published = store
         .relationships()
         .load_published_publication(local_account, packet_id)?
         .ok_or(RelationshipPublicationError::PublicationChanged)?;
@@ -571,10 +594,14 @@ fn finalize_account_view(
         return Err(AccountViewPublicationError::EvidenceMismatch.into());
     }
     let prepared = prepare_account_view_publication(store, local_account, packet_id)?;
-    store
+    let receipt = store
         .account_views()
-        .publish_validated_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-    Ok(())
+        .publish_validated_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    Ok(PublishedRouteProjection {
+        receipt,
+        projection: prepared.checkpoint,
+        peer: published.document.descriptor.id_body.peer_account,
+    })
 }
 
 #[cfg(test)]

@@ -50,6 +50,9 @@ use crate::{
     RoutePublicationRuntimeError,
 };
 
+#[path = "account_network_runtime/route_reconcile.rs"]
+mod route_reconcile;
+
 const MAX_ROUTE_REBUILD_RACE_ATTEMPTS: usize = 4;
 /// R-NET-4: the first retry of an optional subsystem that did not start, and
 /// the longest wait between retries; each failure doubles the wait.
@@ -289,6 +292,7 @@ pub struct AccountNetworkRuntime {
     /// one is carried by a restart, never in place.
     mailbox_inbox_id: MailboxInboxId,
     delivery_peers: BTreeSet<AccountId>,
+    route_reconcile: route_reconcile::RouteReconcileBook,
     /// Sibling and unresolved contact refresh routes last armed by this runtime.
     manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
     route_report: AccountNetworkRouteReport,
@@ -549,6 +553,7 @@ impl AccountNetworkRuntime {
             authority_manifest_id: backgrounds.authority_manifest_id,
             mailbox_inbox_id: backgrounds.mailbox_inbox_id,
             delivery_peers: backgrounds.delivery_peers,
+            route_reconcile: backgrounds.route_reconcile,
             manifest_routes: backgrounds.manifest_routes,
             route_report: backgrounds.route_report,
             delivery_retry: backgrounds.delivery_retry,
@@ -663,7 +668,9 @@ impl AccountNetworkRuntime {
         let device = server.signing_device();
         let authority = app.current_manifest_authority(identity.account_id())?;
         let mailbox_inbox_id = authority.manifest().id_body.mailbox_inbox_id;
-        let routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
+        let mut routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
+        let route_reconcile =
+            route_reconcile::RouteReconcileBook::seed(&app, identity.account_id(), &mut routes);
         let authority_manifest_id = server.authority_manifest_id();
         if routes.authority_manifest_id != authority_manifest_id {
             return Err(AccountNetworkRuntimeError::AuthorityChanged {
@@ -802,6 +809,7 @@ impl AccountNetworkRuntime {
             delivery_peers,
             manifest_routes,
             routes.report,
+            route_reconcile,
         ))
     }
 
@@ -1205,6 +1213,12 @@ impl AccountNetworkRuntime {
     pub async fn reconcile_routes(
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
+        route_reconcile::reconcile(self).await
+    }
+
+    async fn reconcile_routes_full(
+        &mut self,
+    ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
         let identity = self.identity();
         let authority = self.app.current_manifest_authority(identity.account_id())?;
         if authority.manifest().manifest_id != self.authority_manifest_id {
@@ -1214,13 +1228,18 @@ impl AccountNetworkRuntime {
             });
         }
         self.retry_optional_subsystems().await;
-        let routes = build_routes_after_race(
+        let mut routes = build_routes_after_race(
             &self.app,
             identity,
             self.server.signing_device(),
             &authority,
         )?;
         publish_known_peers(&self.app, &routes.known_endpoints);
+        let route_reconcile = route_reconcile::RouteReconcileBook::seed(
+            &self.app,
+            identity.account_id(),
+            &mut routes,
+        );
         let stale_delivery = self
             .delivery_peers
             .difference(&routes.delivery_peers)
@@ -1277,6 +1296,7 @@ impl AccountNetworkRuntime {
         for route in routes.account_sync {
             self.account_sync.upsert_route(route).await?;
         }
+        self.route_reconcile = route_reconcile;
         self.route_report = routes.report;
         self.delivery_peers = routes.delivery_peers;
         self.manifest_routes = routes.manifest_refresh;
@@ -1295,6 +1315,7 @@ impl AccountNetworkRuntime {
 
     pub async fn shutdown(self) -> Result<(), AccountNetworkRuntimeError> {
         let Self {
+            route_reconcile,
             delivery_retry,
             mailbox_poll,
             manifest_refresh,
@@ -1314,6 +1335,7 @@ impl AccountNetworkRuntime {
             relays,
             ..
         } = self;
+        drop(route_reconcile);
         let mut first_failed = None;
         observe_child_shutdown(
             &mut first_failed,
@@ -1712,6 +1734,7 @@ struct AccountNetworkBackgrounds {
     authority_manifest_id: ManifestId,
     mailbox_inbox_id: MailboxInboxId,
     delivery_peers: BTreeSet<AccountId>,
+    route_reconcile: route_reconcile::RouteReconcileBook,
     manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
@@ -1767,11 +1790,13 @@ impl StartingBackgrounds {
         delivery_peers: BTreeSet<AccountId>,
         manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
         route_report: AccountNetworkRouteReport,
+        route_reconcile: route_reconcile::RouteReconcileBook,
     ) -> AccountNetworkBackgrounds {
         AccountNetworkBackgrounds {
             authority_manifest_id,
             mailbox_inbox_id,
             delivery_peers,
+            route_reconcile,
             manifest_routes,
             route_report,
             delivery_retry: self
@@ -1959,6 +1984,9 @@ struct AccountNetworkRoutes {
     /// R-NET-1: the endpoints of the account's other active devices and of
     /// its accepted contacts' active devices.
     known_endpoints: BTreeSet<IrohEndpointId>,
+    peer_endpoints: BTreeMap<AccountId, BTreeSet<IrohEndpointId>>,
+    peer_reports: BTreeMap<AccountId, AccountNetworkRouteReport>,
+    sibling_endpoints: BTreeSet<IrohEndpointId>,
 }
 
 /// Test round 1, T1: the manifest refresh routes a reconcile arms of
@@ -1991,6 +2019,36 @@ fn build_routes(
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let checkpoint = app.rebuild_account_view(identity.account_id())?;
+    let removal_peers =
+        crate::queued_friend_control::owned_removal_peers(app, &device, identity.account_id())
+            .map_err(|error| {
+                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
+                    Box::new(error),
+                ))
+            })?;
+    build_routes_selected(
+        app,
+        identity,
+        device,
+        authority,
+        &checkpoint,
+        None,
+        &removal_peers,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_routes_selected(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    authority: &crate::CurrentManifestAuthority,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    selected: Option<&BTreeSet<AccountId>>,
+    removal_peers: &BTreeSet<AccountId>,
+    include_siblings: bool,
+) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let manifest = authority.manifest();
     if checkpoint.snapshot.id_body.manifest.manifest_id != manifest.manifest_id {
         return Err(AccountNetworkRuntimeError::AuthorityChanged {
@@ -2004,230 +2062,272 @@ fn build_routes(
     let mut direct_only_peers = 0_u16;
     let mut unresolved_delivery_peers = 0_u16;
     let mut contact_refresh = Vec::new();
-    let removal_peers =
-        crate::queued_friend_control::owned_removal_peers(app, &device, identity.account_id())
-            .map_err(|error| {
-                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
-                    Box::new(error),
-                ))
-            })?;
-    let ordinary_peers = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
+    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+    let selected_contact = |peer: &AccountId| {
+        contacts
+            .binary_search_by_key(peer, |contact| contact.peer_account)
+            .ok()
+            .map(|index| &contacts[index])
+    };
+    let ordinary_peers = match selected {
+        Some(peers) => peers
+            .iter()
+            .filter(|peer| {
+                selected_contact(peer).is_some_and(|contact| {
+                    contact.state == ContactState::PENDING
+                        || contact.state == ContactState::ACCEPTED
+                })
+            })
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        None => contacts
+            .iter()
+            .filter(|contact| {
+                contact.state == ContactState::PENDING || contact.state == ContactState::ACCEPTED
+            })
+            .map(|contact| contact.peer_account)
+            .collect(),
+    };
+    let accepted_peers = ordinary_peers
         .iter()
-        .filter(|contact| {
-            contact.state == ContactState::PENDING || contact.state == ContactState::ACCEPTED
+        .filter(|peer| {
+            selected_contact(peer).is_some_and(|contact| contact.state == ContactState::ACCEPTED)
         })
-        .map(|contact| contact.peer_account)
+        .copied()
         .collect::<BTreeSet<_>>();
-    let accepted_peers = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account)
-        .collect::<BTreeSet<_>>();
+    let mut peer_endpoints = BTreeMap::new();
+    let mut peer_reports = BTreeMap::new();
+    let mut sibling_endpoints = BTreeSet::new();
     for peer_account in ordinary_peers.union(&removal_peers).copied() {
-        let removal_only = !ordinary_peers.contains(&peer_account);
-        let snapshot = match app.store().hub_cards().current(peer_account) {
-            Ok(snapshot) => snapshot,
-            Err(error) if is_peer_card_authority_conflict(&error) => {
-                tracing::warn!(peer = ?peer_account, ?error, "account network: contact card authority conflicts");
-                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let Some(snapshot) = snapshot else {
-            unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-            continue;
-        };
-        if accepted_peers.contains(&peer_account) {
-            known_endpoints.extend(
-                snapshot
-                    .manifest()
-                    .id_body
-                    .active_devices
-                    .as_slice()
-                    .iter()
-                    .map(|entry| entry.iroh_endpoint_id),
-            );
-        }
-        let Some(card) = snapshot.cards().first() else {
-            unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-            continue;
-        };
-        let Some(entry) = card_signer_entry(
-            snapshot.manifest().id_body.active_devices.as_slice(),
-            card.unsigned.signer_device_id,
-            card.unsigned.signer_device_generation,
-        ) else {
-            unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-            continue;
-        };
-        let mailbox = endpoint_addr_from_hints(
-            card.unsigned.mailbox_service_endpoint_id,
-            &card.unsigned.mailbox_service_direct_addresses,
-            &card.unsigned.mailbox_service_relay_urls,
+        let before = (
+            delivery.len(),
+            direct_only_peers,
+            unresolved_delivery_peers,
+            contact_refresh.len(),
         );
-        let observed_now_ms = now_ms()?;
-        let prepared_route = (|| {
-            let route = DeliveryRetryRoute::new_for_peer_card(
-                app,
-                Arc::clone(&device),
-                identity.account_id(),
-                peer_account,
-                observed_now_ms,
-                card,
-            )?
-            .with_manifest_refresh(
-                Arc::clone(app),
-                Arc::clone(&device),
-                entry.device_id,
-                entry.device_generation,
-            )?;
-            match mailbox {
-                Ok(mailbox) => route.with_mailbox(app, mailbox, Arc::clone(&device)),
-                Err(_) => {
-                    direct_only_peers = direct_only_peers.saturating_add(1);
-                    Ok(route)
+        (|| -> Result<(), AccountNetworkRuntimeError> {
+            let removal_only = !ordinary_peers.contains(&peer_account);
+            let snapshot = match app.store().hub_cards().current(peer_account) {
+                Ok(snapshot) => snapshot,
+                Err(error) if is_peer_card_authority_conflict(&error) => {
+                    tracing::warn!(peer = ?peer_account, ?error, "account network: contact card authority conflicts");
+                    unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                    return Ok(());
                 }
-            }
-        })();
-        let route = match prepared_route {
-            Ok(route) => route,
-            Err(error) if is_unresolved_contact_route(&error) => {
-                tracing::warn!(peer = ?peer_account, ?error, "account network: a contact has no delivery route");
+                Err(error) => return Err(error.into()),
+            };
+            let Some(snapshot) = snapshot else {
                 unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                let accepted =
-                    checkpoint
-                        .snapshot
+                return Ok(());
+            };
+            if accepted_peers.contains(&peer_account) {
+                peer_endpoints.insert(
+                    peer_account,
+                    snapshot
+                        .manifest()
                         .id_body
-                        .contacts
+                        .active_devices
                         .as_slice()
                         .iter()
-                        .any(|contact| {
-                            contact.peer_account == peer_account
-                                && contact.state == ContactState::ACCEPTED
-                        });
-                if accepted {
-                    let candidates =
-                        match crate::delivery_retry::recipient_devices::refresh_candidates(
-                            app,
-                            identity.account_id(),
-                            peer_account,
-                            observed_now_ms,
-                        ) {
-                            Ok(candidates) => candidates,
-                            Err(error) => {
-                                tracing::warn!(
-                                    ?peer_account,
-                                    ?error,
-                                    "account network: current contact refresh candidates are unavailable; retaining the verified historical signer route"
-                                );
-                                Vec::new()
-                            }
-                        };
-                    let candidate = candidates
+                        .map(|entry| entry.iroh_endpoint_id)
+                        .collect::<BTreeSet<_>>(),
+                );
+                known_endpoints.extend(
+                    snapshot
+                        .manifest()
+                        .id_body
+                        .active_devices
+                        .as_slice()
                         .iter()
-                        .find(|candidate| {
-                            candidate.device_id == entry.device_id
-                                && candidate.generation == entry.device_generation
-                        })
-                        .or_else(|| candidates.first());
-                    if let Some(candidate) = candidate {
-                        contact_refresh.push((
-                            (peer_account, candidate.device_id, candidate.generation),
-                            ManifestRefreshRetryRoute::new_for_contact(
+                        .map(|entry| entry.iroh_endpoint_id),
+                );
+            }
+            let Some(card) = snapshot.cards().first() else {
+                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                return Ok(());
+            };
+            let Some(entry) = card_signer_entry(
+                snapshot.manifest().id_body.active_devices.as_slice(),
+                card.unsigned.signer_device_id,
+                card.unsigned.signer_device_generation,
+            ) else {
+                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                return Ok(());
+            };
+            let mailbox = endpoint_addr_from_hints(
+                card.unsigned.mailbox_service_endpoint_id,
+                &card.unsigned.mailbox_service_direct_addresses,
+                &card.unsigned.mailbox_service_relay_urls,
+            );
+            let observed_now_ms = now_ms()?;
+            let prepared_route = (|| {
+                let route = DeliveryRetryRoute::new_for_peer_card(
+                    app,
+                    Arc::clone(&device),
+                    identity.account_id(),
+                    peer_account,
+                    observed_now_ms,
+                    card,
+                )?
+                .with_manifest_refresh(
+                    Arc::clone(app),
+                    Arc::clone(&device),
+                    entry.device_id,
+                    entry.device_generation,
+                )?;
+                match mailbox {
+                    Ok(mailbox) => route.with_mailbox(app, mailbox, Arc::clone(&device)),
+                    Err(_) => {
+                        direct_only_peers = direct_only_peers.saturating_add(1);
+                        Ok(route)
+                    }
+                }
+            })();
+            let route = match prepared_route {
+                Ok(route) => route,
+                Err(error) if is_unresolved_contact_route(&error) => {
+                    tracing::warn!(peer = ?peer_account, ?error, "account network: a contact has no delivery route");
+                    unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                    let accepted =
+                        checkpoint
+                            .snapshot
+                            .id_body
+                            .contacts
+                            .as_slice()
+                            .iter()
+                            .any(|contact| {
+                                contact.peer_account == peer_account
+                                    && contact.state == ContactState::ACCEPTED
+                            });
+                    if accepted {
+                        let candidates =
+                            match crate::delivery_retry::recipient_devices::refresh_candidates(
+                                app,
                                 identity.account_id(),
                                 peer_account,
-                                candidate.device_id,
-                                candidate.generation,
-                                candidate.destination.clone(),
-                            ),
-                        ));
-                    } else {
-                        match device_destination(
-                            entry.iroh_endpoint_id,
-                            card.unsigned.route.as_ref(),
-                        ) {
-                            Ok(destination) => contact_refresh.push((
-                                (peer_account, entry.device_id, entry.device_generation),
+                                observed_now_ms,
+                            ) {
+                                Ok(candidates) => candidates,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        ?peer_account,
+                                        ?error,
+                                        "account network: current contact refresh candidates are unavailable; retaining the verified historical signer route"
+                                    );
+                                    Vec::new()
+                                }
+                            };
+                        let candidate = candidates
+                            .iter()
+                            .find(|candidate| {
+                                candidate.device_id == entry.device_id
+                                    && candidate.generation == entry.device_generation
+                            })
+                            .or_else(|| candidates.first());
+                        if let Some(candidate) = candidate {
+                            contact_refresh.push((
+                                (peer_account, candidate.device_id, candidate.generation),
                                 ManifestRefreshRetryRoute::new_for_contact(
                                     identity.account_id(),
                                     peer_account,
-                                    entry.device_id,
-                                    entry.device_generation,
-                                    destination,
+                                    candidate.device_id,
+                                    candidate.generation,
+                                    candidate.destination.clone(),
                                 ),
-                            )),
-                            Err(error) => tracing::warn!(
-                                ?peer_account,
-                                ?error,
-                                "account network: historical contact refresh hints are invalid"
-                            ),
-                        }
-                    }
-                    // Background refresh remains armed independently; this route can only
-                    // submit freshly encrypted GENERIC work to the verified historical broker.
-                    for mailbox_card in snapshot.cards() {
-                        if let Ok(mailbox_destination) = endpoint_addr_from_hints(
-                            mailbox_card.unsigned.mailbox_service_endpoint_id,
-                            &mailbox_card.unsigned.mailbox_service_direct_addresses,
-                            &mailbox_card.unsigned.mailbox_service_relay_urls,
-                        ) {
-                            match DeliveryRetryRoute::new_mailbox_fallback(
-                                app,
-                                Arc::clone(&device),
-                                identity.account_id(),
-                                peer_account,
-                                mailbox_destination,
+                            ));
+                        } else {
+                            match device_destination(
+                                entry.iroh_endpoint_id,
+                                card.unsigned.route.as_ref(),
                             ) {
-                                Ok(route) => {
-                                    delivery.push(route);
-                                    delivery_peers.insert(peer_account);
-                                    break;
-                                }
+                                Ok(destination) => contact_refresh.push((
+                                    (peer_account, entry.device_id, entry.device_generation),
+                                    ManifestRefreshRetryRoute::new_for_contact(
+                                        identity.account_id(),
+                                        peer_account,
+                                        entry.device_id,
+                                        entry.device_generation,
+                                        destination,
+                                    ),
+                                )),
                                 Err(error) => tracing::warn!(
                                     ?peer_account,
                                     ?error,
-                                    "account network: historical mailbox capability is unavailable"
+                                    "account network: historical contact refresh hints are invalid"
                                 ),
                             }
                         }
+                        // Background refresh remains armed independently; this route can only
+                        // submit freshly encrypted GENERIC work to the verified historical broker.
+                        for mailbox_card in snapshot.cards() {
+                            if let Ok(mailbox_destination) = endpoint_addr_from_hints(
+                                mailbox_card.unsigned.mailbox_service_endpoint_id,
+                                &mailbox_card.unsigned.mailbox_service_direct_addresses,
+                                &mailbox_card.unsigned.mailbox_service_relay_urls,
+                            ) {
+                                match DeliveryRetryRoute::new_mailbox_fallback(
+                                    app,
+                                    Arc::clone(&device),
+                                    identity.account_id(),
+                                    peer_account,
+                                    mailbox_destination,
+                                ) {
+                                    Ok(route) => {
+                                        delivery.push(route);
+                                        delivery_peers.insert(peer_account);
+                                        break;
+                                    }
+                                    Err(error) => tracing::warn!(
+                                        ?peer_account,
+                                        ?error,
+                                        "account network: historical mailbox capability is unavailable"
+                                    ),
+                                }
+                            }
+                        }
+                        return Ok(());
                     }
-                    continue;
-                }
-                match device_destination(entry.iroh_endpoint_id, card.unsigned.route.as_ref()) {
-                    Ok(destination) => contact_refresh.push((
-                        (peer_account, entry.device_id, entry.device_generation),
-                        ManifestRefreshRetryRoute::new_for_contact(
-                            identity.account_id(),
-                            peer_account,
-                            entry.device_id,
-                            entry.device_generation,
-                            destination,
-                        ),
-                    )),
-                    Err(error) => {
-                        tracing::warn!(?error, "account network: contact refresh hints are invalid")
+                    match device_destination(entry.iroh_endpoint_id, card.unsigned.route.as_ref()) {
+                        Ok(destination) => contact_refresh.push((
+                            (peer_account, entry.device_id, entry.device_generation),
+                            ManifestRefreshRetryRoute::new_for_contact(
+                                identity.account_id(),
+                                peer_account,
+                                entry.device_id,
+                                entry.device_generation,
+                                destination,
+                            ),
+                        )),
+                        Err(error) => {
+                            tracing::warn!(
+                                ?error,
+                                "account network: contact refresh hints are invalid"
+                            )
+                        }
                     }
+                    return Ok(());
                 }
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let route = if removal_only {
-            route.for_owned_removals()
-        } else {
-            route
-        };
-        delivery.push(route);
-        delivery_peers.insert(peer_account);
+                Err(error) => return Err(error.into()),
+            };
+            let route = if removal_only {
+                route.for_owned_removals()
+            } else {
+                route
+            };
+            delivery.push(route);
+            delivery_peers.insert(peer_account);
+            Ok(())
+        })()?;
+        peer_reports.insert(
+            peer_account,
+            AccountNetworkRouteReport {
+                delivery_routes: (delivery.len() - before.0) as u16,
+                direct_only_peers: direct_only_peers.saturating_sub(before.1),
+                unresolved_delivery_peers: unresolved_delivery_peers.saturating_sub(before.2),
+                manifest_refresh_routes: (contact_refresh.len() - before.3) as u16,
+                ..AccountNetworkRouteReport::default()
+            },
+        );
     }
 
     let mut manifest_refresh = BTreeMap::new();
@@ -2238,51 +2338,54 @@ fn build_routes(
         .authority_snapshot()
         .map_err(crate::ManifestAuthorityError::from)?;
     let observed_now_ms = now_ms()?;
-    for entry in manifest.id_body.active_devices.as_slice() {
-        if entry.device_id == identity.device_id()
-            && entry.device_generation == identity.device_generation()
-        {
-            continue;
+    if include_siblings {
+        for entry in manifest.id_body.active_devices.as_slice() {
+            if entry.device_id == identity.device_id()
+                && entry.device_generation == identity.device_generation()
+            {
+                continue;
+            }
+            known_endpoints.insert(entry.iroh_endpoint_id);
+            sibling_endpoints.insert(entry.iroh_endpoint_id);
+            let selector = DeviceRouteSelector {
+                account_id: identity.account_id(),
+                device_id: entry.device_id,
+                device_generation: entry.device_generation,
+            };
+            let route = match app.store().device_routes().selected_for_dial(
+                &route_authority,
+                selector,
+                observed_now_ms,
+            ) {
+                Ok(selected) => Some(selected.route().clone()),
+                Err(
+                    hub_store::DeviceRouteStoreError::RouteUnavailable
+                    | hub_store::DeviceRouteStoreError::RouteExpired { .. }
+                    | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
+                ) => None,
+                Err(error) => return Err(error.into()),
+            };
+            let destination = device_destination(entry.iroh_endpoint_id, route.as_ref())?;
+            account_sync.push(AccountSyncRoute::new(
+                identity.account_id(),
+                entry.device_id,
+                entry.device_generation,
+                destination.clone(),
+            ));
+            manifest_refresh.insert(
+                (
+                    identity.account_id(),
+                    entry.device_id,
+                    entry.device_generation,
+                ),
+                ManifestRefreshRetryRoute::new(
+                    identity.account_id(),
+                    entry.device_id,
+                    entry.device_generation,
+                    destination,
+                ),
+            );
         }
-        known_endpoints.insert(entry.iroh_endpoint_id);
-        let selector = DeviceRouteSelector {
-            account_id: identity.account_id(),
-            device_id: entry.device_id,
-            device_generation: entry.device_generation,
-        };
-        let route = match app.store().device_routes().selected_for_dial(
-            &route_authority,
-            selector,
-            observed_now_ms,
-        ) {
-            Ok(selected) => Some(selected.route().clone()),
-            Err(
-                hub_store::DeviceRouteStoreError::RouteUnavailable
-                | hub_store::DeviceRouteStoreError::RouteExpired { .. }
-                | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
-            ) => None,
-            Err(error) => return Err(error.into()),
-        };
-        let destination = device_destination(entry.iroh_endpoint_id, route.as_ref())?;
-        account_sync.push(AccountSyncRoute::new(
-            identity.account_id(),
-            entry.device_id,
-            entry.device_generation,
-            destination.clone(),
-        ));
-        manifest_refresh.insert(
-            (
-                identity.account_id(),
-                entry.device_id,
-                entry.device_generation,
-            ),
-            ManifestRefreshRetryRoute::new(
-                identity.account_id(),
-                entry.device_id,
-                entry.device_generation,
-                destination,
-            ),
-        );
     }
     for (key, route) in contact_refresh {
         manifest_refresh.insert(key, route);
@@ -2305,6 +2408,9 @@ fn build_routes(
         manifest_refresh,
         account_sync,
         known_endpoints,
+        peer_endpoints,
+        peer_reports,
+        sibling_endpoints,
     })
 }
 

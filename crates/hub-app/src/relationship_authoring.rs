@@ -395,7 +395,8 @@ impl<'app> FriendRequestAuthoring<'app> {
             });
         }
         self.app.rebuild_account_view(local_account)?;
-        self.app.notify_account_state_changed(local_account);
+        self.app
+            .notify_peer_account_state_changed(local_account, peer_account);
         Ok(ended)
     }
 

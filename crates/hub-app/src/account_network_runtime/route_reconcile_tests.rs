@@ -1,0 +1,1096 @@
+use super::*;
+use hub_core::{
+    bounded::BoundedString,
+    governance::GovernanceRefs,
+    hub_card::{HubCard, HubCardUnsigned},
+    ids::{FriendRequestId, ManifestId},
+    manifest::{
+        DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls,
+    },
+    relationship::{
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
+        RelationshipEventIdBody, RelationshipEventUnsigned, SignedRelationshipEvent,
+        derive_relationship_event_id,
+    },
+    relationship_publication::RelationshipDocumentRecord,
+    wire::{FriendSubmissionSecret, RelationshipEventKind, WireVersion},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_viewbase::{
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneSelector, reduce_relationship_lane,
+    validate_complete_governance,
+};
+
+struct Entropy {
+    seed: u64,
+    turn: u64,
+}
+impl EntropySource for Entropy {
+    fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+        let mut input = [0; 16];
+        input[..8].copy_from_slice(&self.seed.to_be_bytes());
+        input[8..].copy_from_slice(&self.turn.to_be_bytes());
+        self.turn += 1;
+        let value = blake3::hash(&input);
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = value.as_bytes()[i % 32];
+        }
+        Ok(())
+    }
+}
+
+struct Peer {
+    root: RootSigningKey,
+    device: DeviceKeyBundle,
+    governance: hub_viewbase::CompleteGovernance,
+    manifest: DeviceManifest,
+    catalog: ManifestCatalog,
+    proof: ManifestGovernanceProof,
+    endpoint: IrohEndpointId,
+}
+impl Peer {
+    fn new(index: u64) -> Self {
+        let mut entropy = Entropy {
+            seed: index + 1000,
+            turn: 0,
+        };
+        let root = AccountMnemonic::generate(&mut entropy)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let endpoint = IrohEndpointId::from_bytes(
+            *iroh::SecretKey::from_bytes(blake3::hash(&index.to_be_bytes()).as_bytes())
+                .public()
+                .as_bytes(),
+        );
+        let authorization = root
+            .authorize_device(
+                &device,
+                endpoint,
+                MailboxInboxId::from_bytes([7; 32]),
+                GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap();
+        let governance =
+            validate_complete_governance(root.account_id(), std::slice::from_ref(&authorization))
+                .unwrap();
+        let manifest = governance.reduction().manifest.as_ref().unwrap().clone();
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: manifest.clone(),
+            governance_operations: GovernanceProofOperations::new(vec![authorization.clone()])
+                .unwrap(),
+            checkpoint: None,
+        };
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&manifest, &[authorization])
+            .unwrap();
+        Self {
+            root,
+            device,
+            governance,
+            manifest,
+            catalog,
+            proof,
+            endpoint,
+        }
+    }
+
+    fn card(&self, epoch: u32, at: u64) -> HubCard {
+        let route = self
+            .device
+            .sign_device_route(DeviceRouteUnsigned {
+                version: WireVersion::new(),
+                account_id: self.root.account_id(),
+                device_id: self.device.device_id(),
+                device_generation: 1,
+                route_generation: u64::from(epoch),
+                issued_at_ms: at,
+                expires_at_ms: at + 600_000,
+                hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                direct_addresses: DeviceRouteDirectAddresses::new(vec![]).unwrap(),
+                relay_urls: RelayUrls::new(vec![]).unwrap(),
+            })
+            .unwrap();
+        self.device
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: self.root.account_id(),
+                rotation_epoch: epoch,
+                signer_device_id: self.device.device_id(),
+                signer_device_generation: 1,
+                signer_public_key: self.device.signing_key().public_key(),
+                iroh_endpoint_id: self.endpoint,
+                route: Some(route),
+                manifest_id: self.manifest.manifest_id,
+                manifest_generation: self.manifest.id_body.generation,
+                inline_manifest_proof: Some(
+                    ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap(),
+                ),
+                mailbox_service_endpoint_id: self.endpoint,
+                mailbox_service_direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(vec![]).unwrap(),
+                mailbox_inbox_id: self.manifest.id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([9; 16]),
+            })
+            .unwrap()
+    }
+}
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+    peers: Vec<Peer>,
+    root: RootSigningKey,
+}
+impl Fixture {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        #[cfg(windows)]
+        let (device, root) = {
+            let initialized = app
+                .create_account(crate::InitialVaultProtector::WindowsUser)
+                .unwrap();
+            let root = AccountMnemonic::import(initialized.account().backup_words().unwrap())
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            (
+                app.unlock_local_device_windows()
+                    .unwrap()
+                    .into_shared_signing_device(),
+                root,
+            )
+        };
+        #[cfg(not(windows))]
+        let (device, root) = {
+            let password = hub_crypto::VaultPassword::new("route fixture password").unwrap();
+            let initialized = app
+                .create_account(crate::InitialVaultProtector::Password(&password))
+                .unwrap();
+            let root = AccountMnemonic::import(initialized.account().backup_words().unwrap())
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            (
+                app.unlock_local_device_password(&password, 0)
+                    .unwrap()
+                    .into_shared_signing_device(),
+                root,
+            )
+        };
+        let identity = app.store().local_identity().unwrap().unwrap();
+        Self {
+            _directory: directory,
+            app,
+            identity,
+            device,
+            peers: vec![],
+            root,
+        }
+    }
+
+    fn grow(&mut self, count: usize) {
+        let local = self.identity.account_id();
+        let authority = self.app.current_manifest_authority(local).unwrap();
+        let mut local_catalog = ManifestCatalog::new();
+        local_catalog
+            .validate_and_insert(authority.manifest(), authority.operations())
+            .unwrap();
+        for index in self.peers.len()..count {
+            let peer = Peer::new(index as u64);
+            self.app
+                .import_hub_card(&peer.card(1, now_ms().unwrap()))
+                .unwrap();
+            let request_id = FriendRequestId::from_bytes([1; 16]);
+            let request_body = RelationshipContactRequested {
+                version: WireVersion::new(),
+                request_id,
+                peer_account: local,
+                display_name: BoundedString::new("Peer".to_owned()).unwrap(),
+                avatar_included: false,
+            };
+            let request = event(
+                &peer.device,
+                peer.root.account_id(),
+                local,
+                peer.manifest.manifest_id,
+                RelationshipEventKind::CONTACT_REQUESTED,
+                encode_canonical_body(&request_body).unwrap(),
+                vec![],
+            );
+            let accepted_body = RelationshipContactAccepted {
+                version: WireVersion::new(),
+                request_id,
+                peer_account: peer.root.account_id(),
+                requested_event_id: request.unsigned.event_id,
+            };
+            let accepted = event(
+                &self.device,
+                local,
+                peer.root.account_id(),
+                authority.manifest().manifest_id,
+                RelationshipEventKind::CONTACT_ACCEPTED,
+                encode_canonical_body(&accepted_body).unwrap(),
+                vec![request.unsigned.event_id],
+            );
+            let foreign = reduce_relationship_lane(RelationshipLaneInput {
+                selector: RelationshipLaneSelector {
+                    event_account: peer.root.account_id(),
+                    peer_account: local,
+                    device_id: peer.device.device_id(),
+                    device_generation: 1,
+                },
+                governance: &peer.governance,
+                events: std::slice::from_ref(&request),
+                freeze_openings: &[],
+                manifests: &peer.catalog,
+                quarantine: Default::default(),
+            })
+            .unwrap();
+            assert_eq!(foreign.accepted().len(), 1);
+            let own = reduce_relationship_lane(RelationshipLaneInput {
+                selector: RelationshipLaneSelector {
+                    event_account: local,
+                    peer_account: peer.root.account_id(),
+                    device_id: self.device.device_id(),
+                    device_generation: self.device.generation(),
+                },
+                governance: authority.governance(),
+                events: std::slice::from_ref(&accepted),
+                freeze_openings: &[],
+                manifests: &local_catalog,
+                quarantine: Default::default(),
+            })
+            .unwrap();
+            assert_eq!(own.accepted().len(), 1);
+            let descriptor = hub_store::RelationshipDocumentDescriptor::new(
+                hub_core::document::RelationshipDocumentIdBody {
+                    version: WireVersion::new(),
+                    owner_account: local,
+                    peer_account: peer.root.account_id(),
+                    generation: 1,
+                },
+            )
+            .unwrap();
+            let mut document =
+                hub_viewbase::RelationshipDocument::new(descriptor.id_body.clone()).unwrap();
+            document
+                .apply_records(&[
+                    RelationshipDocumentRecord::relationship_event(&request).unwrap(),
+                    RelationshipDocumentRecord::relationship_event(&accepted).unwrap(),
+                ])
+                .unwrap();
+            let expected_peer = self
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(local, peer.root.account_id())
+                .unwrap()
+                .map(|snapshot| snapshot.frontier);
+            let quarantine = self
+                .app
+                .store()
+                .relationships()
+                .quarantine_frontier(local)
+                .unwrap();
+            let usage = self
+                .app
+                .store()
+                .relationships()
+                .prepare_sync_usage_guard(local)
+                .unwrap();
+            let mut reductions = vec![foreign, own];
+            reductions.sort_by_key(|reduction| reduction.selector());
+            self.app
+                .store()
+                .relationships()
+                .commit_synced_document(
+                    &descriptor,
+                    None,
+                    &hub_store::PeerCommitAuthority::new(
+                        authority
+                            .manifest()
+                            .id_body
+                            .governance_heads
+                            .as_slice()
+                            .to_vec(),
+                    )
+                    .unwrap(),
+                    expected_peer.as_ref(),
+                    &quarantine,
+                    None,
+                    &usage,
+                    &mut document,
+                    &reductions,
+                    &hub_store::PeerSyncStateUpdate {
+                        key: hub_store::PeerSyncKey::new(
+                            local,
+                            descriptor.document_id,
+                            peer.device.device_id(),
+                            1,
+                        )
+                        .unwrap(),
+                        expected_revision: None,
+                        bytes: vec![],
+                    },
+                )
+                .unwrap();
+            self.peers.push(peer);
+        }
+        let checkpoint = self.app.rebuild_account_view(local).unwrap();
+        assert_eq!(checkpoint.snapshot.id_body.contacts.len(), count);
+        assert!(
+            checkpoint
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .all(|c| c.state == ContactState::ACCEPTED)
+        );
+        // Warm startup already has all records; measure a new event after draining setup hints.
+        while self.app.network_route_changes.has_pending(local) {
+            self.app.network_route_changes.drain(local, 8);
+        }
+        self.app.network_route_changes.drain(local, 8);
+    }
+}
+
+fn event(
+    device: &DeviceKeyBundle,
+    author: AccountId,
+    peer: AccountId,
+    manifest: ManifestId,
+    kind: RelationshipEventKind,
+    body: Vec<u8>,
+    parents: Vec<hub_core::ids::RelationshipEventId>,
+) -> SignedRelationshipEvent {
+    let id_body = RelationshipEventIdBody {
+        version: WireVersion::new(),
+        account_id: author,
+        peer_account: peer,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest,
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: RelationshipCausalParents::new(parents).unwrap(),
+        created_at_ms: 1,
+        event_kind: kind,
+        event_body: hub_core::bounded::BoundedBytes::new(body).unwrap(),
+    };
+    device
+        .sign_relationship_event(RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches_none() {
+    let mut fixture = Fixture::new();
+    let local = fixture.identity.account_id();
+    let mut costs = Vec::new();
+    for count in [64, 512] {
+        fixture.grow(count);
+        let mailbox = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[230; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let mailbox_route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let mut runtime = AccountNetworkRuntime::start(
+            Arc::clone(&fixture.app),
+            hub_net::EndpointMode::LocalOnly,
+            &mailbox_route,
+        )
+        .await
+        .unwrap();
+        assert_eq!(runtime.route_report.delivery_routes, count as u16);
+        for _ in 0..(count / POINT_BUDGET + 16) {
+            runtime.reconcile_routes().await.unwrap();
+            if !fixture.app.network_route_changes.has_pending(local)
+                && !runtime.route_reconcile.audit_active
+            {
+                break;
+            }
+        }
+        runtime.route_reconcile.work = RouteWork::default();
+        let target = fixture.peers[0].root.account_id();
+        fixture.app.notify_network_route_peer_changed(local, target);
+        runtime.reconcile_routes().await.unwrap();
+        let work = runtime.route_reconcile.work;
+        assert_eq!(work.contacts, 1);
+        assert_eq!(work.cards, 2);
+        assert_eq!(work.builds, 1);
+        assert_eq!(work.checkpoint_bytes, 0);
+        assert!(runtime.delivery_peers.contains(&target));
+        for _ in 0..3 {
+            runtime.reconcile_routes().await.unwrap();
+        }
+        assert_eq!(
+            runtime.route_reconcile.work, work,
+            "idle actor passes must perform no contact/card/build work"
+        );
+        costs.push(work);
+        runtime.shutdown().await.unwrap();
+        mailbox.close().await;
+    }
+    assert_eq!(costs[0], costs[1]);
+}
+
+#[test]
+fn newer_peer_hint_survives_a_drained_epoch_and_unrelated_hint_does_not_invalidate_it() {
+    let changes = crate::network_route_changes::NetworkRouteChanges::default();
+    let local = AccountId::from_bytes([1; 32]);
+    let peer = AccountId::from_bytes([2; 32]);
+    let other = AccountId::from_bytes([3; 32]);
+    changes.peer(local, peer);
+    let old = changes.peer_epoch(local, peer);
+    assert_eq!(changes.drain(local, 8).0, [peer]);
+    changes.peer(local, other);
+    assert_eq!(changes.peer_epoch(local, peer), old);
+    changes.peer(local, peer);
+    assert_ne!(changes.peer_epoch(local, peer), old);
+    let pending = changes.drain(local, 8).0;
+    assert!(pending.contains(&peer));
+    assert!(pending.contains(&other));
+}
+
+#[test]
+fn endpoint_deltas_keep_shared_peer_and_sibling_references_until_the_last_owner_leaves() {
+    let fixture = Fixture::new();
+    let first = AccountId::from_bytes([2; 32]);
+    let second = AccountId::from_bytes([3; 32]);
+    let shared =
+        IrohEndpointId::from_bytes(*iroh::SecretKey::from_bytes(&[10; 32]).public().as_bytes());
+    let sibling =
+        IrohEndpointId::from_bytes(*iroh::SecretKey::from_bytes(&[11; 32]).public().as_bytes());
+    let mut book = RouteReconcileBook::default();
+    book.endpoint_refs.insert(sibling, 1);
+    fixture.app.known_peer_endpoints().replace(
+        KnownPeerGroup::Account,
+        [iroh::EndpointId::from_bytes(sibling.as_bytes()).unwrap()],
+    );
+    book.update_endpoints(&fixture.app, first, BTreeSet::from([shared, sibling]));
+    book.update_endpoints(&fixture.app, second, BTreeSet::from([shared]));
+    book.update_endpoints(&fixture.app, first, BTreeSet::new());
+    assert!(
+        fixture
+            .app
+            .known_peer_endpoints()
+            .contains(&iroh::EndpointId::from_bytes(shared.as_bytes()).unwrap())
+    );
+    assert!(
+        fixture
+            .app
+            .known_peer_endpoints()
+            .contains(&iroh::EndpointId::from_bytes(sibling.as_bytes()).unwrap())
+    );
+    book.update_endpoints(&fixture.app, second, BTreeSet::new());
+    assert!(
+        !fixture
+            .app
+            .known_peer_endpoints()
+            .contains(&iroh::EndpointId::from_bytes(shared.as_bytes()).unwrap())
+    );
+    assert_eq!(book.endpoint_refs[&sibling], 1);
+}
+
+#[test]
+fn production_seed_counts_a_shared_sibling_endpoint_independently_of_the_peer() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let shared = fixture.peers[0].endpoint;
+    let before = fixture.app.current_manifest_authority(local).unwrap();
+    let extra = DeviceKeyBundle::generate(
+        1,
+        &mut Entropy {
+            seed: 9999,
+            turn: 0,
+        },
+    )
+    .unwrap();
+    let parents = before
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let authorize = fixture
+        .root
+        .authorize_device(
+            &extra,
+            shared,
+            before.manifest().id_body.mailbox_inbox_id,
+            GovernanceRefs::new(parents.clone()).unwrap(),
+            1,
+        )
+        .unwrap();
+    fixture
+        .app
+        .store()
+        .governance()
+        .append(&authorize, &parents)
+        .unwrap();
+    let current = fixture.app.current_manifest_authority(local).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(current.manifest(), current.operations())
+        .unwrap();
+    fixture
+        .app
+        .persist_validated_manifest(&catalog, current.manifest().manifest_id)
+        .unwrap();
+    let mut routes = build_routes(
+        &fixture.app,
+        fixture.identity,
+        Arc::clone(&fixture.device),
+        &current,
+    )
+    .unwrap();
+    assert!(routes.sibling_endpoints.contains(&shared));
+    assert!(routes.peer_endpoints[&peer].contains(&shared));
+    publish_known_peers(&fixture.app, &routes.known_endpoints);
+    let mut book = RouteReconcileBook::seed(&fixture.app, local, &mut routes);
+    assert_eq!(book.endpoint_refs[&shared], 2);
+    book.update_endpoints(&fixture.app, peer, BTreeSet::new());
+    assert_eq!(book.endpoint_refs[&shared], 1);
+    assert!(
+        fixture
+            .app
+            .known_peer_endpoints()
+            .contains(&iroh::EndpointId::from_bytes(shared.as_bytes()).unwrap())
+    );
+}
+
+#[test]
+fn dirty_overflow_and_unknown_only_wakes_discover_latest_projection_peers_in_bounded_pages() {
+    let mut fixture = Fixture::new();
+    fixture.grow(513);
+    let local = fixture.identity.account_id();
+    let dropped = fixture.peers[512].root.account_id();
+    for peer in &fixture.peers {
+        fixture
+            .app
+            .notify_network_route_peer_changed(local, peer.root.account_id());
+    }
+    let mut book = RouteReconcileBook::default();
+    let mut discovered = BTreeSet::new();
+    for _ in 0..160 {
+        let (page, _) = book.select(&fixture.app, local, now_ms().unwrap());
+        assert!(page.len() <= POINT_BUDGET);
+        discovered.extend(page.into_iter().map(|(peer, _)| peer));
+        if !fixture.app.network_route_changes.has_pending(local) && !book.audit_active {
+            break;
+        }
+    }
+    assert_eq!(discovered.len(), 513);
+    assert!(discovered.contains(&dropped));
+    // A generic document mutation has no point peer hint; its latest trusted projection is still audited.
+    let mut empty_book = RouteReconcileBook::default();
+    fixture
+        .app
+        .publish_state_invalidation(local, [crate::StateInvalidationScope::NetworkRoutes])
+        .unwrap();
+    let mut generic = BTreeSet::new();
+    for _ in 0..80 {
+        let (page, _) = empty_book.select(&fixture.app, local, now_ms().unwrap());
+        assert!(page.len() <= POINT_BUDGET);
+        generic.extend(page.into_iter().map(|(peer, _)| peer));
+        if !empty_book.audit_active {
+            break;
+        }
+    }
+    assert_eq!(generic, discovered);
+}
+
+async fn start_fixture(fixture: &Fixture) -> (AccountNetworkRuntime, hub_net::IrohEndpoint) {
+    let mailbox = hub_net::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&[231; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let mut runtime = AccountNetworkRuntime::start(
+        Arc::clone(&fixture.app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    for _ in 0..20 {
+        runtime.reconcile_routes().await.unwrap();
+        if !fixture
+            .app
+            .network_route_changes
+            .has_pending(fixture.identity.account_id())
+            && !runtime.route_reconcile.audit_active
+        {
+            break;
+        }
+    }
+    (runtime, mailbox)
+}
+
+#[tokio::test]
+async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving_a_blocked_route() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    runtime.reconcile_routes().await.unwrap();
+    let initial = runtime.route_reconcile.states[&peer].input_hash;
+    fixture
+        .app
+        .import_hub_card(&fixture.peers[0].card(2, now_ms().unwrap()))
+        .unwrap();
+    runtime.reconcile_routes().await.unwrap();
+    assert_ne!(runtime.route_reconcile.states[&peer].input_hash, initial);
+    let deadline = runtime.route_reconcile.peer_deadline[&peer];
+    let page = runtime
+        .route_reconcile
+        .select(&fixture.app, local, deadline)
+        .0;
+    assert_eq!(
+        page,
+        [(peer, false)],
+        "expiry must create point work without a new card/hash"
+    );
+    fixture
+        .app
+        .friend_private_decisions()
+        .block(&fixture.device, peer, now_ms().unwrap())
+        .unwrap();
+    runtime.reconcile_routes().await.unwrap();
+    assert!(!runtime.delivery_peers.contains(&peer));
+    assert!(runtime.route_reconcile.states[&peer].route.is_none());
+    assert!(!fixture.app.network_route_changes.owns_removal(local, peer));
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn newer_block_during_awaited_install_keeps_a_follow_up_and_cannot_publish_stale_endpoint_state()
+ {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    runtime.route_reconcile.before_install = Some((entered_tx, release_rx));
+    let app = Arc::clone(&fixture.app);
+    let device = Arc::clone(&fixture.device);
+    let mutation = tokio::spawn(async move {
+        entered_rx.await.unwrap();
+        app.friend_private_decisions()
+            .block(&device, peer, now_ms().unwrap())
+            .unwrap();
+        release_tx.send(()).unwrap();
+    });
+    runtime.reconcile_routes().await.unwrap();
+    mutation.await.unwrap();
+    assert!(fixture.app.network_route_changes.has_pending(local));
+    assert!(
+        !runtime.route_reconcile.states.contains_key(&peer),
+        "old completion must not be installed into fingerprint cache"
+    );
+    runtime.reconcile_routes().await.unwrap();
+    assert!(!runtime.delivery_peers.contains(&peer));
+    assert!(runtime.route_reconcile.states[&peer].route.is_none());
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_terminal_cleanup_removes_its_route()
+ {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    let authority = fixture.app.current_manifest_authority(local).unwrap();
+    let manifest = authority.manifest();
+    let own_entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == fixture.device.device_id()
+                && entry.device_generation == fixture.device.generation()
+        })
+        .unwrap();
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: manifest.clone(),
+        governance_operations: GovernanceProofOperations::new(authority.operations().to_vec())
+            .unwrap(),
+        checkpoint: None,
+    };
+    let local_card = fixture
+        .device
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: local,
+            rotation_epoch: 1,
+            signer_device_id: fixture.device.device_id(),
+            signer_device_generation: fixture.device.generation(),
+            signer_public_key: fixture.device.signing_key().public_key(),
+            iroh_endpoint_id: own_entry.iroh_endpoint_id,
+            route: None,
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+            ),
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id().as_bytes()),
+            mailbox_service_direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(vec![]).unwrap(),
+            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([13; 16]),
+        })
+        .unwrap();
+    hub_crypto::verify_hub_card(&local_card, manifest).unwrap();
+    // Enqueue real packets with deliberately earlier delivery identifiers; no index-row injection.
+    struct LowIds(u16, u8);
+    impl EntropySource for LowIds {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+            if bytes.len() == 16 {
+                bytes.fill(0);
+                bytes[14..].copy_from_slice(&self.0.to_be_bytes());
+                self.0 += 1;
+            } else {
+                bytes.fill(self.1);
+                self.1 = self.1.wrapping_add(1);
+            }
+            Ok(())
+        }
+    }
+    let mut entropy = LowIds(1, 11);
+    let mut queued = Vec::new();
+    for _ in 0..101 {
+        let delivery = fixture
+            .app
+            .store()
+            .outbox()
+            .enqueue_new(
+                hub_store::SenderSelector {
+                    account_id: local,
+                    device_id: fixture.device.device_id(),
+                    device_generation: fixture.device.generation(),
+                },
+                peer,
+                &mut entropy,
+                |allocation, entropy| {
+                    hub_crypto::encrypt_packet_with_nonce(
+                        &fixture.device,
+                        authority.manifest(),
+                        &fixture.peers[0].manifest,
+                        hub_crypto::PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: now_ms().unwrap(),
+                            expires_at_ms: None,
+                            kind: hub_core::wire::PacketKind::GENERIC,
+                            content_type: hub_core::wire::ContentType::new(
+                                "application/octet-stream".to_owned(),
+                            )
+                            .unwrap(),
+                            schema_version: 1,
+                            payload_class: hub_core::wire::PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"ordinary pending prefix",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        queued.push(delivery);
+    }
+    let mut ended = fixture
+        .app
+        .friend_authoring()
+        .end_friendship(
+            Arc::clone(&fixture.device),
+            authority.clone(),
+            &local_card,
+            peer,
+            now_ms().unwrap(),
+            &mut Entropy {
+                seed: 22222,
+                turn: 0,
+            },
+        )
+        .unwrap();
+    let removal = ended.pop().unwrap().delivery;
+    assert!(
+        queued
+            .iter()
+            .all(|delivery| delivery.envelope.delivery_id < removal.envelope.delivery_id)
+    );
+    let projection = fixture.app.network_route_changes.projection(local).unwrap();
+    assert!(
+        !projection
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == peer)
+    );
+    let mut book = RouteReconcileBook::default();
+    assert_eq!(
+        book.scan_removal(
+            &fixture.app,
+            &fixture.device,
+            &projection,
+            peer,
+            now_ms().unwrap()
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(book.work.removal_rows, 100);
+    assert_eq!(
+        book.scan_removal(
+            &fixture.app,
+            &fixture.device,
+            &projection,
+            peer,
+            now_ms().unwrap()
+        )
+        .unwrap(),
+        Some(true)
+    );
+    assert_eq!(book.work.removal_rows, 102);
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    runtime.reconcile_routes().await.unwrap();
+    assert!(!runtime.route_reconcile.states.contains_key(&peer));
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        runtime.route_reconcile.states[&peer]
+            .route
+            .as_ref()
+            .unwrap()
+            .owns_removals_only()
+    );
+    fixture
+        .app
+        .store()
+        .outbox()
+        .cancel_pending_for_route(local, peer, removal.envelope.delivery_id, now_ms().unwrap())
+        .unwrap();
+    fixture
+        .app
+        .publish_state_invalidation(
+            local,
+            [crate::StateInvalidationScope::Delivery {
+                peer_account_id: peer,
+                delivery_id: removal.envelope.delivery_id,
+            }],
+        )
+        .unwrap();
+    runtime.reconcile_routes().await.unwrap();
+    runtime.reconcile_routes().await.unwrap();
+    assert!(!runtime.delivery_peers.contains(&peer));
+    assert!(!fixture.app.network_route_changes.owns_removal(local, peer));
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[test]
+fn delayed_old_publication_cannot_replace_a_newer_route_projection_and_store_changes_invalidate_it()
+{
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (old, old_receipt) = fixture.app.network_route_changes.published(local).unwrap();
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&old_receipt)
+            .unwrap()
+    );
+    fixture
+        .app
+        .friend_private_decisions()
+        .block(&fixture.device, peer, now_ms().unwrap())
+        .unwrap();
+    let (new, new_receipt) = fixture.app.network_route_changes.published(local).unwrap();
+    assert!(new_receipt.generation() > old_receipt.generation());
+    assert!(
+        !fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&old_receipt)
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&new_receipt)
+            .unwrap()
+    );
+    // P1's delayed post-commit continuation must not overwrite remembered P2.
+    fixture
+        .app
+        .remember_network_route_projection(Arc::clone(&old), old_receipt.clone());
+    let (remembered, receipt) = fixture.app.network_route_changes.published(local).unwrap();
+    assert!(Arc::ptr_eq(&remembered, &new));
+    assert_eq!(receipt.generation(), new_receipt.generation());
+    let operations = revoked_primary_history(&fixture.peers[0]);
+    fixture
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(local, peer, &operations)
+        .unwrap();
+    // There was no App projection rebuild or hint between this durable authority commit and this read.
+    assert!(
+        !fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&new_receipt)
+            .unwrap()
+    );
+    assert!(Arc::ptr_eq(
+        &fixture.app.network_route_changes.projection(local).unwrap(),
+        &new
+    ));
+    fixture.app.rebuild_account_view(local).unwrap();
+    let (_, fresh) = fixture.app.network_route_changes.published(local).unwrap();
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&fresh)
+            .unwrap()
+    );
+    assert!(fresh.revision() > new_receipt.revision());
+}
+
+#[tokio::test]
+async fn authority_committed_before_projection_is_rebuilt_before_point_route_planning() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    let (_, old_receipt) = fixture.app.network_route_changes.published(local).unwrap();
+    let operations = revoked_primary_history(&fixture.peers[0]);
+    fixture
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(local, peer, &operations)
+        .unwrap();
+    assert!(
+        !fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&old_receipt)
+            .unwrap()
+    );
+    runtime.route_reconcile.work = RouteWork::default();
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        runtime.route_reconcile.work.checkpoint_bytes > 0,
+        "exceptional stale projection must be rebuilt rather than falsely credited as zero-byte point work"
+    );
+    assert_eq!(runtime.route_reconcile.work.contacts, 1);
+    assert!(!runtime.delivery_peers.contains(&peer));
+    let (_, fresh) = fixture.app.network_route_changes.published(local).unwrap();
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&fresh)
+            .unwrap()
+    );
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+fn revoked_primary_history(peer: &Peer) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+    let replacement = DeviceKeyBundle::generate(
+        1,
+        &mut Entropy {
+            seed: 88888,
+            turn: 0,
+        },
+    )
+    .unwrap();
+    let add = peer
+        .root
+        .authorize_device(
+            &replacement,
+            IrohEndpointId::from_bytes(
+                *iroh::SecretKey::from_bytes(&[233; 32]).public().as_bytes(),
+            ),
+            peer.manifest.id_body.mailbox_inbox_id,
+            GovernanceRefs::new(peer.manifest.id_body.governance_heads.as_slice().to_vec())
+                .unwrap(),
+            1,
+        )
+        .unwrap();
+    let revoke = peer
+        .root
+        .revoke_device(
+            peer.device.device_id(),
+            1,
+            0,
+            None,
+            GovernanceRefs::new(vec![add.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let mut operations = peer.proof.governance_operations.as_slice().to_vec();
+    operations.extend([add, revoke]);
+    operations.sort_by_key(|op| op.unsigned.governance_op_id);
+    let complete = validate_complete_governance(peer.root.account_id(), &operations).unwrap();
+    let current = complete.authority_snapshot().unwrap();
+    assert_eq!(current.manifest().id_body.active_devices.len(), 1);
+    assert_eq!(
+        current.manifest().id_body.active_devices.as_slice()[0].device_id,
+        replacement.device_id()
+    );
+    operations
+}

@@ -407,6 +407,9 @@ fn persist_verified_bootstrap(
         .put_bootstrap_contact(local_account, &validated, &verified, governance)
         .map_err(HubCardBootstrapImportError::hub_card_store)?;
     app.notify_scoped_peer_authority_changed(local_account, card.unsigned.account_id, before);
+    if put_outcome != hub_store::HubCardPutOutcome::AlreadyPresent {
+        app.notify_network_route_peer_changed(local_account, card.unsigned.account_id);
+    }
     Ok(ImportedHubCard::new(verified, put_outcome))
 }
 

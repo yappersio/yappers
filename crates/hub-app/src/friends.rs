@@ -80,6 +80,12 @@ impl HubApp {
             None => self.store.hub_cards().put(&validated, &verified)?,
         };
         if let Some(identity) = identity {
+            if put_outcome != HubCardPutOutcome::AlreadyPresent {
+                self.notify_network_route_peer_changed(
+                    identity.account_id(),
+                    card.unsigned.account_id,
+                );
+            }
             self.notify_scoped_peer_authority_changed(
                 identity.account_id(),
                 card.unsigned.account_id,
@@ -111,6 +117,9 @@ impl HubApp {
             &governance,
         )?;
         self.notify_scoped_peer_authority_changed(local_account, card.unsigned.account_id, before);
+        if put_outcome != HubCardPutOutcome::AlreadyPresent {
+            self.notify_network_route_peer_changed(local_account, card.unsigned.account_id);
+        }
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }

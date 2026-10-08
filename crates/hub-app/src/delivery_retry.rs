@@ -632,6 +632,49 @@ impl std::fmt::Debug for DeliveryManifestRefreshContext {
 }
 
 impl DeliveryManifestRefreshContext {
+    pub(crate) fn new_for_prepared(
+        app: Arc<HubApp>,
+        local_device: Arc<DeviceKeyBundle>,
+        peer: &hub_store::PreparedPeerDestinationAuthority,
+        destination: &IrohEndpointAddr,
+    ) -> Result<Self, DeliveryRetryError> {
+        let local = app.current_manifest_authority(peer.local_account())?;
+        let local_matches = local
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == local_device.device_id()
+                    && entry.device_generation == local_device.generation()
+                    && entry.signing_public_key == local_device.signing_key().public_key()
+                    && entry.encryption_public_key == local_device.encryption_key().public_key()
+            });
+        let selector = peer.selector();
+        let responder_matches = peer
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == selector.device_id
+                    && entry.device_generation == selector.device_generation
+                    && entry.iroh_endpoint_id.as_bytes() == destination.id.as_bytes()
+                    && entry.iroh_endpoint_id == peer.stable_endpoint()
+            });
+        if !local_matches || !responder_matches {
+            return Err(DeliveryRetryError::InvalidManifestRefreshContext);
+        }
+        Ok(Self {
+            app,
+            local_device,
+            responder_device_id: selector.device_id,
+            responder_device_generation: selector.device_generation,
+        })
+    }
+
     pub(crate) fn same_route_as(&self, other: &Self) -> bool {
         self.responder_device_id == other.responder_device_id
             && self.responder_device_generation == other.responder_device_generation

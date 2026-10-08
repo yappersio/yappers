@@ -260,7 +260,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         if unblocked.is_empty() {
             return Err(FriendPrivateDecisionError::NotBlocked);
         }
-        self.app.notify_account_state_changed(account_id);
+        self.app
+            .notify_peer_account_state_changed(account_id, peer_account);
         Ok(FriendUnblockOutcome {
             peer_account,
             unblocked,
@@ -458,7 +459,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     }
                     // Plan slice S40: the contact's state changed, and a
                     // block ends every Space session with its devices.
-                    self.app.notify_account_state_changed(account_id);
+                    self.app
+                        .notify_peer_account_state_changed(account_id, peer_account);
                     return Ok(FriendPrivateDecisionOutcome {
                         peer_account: context.peer_account,
                         operation_id: operation.unsigned.operation_id,

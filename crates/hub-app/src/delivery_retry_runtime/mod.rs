@@ -100,6 +100,61 @@ impl Clone for DeliveryRetryRoute {
 }
 
 impl DeliveryRetryRoute {
+    /// Route planning consumes an opaque current-root/card proof, never caller supplied authority.
+    pub(crate) fn new_for_prepared_destination(
+        app: &Arc<HubApp>,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
+        authority: &hub_store::PreparedPeerDestinationAuthority,
+        now_ms: u64,
+    ) -> Result<(Self, Option<u64>), DeliveryRetryRuntimeError> {
+        let local_account = authority.local_account();
+        let peer_account = authority.selector().account_id;
+        let local = app.current_manifest_authority(local_account)?;
+        if !local
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == local_device.device_id()
+                    && entry.device_generation == local_device.generation()
+                    && entry.signing_public_key == local_device.signing_key().public_key()
+                    && entry.encryption_public_key == local_device.encryption_key().public_key()
+            })
+        {
+            return Err(DeliveryRetryRuntimeError::InvalidRoute);
+        }
+        let selected = app
+            .store()
+            .device_routes()
+            .resolve_peer_for_dial(authority, now_ms)
+            .map_err(crate::DeliveryRetryError::from)?;
+        let destination =
+            hub_net::endpoint_addr_from_device_route(selected.endpoint(), selected.route())
+                .map_err(crate::DeliveryRetryError::from)?;
+        let expires = selected.route().map(|route| route.unsigned.expires_at_ms);
+        let manifest_refresh = Some(DeliveryManifestRefreshContext::new_for_prepared(
+            Arc::clone(app),
+            Arc::clone(&local_device),
+            authority,
+            &destination,
+        )?);
+        Ok((
+            Self {
+                local_device,
+                local_account,
+                peer_account,
+                destination,
+                mailbox: None,
+                manifest_refresh,
+                owned_removals_only: false,
+                mailbox_only: false,
+            },
+            expires,
+        ))
+    }
+
     pub fn new(
         app: &HubApp,
         local_device: Arc<hub_crypto::DeviceKeyBundle>,
@@ -228,6 +283,10 @@ impl DeliveryRetryRoute {
         self
     }
 
+    pub(crate) const fn owns_removals_only(&self) -> bool {
+        self.owned_removals_only
+    }
+
     pub fn with_manifest_refresh(
         mut self,
         app: Arc<HubApp>,
@@ -274,7 +333,7 @@ impl DeliveryRetryRoute {
         self.peer_account
     }
 
-    fn same_route_as(&self, other: &Self) -> bool {
+    pub(crate) fn same_route_as(&self, other: &Self) -> bool {
         self.local_account == other.local_account
             && self.peer_account == other.peer_account
             && self.owned_removals_only == other.owned_removals_only

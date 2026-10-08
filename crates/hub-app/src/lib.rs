@@ -69,6 +69,7 @@ mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_history;
+mod network_route_changes;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
@@ -130,7 +131,7 @@ pub use attachment_thumbnail::{
 };
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, Weak},
 };
@@ -587,6 +588,7 @@ pub struct HubApp {
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    network_route_changes: network_route_changes::NetworkRouteChanges,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active.
     friend_packet_connections: hub_net::ConnectionPool,
@@ -711,6 +713,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
@@ -786,9 +789,33 @@ impl HubApp {
         account_id: hub_core::ids::AccountId,
         scopes: impl IntoIterator<Item = StateInvalidationScope>,
     ) -> Result<StateInvalidation, StateInvalidationPublishError> {
-        let scopes: Vec<StateInvalidationScope> = scopes.into_iter().collect();
+        let mut scopes: Vec<StateInvalidationScope> = scopes.into_iter().collect();
+        let generic_routes = scopes.contains(&StateInvalidationScope::NetworkRoutes);
+        let removal_peers = scopes
+            .iter()
+            .filter_map(|scope| match scope {
+                StateInvalidationScope::Delivery {
+                    peer_account_id, ..
+                } if self
+                    .network_route_changes
+                    .owns_removal(account_id, *peer_account_id) =>
+                {
+                    Some(*peer_account_id)
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        for peer in &removal_peers {
+            self.network_route_changes.peer(account_id, *peer);
+        }
+        if !removal_peers.is_empty() && !generic_routes {
+            scopes.push(StateInvalidationScope::NetworkRoutes);
+        }
         if scopes.contains(&StateInvalidationScope::AccountProjection) {
             self.scoped_room_runtime.blocks().invalidate();
+        }
+        if generic_routes {
+            self.network_route_changes.unknown(account_id);
         }
         self.state_invalidations.publish(account_id, scopes)
     }

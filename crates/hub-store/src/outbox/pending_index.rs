@@ -24,6 +24,57 @@ pub struct PendingRoutePeerPage {
 }
 
 impl OutboxRepository<'_> {
+    /// One bounded page of a peer's pending deliveries, independent of retry deadlines/history.
+    pub fn pending_route_page(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        after: Option<DeliveryId>,
+        limit: usize,
+    ) -> Result<(Vec<OutboxDelivery>, Option<DeliveryId>), OutboxStoreError> {
+        if limit == 0 || limit > 100 {
+            return Err(OutboxStoreError::InvalidQueryLimit);
+        }
+        let (start, end) = pending_route_bounds(local, peer);
+        let after_key = after.map(|id| pending_index_key(local, peer, id));
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let index = read
+            .open_table(schema::OUTBOX_PENDING_ROUTES)
+            .map_err(StoreError::from)?;
+        use std::ops::Bound::{Excluded, Included};
+        let lower = after_key
+            .as_ref()
+            .map_or(Included(start.as_slice()), |key| Excluded(key.as_slice()));
+        let mut ids = Vec::new();
+        for row in index
+            .range::<&[u8]>((lower, Included(end.as_slice())))
+            .map_err(StoreError::from)?
+            .take(limit + 1)
+        {
+            let (key, _) = row.map_err(StoreError::from)?;
+            ids.push(decode_pending_index_key(key.value())?.2);
+        }
+        let next = (ids.len() > limit).then(|| ids[limit - 1]);
+        ids.truncate(limit);
+        drop(index);
+        drop(read);
+        let mut deliveries = Vec::new();
+        for id in ids {
+            if let Some(delivery) = self.get(id)?
+                && delivery.state == OutboxState::Pending
+                && delivery.envelope.from_account == local
+                && delivery.envelope.to_account == peer
+            {
+                deliveries.push(delivery);
+            }
+        }
+        Ok((deliveries, next))
+    }
+
     pub fn due_route_peers(
         &self,
         local: AccountId,

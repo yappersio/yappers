@@ -552,10 +552,7 @@ async fn refresh_route(
     } else {
         app.import_hub_card_via_bootstrap(endpoint, card).await?
     };
-    let _ = app.publish_state_invalidation(
-        route.local_account,
-        [crate::StateInvalidationScope::NetworkRoutes],
-    );
+    app.notify_network_route_peer_changed(route.local_account, route.account_id);
     Ok(imported.manifest().manifest_id)
 }
 

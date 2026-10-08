@@ -1213,6 +1213,7 @@ impl SelectedDocument {
 
 struct SyncInvalidationBaseline {
     applied_document: DeviceSyncAppliedDocument,
+    relationship_peer: Option<AccountId>,
     checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
     /// ADR 0055 plan slice S37f: the local account's Space directory before
     /// an account-core sync, left records included, which the checkpoint
@@ -1232,6 +1233,10 @@ impl SyncInvalidationBaseline {
             .flatten();
         Ok(Self {
             applied_document,
+            relationship_peer: match descriptor {
+                SelectedDocument::Relationship(descriptor) => Some(descriptor.id_body.peer_account),
+                _ => None,
+            },
             checkpoint: app
                 .store()
                 .account_views()
@@ -1327,7 +1332,11 @@ impl SyncInvalidationBaseline {
             });
         }
         if routes_changed {
-            scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+            if let Some(peer) = self.relationship_peer {
+                app.notify_network_route_peer_changed(account_id, peer);
+            } else {
+                scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+            }
         }
         if directory_changed {
             scopes.push(crate::StateInvalidationScope::SpaceList);

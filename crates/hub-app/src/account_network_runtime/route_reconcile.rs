@@ -1,0 +1,691 @@
+//! Event-driven point route planning; fallback audits and removal scans have explicit bounds.
+use super::*;
+use hub_core::{codec::encode_canonical_body, ids::DeliveryId};
+
+const POINT_BUDGET: usize = 8;
+
+#[derive(Default)]
+struct RemovalScan {
+    after: Option<DeliveryId>,
+    found: bool,
+}
+
+struct PeerState {
+    input_hash: [u8; 32],
+    route: Option<DeliveryRetryRoute>,
+}
+
+#[derive(Default)]
+pub(super) struct RouteReconcileBook {
+    known: BTreeSet<AccountId>,
+    states: BTreeMap<AccountId, PeerState>,
+    endpoints: BTreeMap<AccountId, BTreeSet<IrohEndpointId>>,
+    endpoint_refs: BTreeMap<IrohEndpointId, usize>,
+    reports: BTreeMap<AccountId, AccountNetworkRouteReport>,
+    removal_scans: BTreeMap<AccountId, RemovalScan>,
+    deadlines: BTreeSet<(u64, AccountId)>,
+    peer_deadline: BTreeMap<AccountId, u64>,
+    audit_after: Option<AccountId>,
+    audit_active: bool,
+    audit_again: bool,
+    wake: Option<tokio::task::JoinHandle<()>>,
+    local_manifest: Option<ManifestId>,
+    #[cfg(test)]
+    before_install: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
+    #[cfg(test)]
+    work: RouteWork,
+}
+
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct RouteWork {
+    contacts: usize,
+    cards: usize,
+    builds: usize,
+    checkpoint_bytes: usize,
+    removal_rows: usize,
+}
+
+impl Drop for RouteReconcileBook {
+    fn drop(&mut self) {
+        if let Some(wake) = self.wake.take() {
+            wake.abort();
+        }
+    }
+}
+
+impl RouteReconcileBook {
+    fn scan_removal(
+        &mut self,
+        app: &HubApp,
+        device: &DeviceKeyBundle,
+        projection: &hub_viewbase::ValidatedAccountViewCheckpoint,
+        peer: AccountId,
+        now: u64,
+    ) -> Result<Option<bool>, AccountNetworkRuntimeError> {
+        let local = projection.checkpoint().account_id;
+        let scan = self.removal_scans.entry(peer).or_default();
+        let (page, next) = app
+            .store()
+            .outbox()
+            .pending_route_page(local, peer, scan.after, 100)
+            .map_err(crate::DeliveryRetryError::from)
+            .map_err(DeliveryRetryRuntimeError::from)?;
+        #[cfg(test)]
+        {
+            self.work.removal_rows += page.len();
+        }
+        for delivery in page {
+            scan.found |= crate::queued_friend_control::is_owned_pending_removal_with_projection(
+                app,
+                device,
+                local,
+                &delivery,
+                Some(projection.checkpoint()),
+            )
+            .map_err(|error| {
+                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
+                    Box::new(error),
+                ))
+            })?;
+        }
+        scan.after = next;
+        if next.is_some() {
+            self.deadline(peer, now);
+            return Ok(None);
+        }
+        let found = scan.found;
+        self.removal_scans.remove(&peer);
+        Ok(Some(found))
+    }
+    pub(super) fn seed(app: &HubApp, local: AccountId, routes: &mut AccountNetworkRoutes) -> Self {
+        let mut book = Self::default();
+        book.local_manifest = Some(routes.authority_manifest_id);
+        for route in &routes.delivery {
+            if route.owns_removals_only() {
+                app.network_route_changes
+                    .removal_target(local, route.peer_account(), true);
+            }
+        }
+        book.endpoints = std::mem::take(&mut routes.peer_endpoints);
+        book.reports = std::mem::take(&mut routes.peer_reports);
+        book.known.extend(book.reports.keys().copied());
+        if let Some(projection) = app.network_route_changes.projection(local) {
+            book.known.extend(
+                projection
+                    .checkpoint()
+                    .snapshot
+                    .id_body
+                    .contacts
+                    .as_slice()
+                    .iter()
+                    .map(|c| c.peer_account),
+            );
+        }
+        for endpoints in book.endpoints.values() {
+            for endpoint in endpoints {
+                *book.endpoint_refs.entry(*endpoint).or_default() += 1;
+            }
+        }
+        for endpoint in &routes.sibling_endpoints {
+            *book.endpoint_refs.entry(*endpoint).or_default() += 1;
+        }
+        book
+    }
+
+    fn deadline(&mut self, peer: AccountId, at: u64) {
+        if let Some(old) = self.peer_deadline.insert(peer, at) {
+            self.deadlines.remove(&(old, peer));
+        }
+        self.deadlines.insert((at, peer));
+    }
+
+    fn select(
+        &mut self,
+        app: &HubApp,
+        local: AccountId,
+        now: u64,
+    ) -> (Vec<(AccountId, bool)>, u64) {
+        let (dirty, unknown, epoch) = app.network_route_changes.drain(local, POINT_BUDGET);
+        if unknown {
+            if self.audit_active {
+                self.audit_again = true;
+            } else {
+                self.audit_active = true;
+                self.audit_after = None;
+            }
+        }
+        let mut selected: BTreeMap<_, _> = dirty.into_iter().map(|peer| (peer, true)).collect();
+        while selected.len() < POINT_BUDGET {
+            let Some(&(at, peer)) = self.deadlines.first() else {
+                break;
+            };
+            if at > now {
+                break;
+            }
+            self.deadlines.remove(&(at, peer));
+            self.peer_deadline.remove(&peer);
+            selected.entry(peer).or_insert(false);
+        }
+        if self.audit_active {
+            let projection = app.network_route_changes.projection(local);
+            let contacts = projection
+                .as_ref()
+                .map(|projection| projection.checkpoint().snapshot.id_body.contacts.as_slice())
+                .unwrap_or(&[]);
+            use std::ops::Bound::{Excluded, Unbounded};
+            while selected.len() < POINT_BUDGET {
+                let retained = match self.audit_after {
+                    Some(peer) => self.known.range((Excluded(peer), Unbounded)).next(),
+                    None => self.known.first(),
+                }
+                .copied();
+                let first = self.audit_after.map_or(0, |peer| {
+                    contacts.partition_point(|contact| contact.peer_account <= peer)
+                });
+                let projected = contacts.get(first).map(|contact| contact.peer_account);
+                let next = match (retained, projected) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, None) => a,
+                    (None, b) => b,
+                };
+                let Some(peer) = next else {
+                    self.audit_active = std::mem::take(&mut self.audit_again);
+                    self.audit_after = None;
+                    break;
+                };
+                self.audit_after = Some(peer);
+                selected.entry(peer).or_insert(false);
+            }
+        }
+        (selected.into_iter().collect(), epoch)
+    }
+
+    fn wake_next(&mut self, app: &Arc<HubApp>, local: AccountId) {
+        if let Some(wake) = self.wake.take() {
+            wake.abort();
+        }
+        let after = if self.audit_active || app.network_route_changes.has_pending(local) {
+            Some(Duration::ZERO)
+        } else {
+            self.deadlines
+                .first()
+                .map(|(at, _)| Duration::from_millis(at.saturating_sub(now_ms().unwrap_or(0))))
+        };
+        let Some(after) = after else {
+            return;
+        };
+        let app = Arc::downgrade(app);
+        self.wake = Some(tokio::spawn(async move {
+            if after.is_zero() {
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(after).await;
+            }
+            if let Some(app) = app.upgrade() {
+                let _ = app
+                    .state_invalidations
+                    .publish(local, [crate::StateInvalidationScope::NetworkRoutes]);
+            }
+        }));
+    }
+
+    fn update_endpoints(&mut self, app: &HubApp, peer: AccountId, new: BTreeSet<IrohEndpointId>) {
+        let old = self.endpoints.insert(peer, new.clone()).unwrap_or_default();
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        for endpoint in old.difference(&new) {
+            if let Some(count) = self.endpoint_refs.get_mut(endpoint) {
+                *count -= 1;
+                if *count == 0 {
+                    self.endpoint_refs.remove(endpoint);
+                    removed.push(*endpoint);
+                }
+            }
+        }
+        for endpoint in new.difference(&old) {
+            let count = self.endpoint_refs.entry(*endpoint).or_default();
+            if *count == 0 {
+                added.push(*endpoint);
+            }
+            *count += 1;
+        }
+        app.known_peer_endpoints().update(
+            KnownPeerGroup::Account,
+            removed
+                .into_iter()
+                .filter_map(|id| iroh::EndpointId::from_bytes(id.as_bytes()).ok()),
+            added
+                .into_iter()
+                .filter_map(|id| iroh::EndpointId::from_bytes(id.as_bytes()).ok()),
+        );
+    }
+}
+
+pub(super) async fn reconcile(
+    runtime: &mut AccountNetworkRuntime,
+) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
+    let result = reconcile_inner(runtime).await;
+    let local = runtime.identity().account_id();
+    runtime.route_reconcile.wake_next(&runtime.app, local);
+    result
+}
+
+async fn reconcile_inner(
+    runtime: &mut AccountNetworkRuntime,
+) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
+    let identity = runtime.identity();
+    let local = identity.account_id();
+    let authority = runtime.app.current_manifest_authority(local)?;
+    if authority.manifest().manifest_id != runtime.authority_manifest_id {
+        return Err(AccountNetworkRuntimeError::AuthorityChanged {
+            started_manifest_id: runtime.authority_manifest_id,
+            current_manifest_id: authority.manifest().manifest_id,
+        });
+    }
+    if runtime.route_reconcile.local_manifest != Some(runtime.authority_manifest_id) {
+        return runtime.reconcile_routes_full().await;
+    }
+    runtime.retry_optional_subsystems().await;
+    let cached = runtime.app.network_route_changes.published(local);
+    let current = match cached.as_ref() {
+        Some((_, receipt)) => runtime
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(receipt)
+            .map_err(hub_store::AccountViewCheckpointStoreError::from)
+            .map_err(crate::RebuildAccountViewError::from)?,
+        None => false,
+    };
+    let (projection, receipt) = if current {
+        cached.expect("current cached projection exists")
+    } else {
+        let rebuilt = runtime.app.rebuild_account_view(local)?;
+        #[cfg(test)]
+        {
+            runtime.route_reconcile.work.checkpoint_bytes +=
+                encode_canonical_body(&rebuilt).map_or(0, |bytes| bytes.len());
+        }
+        #[cfg(not(test))]
+        let _ = rebuilt;
+        runtime
+            .app
+            .network_route_changes
+            .published(local)
+            .expect("successful publication remembered exact receipt")
+    };
+    if !runtime
+        .app
+        .store()
+        .account_views()
+        .receipt_is_current(&receipt)
+        .map_err(hub_store::AccountViewCheckpointStoreError::from)
+        .map_err(crate::RebuildAccountViewError::from)?
+    {
+        runtime.app.network_route_changes.unknown(local);
+        runtime.route_reconcile.audit_active = true;
+        return Ok(AccountNetworkReconcileReport {
+            routes: runtime.route_report,
+            ..Default::default()
+        });
+    }
+    let now = now_ms()?;
+    let (peers, _epoch) = runtime.route_reconcile.select(&runtime.app, local, now);
+    let mut result = AccountNetworkReconcileReport {
+        routes: runtime.route_report,
+        ..AccountNetworkReconcileReport::default()
+    };
+    for (peer, _) in &peers {
+        runtime
+            .route_reconcile
+            .deadline(*peer, now.saturating_add(2000));
+    }
+    for (peer, fresh) in peers {
+        let epoch = runtime.app.network_route_changes.peer_epoch(local, peer);
+        // Errors keep this point retryable even when construction exits before an upsert.
+        runtime
+            .route_reconcile
+            .deadline(peer, now.saturating_add(2000));
+        if fresh {
+            runtime.route_reconcile.removal_scans.remove(&peer);
+        }
+        let contacts = projection.checkpoint().snapshot.id_body.contacts.as_slice();
+        let contact = contacts
+            .binary_search_by_key(&peer, |contact| contact.peer_account)
+            .ok()
+            .map(|index| &contacts[index]);
+        #[cfg(test)]
+        {
+            runtime.route_reconcile.work.contacts += 1;
+        }
+        if contact.is_some() || runtime.delivery_peers.contains(&peer) {
+            runtime.route_reconcile.known.insert(peer);
+        }
+        let ordinary = contact
+            .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
+        let mut removal_only = false;
+        if !ordinary && contact.is_none_or(|c| c.state != ContactState::BLOCKED) {
+            let Some(found) = runtime.route_reconcile.scan_removal(
+                &runtime.app,
+                &runtime.server.signing_device(),
+                &projection,
+                peer,
+                now,
+            )?
+            else {
+                continue;
+            };
+            removal_only = found;
+        }
+        let mut planned = plan_peer(
+            &runtime.app,
+            identity,
+            runtime.server.signing_device(),
+            &authority,
+            &projection,
+            contact,
+            peer,
+            ordinary,
+            removal_only,
+            now,
+            &mut runtime.route_reconcile,
+        )?;
+        if runtime.app.network_route_changes.peer_epoch(local, peer) != epoch
+            || !runtime
+                .app
+                .store()
+                .account_views()
+                .receipt_is_current(&receipt)
+                .map_err(hub_store::AccountViewCheckpointStoreError::from)
+                .map_err(crate::RebuildAccountViewError::from)?
+        {
+            runtime.app.notify_network_route_peer_changed(local, peer);
+            continue;
+        }
+        let unchanged = planned.3.unresolved_delivery_peers == 0
+            && runtime
+                .route_reconcile
+                .states
+                .get(&peer)
+                .is_some_and(|old| {
+                    old.input_hash == planned.4
+                        && match (&old.route, &planned.0) {
+                            (Some(a), Some(b)) => a.same_route_as(b),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                });
+        if unchanged {
+            if planned.3.unresolved_delivery_peers == 0
+                && runtime.route_reconcile.peer_deadline.get(&peer)
+                    == Some(&now.saturating_add(2000))
+            {
+                runtime.route_reconcile.peer_deadline.remove(&peer);
+                runtime
+                    .route_reconcile
+                    .deadlines
+                    .remove(&(now.saturating_add(2000), peer));
+            }
+            continue;
+        }
+        #[cfg(test)]
+        if let Some((entered, release)) = runtime.route_reconcile.before_install.take() {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        if let Some(route) = planned.0.as_ref() {
+            if runtime.delivery_retry.upsert_route(route.clone()).await? {
+                runtime.app.signal_delivery_retry(local, peer);
+            }
+            runtime.delivery_peers.insert(peer);
+            result.delivery_routes_applied += 1;
+        } else if runtime.delivery_peers.remove(&peer) {
+            runtime.delivery_retry.remove_route(local, peer).await?;
+            result.delivery_routes_removed += 1;
+        }
+        let stale = runtime
+            .manifest_routes
+            .range(
+                (peer, DeviceId::from_bytes([0; 32]), 0)
+                    ..=(peer, DeviceId::from_bytes([0xff; 32]), u32::MAX),
+            )
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>();
+        for key in stale {
+            if !planned.1.contains_key(&key) {
+                runtime
+                    .manifest_refresh
+                    .remove_route(key.0, key.1, key.2)
+                    .await?;
+                runtime.manifest_routes.remove(&key);
+                result.manifest_routes_removed += 1;
+            }
+        }
+        for (key, route) in std::mem::take(&mut planned.1) {
+            runtime.manifest_refresh.upsert_route(route.clone()).await?;
+            runtime.manifest_routes.insert(key, route);
+            result.manifest_routes_applied += 1;
+        }
+        if runtime.app.network_route_changes.peer_epoch(local, peer) != epoch
+            || !runtime
+                .app
+                .store()
+                .account_views()
+                .receipt_is_current(&receipt)
+                .map_err(hub_store::AccountViewCheckpointStoreError::from)
+                .map_err(crate::RebuildAccountViewError::from)?
+        {
+            runtime.app.notify_network_route_peer_changed(local, peer);
+            continue;
+        }
+        if planned.3.unresolved_delivery_peers == 0
+            && runtime.route_reconcile.peer_deadline.get(&peer) == Some(&now.saturating_add(2000))
+        {
+            runtime.route_reconcile.peer_deadline.remove(&peer);
+            runtime
+                .route_reconcile
+                .deadlines
+                .remove(&(now.saturating_add(2000), peer));
+        }
+        runtime
+            .route_reconcile
+            .update_endpoints(&runtime.app, peer, planned.2);
+        runtime
+            .app
+            .network_route_changes
+            .removal_target(local, peer, removal_only);
+        let old = runtime
+            .route_reconcile
+            .reports
+            .insert(peer, planned.3)
+            .unwrap_or_default();
+        runtime.route_report.delivery_routes = runtime
+            .route_report
+            .delivery_routes
+            .saturating_sub(old.delivery_routes)
+            .saturating_add(planned.3.delivery_routes);
+        runtime.route_report.direct_only_peers = runtime
+            .route_report
+            .direct_only_peers
+            .saturating_sub(old.direct_only_peers)
+            .saturating_add(planned.3.direct_only_peers);
+        runtime.route_report.unresolved_delivery_peers = runtime
+            .route_report
+            .unresolved_delivery_peers
+            .saturating_sub(old.unresolved_delivery_peers)
+            .saturating_add(planned.3.unresolved_delivery_peers);
+        runtime.route_report.manifest_refresh_routes = runtime.manifest_routes.len() as u16;
+        runtime.route_reconcile.states.insert(
+            peer,
+            PeerState {
+                input_hash: planned.4,
+                route: planned.0,
+            },
+        );
+    }
+    result.routes = runtime.route_report;
+    Ok(result)
+}
+
+type PointPlan = (
+    Option<DeliveryRetryRoute>,
+    BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
+    BTreeSet<IrohEndpointId>,
+    AccountNetworkRouteReport,
+    [u8; 32],
+);
+
+#[allow(clippy::too_many_arguments)]
+fn plan_peer(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+    authority: &CurrentManifestAuthority,
+    projection: &hub_viewbase::ValidatedAccountViewCheckpoint,
+    contact: Option<&hub_core::view::ContactView>,
+    peer: AccountId,
+    ordinary: bool,
+    removal_only: bool,
+    now: u64,
+    book: &mut RouteReconcileBook,
+) -> Result<PointPlan, AccountNetworkRuntimeError> {
+    let local = identity.account_id();
+    let planned = if ordinary || removal_only {
+        #[cfg(test)]
+        {
+            book.work.cards += 1;
+        }
+        let prepared = app
+            .store()
+            .peer_destinations()
+            .prepare_current(local, peer, None)
+            .map_err(|error| {
+                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::PeerDestination(
+                    error,
+                ))
+            })
+            .and_then(|prepared| {
+                DeliveryRetryRoute::new_for_prepared_destination(
+                    app,
+                    Arc::clone(&device),
+                    &prepared,
+                    now,
+                )
+                .map(|(route, expires)| (prepared, route, expires))
+            });
+        match prepared {
+            Ok((prepared, route, expires)) => {
+                let card = prepared.card();
+                let mailbox = endpoint_addr_from_hints(
+                    card.unsigned.mailbox_service_endpoint_id,
+                    &card.unsigned.mailbox_service_direct_addresses,
+                    &card.unsigned.mailbox_service_relay_urls,
+                );
+                let mut route = route;
+                let direct_only = mailbox.is_err();
+                if let Ok(mailbox) = mailbox {
+                    #[cfg(test)]
+                    {
+                        book.work.cards += 1;
+                    }
+                    route = route.with_mailbox(&app, mailbox, Arc::clone(&device))?;
+                }
+                if removal_only {
+                    route = route.for_owned_removals();
+                }
+                let mut hash = blake3::Hasher::new();
+                hash.update(
+                    &encode_canonical_body(card)
+                        .map_err(|_| DeliveryRetryRuntimeError::InvalidRoute)?,
+                );
+                hash.update(
+                    &encode_canonical_body(prepared.manifest())
+                        .map_err(|_| DeliveryRetryRuntimeError::InvalidRoute)?,
+                );
+                if let Some(contact) = contact {
+                    hash.update(
+                        &encode_canonical_body(contact)
+                            .map_err(|_| DeliveryRetryRuntimeError::InvalidRoute)?,
+                    );
+                }
+                hash.update(authority.manifest().manifest_id.as_bytes());
+                hash.update(&[u8::from(removal_only)]);
+                if let Some(expires) = expires {
+                    book.deadline(peer, expires);
+                }
+                let endpoints = if contact.is_some_and(|c| c.state == ContactState::ACCEPTED) {
+                    prepared
+                        .manifest()
+                        .id_body
+                        .active_devices
+                        .as_slice()
+                        .iter()
+                        .map(|d| d.iroh_endpoint_id)
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                #[cfg(test)]
+                {
+                    book.work.builds += 1;
+                }
+                (
+                    Some(route),
+                    BTreeMap::new(),
+                    endpoints,
+                    AccountNetworkRouteReport {
+                        delivery_routes: 1,
+                        direct_only_peers: u16::from(direct_only),
+                        ..Default::default()
+                    },
+                    *hash.finalize().as_bytes(),
+                )
+            }
+            Err(error) if is_unresolved_contact_route(&error) => {
+                let chosen = BTreeSet::from([peer]);
+                let removals = if removal_only {
+                    chosen.clone()
+                } else {
+                    BTreeSet::new()
+                };
+                let routes = build_routes_selected(
+                    &app,
+                    identity,
+                    Arc::clone(&device),
+                    &authority,
+                    projection.checkpoint(),
+                    Some(&chosen),
+                    &removals,
+                    false,
+                )?;
+                book.deadline(peer, now.saturating_add(2000));
+                (
+                    routes.delivery.into_iter().next(),
+                    routes.manifest_refresh,
+                    routes.known_endpoints,
+                    routes.report,
+                    [0; 32],
+                )
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        (
+            None,
+            BTreeMap::new(),
+            BTreeSet::new(),
+            AccountNetworkRouteReport::default(),
+            [0; 32],
+        )
+    };
+
+    Ok(planned)
+}
+
+#[cfg(test)]
+#[path = "route_reconcile_tests.rs"]
+mod tests;

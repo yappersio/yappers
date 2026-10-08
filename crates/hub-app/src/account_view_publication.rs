@@ -50,7 +50,7 @@ use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, Sign
 
 pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
-    pub(crate) checkpoint: ValidatedAccountViewCheckpoint,
+    pub(crate) checkpoint: Arc<ValidatedAccountViewCheckpoint>,
     pub(crate) base: hub_viewbase::AccountReduction,
     /// The account's source chains as the view reduced them, and the account checkpoint they
     /// reduced under (P-ACCOUNT-LOG AL5).
@@ -214,9 +214,11 @@ impl HubApp {
         &self,
         prepared: PreparedAccountViewPublication,
     ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
-        self.store()
+        let receipt = self
+            .store()
             .account_views()
-            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+            .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+        self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
         self.remember_profile_banner(&prepared.base);
         Ok(prepared)
     }
@@ -300,13 +302,15 @@ impl HubApp {
         prepared: PreparedAccountViewPublication,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         let checkpoint = prepared.checkpoint.checkpoint().clone();
-        self.store()
+        let receipt = self
+            .store()
             .account_views()
-            .publish_pairing_ready_checkpoint(
+            .publish_pairing_ready_checkpoint_with_receipt(
                 session_id,
                 &prepared.evidence,
                 &prepared.checkpoint,
             )?;
+        self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
         Ok(checkpoint)
     }
 }
@@ -507,7 +511,7 @@ fn prepare_account_view_from_evidence(
     let checkpoint = prepare_account_view_checkpoint(&built, frontier, unrelated_blocks)?;
     Ok(PreparedAccountViewPublication {
         evidence,
-        checkpoint,
+        checkpoint: Arc::new(checkpoint),
         base,
         sources: source_reductions,
         applied_checkpoint,

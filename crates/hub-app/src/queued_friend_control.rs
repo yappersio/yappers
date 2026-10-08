@@ -16,6 +16,16 @@ pub(crate) fn is_owned_pending_removal(
     account: AccountId,
     delivery: &hub_store::OutboxDelivery,
 ) -> Result<bool, AcceptFriendRequestError> {
+    is_owned_pending_removal_with_projection(app, device, account, delivery, None)
+}
+
+pub(crate) fn is_owned_pending_removal_with_projection(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    delivery: &hub_store::OutboxDelivery,
+    projection: Option<&hub_core::account_view::AccountViewCheckpoint>,
+) -> Result<bool, AcceptFriendRequestError> {
     let envelope = &delivery.envelope;
     if delivery.state != hub_store::OutboxState::Pending
         || envelope.from_account != account
@@ -45,11 +55,18 @@ pub(crate) fn is_owned_pending_removal(
     {
         return Ok(false);
     }
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(account)?
-        .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
+    let loaded;
+    let checkpoint = match projection {
+        Some(checkpoint) => checkpoint,
+        None => {
+            loaded = app
+                .store()
+                .account_views()
+                .load_current_checkpoint(account)?
+                .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
+            &loaded
+        }
+    };
     if checkpoint.snapshot.id_body.manifest.manifest_id != authority.manifest().manifest_id {
         return Ok(false);
     }

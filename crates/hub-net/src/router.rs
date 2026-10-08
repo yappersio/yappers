@@ -144,6 +144,31 @@ impl KnownPeerState {
 }
 
 impl KnownPeerEndpoints {
+    /// Applies one owner's endpoint delta without replacing its unchanged peers.
+    pub fn update(
+        &self,
+        group: KnownPeerGroup,
+        removed: impl IntoIterator<Item = iroh::EndpointId>,
+        added: impl IntoIterator<Item = iroh::EndpointId>,
+    ) {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        let endpoints = state.groups.entry(group).or_default();
+        let mut removed_any = false;
+        for endpoint in removed {
+            endpoints.remove(&endpoint);
+            removed_any = true;
+        }
+        endpoints.extend(added);
+        if !removed_any {
+            return;
+        }
+        let KnownPeerState { groups, addresses } = &mut *state;
+        addresses.retain(|_, (endpoint, _)| groups.values().any(|group| group.contains(endpoint)));
+    }
+
     /// Replaces the endpoints `group` names, forgetting the addresses of
     /// endpoints no group names any more.
     pub fn replace(
@@ -836,6 +861,23 @@ fn admit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_endpoint_point_deltas_preserve_other_groups_and_forget_only_removed_addresses() {
+        let known = super::KnownPeerEndpoints::default();
+        let first = iroh::SecretKey::from_bytes(&[80; 32]).public();
+        let other = iroh::SecretKey::from_bytes(&[81; 32]).public();
+        known.replace(super::KnownPeerGroup::Account, [first, other]);
+        known.replace(super::KnownPeerGroup::Spaces, [first]);
+        known.update(super::KnownPeerGroup::Account, [first], std::iter::empty());
+        assert!(known.contains(&first));
+        assert!(known.contains(&other));
+        known.update(super::KnownPeerGroup::Spaces, [first], std::iter::empty());
+        assert!(!known.contains(&first));
+        assert!(known.contains(&other));
+        known.update(super::KnownPeerGroup::Account, std::iter::empty(), [first]);
+        assert!(known.contains(&first));
+        assert!(known.contains(&other));
+    }
     use super::*;
 
     #[test]
