@@ -716,7 +716,7 @@ async fn sibling_without_a_space_fetches_after_sync_and_revocation_before_send_d
     let app = Arc::clone(&owner.app);
     let identity = node.identity();
     before_send_hooks().lock().unwrap().insert(
-        server.identity().account_id(),
+        Arc::as_ptr(&owner.app) as usize,
         Box::new(move || {
             revoke_sibling(&app, identity.device_id(), identity.device_generation());
         }),
@@ -947,7 +947,7 @@ async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_deni
     let device = owner_server.signing_device();
     let peer = friend_server.identity().account_id();
     before_send_hooks().lock().unwrap().insert(
-        owner_server.identity().account_id(),
+        Arc::as_ptr(&owner.app) as usize,
         Box::new(move || {
             app.friend_private_decisions()
                 .block(&device, peer, now_ms())

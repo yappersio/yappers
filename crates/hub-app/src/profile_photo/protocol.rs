@@ -199,7 +199,10 @@ impl ProfilePhotoHandler {
         let photo = read_photo(&self.app, self.owner, &request.photo)?;
         #[cfg(test)]
         {
-            let hook = before_send_hooks().lock().unwrap().remove(&self.owner);
+            let hook = before_send_hooks()
+                .lock()
+                .unwrap()
+                .remove(&(Arc::as_ptr(&self.app) as usize));
             if let Some(hook) = hook {
                 hook();
             }
