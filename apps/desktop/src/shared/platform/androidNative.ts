@@ -46,7 +46,7 @@ export function requestAndroidNative<T>(method: string, args: Record<string, unk
     const timeout = setTimeout(() => {
       waiting.delete(id);
       reject(Object.assign(new Error("android_native_timeout"), { code: "android_native_timeout" }));
-    }, method.startsWith("files.") ? 300_000 : 10_000);
+    }, method.startsWith("files.") || method === "qr.scan" || method === "notifications.permission" ? 300_000 : 10_000);
     waiting.set(id, { resolve: value => resolve(value as T), reject, timeout });
     try { native.postMessage(JSON.stringify({ id, method, args })); }
     catch (error) { waiting.delete(id); clearTimeout(timeout); reject(error); }

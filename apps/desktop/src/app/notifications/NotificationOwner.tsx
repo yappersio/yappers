@@ -21,6 +21,8 @@ import { installAudioPriming, soundPlayer } from "./notificationSounds";
 import { openConversationOf } from "./openConversation";
 import { useNoticeTargetOpener } from "./useNoticeTargetOpener";
 import { windowAttention } from "./windowAttention";
+import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
+import { startAndroidNotifications, syncAndroidNotifications } from "../../mobile/androidNotifications";
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
@@ -29,6 +31,10 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   latest.current = { copy: messages.notifications.toast, pathname };
   const locked = useRef(true);
   const openTarget = useNoticeTargetOpener(accountId, locked);
+  const mobileCopy = useRef(messages.notifications);
+  mobileCopy.current = messages.notifications;
+  const openTargetRef = useRef(openTarget);
+  openTargetRef.current = openTarget;
 
   const engine = useMemo(
     () =>
@@ -53,6 +59,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     () =>
       followAppLock((status) => {
         locked.current = status.locked;
+        if (isAndroidRuntime()) syncAndroidNotifications();
       }),
     [],
   );
@@ -72,6 +79,16 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   }, [accountId, engine]);
 
   useEffect(() => installAudioPriming(document, () => soundPlayer.prime()), []);
+
+  useEffect(() => {
+    if (!isAndroidRuntime()) return;
+    return startAndroidNotifications(accountId, () => locked.current, () => ({
+      genericTitle: mobileCopy.current.toast.lockedTitle, genericBody: mobileCopy.current.toast.lockedBody,
+      hiddenBody: mobileCopy.current.mobileHiddenBody,
+      channelName: mobileCopy.current.mobileChannelName, silentChannelName: mobileCopy.current.mobileSilentChannelName,
+    }), target => openTargetRef.current(target));
+  }, [accountId]);
+  useEffect(() => { if (isAndroidRuntime()) syncAndroidNotifications(); }, [messages.notifications]);
 
   return null;
 }

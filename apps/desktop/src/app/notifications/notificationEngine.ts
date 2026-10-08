@@ -19,6 +19,7 @@ import { shownNotice, type Attention, type Delivery } from "./notificationDecisi
 import type { Notice } from "./notificationText";
 import { createVoiceWatcher } from "./voiceWatcher";
 import type { NotificationEngineDeps, Watcher, WatcherContext } from "./watcherContext";
+import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
 
 export interface NotificationEngine {
   /** Starts a run for `accountId`, ending the one before it. */
@@ -69,7 +70,10 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         if (toasts.length >= TOAST_LIMIT) return;
         toasts.push(now);
         // Read again at delivery: the app may have locked while the news was being read.
-        deps.notifier.show(shownNotice(attention(), notice, deps.environment.copy()));
+        const shown = shownNotice(attention(), notice, deps.environment.copy());
+        // Android keeps only typed IDs in its private receipt while the visible
+        // notification remains masked. Desktop's locked notice remains targetless.
+        deps.notifier.show(isAndroidRuntime() && notice.target !== undefined ? { ...shown, target: notice.target } : shown);
       },
       coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
     };
