@@ -30,7 +30,8 @@ use tokio::{
 };
 
 use crate::voice_audio::{
-    VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioStreams, VoiceDeviceSelection,
+    VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioPurpose, VoiceAudioStreams,
+    VoiceDeviceSelection, next_audio_session,
 };
 
 use super::{DesktopVoice, shutdown_streams};
@@ -67,6 +68,7 @@ impl DeviceState {
 /// The devices kept open on one media (see the module doc). Dropping it
 /// shuts them down too, without waiting.
 pub(in crate::state) struct KeptDevices {
+    session_key: u64,
     commands: mpsc::UnboundedSender<Command>,
     state: watch::Receiver<DeviceState>,
     task: JoinHandle<()>,
@@ -86,12 +88,16 @@ impl KeptDevices {
         voice: &Arc<DesktopVoice>,
         devices: VoiceDeviceSelection,
         handle: Arc<LiveAudioMediaHandle>,
+        purpose: VoiceAudioPurpose,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (state, receiver) = watch::channel(DeviceState::Ready);
+        let session_key = next_audio_session();
         let mut keeper = Keeper {
             voice: Arc::downgrade(voice),
             handle,
+            purpose,
+            session: session_key,
             chosen: devices,
             running: None,
             state,
@@ -103,6 +109,7 @@ impl KeptDevices {
         let (commands, commands_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(keeper.run(commands_rx));
         Self {
+            session_key,
             commands,
             state: receiver,
             task,
@@ -111,6 +118,9 @@ impl KeptDevices {
 
     pub(in crate::state) fn state(&self) -> DeviceState {
         *self.state.borrow()
+    }
+    pub(in crate::state) fn session_key(&self) -> u64 {
+        self.session_key
     }
 
     /// Opens `devices` in place of the ones open now, on the same media,
@@ -136,6 +146,8 @@ impl KeptDevices {
 
 /// The task behind [`KeptDevices`].
 struct Keeper {
+    purpose: VoiceAudioPurpose,
+    session: u64,
     voice: Weak<DesktopVoice>,
     handle: Arc<LiveAudioMediaHandle>,
     /// The devices selected; what runs may be the default in their place.
@@ -238,7 +250,10 @@ impl Keeper {
         let mut failure = None;
         for selection in candidates {
             let (fault, faults) = oneshot::channel();
-            match voice.open_streams(&selection, &self.handle, fault).await {
+            match voice
+                .open_streams(&selection, &self.handle, fault, self.purpose, self.session)
+                .await
+            {
                 Ok(streams) => {
                     self.running = Some(Running {
                         streams,

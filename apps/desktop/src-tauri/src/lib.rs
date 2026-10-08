@@ -30,6 +30,7 @@ mod log_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod log_redaction;
 mod mailbox_commands;
+mod mobile_audio_commands;
 mod network;
 mod projection;
 mod received_file_safety;
@@ -57,6 +58,8 @@ mod state;
 mod system_notification;
 mod typing_events;
 mod voice_audio;
+#[cfg(any(target_os = "android", test))]
+mod voice_idle;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "mobile_lifecycle.rs"]
 mod window_lifecycle;
@@ -151,6 +154,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mobile_audio_commands::mobile_audio_state,
+            mobile_audio_commands::mobile_audio_set_speaker,
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
             startup_recovery::retry_startup_open,

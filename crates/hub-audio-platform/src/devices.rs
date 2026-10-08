@@ -22,6 +22,18 @@ pub struct AudioDeviceCatalog {
 }
 
 impl AudioDeviceCatalog {
+    #[cfg(target_os = "android")]
+    pub fn android_device_number(value: &str) -> Result<i32, AudioDeviceCatalogError> {
+        let id: cpal::DeviceId = value
+            .parse()
+            .map_err(|_| AudioDeviceCatalogError::Enumeration)?;
+        if id.host() != cpal::HostId::AAudio {
+            return Err(AudioDeviceCatalogError::Enumeration);
+        }
+        id.id()
+            .parse()
+            .map_err(|_| AudioDeviceCatalogError::Enumeration)
+    }
     #[cfg(any(
         target_os = "windows",
         target_os = "macos",

@@ -119,11 +119,18 @@ impl VoiceAudioError {
 /// capture path alone, lock-free.
 #[derive(Debug, Default)]
 pub(crate) struct VoiceTransmitGate {
+    idle_reset: std::sync::atomic::AtomicU64,
     push_to_talk: AtomicBool,
     held: AtomicBool,
 }
 
 impl VoiceTransmitGate {
+    pub(crate) fn reset_idle(&self) {
+        self.idle_reset.fetch_add(1, Ordering::AcqRel);
+    }
+    pub(crate) fn idle_reset(&self) -> u64 {
+        self.idle_reset.load(Ordering::Acquire)
+    }
     pub(crate) fn push_to_talk(&self) -> bool {
         self.push_to_talk.load(Ordering::Acquire)
     }
@@ -153,9 +160,35 @@ impl VoiceTransmitGate {
 /// unsent when they stop for any other reason.
 pub(crate) type VoiceStreamFault = oneshot::Sender<VoiceAudioError>;
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VoiceAudioPurpose {
+    Space,
+    Direct,
+    MicrophoneTest,
+}
+/// Native elapsed time and actual encoded-speech activity; independent of JS/background timers.
+#[cfg(target_os = "android")]
+pub(crate) use crate::voice_idle::VoiceIdlePolicy;
+pub(crate) fn next_audio_session() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Lists and opens audio devices (see the module doc). Both may block on the
 /// system's audio stack, so callers run them on a blocking thread.
 pub(crate) trait VoiceAudioBackend: Send + Sync {
+    fn open_with_purpose(
+        &self,
+        selection: &VoiceDeviceSelection,
+        media: Arc<LiveAudioMediaHandle>,
+        gate: Arc<VoiceTransmitGate>,
+        fault: VoiceStreamFault,
+        _purpose: VoiceAudioPurpose,
+        _session: u64,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        self.open(selection, media, gate, fault)
+    }
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError>;
 
     /// Opens `selection`'s devices and starts moving audio between them and

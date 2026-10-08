@@ -12,6 +12,12 @@ use crate::voice_audio::{
     MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
     VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
 };
+#[cfg(target_os = "android")]
+struct AndroidIdle {
+    started: std::time::Instant,
+    policy: crate::voice_audio::VoiceIdlePolicy,
+    session: u64,
+}
 
 /// Moves audio between the worker and a media handle, a voice channel's or a
 /// DM call's. Capture counts as muted while the handle is muted or `gate`
@@ -19,12 +25,47 @@ use crate::voice_audio::{
 /// unsent either way. A worker that fails reports why on `fault` and leaves
 /// the media running: a lost device never ends the call or its share.
 struct HubDesktopAudioBridge {
+    #[cfg(target_os = "android")]
+    idle: std::sync::Mutex<AndroidIdle>,
     media: Arc<LiveAudioMediaHandle>,
     gate: Arc<VoiceTransmitGate>,
     fault: Option<VoiceStreamFault>,
 }
+#[cfg(target_os = "android")]
+impl Drop for HubDesktopAudioBridge {
+    fn drop(&mut self) {
+        if self.media.is_stopped() {
+            let key = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .session;
+            crate::android_audio::ended(key);
+        }
+    }
+}
 
 impl DesktopAudioBridge for HubDesktopAudioBridge {
+    fn platform_fault(&self) -> Option<AudioStreamFault> {
+        #[cfg(target_os = "android")]
+        {
+            let mut idle = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let elapsed = idle.started.elapsed();
+            let reset = self.gate.idle_reset();
+            if idle.policy.observe(
+                elapsed,
+                self.media.speaking().local,
+                self.media.is_muted(),
+                reset,
+            ) {
+                crate::android_audio::request_idle_mute(idle.session, reset);
+            }
+        }
+        None
+    }
     fn is_muted(&self) -> bool {
         self.media.is_muted() || !self.gate.transmits()
     }
@@ -65,6 +106,25 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
 pub(crate) struct PlatformVoiceAudio;
 
 impl VoiceAudioBackend for PlatformVoiceAudio {
+    fn open_with_purpose(
+        &self,
+        selection: &VoiceDeviceSelection,
+        media: Arc<LiveAudioMediaHandle>,
+        gate: Arc<VoiceTransmitGate>,
+        fault: VoiceStreamFault,
+        purpose: crate::voice_audio::VoiceAudioPurpose,
+        session: u64,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        return crate::android_audio::with_purpose(purpose, session, || {
+            self.open(selection, media, gate, fault)
+        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (purpose, session);
+            self.open(selection, media, gate, fault)
+        }
+    }
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
         #[cfg(target_os = "android")]
         crate::android_audio::ensure_initialized()?;
@@ -105,17 +165,27 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             return Err(VoiceAudioError::DeviceUnavailable);
         }
         #[cfg(target_os = "android")]
-        let lease = crate::android_audio::acquire()?;
+        let lease = crate::android_audio::acquire(media.is_muted())?;
         #[cfg(target_os = "android")]
         if media.is_stopped() {
             return Err(VoiceAudioError::DeviceUnavailable);
         }
+        #[cfg(not(target_os = "android"))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
         .map_err(platform_voice_error)?;
+        #[cfg(target_os = "android")]
+        let streams =
+            crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
         let bridge = HubDesktopAudioBridge {
+            #[cfg(target_os = "android")]
+            idle: std::sync::Mutex::new(AndroidIdle {
+                started: std::time::Instant::now(),
+                policy: crate::voice_audio::VoiceIdlePolicy::new(gate.idle_reset()),
+                session: crate::android_audio::current_session(),
+            }),
             media,
             gate,
             fault: Some(fault),
@@ -134,17 +204,21 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         hearing: bool,
     ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
         #[cfg(target_os = "android")]
-        let lease = crate::android_audio::acquire()?;
+        let lease = crate::android_audio::acquire_test()?;
         let controls = Arc::new(MicTestControls::new(tuning, hearing));
         let bridge =
             MicTestBridge::new(Arc::clone(&controls)).map_err(|_| VoiceAudioError::Failed)?;
-        #[cfg(target_os = "android")]
-        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
+        #[cfg(not(target_os = "android"))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
         .map_err(platform_voice_error)?;
+        #[cfg(target_os = "android")]
+        let streams =
+            crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
+        #[cfg(target_os = "android")]
+        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let worker = DesktopAudioWorker::spawn(streams, bridge)
             .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformMicTest { controls, worker }))

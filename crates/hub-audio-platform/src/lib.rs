@@ -19,6 +19,13 @@ mod devices;
     target_os = "android"
 ))]
 mod mic_test;
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
+mod native_buffers;
 mod pipeline;
 mod resampler;
 #[cfg(any(
@@ -38,6 +45,13 @@ pub use devices::{AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo};
     target_os = "android"
 ))]
 pub use mic_test::{MicTestBridge, MicTestControls};
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
+pub use native_buffers::NativeAudioBuffers;
 pub use pipeline::{AudioPipelineError, AudioPipelineReport, DesktopAudioPipeline};
 pub use resampler::{MonoResampler, ResamplerError};
 #[cfg(any(
@@ -58,8 +72,8 @@ pub use system_audio::{SystemAudioCapture, SystemAudioError, SystemAudioFrame, S
     target_os = "android"
 ))]
 pub use worker::{
-    DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame, DesktopAudioWorker,
-    DesktopAudioWorkerError,
+    AudioWorkerStreams, DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame,
+    DesktopAudioWorker, DesktopAudioWorkerError,
 };
 
 #[cfg(any(

@@ -264,6 +264,8 @@ impl DesktopVoice {
         devices: &VoiceDeviceSelection,
         handle: &Arc<LiveAudioMediaHandle>,
         fault: VoiceStreamFault,
+        purpose: crate::voice_audio::VoiceAudioPurpose,
+        session: u64,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
         self.media_hub.bind(handle.settings());
         self.mic_test_yield().await;
@@ -271,9 +273,11 @@ impl DesktopVoice {
         let devices = devices.clone();
         let media = Arc::clone(handle);
         let gate = Arc::clone(&self.gate);
-        tokio::task::spawn_blocking(move || backend.open(&devices, media, gate, fault))
-            .await
-            .unwrap_or(Err(VoiceAudioError::Failed))
+        tokio::task::spawn_blocking(move || {
+            backend.open_with_purpose(&devices, media, gate, fault, purpose, session)
+        })
+        .await
+        .unwrap_or(Err(VoiceAudioError::Failed))
     }
 
     /// The devices the system lists now, on a blocking thread; `None` when
@@ -323,6 +327,7 @@ impl DesktopVoice {
             self,
             media.devices.clone(),
             Arc::clone(&handle),
+            crate::voice_audio::VoiceAudioPurpose::Space,
             move || {
                 if let Some(voice) = voice.upgrade() {
                     voice.changed();
@@ -709,6 +714,51 @@ fn scoped_voice_speaker_dto(
 }
 
 impl DesktopState {
+    #[cfg(target_os = "android")]
+    pub(super) async fn android_space_audio_action(
+        &self,
+        key: u64,
+        action: u8,
+        reset: u64,
+    ) -> bool {
+        let mut media = self.voice.media.lock().await;
+        let Some(attached) = media
+            .attached
+            .as_ref()
+            .filter(|value| value.devices.session_key() == key)
+        else {
+            return false;
+        };
+        if action == 0 {
+            let _ = self.app.scoped_rooms().leave_voice();
+            DesktopVoice::detach(&mut media).await;
+            self.voice.gate.set_held(false);
+            self.voice.changed();
+            return true;
+        }
+        if action == 1 && self.voice.gate.idle_reset() != reset {
+            return true;
+        }
+        let muted = action == 1 || !attached.handle.is_muted();
+        let deafened = if muted {
+            attached.handle.is_deafened()
+        } else {
+            false
+        };
+        if self
+            .app
+            .scoped_rooms()
+            .set_voice_flags(muted, deafened)
+            .is_ok()
+        {
+            if !muted {
+                self.voice.gate.reset_idle();
+            }
+            self.voice.changed();
+            crate::android_audio::notify_muted(key, muted, action == 1);
+        }
+        true
+    }
     /// Every capture and playback device, and the selected ones (plan slice
     /// V8). Needs no account: devices belong to the machine.
     pub async fn scoped_voice_devices(
@@ -840,6 +890,13 @@ impl DesktopState {
             .scoped_rooms()
             .set_voice_flags(muted, deafened)
             .map_err(map_scoped_room_error)?;
+        if !muted {
+            self.voice.gate.reset_idle();
+        }
+        #[cfg(target_os = "android")]
+        if let Some(attached) = media.attached.as_ref() {
+            crate::android_audio::notify_muted(attached.devices.session_key(), muted, false);
+        }
         self.voice.changed();
         Ok(self.voice_state_response(identity, &media))
     }

@@ -47,6 +47,14 @@ const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
+#[cfg(target_os = "android")]
+impl DesktopState {
+    pub(crate) async fn android_audio_action(&self, key: u64, action: u8, reset: u64) {
+        if !self.android_space_audio_action(key, action, reset).await {
+            self.android_direct_audio_action(key, action, reset).await;
+        }
+    }
+}
 pub use friendship::FriendControlResponse;
 #[cfg(test)]
 use friendship::FriendInvitePublicationTestGates;

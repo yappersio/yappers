@@ -9,7 +9,48 @@ use std::{
 
 use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, FRAME_TIMESTAMP_STEP_US};
 
-use crate::{AudioPipelineError, AudioStreamFault, DesktopAudioPipeline, DesktopAudioStreams};
+use crate::{
+    AudioCallbackReport, AudioPipelineError, AudioPlatformError, AudioStreamFault,
+    DesktopAudioPipeline, DesktopAudioStreams, SelectedAudioDevices,
+};
+
+/// The worker's native-device seam; CPAL desktop and Android voice-communication share all DSP.
+pub trait AudioWorkerStreams: Send + 'static {
+    fn start(&self) -> Result<(), AudioPlatformError>;
+    fn pause(&self) -> Result<(), AudioPlatformError>;
+    fn selected_devices(&self) -> &SelectedAudioDevices;
+    fn drain_capture(&self, maximum: usize) -> Vec<f32>;
+    fn queue_playback(&self, samples: &[f32]) -> usize;
+    fn playback_queued(&self) -> usize;
+    fn fault(&self) -> Option<AudioStreamFault>;
+    fn callback_report(&self) -> AudioCallbackReport;
+}
+impl AudioWorkerStreams for DesktopAudioStreams {
+    fn start(&self) -> Result<(), AudioPlatformError> {
+        self.start()
+    }
+    fn pause(&self) -> Result<(), AudioPlatformError> {
+        self.pause()
+    }
+    fn selected_devices(&self) -> &SelectedAudioDevices {
+        self.selected_devices()
+    }
+    fn drain_capture(&self, maximum: usize) -> Vec<f32> {
+        self.drain_capture(maximum)
+    }
+    fn queue_playback(&self, samples: &[f32]) -> usize {
+        self.queue_playback(samples)
+    }
+    fn playback_queued(&self) -> usize {
+        self.playback_queued()
+    }
+    fn fault(&self) -> Option<AudioStreamFault> {
+        self.fault()
+    }
+    fn callback_report(&self) -> AudioCallbackReport {
+        self.callback_report()
+    }
+}
 
 const WORKER_TICK: Duration = Duration::from_millis(5);
 const CAPTURE_DRAIN_MILLIS: u32 = 40;
@@ -82,7 +123,7 @@ pub struct DesktopAudioWorker {
 
 impl DesktopAudioWorker {
     pub fn spawn(
-        streams: DesktopAudioStreams,
+        streams: impl AudioWorkerStreams,
         bridge: impl DesktopAudioBridge,
     ) -> Result<Self, DesktopAudioWorkerError> {
         streams.start()?;
@@ -125,7 +166,7 @@ impl Drop for DesktopAudioWorker {
 }
 
 fn run_worker(
-    streams: DesktopAudioStreams,
+    streams: impl AudioWorkerStreams,
     bridge: &mut impl DesktopAudioBridge,
     stop: Arc<AtomicBool>,
 ) -> Result<(), DesktopAudioWorkerError> {

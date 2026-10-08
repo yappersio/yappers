@@ -1,7 +1,7 @@
 /** A bounded native shim supplies WebView insets and system-bar appearance, with no plugin. */
 import { installMobileFocusFollow } from "./focusViewport";
 interface MobileWindow extends Window {
-  HubMobile?: { insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void };
+  HubMobile?: { insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void; language?(locale: string): void };
 }
 
 export function setMobileLandscape(active: boolean): void {
@@ -42,6 +42,7 @@ export function installMobileNativeMetrics(): () => void {
     const navigation = style.getPropertyValue("--hub-surface-nav-solid").trim();
     const light = root.dataset.hubScheme === "light";
     native?.bars(status, navigation, pixel ? false : light, light);
+    native?.language?.(root.lang);
   }
   publish();
   appearance();
@@ -50,7 +51,7 @@ export function installMobileNativeMetrics(): () => void {
   window.visualViewport?.addEventListener("resize", publish);
   window.visualViewport?.addEventListener("scroll", publish);
   const observer = new MutationObserver(appearance);
-  observer.observe(root, { attributes: true, attributeFilter: ["class", "data-hub-scheme"] });
+  observer.observe(root, { attributes: true, attributeFilter: ["class", "data-hub-scheme", "lang"] });
   return () => {
     stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish);
     window.removeEventListener("resize", publish);

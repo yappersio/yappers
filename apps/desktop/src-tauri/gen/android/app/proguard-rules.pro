@@ -36,3 +36,10 @@
 
 # Instrumentation runner references this existing transitive class in the target APK.
 -keep class androidx.tracing.Trace { *; }
+
+# Voice argument DTOs are decoded reflectively, and JNI names must survive R8.
+-keep class computer.iroh.hub.AudioAcquireArgs { *; }
+-keep class computer.iroh.hub.AudioStreamArgs { *; }
+-keep class computer.iroh.hub.AudioRouteArgs { *; }
+-keep class computer.iroh.hub.AudioMutedArgs { *; }
+-keep class computer.iroh.hub.AndroidVoiceEngine { *; }

@@ -43,6 +43,8 @@ android {
             }
         }
         getByName("release") {
+            // Only the explicit emulator benchmark can load the bounded local fixture server.
+            manifestPlaceholders["usesCleartextTraffic"] = releaseBenchmark.toString()
             isDebuggable = false
             isJniDebuggable = false
             isProfileable = releaseBenchmark
