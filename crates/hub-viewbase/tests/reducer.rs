@@ -1137,6 +1137,168 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
 }
 
 #[test]
+fn generation_three_requires_original_catalog_and_signed_carried_provenance() {
+    use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
+    use hub_viewbase::{
+        account_document::{
+            AccountDocumentDescriptor, DocumentLimits, account_document_operation_key,
+            extract_saved_account_document_with_catalog,
+        },
+        checkpoint::{
+            RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+            reduce_account_sources_with_rotation,
+        },
+        reducer::reduce_account_with_rotation,
+    };
+    let fixture = Fixture::new();
+    let profiles = fixture.profile_operations();
+    let history = vec![
+        profiles.device_a_first.clone(),
+        profiles.device_a_second.clone(),
+        profiles.device_b.clone(),
+    ];
+    let before = fixture.account_sources(&history);
+    let sources = ok_sources(&before);
+    let expected = fixture.reduce(&sources, &fixture.documents).unwrap();
+    let checkpoint =
+        prepare_rotating_account_checkpoint(None, &sources, &expected.profile().heads).unwrap();
+    let origin = AccountDocumentDescriptor::account_core(fixture.account_id).unwrap();
+    let container =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, 3).unwrap();
+    let catalog = DocumentCatalog::new(
+        fixture.account_id,
+        &[origin.body.clone(), container.body.clone()],
+    )
+    .unwrap();
+    let checkpoint_op = fixture.signed_operation(
+        &fixture.device_a,
+        3,
+        Some(operation_id(&profiles.device_a_second)),
+        encode_canonical_body(&AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
+            causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            operation_body: AccountOperationBody::new(encode_canonical_body(&checkpoint).unwrap())
+                .unwrap(),
+        })
+        .unwrap(),
+        container.body.clone(),
+    );
+    let entries = vec![checkpoint_op.clone(), profiles.device_b.clone()];
+    let save = |ops: &[SignedOp]| {
+        let mut doc = AutoCommit::new();
+        for op in ops {
+            doc.put(
+                ROOT,
+                account_document_operation_key(operation_id(op)),
+                ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
+            )
+            .unwrap();
+        }
+        doc.save()
+    };
+    let bytes = save(&entries);
+    let extracted = extract_saved_account_document_with_catalog(
+        &container,
+        &bytes,
+        DocumentLimits::production(),
+        &catalog,
+    )
+    .unwrap()
+    .0;
+    assert!(extracted.operations.contains(&profiles.device_b));
+    let provenance =
+        RotatingCheckpointDocument::from_extracted(&container, &catalog, &extracted).unwrap();
+    let missing = DocumentCatalog::new(fixture.account_id, &[container.body.clone()]).unwrap();
+    assert!(
+        extract_saved_account_document_with_catalog(
+            &container,
+            &bytes,
+            DocumentLimits::production(),
+            &missing
+        )
+        .is_err()
+    );
+    let mut wrong_origin = origin.body.clone();
+    wrong_origin.document_kind = DocumentKind::NOTE;
+    let wrong =
+        DocumentCatalog::new(fixture.account_id, &[wrong_origin, container.body.clone()]).unwrap();
+    assert!(
+        extract_saved_account_document_with_catalog(
+            &container,
+            &bytes,
+            DocumentLimits::production(),
+            &wrong
+        )
+        .is_err()
+    );
+    let foreign = AccountDocumentDescriptor::account_core(AccountId::from_bytes([90; 32])).unwrap();
+    assert!(
+        DocumentCatalog::new(fixture.account_id, &[foreign.body, container.body.clone()]).is_err()
+    );
+    let future = AccountDocumentDescriptor::account_core_generation(fixture.account_id, 4).unwrap();
+    let future_op = fixture.signed_operation(
+        &fixture.device_b,
+        1,
+        None,
+        profiles
+            .device_b
+            .unsigned
+            .id_body
+            .payload
+            .as_slice()
+            .to_vec(),
+        future.body.clone(),
+    );
+    let future_catalog = DocumentCatalog::new(
+        fixture.account_id,
+        &[origin.body, container.body.clone(), future.body],
+    )
+    .unwrap();
+    assert!(
+        extract_saved_account_document_with_catalog(
+            &container,
+            &save(&[checkpoint_op, future_op]),
+            DocumentLimits::production(),
+            &future_catalog
+        )
+        .is_err()
+    );
+    let mut chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
+    for op in entries {
+        let body = &op.unsigned.id_body;
+        chains
+            .entry((body.author_device_id, body.author_device_generation))
+            .or_default()
+            .push(op);
+    }
+    let reduced = reduce_account_sources_with_rotation(
+        fixture.account_id,
+        &fixture.governance,
+        &chains,
+        &fixture.manifests,
+        &VerifiedSignatures::default(),
+        &catalog,
+        &BTreeMap::from([(3, provenance)]),
+    );
+    let compacted = reduce_account_with_rotation(
+        AccountReducerInput {
+            account_id: fixture.account_id,
+            governance: &fixture.governance,
+            sources: &ok_sources(&reduced),
+            documents: &catalog,
+            external_contacts: &ExternalContactEvidenceCatalog::empty(),
+        },
+        reduced
+            .checkpoint()
+            .expect("signed generation-three carry applies"),
+    )
+    .unwrap();
+    assert_eq!(compacted.profile().profile, expected.profile().profile);
+    assert_eq!(compacted.profile().heads, expected.profile().heads);
+}
+
+#[test]
 fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_compaction() {
     use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
     use hub_core::domain::{

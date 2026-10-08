@@ -45,6 +45,13 @@ use hub_viewbase::{
     validate_complete_governance,
 };
 
+use hub_viewbase::{
+    VerifiedSignatures,
+    account_document::extract_saved_account_document_with_catalog,
+    checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
+    reducer::reduce_account_with_rotation,
+};
+
 use crate::HubApp;
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 
@@ -488,6 +495,36 @@ fn prepare_account_view_from_evidence(
     finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
 ) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
+    prepare_account_view_from_evidence_with_rotation(
+        store,
+        evidence,
+        finalize_publication,
+        cached_authority,
+        false,
+    )
+}
+
+/// Consumer preparation only. This is intentionally not wired into startup, sync,
+/// rebuild or authoring: those paths must keep generation-one admission until
+/// durable origins, staged ingress and recovery have passed their activation gates.
+#[allow(dead_code)]
+pub(crate) fn prepare_rotating_account_view_candidate(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_checkpoint_candidate(account_id)?;
+    prepare_account_view_from_evidence_with_rotation(store, evidence, false, None, true)
+}
+
+fn prepare_account_view_from_evidence_with_rotation(
+    store: &Store,
+    evidence: UntrustedAccountViewEvidence,
+    finalize_publication: bool,
+    cached_authority: Option<&crate::CurrentManifestAuthority>,
+    allow_rotation: bool,
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let account_id = evidence.account_id();
     let cached_authority = cached_authority.filter(|authority| {
         authority.manifest().id_body.account_id == account_id
@@ -561,16 +598,24 @@ fn prepare_account_view_from_evidence(
         local_governance,
         local_manifests,
         &evidence,
+        allow_rotation,
     )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let external = ExternalContactEvidenceCatalog::empty();
-    let base = reduce_account(AccountReducerInput {
+    let input = AccountReducerInput {
         account_id,
         governance: local_governance,
         sources: &source_reductions,
         documents: &document_catalog,
         external_contacts: &external,
-    })?;
+    };
+    let base = match applied_checkpoint
+        .as_ref()
+        .filter(|checkpoint| checkpoint.core_generation() >= 2)
+    {
+        Some(checkpoint) => reduce_account_with_rotation(input, checkpoint)?,
+        None => reduce_account(input)?,
+    };
     let accepted_source_operations = source_reductions
         .iter()
         .flat_map(SourceReduction::accepted)
@@ -609,6 +654,7 @@ fn reduce_local_account_evidence(
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
     evidence: &UntrustedAccountViewEvidence,
+    allow_rotation: bool,
 ) -> Result<
     (
         Option<AppliedAccountCheckpoint>,
@@ -630,6 +676,9 @@ fn reduce_local_account_evidence(
                 .push(operation.clone());
         }
     }
+    // Build the complete origin catalog before extracting any container. This slice
+    // retains original documents; detaching origins requires durable descriptor-only
+    // evidence in the same revision/CAS snapshot before any detach is enabled.
     let mut descriptors = Vec::new();
     for document in evidence.documents().iter().filter(|document| {
         document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
@@ -639,16 +688,48 @@ fn reduce_local_account_evidence(
             .account
             .clone()
             .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        AccountDocumentDescriptor::new(account_id, body.clone())?;
+        descriptors.push(body);
+    }
+    let catalog = DocumentCatalog::new(account_id, &descriptors)?;
+    let mut rotations = BTreeMap::new();
+    for document in evidence.documents().iter().filter(|document| {
+        document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
+    }) {
+        let body = document
+            .descriptor
+            .account
+            .clone()
+            .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
         let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
-        let (extracted, heads) = SignedOpDocument::extract_saved(
-            descriptor,
-            &document.bytes,
-            DocumentLimits::production(),
-        )?;
+        let (extracted, heads) = if allow_rotation {
+            extract_saved_account_document_with_catalog(
+                &descriptor,
+                &document.bytes,
+                DocumentLimits::production(),
+                &catalog,
+            )?
+        } else {
+            SignedOpDocument::extract_saved(
+                descriptor.clone(),
+                &document.bytes,
+                DocumentLimits::production(),
+            )?
+        };
         if heads != document.heads {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
-        descriptors.push(body);
+        if allow_rotation
+            && body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            && body.generation >= 2
+        {
+            let provenance =
+                RotatingCheckpointDocument::from_extracted(&descriptor, &catalog, &extracted)
+                    .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+            if rotations.insert(body.generation, provenance).is_some() {
+                return Err(AccountViewPublicationError::EvidenceMismatch);
+            }
+        }
         for operation in extracted.operations {
             if !canonical.insert(encode_canonical_body(&operation)?) {
                 continue;
@@ -666,14 +747,37 @@ fn reduce_local_account_evidence(
     });
     // Every chain reduces under the account's winning checkpoint, which links a covered
     // selector over its pruned activity operations (P-ACCOUNT-LOG AL5).
-    let (applied, by_selector) = crate::rebuild::reduce_account_sources_once_verified(
-        store,
-        account_id,
-        governance,
-        &operations_by_selector,
-        manifests,
-    )
-    .into_parts();
+    let reduced = if rotations.is_empty() {
+        crate::rebuild::reduce_account_sources_once_verified(
+            store,
+            account_id,
+            governance,
+            &operations_by_selector,
+            manifests,
+        )
+    } else {
+        // The rotation consumer verifies original signatures and source acceptance;
+        // extraction alone is never authority for carried records.
+        reduce_account_sources_with_rotation(
+            account_id,
+            governance,
+            &operations_by_selector,
+            manifests,
+            &VerifiedSignatures::default(),
+            &catalog,
+            &rotations,
+        )
+    };
+    if !rotations.is_empty()
+        && reduced
+            .checkpoint()
+            .is_none_or(|checkpoint| checkpoint.core_generation() < 2)
+    {
+        // An incomplete/invalid higher-generation checkpoint cannot silently fall
+        // back to the legacy fold and publish a guessed account state.
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let (applied, by_selector) = reduced.into_parts();
     let mut reductions = Vec::with_capacity(by_selector.len());
     for reduction in by_selector.into_values() {
         reductions.push(reduction?);
@@ -1302,6 +1406,55 @@ mod relationship_peer_scope_tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn unsupported_rotation_evidence_preserves_good_view_and_reopens() {
+        let directory = tempfile::tempdir().unwrap();
+        let password = hub_crypto::VaultPassword::new("rotation-admission-test");
+        let account_id;
+        let good;
+        {
+            let app = HubApp::open(Some(directory.path())).unwrap();
+            let AccountInitializationOutcome::Ready(initialized) = app
+                .create_seeded_account_fixture(
+                    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                    InitialVaultProtector::Password(&password),
+                ).unwrap()
+            else { panic!("generation-one account must activate"); };
+            account_id = initialized.identity().account_id();
+            good = app.current_account_view(account_id).unwrap();
+            // A generation-three document without its accepted checkpoint must not
+            // enter live evidence and invalidate an otherwise usable account view.
+            let higher =
+                hub_viewbase::account_document::AccountDocumentDescriptor::account_core_generation(
+                    account_id, 3,
+                )
+                .unwrap();
+            assert!(hub_store::DocumentDescriptor::new(account_id, higher.body).is_err());
+            assert_eq!(
+                app.store()
+                    .account_views()
+                    .load_current_checkpoint(account_id)
+                    .unwrap(),
+                Some(good.clone())
+            );
+            assert_eq!(app.current_account_view(account_id).unwrap(), good);
+            assert_eq!(
+                app.rebuild_account_view(account_id).unwrap().snapshot,
+                good.snapshot
+            );
+        }
+        let reopened =
+            HubApp::open(Some(directory.path())).expect("unsupported rotation must not brick open");
+        assert_eq!(
+            reopened.current_account_view(account_id).unwrap().snapshot,
+            good.snapshot
+        );
+        assert_eq!(
+            reopened.rebuild_account_view(account_id).unwrap().snapshot,
+            good.snapshot
+        );
     }
 
     #[test]
