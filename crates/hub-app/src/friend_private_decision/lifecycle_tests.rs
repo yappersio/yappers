@@ -294,6 +294,10 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
     let fixture = AcceptedFixture::new();
     let account = fixture.local.account_id();
     let peer = fixture.peer.account_id();
+    fixture
+        .app
+        .install_local_hub_card(&fixture.local.card(), 2_502)
+        .unwrap();
     let before = fixture.app.store().relationships().usage(account).unwrap();
     assert_eq!(
         fixture

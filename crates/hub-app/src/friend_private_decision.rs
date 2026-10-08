@@ -249,6 +249,27 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     peer,
                 )?;
                 let outcome = self.app.store().relationships().apply_retirement(&proof)?;
+                if matches!(
+                    outcome,
+                    hub_store::RelationshipRetirementOutcome::Applied
+                        | hub_store::RelationshipRetirementOutcome::AlreadyRetired
+                ) {
+                    let current = self
+                        .app
+                        .network_route_changes
+                        .published(account)
+                        .map(|(_, receipt)| {
+                            self.app
+                                .store()
+                                .account_views()
+                                .receipt_is_current(&receipt)
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
+                    if !current {
+                        self.app.rebuild_account_view(account)?;
+                    }
+                }
                 return Ok(match outcome {
                     hub_store::RelationshipRetirementOutcome::Applied
                     | hub_store::RelationshipRetirementOutcome::AlreadyRetired => Some(operation),

@@ -1554,6 +1554,14 @@ fn consume_forced_candidate_changed(account_id: AccountId) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn route_rebuild_race_is_forced(account_id: AccountId) -> bool {
+    let state = FORCED_CANDIDATE_CHANGED_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.account_id == Some(account_id) && state.remaining != 0
+}
+
+#[cfg(test)]
 fn candidate_changed_route_error() -> AccountNetworkRuntimeError {
     AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
         hub_store::AccountViewCheckpointStoreError::CandidateChanged,

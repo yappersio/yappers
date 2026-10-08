@@ -686,22 +686,13 @@ async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving
     assert!(runtime.route_reconcile.states[&peer].route.is_none());
     assert!(!fixture.app.network_route_changes.owns_removal(local, peer));
     assert!(
-        fixture
+        !fixture
             .app
             .store()
             .relationships()
             .peer_is_retired(local, peer)
-            .unwrap()
-    );
-    assert!(
-        fixture
-            .app
-            .network_route_changes
-            .published(local)
-            .unwrap()
-            .0
-            .retirements()
-            .contains_key(&peer)
+            .unwrap(),
+        "a standing former-friend block with relationship parents is not retirable"
     );
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
@@ -939,6 +930,24 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
     runtime.reconcile_routes().await.unwrap();
     assert!(!runtime.delivery_peers.contains(&peer));
     assert!(!fixture.app.network_route_changes.owns_removal(local, peer));
+    assert!(
+        fixture
+            .app
+            .store()
+            .relationships()
+            .peer_is_retired(local, peer)
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .app
+            .network_route_changes
+            .published(local)
+            .unwrap()
+            .0
+            .retirements()
+            .contains_key(&peer)
+    );
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }

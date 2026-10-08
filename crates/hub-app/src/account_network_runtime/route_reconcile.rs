@@ -150,6 +150,13 @@ impl RouteReconcileBook {
         now: u64,
     ) -> (Vec<(AccountId, bool)>, u64) {
         let (dirty, unknown, epoch) = app.network_route_changes.drain(local, POINT_BUDGET);
+        #[cfg(test)]
+        eprintln!(
+            "route selection: local={local:?} now={now} dirty={dirty:?} unknown={unknown} next_deadline={:?} audit={} after={:?}",
+            self.deadlines.first(),
+            self.audit_active,
+            self.audit_after,
+        );
         if unknown {
             if self.audit_active {
                 self.audit_again = true;
@@ -168,6 +175,8 @@ impl RouteReconcileBook {
             }
             self.deadlines.remove(&(at, peer));
             self.peer_deadline.remove(&peer);
+            #[cfg(test)]
+            eprintln!("route selection expiry: peer={peer:?} deadline={at} now={now}");
             selected.entry(peer).or_insert(false);
         }
         if self.audit_active {
@@ -198,6 +207,8 @@ impl RouteReconcileBook {
                     break;
                 };
                 self.audit_after = Some(peer);
+                #[cfg(test)]
+                eprintln!("route selection audit: peer={peer:?}");
                 selected.entry(peer).or_insert(false);
             }
         }
@@ -279,6 +290,10 @@ async fn reconcile_inner(
 ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
     let identity = runtime.identity();
     let local = identity.account_id();
+    #[cfg(test)]
+    if route_rebuild_race_is_forced(local) {
+        return runtime.reconcile_routes_full().await;
+    }
     let authority = runtime.app.current_manifest_authority(local)?;
     if authority.manifest().manifest_id != runtime.authority_manifest_id {
         return Err(AccountNetworkRuntimeError::AuthorityChanged {
@@ -301,6 +316,28 @@ async fn reconcile_inner(
             .map_err(crate::RebuildAccountViewError::from)?,
         None => false,
     };
+    #[cfg(test)]
+    {
+        let revision = runtime.app.store().account_views().evidence_revision(local);
+        let reason = match cached.as_ref() {
+            None => "no cached publication",
+            Some(_) if current => "current",
+            Some((_, receipt))
+                if revision
+                    .as_ref()
+                    .is_ok_and(|value| *value != receipt.revision()) =>
+            {
+                "evidence revision changed"
+            }
+            Some(_) => "publication token changed or checkpoint absent",
+        };
+        eprintln!(
+            "route publication: local={local:?} receipt={:?} evidence_revision={revision:?} current={current} reason={reason}",
+            cached
+                .as_ref()
+                .map(|(_, receipt)| (receipt.generation(), receipt.revision())),
+        );
+    }
     let (projection, receipt) = if current {
         cached.expect("current cached projection exists")
     } else {
@@ -339,6 +376,7 @@ async fn reconcile_inner(
         routes: runtime.route_report,
         ..AccountNetworkReconcileReport::default()
     };
+    let mut maintenance_peers = Vec::new();
     for (peer, _) in &peers {
         runtime
             .route_reconcile
@@ -543,11 +581,65 @@ async fn reconcile_inner(
                 .map_err(hub_store::AccountViewCheckpointStoreError::from)
                 .map_err(crate::RebuildAccountViewError::from)?
         {
+            maintenance_peers.push(peer);
             runtime
                 .app
                 .friend_private_decisions()
                 .retire_ended_best_effort(&runtime.server.signing_device(), peer, now);
         }
+    }
+    // Terminal maintenance may commit a source/document/flag and then fail
+    // its best-effort publication. Its evidence write invalidates the view
+    // used above even though route removal itself succeeded. Coalesce at
+    // most one refresh for this bounded point batch, and retain changed
+    // points for a fresh route pass even when rebuilding returns an error.
+    if !maintenance_peers.is_empty()
+        && !runtime
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&receipt)
+            .map_err(hub_store::AccountViewCheckpointStoreError::from)
+            .map_err(crate::RebuildAccountViewError::from)?
+    {
+        for peer in maintenance_peers {
+            runtime.app.notify_network_route_peer_changed(local, peer);
+        }
+        let latest_current = match runtime.app.network_route_changes.published(local) {
+            Some((_, latest)) => runtime
+                .app
+                .store()
+                .account_views()
+                .receipt_is_current(&latest)
+                .map_err(hub_store::AccountViewCheckpointStoreError::from)
+                .map_err(crate::RebuildAccountViewError::from)?,
+            None => false,
+        };
+        if !latest_current {
+            let rebuilt = runtime.app.rebuild_account_view(local)?;
+            #[cfg(test)]
+            {
+                runtime.route_reconcile.work.checkpoint_bytes +=
+                    encode_canonical_body(&rebuilt).map_or(0, |bytes| bytes.len());
+            }
+            #[cfg(not(test))]
+            let _ = rebuilt;
+        }
+    }
+    #[cfg(test)]
+    if let Some((_, final_receipt)) = runtime.app.network_route_changes.published(local) {
+        eprintln!(
+            "route publication after pass: local={local:?} receipt=({}, {}) evidence_revision={:?} current={:?} pending={}",
+            final_receipt.generation(),
+            final_receipt.revision(),
+            runtime.app.store().account_views().evidence_revision(local),
+            runtime
+                .app
+                .store()
+                .account_views()
+                .receipt_is_current(&final_receipt),
+            runtime.app.network_route_changes.has_pending(local),
+        );
     }
     result.routes = runtime.route_report;
     Ok(result)
