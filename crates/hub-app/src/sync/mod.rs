@@ -1,4 +1,7 @@
 mod account;
+// Pure snapshot-bound targets; authorers/producer remain on their legacy paths.
+#[allow(dead_code)]
+pub(crate) mod account_core_target;
 mod authorization;
 mod cache;
 mod catch_up;
