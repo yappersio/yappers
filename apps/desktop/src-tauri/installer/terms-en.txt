@@ -1,0 +1,15 @@
+Before you install
+
+Your data lives on your devices. Messages and files are stored encrypted on your own devices, not on our servers. Our servers only help devices find each other and briefly hold encrypted messages for friends who are offline; they cannot read them.
+
+You hold the keys. Keep your recovery words safe. If you lose all your devices and your recovery words, no one, including us, can restore your account or messages.
+
+Deleting is your responsibility. If you uninstall Yappers and choose to remove its data, or lose the device, anything stored only on that device is gone for good.
+
+What you share can be kept. People you send messages to, and members of a Space, keep their own copies. Deleting a message removes it from their devices when they receive the deletion, but a modified app could keep a copy.
+
+Be decent. Don't use Yappers for illegal content or to harm others. Space moderators can remove you from their Spaces.
+
+Beta software. Yappers is provided "as is", without warranty. Use it at your own risk.
+
+By continuing you agree to these terms. The full terms will be published at yappers.io.

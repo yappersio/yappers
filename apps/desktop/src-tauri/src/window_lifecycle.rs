@@ -199,6 +199,7 @@ fn spawn_reveal_watchdog(app: AppHandle) {
         }
         if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
             let _ = window.show();
+            let _ = window.eval("window.dispatchEvent(new Event('yappers-main-visible'))");
         }
     });
 }
@@ -216,6 +217,7 @@ pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
         && app.state::<RevealLatch>().claim()
     {
         let _ = window.show();
+        let _ = window.eval("window.dispatchEvent(new Event('yappers-main-visible'))");
     }
 }
 

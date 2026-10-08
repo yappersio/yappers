@@ -35,6 +35,25 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
+    "publisher": "Yappers",
+    "licenseFile": "installer/terms-en.txt",
+    "useLocalToolsDir": true,
+    "windows": {
+      "nsis": {
+        "languages": ["English"],
+        "displayLanguageSelector": false,
+        "installMode": "both",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "uninstallerHeaderImage": "installer/header.bmp",
+        "startMenuFolder": "Yappers",
+        "customLanguageFiles": { "English": "installer/English.nsh" },
+        "installerHooks": "installer/yappers-pages.nsh",
+        "template": "installer/installer.nsi"
+      }
+    },
     "resources": {
       "operator/": ""
     }

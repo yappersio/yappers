@@ -1,0 +1,288 @@
+/* yappers mark motion: one SVG structure, one set of keyframes, per-look custom properties.
+   States on the <svg class="ym">: is-typing (beak chatter), is-notify (one-shot hop + chirp).
+   Idle (blink, twinkle, glint) runs as pure CSS cycles. Geometry lives in yappers-motion.js. */
+
+.ym {
+  display: block;
+  overflow: visible;
+}
+
+/* ---- Paint ---- */
+
+.ym-body {
+  fill: var(--ym-body, currentColor);
+  stroke: var(--ym-stroke, none);
+  stroke-width: var(--ym-sw, 0);
+  stroke-linejoin: round;
+}
+.ym-beak {
+  fill: var(--ym-beak, #ff7a3d);
+  stroke: var(--ym-stroke, none);
+  stroke-width: var(--ym-sw, 0);
+  stroke-linejoin: round;
+}
+.ym-s0 { stop-color: var(--ym-g0, #000); }
+.ym-s1 { stop-color: var(--ym-g1, #000); }
+.ym-s2 { stop-color: var(--ym-g2, #000); }
+.ym-stars { display: var(--ym-stars, none); }
+.ym-star { fill: #fff; fill-opacity: 0.92; }
+.ym-rim { display: var(--ym-rim, none); }
+.ym-rim path { fill: none; stroke-linecap: round; }
+.ym-rim-base { stroke: #fff2d6; stroke-width: 2.6; }
+.ym-rim-glint { stroke: #ffffff; stroke-width: 4.2; opacity: 0; }
+.ym-eye-dot { display: var(--ym-dot, none); fill: var(--ym-stroke); }
+
+.ym-px-body { fill: var(--ym-body, currentColor); }
+.ym-px-shade { fill: var(--ym-shade, var(--ym-body, currentColor)); }
+.ym-px-hi { fill: var(--ym-hi, var(--ym-body, currentColor)); }
+.ym-px-beak { fill: var(--ym-beak, #ff7a3d); }
+.ym-px-lid { fill: var(--ym-body, currentColor); opacity: 0; }
+
+/* ---- Pivots (user units; transform-box: view-box puts 0 0 at the user origin) ---- */
+
+.ym-bird, .ym-up, .ym-low, .ym-open-up, .ym-open-low, .ym-chirp-up, .ym-chirp-low, .ym-eye,
+.ym-star, .ym-rim-glint {
+  transform-box: view-box;
+}
+.ym-bird { transform-origin: 58px 102px; }
+.ym-up, .ym-open-up, .ym-chirp-up { transform-origin: var(--ym-pivot-up); }
+.ym-low, .ym-open-low, .ym-chirp-low { transform-origin: var(--ym-pivot-low); }
+.ym-eye { transform-origin: 76px 48px; }
+
+/* ---- Idle ---- */
+
+/* Two blinks per cycle at 0% and 44%: with a 11.5-16 s cycle the gaps fall in 5-9 s. */
+.ym-eye {
+  animation: ym-blink var(--ym-blink-p, 14s) var(--ym-ease-io) var(--ym-blink-d, 0s) infinite;
+}
+@keyframes ym-blink {
+  0%, 1.4%, 44%, 45.4%, 100% { transform: scaleY(1); }
+  0.6%, 44.6% { transform: scaleY(0.1); }
+}
+
+.ym-star {
+  animation: ym-twinkle 13s ease-in-out infinite;
+  animation-delay: calc(var(--ym-jit, 0) * -23s - var(--ym-star-o));
+}
+.ym-star:nth-child(1) { --ym-star-o: 2s; }
+.ym-star:nth-child(2) { --ym-star-o: 7s; animation-duration: 17s; }
+.ym-star:nth-child(3) { --ym-star-o: 11s; animation-duration: 19s; }
+.ym-star:nth-child(4) { --ym-star-o: 4s; animation-duration: 23s; }
+@keyframes ym-twinkle {
+  0%, 6%, 100% { transform: scale(1); opacity: 1; }
+  2% { transform: scale(0.4); opacity: 0.5; }
+  4% { transform: scale(1.3); opacity: 1; }
+}
+
+.ym-rim-glint {
+  animation: ym-glint 15s var(--ym-ease-io) infinite;
+  animation-delay: calc(var(--ym-jit, 0) * -15s - 6s);
+}
+@keyframes ym-glint {
+  0%, 8%, 100% { opacity: 0; }
+  3% { opacity: 1; }
+}
+
+/* ---- Typing: chatter that always ends an iteration on the rest pose ----
+   Keyframe easings cannot read custom properties, so each phase sits on its own nested group
+   with the look's easing on the element: the path closes (ease-in), its parent reopens (spring). */
+
+.ym.is-typing .ym-up {
+  animation: ym-close-up var(--ym-chomp) var(--ym-ease-in) var(--ym-t, 0s) infinite;
+}
+.ym.is-typing .ym-open-up {
+  animation: ym-open-up var(--ym-chomp) var(--ym-ease-spring) var(--ym-t, 0s) infinite;
+}
+.ym.is-typing .ym-low {
+  animation: ym-close-low var(--ym-chomp) var(--ym-ease-in) var(--ym-t, 0s) infinite;
+}
+.ym.is-typing .ym-open-low {
+  animation: ym-open-low var(--ym-chomp) var(--ym-ease-spring) var(--ym-t, 0s) infinite;
+}
+@keyframes ym-close-up {
+  0% { transform: rotate(0deg); }
+  38%, 100% { transform: rotate(12deg); }
+}
+@keyframes ym-open-up {
+  0%, 38% { transform: rotate(0deg); }
+  100% { transform: rotate(-12deg); }
+}
+@keyframes ym-close-low {
+  0% { transform: rotate(0deg); }
+  38%, 100% { transform: rotate(-16deg); }
+}
+@keyframes ym-open-low {
+  0%, 38% { transform: rotate(0deg); }
+  100% { transform: rotate(16deg); }
+}
+
+/* ---- Notify: squash, hop, one chirp at the top, land ----
+   Rise (ease-out) and fall (ease-in) are two nested groups; .ym-bird squashes and stretches. */
+
+.ym.is-notify .ym-rise {
+  animation: ym-rise var(--ym-notify) var(--ym-ease-out) var(--ym-t, 0s) both;
+}
+.ym.is-notify .ym-fall {
+  animation: ym-fall var(--ym-notify) var(--ym-ease-in) var(--ym-t, 0s) both;
+}
+.ym.is-notify .ym-bird {
+  animation: ym-squash var(--ym-notify) var(--ym-ease-io) var(--ym-t, 0s) both;
+}
+.ym.is-notify .ym-chirp-up {
+  animation: ym-chirp-up var(--ym-notify) var(--ym-ease-io) var(--ym-t, 0s) both;
+}
+.ym.is-notify .ym-chirp-low {
+  animation: ym-chirp-low var(--ym-notify) var(--ym-ease-io) var(--ym-t, 0s) both;
+}
+@keyframes ym-rise {
+  0%, 12% { transform: translateY(0); }
+  46%, 100% { transform: translateY(-13px); }
+}
+@keyframes ym-fall {
+  0%, 46% { transform: translateY(0); }
+  66%, 100% { transform: translateY(13px); }
+}
+@keyframes ym-squash {
+  0%, 100% { transform: scale(1, 1); }
+  12% { transform: scale(1.06, 0.92); }
+  28% { transform: scale(0.96, 1.05); }
+  46% { transform: scale(1, 1); }
+  64% { transform: scale(0.97, 1.04); }
+  74% { transform: scale(1.05, 0.94); }
+  88% { transform: scale(0.99, 1.01); }
+}
+@keyframes ym-chirp-up {
+  0%, 26% { transform: rotate(0deg); }
+  38% { transform: rotate(-9deg); }
+  58%, 100% { transform: rotate(0deg); }
+}
+@keyframes ym-chirp-low {
+  0%, 26% { transform: rotate(0deg); }
+  38% { transform: rotate(11deg); }
+  58%, 100% { transform: rotate(0deg); }
+}
+
+/* ---- Pixel: frame swaps on the 16 grid, whole-pixel moves, stepped timing ---- */
+
+.ym-px .ym-eye {
+  animation: ym-px-blink var(--ym-blink-p, 14s) step-end var(--ym-blink-d, 0s) infinite;
+}
+@keyframes ym-px-blink {
+  0%, 44% { opacity: 1; }
+  1.2%, 45.2%, 100% { opacity: 0; }
+}
+.ym-px.is-typing .ym-up { animation: none; }
+.ym-px.is-typing .ym-low {
+  animation: ym-px-chomp var(--ym-chomp) step-end var(--ym-t, 0s) infinite;
+}
+@keyframes ym-px-chomp {
+  0% { transform: translateY(0); }
+  45% { transform: translateY(-1px); }
+  100% { transform: translateY(0); }
+}
+.ym-px.is-notify .ym-bird {
+  animation: ym-px-hop var(--ym-notify) var(--ym-quantize) var(--ym-t, 0s) both;
+}
+.ym-px.is-notify .ym-chirp-up { animation: none; }
+.ym-px.is-notify .ym-chirp-low {
+  animation: ym-px-chirp var(--ym-notify) step-end var(--ym-t, 0s) both;
+}
+@keyframes ym-px-hop {
+  0%, 100% { transform: translateY(0); }
+  30%, 62% { transform: translateY(-2px); }
+}
+@keyframes ym-px-chirp {
+  0% { transform: translateY(0); }
+  30% { transform: translateY(1px); }
+  58%, 100% { transform: translateY(0); }
+}
+
+/* ---- Static when asked: OS setting, the gallery toggle, or a hidden page ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ym, .ym * { animation: none !important; }
+}
+.ym-reduce .ym, .ym-reduce .ym * { animation: none !important; }
+.ym-hidden .ym, .ym-hidden .ym * { animation-play-state: paused !important; }
+
+/* ---- Looks: colours, decor switches, and timing copied from each look's motion tokens ---- */
+
+.ym-look-sky-light, .ym-look-sky-dark {
+  --ym-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ym-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --ym-ease-io: cubic-bezier(0.65, 0, 0.35, 1);
+  --ym-ease-spring: linear(0, 0.085, 0.276, 0.498, 0.703, 0.866, 0.98, 1.049, 1.08, 1.085, 1.075,
+    1.058, 1.039, 1.022, 1.009, 1, 0.995, 0.993, 0.993, 0.994, 0.995, 0.997, 0.998, 0.999, 1);
+  --ym-chomp: 280ms;
+  --ym-notify: 560ms;
+}
+.ym-look-sky-light { --ym-body: #2f6fc0; --ym-beak: #f08a3c; }
+.ym-look-sky-dark { --ym-body: #7aaae4; --ym-beak: #f5a25f; }
+
+.ym-look-night-dark {
+  --ym-body: var(--ym-grad-d);
+  --ym-g0: #45e3ff;
+  --ym-g1: #639cff;
+  --ym-g2: #7b61ff;
+  --ym-beak: #ffa24c;
+  --ym-stars: inline;
+  --ym-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ym-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --ym-ease-io: cubic-bezier(0.65, 0, 0.35, 1);
+  --ym-ease-spring: linear(0, 0.127, 0.399, 0.689, 0.922, 1.069, 1.134, 1.14, 1.11, 1.068, 1.029,
+    1.001, 0.985, 0.98, 0.981, 0.987, 0.993, 0.998, 1.001, 1.003, 1.003, 1.002, 1.002, 1.001, 1);
+  --ym-chomp: 300ms;
+  --ym-notify: 590ms;
+}
+
+.ym-look-lens-light, .ym-look-lens-dark {
+  --ym-ease-out: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --ym-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --ym-ease-io: cubic-bezier(0.65, 0, 0.35, 1);
+  --ym-ease-spring: linear(0, 0.055, 0.182, 0.337, 0.492, 0.632, 0.749, 0.841, 0.909, 0.958, 0.989,
+    1.008, 1.018, 1.022, 1.022, 1.02, 1.017, 1.013, 1.01, 1.007, 1.004, 1.003, 1.001, 1.001, 1);
+  --ym-chomp: 300ms;
+  --ym-notify: 540ms;
+}
+.ym-look-lens-light { --ym-body: #16171a; --ym-beak: #d23b24; }
+.ym-look-lens-dark { --ym-body: #f2f2ef; --ym-beak: #e2513a; }
+
+.ym-look-horizon-dark {
+  --ym-body: var(--ym-grad-v);
+  --ym-g0: #e3f2ff;
+  --ym-g1: #8fd1ff;
+  --ym-g2: #4f7fc4;
+  --ym-beak: #ff9d6c;
+  --ym-rim: inline;
+  --ym-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ym-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --ym-ease-io: cubic-bezier(0.65, 0, 0.35, 1);
+  --ym-ease-spring: linear(0, 0.061, 0.2, 0.37, 0.538, 0.686, 0.807, 0.899, 0.963, 1.004, 1.028,
+    1.038, 1.04, 1.037, 1.031, 1.024, 1.017, 1.011, 1.007, 1.003, 1.001, 1, 0.999, 0.998, 1);
+  --ym-chomp: 330ms;
+  --ym-notify: 600ms;
+}
+
+.ym-look-pixel-light, .ym-look-pixel-dark {
+  --ym-quantize: steps(2, jump-end);
+  --ym-chomp: 280ms;
+  --ym-notify: 500ms;
+}
+.ym-look-pixel-light { --ym-body: #2b70b1; --ym-beak: #e0702e; --ym-hi: #63a2dc; --ym-shade: #1d4f86; }
+.ym-look-pixel-dark { --ym-body: #63a2dc; --ym-beak: #f08a4b; --ym-hi: #a9cff2; --ym-shade: #3f7fbf; }
+
+/* Relay: the same paths as strokes, filled with the surface so the beak bases hide under the body. */
+.ym-look-relay-dark {
+  --ym-body: #111310;
+  --ym-beak: #111310;
+  --ym-stroke: #d4ff00;
+  --ym-sw: 5;
+  --ym-dot: inline;
+  --ym-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ym-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --ym-ease-io: cubic-bezier(0.65, 0, 0.35, 1);
+  --ym-ease-spring: linear(0, 0.05, 0.164, 0.302, 0.44, 0.566, 0.673, 0.761, 0.83, 0.883, 0.922,
+    0.951, 0.97, 0.984, 0.992, 0.998, 1.001, 1.003, 1.003, 1.003, 1.003, 1.003, 1.002, 1.002, 1);
+  --ym-chomp: 300ms;
+  --ym-notify: 560ms;
+}

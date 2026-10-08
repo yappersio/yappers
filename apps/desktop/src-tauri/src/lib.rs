@@ -13,6 +13,8 @@ mod data_migration;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
+#[cfg(windows)]
+mod installer_splash;
 mod invalidation;
 mod latency_trace;
 mod link_image;
@@ -55,11 +57,15 @@ mod voice_audio;
 mod window_lifecycle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_lifecycle;
+mod windows_startup;
 
 use tauri::{AppHandle, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if windows_startup::handle_installer_switch() {
+        return;
+    }
     // The log ring "Save logs" reads (test round 1, T26); with
     // `HUB_TRACE_LATENCY` set the lines also go to stderr (MC3).
     log_capture::install();
@@ -84,6 +90,16 @@ pub fn run() {
         .and_then(|guard| guard.migration.take());
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let startup_data_dir: Option<std::path::PathBuf> = None;
+    #[cfg(windows)]
+    let splash_script = installer_splash::pending_script(startup_data_dir.as_deref());
+    #[cfg(windows)]
+    if splash_script.is_some() {
+        for window in &mut context.config_mut().app.windows {
+            if window.label == window_lifecycle::MAIN_WINDOW_LABEL {
+                window.create = false;
+            }
+        }
+    }
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
@@ -128,6 +144,20 @@ pub fn run() {
     ));
     let app = builder
         .setup(move |app| {
+            #[cfg(windows)]
+            if let Some(script) = splash_script {
+                let config = app
+                    .config()
+                    .app
+                    .windows
+                    .iter()
+                    .find(|window| window.label == window_lifecycle::MAIN_WINDOW_LABEL)
+                    .cloned()
+                    .expect("configured main window");
+                tauri::WebviewWindowBuilder::from_config(app, &config)?
+                    .initialization_script(script)
+                    .build()?;
+            }
             #[cfg(target_os = "linux")]
             register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
@@ -147,6 +177,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            windows_startup::get_start_with_windows,
+            windows_startup::set_start_with_windows,
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
             startup_recovery::retry_startup_open,
