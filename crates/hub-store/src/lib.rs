@@ -60,6 +60,7 @@ mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
 mod room_scoped_held_from;
 mod room_scoped_index;
+mod scoped_attachment_reference_page;
 pub use room_scoped_index::{
     ATTACHMENT_REFS_KEY_BYTES, CHAIN_POSITIONS_KEY_BYTES, CHAIN_TOUCHES_KEY_BYTES,
     CHAINS_KEY_BYTES, CONTENT_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
@@ -336,6 +337,11 @@ pub use relationship::{
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use schema_init::CURRENT_SCHEMA_VERSION;
+pub use scoped_attachment_reference_page::{
+    MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,
+    ScopedAttachmentReferenceCursor, ScopedAttachmentReferencePage,
+    ScopedAttachmentReferencePageError,
+};
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
