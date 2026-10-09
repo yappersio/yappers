@@ -7,6 +7,7 @@ import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
 import { HORIZON_ART_VERSION } from "./artVersion";
 import { HORIZON_MOTION } from "./motionProfile";
 import { HORIZON_PALETTES } from "./palettes";
+import { PhonePreviewArt } from "./PhonePreviewArt";
 import { PreviewArt } from "./PreviewArt";
 import { loadHorizonDockMotion } from "./decor/loadDockMotion";
 
@@ -53,6 +54,8 @@ export const horizonPack = definePack({
   ]).then(([module]) => module.horizonDecorKit),
   portals: loadPortals,
   previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
+  mobile: () => import("./mobile").then((module) => module.horizonMobileKit),
   // The concept's #voice keeps the Space's own column (the members, with the call's people first).
   voiceContext: "space",
   artVersion: HORIZON_ART_VERSION,
