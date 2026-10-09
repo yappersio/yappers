@@ -1108,6 +1108,15 @@ impl Run<'_> {
                 if hub_app::lab_support::graft_probe_peers(app, on_screen.room_id, topic)
                     .lab("find probe peer")?
                     .contains(&peer)
+                    && hub_app::lab_support::request_graft_probe_confirmed(
+                        app,
+                        on_screen.room_id,
+                        topic,
+                        peer,
+                        operation,
+                    )
+                    .await
+                    .lab("confirm actual graft writer")?
                 {
                     selected = Some((index, topic));
                     break;
@@ -1115,18 +1124,9 @@ impl Run<'_> {
             }
             let (asker_index, topic) =
                 selected.ok_or_else(|| LabError::new("no readable session to probe author"))?;
-            let asker = self.nodes[asker_index].app()?;
-            if !hub_app::lab_support::request_graft_probe(
-                asker,
-                on_screen.room_id,
-                topic,
-                peer,
-                operation,
-            )
-            .lab("send actual graft probe")?
-            {
-                return Err(LabError::new("probe gossip queue was full"));
-            }
+            // The selected candidate already queued one real control frame.
+            // A rotating/closed writer is tried on another node before this
+            // verdict timer begins; no synthetic answer or verdict is recorded.
             let until = Instant::now() + DELIVERY_BOUND;
             loop {
                 probe_records.extend(drain_counters_for(&counter_devices));

@@ -559,6 +559,19 @@ pub fn request_graft_probe(
         .lab_request_graft_probe(room, topic, peer, operation)
 }
 
+/// Confirm the actual live writer's admission before observing a probe verdict.
+pub async fn request_graft_probe_confirmed(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    topic: RoomScopeId,
+    peer: AccountId,
+    operation: RoomOperationId,
+) -> Result<bool, crate::ScopedRoomError> {
+    app.scoped_rooms()
+        .lab_request_graft_probe_confirmed(room, topic, peer, operation)
+        .await
+}
+
 /// Metadata only; no ciphertext, plaintext, sealed keys or signature bytes kept.
 pub fn record_operation_ingress<'a>(
     app: &HubApp,
