@@ -6297,11 +6297,22 @@ fn a_signed_same_sequence_fork_cannot_fill_a_stub_checkpoint_past() {
 fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
     let cast = cast();
     let mut story = Story::new(&cast, 188, member_bits());
-    let (channel, creation) = story.create_channel_with_icon(0, None);
-    let renamed = story.rename_channel(0, channel, vec![creation]);
-    let crown = RoomIconId::new("crown".to_string()).unwrap();
-    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
-    let renamed_again = story.rename_channel(0, channel, vec![crowned]);
+    // Both eligible versions must be in the checkpoint's SPACE_SCOPE;
+    // a Space invite head does not cover channel-authority updates.
+    let name_control = |name: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: RoomName::new(name.to_string()).unwrap(),
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    story.tick();
+    let renamed = story.space_record(0, &name_control("First Space name"), vec![story.genesis]);
+    story.tick();
+    let renamed_again = story.space_record(0, &name_control("Second Space name"), vec![renamed]);
     let mut head = renamed_again;
     for index in 1..=u8::MAX {
         let mut target = [index; 32];
