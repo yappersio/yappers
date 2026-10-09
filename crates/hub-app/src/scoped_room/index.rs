@@ -5036,6 +5036,34 @@ pub(super) struct IndexedAttachment {
 /// S46f, `room_scoped_lanes`): the lanes a loss's record in the channel
 /// states, read without folding any of their content. One range read of the
 /// channel's lane rows.
+pub(super) fn history_channel_lanes(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    limit: usize,
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let rows = store.room_scoped_index_prefix_bounded(
+        Table::Lanes,
+        topic.as_bytes(),
+        limit,
+        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
+    )?;
+    let mut lanes = Vec::new();
+    for (key, value) in rows {
+        if !value.is_empty() {
+            return Err(corrupt());
+        }
+        let mut input = RowReader(&key);
+        input.id()?;
+        let account = AccountId::from_bytes(input.id()?);
+        let membership = RoomOperationId::from_bytes(input.id()?);
+        input.finish()?;
+        lanes.push((account, membership));
+    }
+    Ok(lanes)
+}
+
 pub(super) fn channel_lanes(
     store: &Store,
     room_id: RoomId,
@@ -5329,6 +5357,37 @@ pub(super) struct LaneChainTip {
 
 /// Every chain of the writer lane `lane_scope` this device stores an
 /// operation of, with its tip: one range read of the lane's chain states.
+pub(super) fn history_lane_chain_tips(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    limit: usize,
+) -> Result<Vec<LaneChainTip>, ScopedRoomError> {
+    let rows = store.room_scoped_index_prefix_bounded(
+        Table::Chains,
+        lane_scope.as_bytes(),
+        limit,
+        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
+    )?;
+    // Empty/no-tip metadata also consumes the lookahead budget: do not scan
+    // arbitrarily many rows looking for a chain that happens to hold data.
+    if rows.len() == limit {
+        return Err(ScopedRoomError::ActionAdmissionUnavailable);
+    }
+    let mut tips = Vec::new();
+    for (key, value) in rows {
+        let (chain, state) = ChainState::decode(&key, &value)?;
+        if let Some((seq, operation_id)) = state.tip {
+            tips.push(LaneChainTip {
+                device_id: chain.lane.device_id,
+                device_generation: chain.lane.device_generation,
+                seq,
+                operation_id,
+            });
+        }
+    }
+    Ok(tips)
+}
+
 pub(super) fn lane_chain_tips(
     store: &Store,
     lane_scope: RoomScopeId,

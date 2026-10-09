@@ -1220,6 +1220,48 @@ impl Store {
             .map(|value| value.value().to_vec()))
     }
 
+    /// A raw prefix page with at most65 rows and a cumulative authority-input
+    /// byte budget. Check raw key/value lengths before allocating either copy.
+    /// The caller includes its lookahead in `limit`; oversized/corrupt metadata
+    /// is an error, never a false exhausted prefix.
+    pub fn room_scoped_index_prefix_bounded(
+        &self,
+        table: RoomScopedIndexTable,
+        prefix: &[u8],
+        limit: usize,
+        byte_budget: usize,
+    ) -> Result<IndexRows, RoomScopedAdmissionError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = limit.min(65);
+        let byte_budget = byte_budget
+            .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let rows = read
+            .open_table(table.definition())
+            .map_err(StoreError::from)?;
+        let mut found = Vec::new();
+        let mut used = 0usize;
+        for entry in rows.range(prefix..).map_err(StoreError::from)?.take(limit) {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            used = key
+                .value()
+                .len()
+                .checked_add(value.value().len())
+                .and_then(|bytes| used.checked_add(bytes))
+                .filter(|bytes| *bytes <= byte_budget)
+                .ok_or(StoreError::Corrupt(
+                    "scoped index prefix exceeds read budget",
+                ))?;
+            found.push((key.value().to_vec(), value.value().to_vec()));
+        }
+        Ok(found)
+    }
+
     /// Every row of `table` whose key k has start <= k <= end (byte order),
     /// ascending, at most `limit` of them.
     pub fn room_scoped_index_range(

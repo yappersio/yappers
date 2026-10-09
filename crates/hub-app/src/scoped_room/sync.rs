@@ -8272,7 +8272,11 @@ impl HistoryServe {
         let mut work = 4096;
         for scope in scopes {
             let lane = derive_room_scope_id(scope)?;
-            for tip in index::lane_chain_tips(store, lane)? {
+            for tip in index::history_lane_chain_tips(
+                store,
+                lane,
+                ROOM_SCOPED_SESSION_NOT_HELD_CHAINS.saturating_sub(result.chains.len()) + 1,
+            )? {
                 if result.chains.len() >= ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
                     return Err(ScopedSyncError::Protocol(
                         "history final floor page exceeds approved bound",
@@ -8371,20 +8375,41 @@ fn serve_history_pull(
     peer: &mut PeerKnowledge,
     pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
 ) -> Result<(), ScopedSyncError> {
-    let scopes: Vec<_> = visible_scopes_for_peer(app, room_id, peer_account)?
-        .into_iter()
+    // Resolve this topic by one durable point read; do not enumerate every
+    // channel/member lane in the room before checking the small-scope bound.
+    let channel_scope = app
+        .store()
+        .room_scoped_known_scope(room_id, pull.topic)
+        .map_err(ScopedRoomError::from)?
         .filter(|scope| {
-            scope.kind == RoomScopeKind::WRITER_LANE
-                && derive_room_scoped_gossip_topic(scope).ok() == Some(Some(pull.topic))
+            scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                && derive_room_scope_id(scope).ok() == Some(pull.topic)
         })
+        .ok_or(ScopedSyncError::Protocol("unknown history channel topic"))?;
+    let channel = channel_scope
+        .channel_id
+        .ok_or(ScopedSyncError::Protocol("history channel missing"))?;
+    let state = governance::state(app, room_id)?;
+    if !lanes_visible(&state, channel, peer_account) {
+        return Err(ScopedSyncError::Protocol(
+            "history topic is not currently readable",
+        ));
+    }
+    let lanes = index::history_channel_lanes(
+        app.store(),
+        room_id,
+        channel,
+        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS + 1,
+    )?;
+    if lanes.len() > ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+        return Err(ScopedSyncError::Protocol(
+            "history scope exceeds final floor bound",
+        ));
+    }
+    let scopes: Vec<_> = lanes
+        .into_iter()
+        .map(|(account, membership)| authoring::writer_scope(room_id, channel, account, membership))
         .collect();
-    let channel =
-        scopes
-            .first()
-            .and_then(|scope| scope.channel_id)
-            .ok_or(ScopedSyncError::Protocol(
-                "history topic is not currently readable",
-            ))?;
     let from = objects::channel_objects_from(app, room_id, peer_account, channel)?.ok_or(
         ScopedSyncError::Protocol("history topic lacks read entitlement"),
     )?;

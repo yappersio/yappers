@@ -3192,8 +3192,82 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
     );
     assert!(
         probe
-            .request(&owner.app, room_id, outsider.account_id(), &queue, pull)
+            .request(
+                &owner.app,
+                room_id,
+                outsider.account_id(),
+                &queue,
+                pull.clone()
+            )
             .is_err()
     );
     assert!(frames.try_recv().is_err());
+
+    // The selected channel never scans another readable channel's member lanes.
+    // A malformed oversized raw row there would make the former whole-room
+    // visible_scopes_for_peer traversal fail (and allocate before its bound).
+    let other_channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "unrelated", 4000)
+        .unwrap();
+    let other_topic = channel_topic(room_id, other_channel);
+    let mut poison = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    let mut malformed = other_topic.as_bytes().to_vec();
+    malformed.push(1);
+    poison.put(
+        hub_store::RoomScopedIndexTable::Lanes,
+        &malformed,
+        &vec![0; hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES + 1],
+    );
+    owner.app.store().commit_room_scoped_index(&poison).unwrap();
+    let mut fresh = sync::HistoryServeProbe::new();
+    fresh
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            pull.clone(),
+        )
+        .unwrap();
+    assert!(matches!(
+        frames.try_recv().unwrap().frame.kind,
+        RoomScopedFrameKind::HistoryPage(_)
+    ));
+
+    // Nine selected lanes hit the bounded lookahead and refuse WITHOUT a
+    // truncated final-floor claim or changing any signed message originals.
+    let mut overfull = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    for marker in 30..39u8 {
+        let key = hub_store::lanes_key(
+            topic,
+            AccountId::from_bytes([marker; 32]),
+            RoomOperationId::from_bytes([marker + 100; 32]),
+        );
+        overfull.put(hub_store::RoomScopedIndexTable::Lanes, &key, &[]);
+    }
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&overfull)
+        .unwrap();
+    assert!(
+        fresh
+            .request(&owner.app, room_id, member.account_id(), &queue, pull)
+            .is_err()
+    );
+    assert!(frames.try_recv().is_err());
+    for operation in first.operations.as_slice() {
+        let scope = derive_room_scope_id(&operation.unsigned.id_body.scope).unwrap();
+        assert_eq!(
+            owner
+                .app
+                .store()
+                .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
+                .unwrap()
+                .as_ref(),
+            Some(operation)
+        );
+    }
 }
