@@ -2,7 +2,7 @@
 //! Pass full81 matrix-8856 directory as argument, or set IROH_R03_SAVED_INPUT_DIR.
 use automerge::{
     AutoCommit, ROOT, ReadDoc,
-    sync::{Message, MessageVersion, State, SyncDoc},
+    sync::{Capability, Message, MessageVersion, State, SyncDoc},
 };
 use std::{
     path::Path,
@@ -14,6 +14,7 @@ enum PathKind {
     Merge,
     SyncV1,
     SyncGenerated,
+    SyncGeneratedV1,
 }
 
 // The transport delivers every generated message immediately, in order. States
@@ -23,20 +24,33 @@ fn generated_sync(
     candidate: &mut AutoCommit,
     order: [usize; 4],
     sibling: usize,
+    force_v1: bool,
 ) {
+    let path = if force_v1 {
+        "SyncGeneratedV1"
+    } else {
+        "SyncGenerated"
+    };
     const MAX_ROUNDS: usize = 64;
     let mut sender_state = State::new();
     let mut candidate_state = State::new();
     for round in 0..MAX_ROUNDS {
         eprintln!(
-            "R03_REPLAY thread={:?} path=SyncGenerated order={order:?} sibling={sibling} round={round} phase=sender-generate",
+            "R03_REPLAY thread={:?} path={path} order={order:?} sibling={sibling} round={round} phase=sender-generate",
             std::thread::current().id()
         );
+        // Receive may advertise V2 again; apply the V1 policy before every generate.
+        if force_v1 {
+            sender_state.their_capabilities = Some(vec![Capability::MessageV1]);
+        }
         let sender_message = sender.sync().generate_sync_message(&mut sender_state);
         let sender_quiet = sender_message.is_none();
         if let Some(message) = sender_message {
+            if force_v1 {
+                assert_eq!(message.version, MessageVersion::V1);
+            }
             eprintln!(
-                "R03_REPLAY path=SyncGenerated order={order:?} sibling={sibling} round={round} direction=sender-to-candidate version={:?} phase=encode-decode-receive",
+                "R03_REPLAY path={path} order={order:?} sibling={sibling} round={round} direction=sender-to-candidate version={:?} phase=encode-decode-receive",
                 message.version
             );
             let decoded = Message::decode(&message.encode()).unwrap();
@@ -48,13 +62,19 @@ fn generated_sync(
         // Sender None may mean waiting for an acknowledgement. Always give the
         // other endpoint its turn; its message can enable the next sender turn.
         eprintln!(
-            "R03_REPLAY path=SyncGenerated order={order:?} sibling={sibling} round={round} phase=candidate-generate"
+            "R03_REPLAY path={path} order={order:?} sibling={sibling} round={round} phase=candidate-generate"
         );
+        if force_v1 {
+            candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
+        }
         let candidate_message = candidate.sync().generate_sync_message(&mut candidate_state);
         let candidate_quiet = candidate_message.is_none();
         if let Some(message) = candidate_message {
+            if force_v1 {
+                assert_eq!(message.version, MessageVersion::V1);
+            }
             eprintln!(
-                "R03_REPLAY path=SyncGenerated order={order:?} sibling={sibling} round={round} direction=candidate-to-sender version={:?} phase=encode-decode-receive",
+                "R03_REPLAY path={path} order={order:?} sibling={sibling} round={round} direction=candidate-to-sender version={:?} phase=encode-decode-receive",
                 message.version
             );
             let decoded = Message::decode(&message.encode()).unwrap();
@@ -75,7 +95,7 @@ fn generated_sync(
                 "quiet without convergence: order={order:?} sibling={sibling} round={round}"
             );
             eprintln!(
-                "R03_REPLAY path=SyncGenerated order={order:?} sibling={sibling} round={round} phase=both-quiet-converged"
+                "R03_REPLAY path={path} order={order:?} sibling={sibling} round={round} phase=both-quiet-converged"
             );
             return;
         }
@@ -132,12 +152,18 @@ fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge:
                     .receive_sync_message(&mut State::new(), message)
                     .unwrap();
             }
-            PathKind::SyncGenerated => {
+            PathKind::SyncGenerated | PathKind::SyncGeneratedV1 => {
                 eprintln!(
-                    "R03_REPLAY path=SyncGenerated order={order:?} sibling={sibling} phase=sender-delta-check"
+                    "R03_REPLAY path={path:?} order={order:?} sibling={sibling} phase=sender-delta-check"
                 );
                 assert_eq!(sender.get_changes(&baseline_heads).len(), 1);
-                generated_sync(&mut sender, &mut candidate, order, sibling);
+                generated_sync(
+                    &mut sender,
+                    &mut candidate,
+                    order,
+                    sibling,
+                    matches!(path, PathKind::SyncGeneratedV1),
+                );
                 assert_eq!(sender.get_changes_meta(&[]).len(), 100_001 + position);
                 assert_eq!(sender.keys(ROOT).count(), 2 + position);
             }
@@ -168,11 +194,19 @@ fn main() {
     // comparator panics. The default keeps both original paths and adds this one.
     let selection = std::env::args().nth(2).unwrap_or_else(|| "all".to_owned());
     let paths = match selection.as_str() {
-        "all" => vec![PathKind::Merge, PathKind::SyncV1, PathKind::SyncGenerated],
+        "all" => vec![
+            PathKind::Merge,
+            PathKind::SyncV1,
+            PathKind::SyncGenerated,
+            PathKind::SyncGeneratedV1,
+        ],
         "merge" => vec![PathKind::Merge],
         "manual-v1" => vec![PathKind::SyncV1],
         "generated" => vec![PathKind::SyncGenerated],
-        other => panic!("unknown replay path {other:?}; use all, merge, manual-v1, generated"),
+        "generated-v1" => vec![PathKind::SyncGeneratedV1],
+        other => panic!(
+            "unknown replay path {other:?}; use all, merge, manual-v1, generated, generated-v1"
+        ),
     };
     let mut orders = Vec::new();
     for a in 1..=4 {
