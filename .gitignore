@@ -42,3 +42,4 @@ Thumbs.db
 *.log
 coverage/
 lcov.info
+.archive/
