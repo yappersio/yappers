@@ -45,7 +45,9 @@ mod mirror_source_changes;
 mod outbox;
 mod own_account_backup_versions;
 mod packet_persistence;
+#[cfg(any(test, feature = "test-support"))]
 mod persisted_rows_fingerprint;
+#[cfg(any(test, feature = "test-support"))]
 pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
 mod pairing_bootstrap;
 mod pairing_catch_up;

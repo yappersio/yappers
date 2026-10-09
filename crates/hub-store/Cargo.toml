@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Diagnostics only tests compile, such as the persisted-row fingerprint; no shipped crate
+# enables it.
+test-support = []
+
 [dependencies]
 blake3.workspace = true
 hub-core.workspace = true

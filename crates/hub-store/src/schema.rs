@@ -394,9 +394,10 @@ pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::RECORDS;
 pub(crate) const PHYSICAL_BLOB_OWNERS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::OWNERS;
-//110: derived locator mappings/progress/paged membership, never custody.
-pub(crate) const PHYSICAL_OWNER_LOCATORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("physical_owner_locators");
+// Schema 118: each owner row by owner locator then blob, with one progress row; derived from
+// the owner rows, never custody.
+pub(crate) const PHYSICAL_BLOB_OWNER_LOCATORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("physical_blob_owner_locators");
 pub(crate) const PHYSICAL_BLOB_LEASES: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::LEASES;
 pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
@@ -522,7 +523,7 @@ pub(crate) const ROOM_SCOPED_BACKFILL_CURSORS: TableDefinition<&[u8], &[u8]> =
 
 pub(crate) const TABLE_NAMES: [&str; 203] = [
     "message_archive_pending_cleanup",
-    "physical_owner_locators",
+    "physical_blob_owner_locators",
     "mirror_room_progress",
     "mirror_room_interests",
     "mirror_content_interests",

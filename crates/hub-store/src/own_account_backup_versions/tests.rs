@@ -314,7 +314,7 @@ fn additive_migration_preserves_existing_rows_and_retries_an_uncommitted_step() 
     crate::schema_init::fail_next_migration();
     assert!(Store::open(Some(dir.path())).is_err());
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 117);
+    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 118);
     assert_eq!(
         store.own_account_backup_versions().state(owner()).unwrap(),
         OwnAccountBackupVersionState::default()
@@ -557,5 +557,44 @@ fn changed_authority_frontier_with_unchanged_revision_never_reserves_or_promotes
     assert_eq!(
         store.own_account_backup_versions().state(owner()).unwrap(),
         before
+    );
+}
+
+#[test]
+fn file_promotion_runs_without_holding_the_store_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(dir.path())).unwrap());
+    let bytes = hex_blob(BASE);
+    let verified = verify_account_backup(&bytes, owner()).unwrap();
+    let binding = export_binding(&store);
+    store
+        .own_account_backup_versions()
+        .observe_export_signed_floor(&binding, &verified)
+        .unwrap();
+    let before = store.own_account_backup_versions().state(owner()).unwrap();
+    // The promoter waits for a store write on another thread: with the writer held across the
+    // move, that write would only start after the promoter gave up.
+    let reserved = store
+        .own_account_backup_versions()
+        .promote_current_export(&binding, &verified, || {
+            let (sent, received) = std::sync::mpsc::channel();
+            let writer = Arc::clone(&store);
+            std::thread::spawn(move || {
+                let reserved = writer.own_account_backup_versions().reserve(owner(), device(5));
+                let _ = sent.send(reserved);
+            });
+            received
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .map_err(|_| std::io::Error::other("the store writer was held"))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(reserved.counter, before.reserved_counter + 1);
+    assert_eq!(
+        store.own_account_backup_versions().state(owner()).unwrap(),
+        OwnAccountBackupVersionState {
+            reserved_counter: reserved.counter,
+            signed_floor: before.signed_floor,
+        }
     );
 }

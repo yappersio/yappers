@@ -5,9 +5,9 @@
 //! rebuild of the derived transport indexes. Sender cardinality is not capped here.
 use super::{
     InboxStoreError,
-    codec::{decode_indexed_receipt, decode_packet_binding},
-    persistence::{delivery_key, packet_key},
-    repository::PACKET_KEY_PREFIX,
+    codec::{decode_delivery_binding, decode_indexed_receipt, decode_packet_binding},
+    persistence::{delivery_key, packet_key, replay_binding_key},
+    repository::{DELIVERY_KEY_PREFIX, REPLAY_BINDING_KEY_BYTES},
 };
 use crate::{StoreError, StoreResult, schema};
 use hub_core::{
@@ -15,6 +15,7 @@ use hub_core::{
     receipt::Receipt,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
+use std::ops::Bound;
 const CURSOR: &[u8] = b"cursor";
 const USAGE: &[u8] = b"usage";
 pub(super) const TURN_ROWS: usize = 128;
@@ -83,24 +84,11 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction, fresh: bool) -
         table.insert(USAGE, &[0u8; 40][..])?;
     }
     drop(table);
+    // The cursor persists across opens: every publication staged while the cache is not being
+    // cleared pins its receipt in the same writer, and clearing (phase 6) ends by walking the
+    // publications again, so a reopen never restarts the walk.
     repair_header(write)
-        .map_err(|_| StoreError::Corrupt("receipt retention cache initialization"))?;
-    // Re-visit source proof references from the beginning on reopen. A persisted
-    // cache cursor cannot certify that no genuine publication needs a receipt.
-    // This is bounded background work, never a source scan at open.
-    if !fresh
-        && phase(write).map_err(|_| StoreError::Corrupt("receipt cache phase"))? != 6
-        && (write
-            .open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)?
-            .len()?
-            > 0
-            || write.open_table(schema::RELATIONSHIP_PUBLICATION)?.len()? > 0)
-    {
-        write
-            .open_table(schema::INBOX_RETENTION)?
-            .insert(CURSOR, &[0u8][..])?;
-    }
-    Ok(())
+        .map_err(|_| StoreError::Corrupt("receipt retention cache initialization"))
 }
 fn phase(write: &redb::WriteTransaction) -> Result<u8, InboxStoreError> {
     let table = write
@@ -143,7 +131,7 @@ fn repair_header(write: &redb::WriteTransaction) -> Result<(), InboxStoreError> 
             0 | 1 => after == 0 || after == 64,
             2 => after == 0 || after == 76,
             3 => after == 0 || after == 32,
-            4 => after == 0 || after == 17,
+            4 => after == 0 || after == 17 || after == 17 + REPLAY_BINDING_KEY_BYTES,
             5 => after == 0,
             6 => after <= 33,
             _ => false,
@@ -485,35 +473,43 @@ pub(super) fn maintain_in_write(
         return Ok(display_examined);
     }
     let after = &cursor[1..];
+    if stage == 4 {
+        let (next, examined) = sweep_deliveries(write, after, limit)?;
+        write
+            .open_table(schema::INBOX_RETENTION)
+            .map_err(StoreError::from)?
+            .insert(CURSOR, next.as_slice())
+            .map_err(StoreError::from)?;
+        return Ok(examined + display_examined);
+    }
     let table = write
         .open_table(match stage {
             0 => schema::RELATIONSHIP_EVENT_PUBLICATION,
             1 => schema::RELATIONSHIP_PUBLICATION,
             2 => schema::REPLAY_BINDINGS,
             3 => schema::INBOX_RECEIPTS,
-            4 => schema::INBOX,
             6 => schema::INBOX_RETENTION,
             _ => return Err(InboxStoreError::Corrupt("receipt retention stage")),
         })
         .map_err(StoreError::from)?;
-    let start = [if stage == 6 { b'a' } else { b'd' }];
+    let start = [b'a'];
     let mut end = [0xff; 17];
-    end[0] = if stage == 6 { b't' } else { b'd' };
+    end[0] = b't';
     let lower = if after.is_empty() {
-        if stage == 4 || stage == 6 {
-            std::ops::Bound::Included(start.as_slice())
+        if stage == 6 {
+            Bound::Included(start.as_slice())
         } else {
-            std::ops::Bound::Unbounded
+            Bound::Unbounded
         }
     } else {
-        std::ops::Bound::Excluded(after)
+        Bound::Excluded(after)
     };
-    let upper = if stage == 4 || stage == 6 {
-        std::ops::Bound::Included(end.as_slice())
+    let upper = if stage == 6 {
+        Bound::Included(end.as_slice())
     } else {
-        std::ops::Bound::Unbounded
+        Bound::Unbounded
     };
-    let range: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (lower, upper);
+    let range: (Bound<&[u8]>, Bound<&[u8]>) = (lower, upper);
     let rows = table
         .range::<&[u8]>(range)
         .map_err(StoreError::from)?
@@ -567,23 +563,6 @@ pub(super) fn maintain_in_write(
                     forget_receipt(write, packet)?;
                 }
             }
-            4 => {
-                if rowkey.first() != Some(&PACKET_KEY_PREFIX) && rowkey.first() == Some(&b'd') {
-                    let referenced = write
-                        .open_table(schema::INBOX_RETENTION)
-                        .map_err(StoreError::from)?
-                        .get(key(b'd', &rowkey[1..]).as_slice())
-                        .map_err(StoreError::from)?
-                        .is_some();
-                    if !referenced {
-                        write
-                            .open_table(schema::INBOX)
-                            .map_err(StoreError::from)?
-                            .remove(rowkey.as_slice())
-                            .map_err(StoreError::from)?;
-                    }
-                }
-            }
             6 => {
                 if rowkey.as_slice() != CURSOR {
                     write
@@ -614,6 +593,153 @@ pub(super) fn maintain_in_write(
         .insert(CURSOR, next.as_slice())
         .map_err(StoreError::from)?;
     Ok(rows.len() + display_examined)
+}
+
+/// Stage 4: drops each inbox delivery row that no counted receipt references and no replay
+/// binding names. The counts are a cache and never the authority: before a row goes, its
+/// sender's replay bindings are read. That read resumes across turns -- the cursor then holds
+/// the delivery row and the last binding read -- so a turn examines about `limit` rows however
+/// many bindings a sender holds. Returns the next cursor and the rows examined.
+fn sweep_deliveries(
+    write: &redb::WriteTransaction,
+    after: &[u8],
+    limit: usize,
+) -> Result<(Vec<u8>, usize), InboxStoreError> {
+    const ROW: usize = 17;
+    let mut examined = 0;
+    let (mut previous, mut verifying) = if after.len() > ROW {
+        (None, Some((after[..ROW].to_vec(), Some(after[ROW..].to_vec()))))
+    } else {
+        ((!after.is_empty()).then(|| after.to_vec()), None)
+    };
+    loop {
+        if let Some((row, bindings_after)) = verifying.take() {
+            let budget = limit.saturating_sub(examined).max(1);
+            match unbound_delivery_scan(write, &row, bindings_after.as_deref(), budget)? {
+                BindingScan::Paused { last, scanned } => {
+                    examined += scanned;
+                    return Ok(([&[4u8][..], row.as_slice(), last.as_slice()].concat(), examined));
+                }
+                BindingScan::Finished { scanned } => {
+                    examined += scanned;
+                    previous = Some(row);
+                }
+            }
+        }
+        if examined >= limit {
+            let next = [&[4u8][..], previous.as_deref().unwrap_or_default()].concat();
+            return Ok((next, examined));
+        }
+        let start = [DELIVERY_KEY_PREFIX];
+        let mut end = [0xff; ROW];
+        end[0] = DELIVERY_KEY_PREFIX;
+        let lower = previous
+            .as_deref()
+            .map_or(Bound::Included(start.as_slice()), Bound::Excluded);
+        let row = write
+            .open_table(schema::INBOX)
+            .map_err(StoreError::from)?
+            .range::<&[u8]>((lower, Bound::Included(end.as_slice())))
+            .map_err(StoreError::from)?
+            .next()
+            .transpose()
+            .map_err(StoreError::from)?
+            .map(|(key, _)| key.value().to_vec());
+        let Some(row) = row else {
+            return Ok((vec![5], examined));
+        };
+        examined += 1;
+        let referenced = row.len() != ROW
+            || write
+                .open_table(schema::INBOX_RETENTION)
+                .map_err(StoreError::from)?
+                .get(key(b'd', &row[1..]).as_slice())
+                .map_err(StoreError::from)?
+                .is_some();
+        if referenced {
+            previous = Some(row);
+        } else {
+            verifying = Some((row, None));
+        }
+    }
+}
+
+enum BindingScan {
+    /// `scanned` bindings read up to `last`, none naming the delivery yet.
+    Paused { last: Vec<u8>, scanned: usize },
+    /// The row is decided: kept, or dropped because nothing names it.
+    Finished { scanned: usize },
+}
+
+/// Reads at most `limit` of the replay bindings of the sender of delivery row `row`, after
+/// `after`. A binding naming the delivery, or one that does not decode, keeps the row, as does
+/// a delivery row that does not decode (the audit reports it). With every binding read and
+/// none naming it, the row goes unless a receipt counted it meanwhile.
+fn unbound_delivery_scan(
+    write: &redb::WriteTransaction,
+    row: &[u8],
+    after: Option<&[u8]>,
+    limit: usize,
+) -> Result<BindingScan, InboxStoreError> {
+    let delivery = DeliveryId::from_bytes(
+        row[1..]
+            .try_into()
+            .map_err(|_| InboxStoreError::Corrupt("receipt retention delivery cursor"))?,
+    );
+    let value = write
+        .open_table(schema::INBOX)
+        .map_err(StoreError::from)?
+        .get(row)
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    let Some(Ok(binding)) = value.map(|value| decode_delivery_binding(&value)) else {
+        return Ok(BindingScan::Finished { scanned: 0 });
+    };
+    let start = replay_binding_key(binding.sender, 0);
+    let end = replay_binding_key(binding.sender, u64::MAX);
+    let lower = match after {
+        Some(after) if after.len() == start.len() && after[..68] == start[..68] => {
+            Bound::Excluded(after)
+        }
+        _ => Bound::Included(start.as_slice()),
+    };
+    let mut scanned = 0;
+    let mut last = Vec::new();
+    {
+        let bindings = write
+            .open_table(schema::REPLAY_BINDINGS)
+            .map_err(StoreError::from)?;
+        for entry in bindings
+            .range::<&[u8]>((lower, Bound::Included(end.as_slice())))
+            .map_err(StoreError::from)?
+        {
+            if scanned == limit {
+                return Ok(BindingScan::Paused { last, scanned });
+            }
+            let (key, value) = entry.map_err(StoreError::from)?;
+            scanned += 1;
+            if decode_packet_binding(value.value())
+                .map_or(true, |bound| bound.delivery_id == delivery)
+            {
+                return Ok(BindingScan::Finished { scanned });
+            }
+            last = key.value().to_vec();
+        }
+    }
+    let referenced = write
+        .open_table(schema::INBOX_RETENTION)
+        .map_err(StoreError::from)?
+        .get(key(b'd', delivery.as_bytes()).as_slice())
+        .map_err(StoreError::from)?
+        .is_some();
+    if !referenced {
+        write
+            .open_table(schema::INBOX)
+            .map_err(StoreError::from)?
+            .remove(row)
+            .map_err(StoreError::from)?;
+    }
+    Ok(BindingScan::Finished { scanned })
 }
 
 pub(super) fn pending_in_read(read: &redb::ReadTransaction) -> Result<bool, InboxStoreError> {

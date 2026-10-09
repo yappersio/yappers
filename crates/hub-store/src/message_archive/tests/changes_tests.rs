@@ -8,7 +8,9 @@ use hub_core::direct_message::{
 use super::super::{
     ArchivedEdit, MessageArchiveHistoryEntry,
     admission::{apply_prepared_direct_message_in_write, prepare_direct_message},
-    changes::{ChangeOutcome, MAX_PENDING_CHANGES_PER_CONVERSATION},
+    changes::{
+        ChangeOutcome, DeleteChange, MAX_PENDING_CHANGES_PER_CONVERSATION, apply_delete_in_write,
+    },
 };
 use super::*;
 
@@ -502,4 +504,148 @@ fn pending_changes_keep_the_newest_per_conversation() {
         MessageArchiveInsertOutcome::Inserted { .. }
     ));
     assert_eq!(arrive(1), MessageArchiveInsertOutcome::Deleted);
+}
+
+fn table_rows(
+    store: &Store,
+    table: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let read = store.database().begin_read().unwrap();
+    read.open_table(table)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|row| {
+            let (key, value) = row.unwrap();
+            (key.value().to_vec(), value.value().to_vec())
+        })
+        .collect()
+}
+
+#[test]
+fn a_malformed_pending_row_is_quarantined_instead_of_blocking_its_dm() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(152);
+    let account = test_account(152);
+    let peer = test_account(153);
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Incoming, 9);
+    let target = packet.delivery_id;
+    let edits = [([0xC1; 16], 30_000, "kept"), ([0xC2; 16], 30_002, "lost")];
+    for (delivery, edited_at_ms, text) in edits {
+        assert_eq!(
+            incoming_edit(&store, &device, account, peer, target, delivery, edited_at_ms, text),
+            ChangeOutcome::Pending
+        );
+    }
+    // The second edit's row no longer decodes; its order twin still names the target.
+    let damaged = [
+        &[1_u8][..],
+        account.as_bytes().as_slice(),
+        target.as_bytes().as_slice(),
+        [0xC2_u8; 16].as_slice(),
+    ]
+    .concat();
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut pending = write.open_table(schema::MESSAGE_ARCHIVE_PENDING).unwrap();
+        let mut value = pending
+            .get(damaged.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        *value.last_mut().unwrap() ^= 1;
+        pending
+            .insert(damaged.as_slice(), value.as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let quarantined = table_rows(&store, schema::MESSAGE_ARCHIVE_QUARANTINE).len();
+    let outcome = insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &packet,
+        b"original",
+        40_000,
+    )
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    assert_eq!(shown(&store, &device, account, peer), vec!["kept".to_owned()]);
+    // The damaged row and its order twin moved to the quarantine, original bytes and all.
+    let quarantine = table_rows(&store, schema::MESSAGE_ARCHIVE_QUARANTINE);
+    assert_eq!(quarantine.len(), quarantined + 2);
+    assert!(quarantine.iter().any(|(_, original)| {
+        original
+            .windows(damaged.len())
+            .any(|window| window == damaged.as_slice())
+    }));
+    assert!(table_rows(&store, schema::MESSAGE_ARCHIVE_PENDING).is_empty());
+    crate::message_archive::audit(store.database()).unwrap();
+}
+
+#[test]
+fn a_target_crowded_by_other_conversations_reads_this_conversations_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(154);
+    let account = test_account(154);
+    let peer = test_account(155);
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Incoming, 9);
+    let target = packet.delivery_id;
+    let delete = |author: AccountId, source: [u8; 16], admitted_at_ms: u64| DeleteChange {
+        account_id: account,
+        author_account_id: author,
+        peer_account_id: author,
+        target,
+        delete_delivery_id: DeliveryId::from_bytes(source),
+        deleted_at_ms: 100,
+        admitted_at_ms,
+    };
+    // Two other conversations put more rows under the target than one conversation may hold.
+    let write = store.database().begin_write().unwrap();
+    for (other, count) in [
+        (test_account(156), MAX_PENDING_CHANGES_PER_CONVERSATION as u64),
+        (test_account(157), 8),
+    ] {
+        for index in 1..=count {
+            let mut source = [other.as_bytes()[0]; 16];
+            source[8..].copy_from_slice(&index.to_be_bytes());
+            assert_eq!(
+                apply_delete_in_write(&write, &delete(other, source, 10_000 + index)).unwrap(),
+                ChangeOutcome::Pending
+            );
+        }
+    }
+    assert_eq!(
+        apply_delete_in_write(&write, &delete(peer, [0xE0; 16], 20_000)).unwrap(),
+        ChangeOutcome::Pending
+    );
+    write.commit().unwrap();
+    let foreign = 2 * (MAX_PENDING_CHANGES_PER_CONVERSATION + 8);
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_PENDING).len(),
+        foreign + 2
+    );
+    let outcome = insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &packet,
+        b"late",
+        40_000,
+    )
+    .unwrap();
+    assert_eq!(outcome, MessageArchiveInsertOutcome::Deleted);
+    // Only this conversation's pair went; the others wait for the pending cleanup.
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_PENDING).len(),
+        foreign
+    );
 }

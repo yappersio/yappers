@@ -686,18 +686,23 @@ fn insert_pending_in_write(
         DeliveryId::from_bytes([u8::MAX; 16]),
     );
     let mut rows = Vec::new();
+    let mut rejected = Vec::new();
     for row in table
         .range(start.as_slice()..=end.as_slice())
         .map_err(StoreError::from)?
     {
         let (key, value) = row.map_err(StoreError::from)?;
-        if key.value().len() != PENDING_ORDER_KEY_BYTES
-            || value.value().len() != DELIVERY_BYTES
-            || rows.len() == MAX_PENDING_CHANGES_PER_CONVERSATION + 1
-        {
-            return Err(MessageArchiveStoreError::InvalidRecord);
+        let row = (key.value().to_vec(), value.value().to_vec());
+        // A malformed order row is quarantined, not counted, and never refuses the insert.
+        if row.0.len() != PENDING_ORDER_KEY_BYTES || row.1.len() != DELIVERY_BYTES {
+            rejected.push(row);
+        } else {
+            rows.push(row);
         }
-        rows.push((key.value().to_vec(), value.value().to_vec()));
+    }
+    for (key, value) in &rejected {
+        super::repair::quarantine_pending(write, key, value)?;
+        table.remove(key.as_slice()).map_err(StoreError::from)?;
     }
     let excess = rows
         .len()
@@ -724,8 +729,148 @@ fn insert_pending_in_write(
     Ok(())
 }
 
-/// Only this conversation participates in admission. Other peers' pending
-/// sources cannot make a valid target writer scan the whole account.
+/// One pending row of a target in one conversation, with its order twin.
+struct TargetPendingRow {
+    target_key: Vec<u8>,
+    target_value: Vec<u8>,
+    order_key: Vec<u8>,
+    pending: PendingChange,
+}
+
+/// A target's pending rows in one conversation, and the target's malformed or unpaired rows.
+#[derive(Default)]
+struct TargetPendingRows {
+    rows: Vec<TargetPendingRow>,
+    /// Originals for the quarantine, each with whether it is reaction ciphertext that does not
+    /// decode.
+    malformed: Vec<(Vec<u8>, Vec<u8>, bool)>,
+}
+
+impl TargetPendingRows {
+    fn reject(&mut self, key: Vec<u8>, value: Vec<u8>, reaction: bool) {
+        self.malformed.push((key, value, reaction));
+    }
+}
+
+/// This conversation's pending rows for `target`, read by the target's own key. Another peer's
+/// rows are left for the pending cleanup. The conversation's order rows, which
+/// [`MAX_PENDING_CHANGES_PER_CONVERSATION`] caps, are read instead when the target holds more
+/// rows than that (only other peers' rows can make it) or a row that does not decode, which
+/// only its order twin can tie to a conversation. Nothing malformed refuses the read: this
+/// conversation's malformed rows come back apart, for the caller to quarantine or skip.
+fn conversation_rows_for_target(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<TargetPendingRows, MessageArchiveStoreError> {
+    let start = pending_target_key(account, target, DeliveryId::from_bytes([0; 16]));
+    let end = pending_target_key(account, target, DeliveryId::from_bytes([255; 16]));
+    let mut found = TargetPendingRows::default();
+    for (count, item) in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .enumerate()
+    {
+        let (key, value) = item.map_err(StoreError::from)?;
+        let pending = (value.value().len() <= pending_recovery_value_bound())
+            .then(|| decode_pending(account, target, value.value()).ok())
+            .flatten()
+            .filter(|pending| key.value().ends_with(pending.source().as_bytes()));
+        let (Some(pending), true) = (pending, count < MAX_PENDING_CHANGES_PER_CONVERSATION)
+        else {
+            return conversation_rows_by_order(table, account, peer, target);
+        };
+        if pending.peer_account_id() != peer {
+            continue;
+        }
+        let (key, value) = (key.value().to_vec(), value.value().to_vec());
+        if !pending_row_is_paired(table, &key, &value)? {
+            found.reject(key, value, false);
+            continue;
+        }
+        let order = pending_order_key(account, peer, pending.admitted_at_ms(), pending.source());
+        found.rows.push(TargetPendingRow {
+            target_key: key,
+            target_value: value,
+            order_key: order.to_vec(),
+            pending,
+        });
+    }
+    Ok(found)
+}
+
+/// [`conversation_rows_for_target`] by the conversation's order rows.
+fn conversation_rows_by_order(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<TargetPendingRows, MessageArchiveStoreError> {
+    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
+    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
+    let mut found = TargetPendingRows::default();
+    for item in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (order, marker) = item.map_err(StoreError::from)?;
+        let (order, marker) = (order.value().to_vec(), marker.value().to_vec());
+        if marker.len() == DELIVERY_BYTES && marker != target.as_bytes() {
+            continue;
+        }
+        if order.len() != PENDING_ORDER_KEY_BYTES || marker.len() != DELIVERY_BYTES {
+            found.reject(order, marker, false);
+            continue;
+        }
+        let source = DeliveryId::from_bytes(
+            order[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        );
+        let key = pending_target_key(account, target, source).to_vec();
+        let value = table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        let Some(value) = value else {
+            found.reject(order, marker, false);
+            continue;
+        };
+        let checked = (value.len() <= pending_recovery_value_bound()
+            && pending_row_is_paired(table, &key, &value)?)
+        .then(|| decode_pending(account, target, &value).ok())
+        .flatten();
+        match checked {
+            Some(pending)
+                if pending_order_key(account, peer, pending.admitted_at_ms(), source)
+                    .as_slice()
+                    == order =>
+            {
+                found.rows.push(TargetPendingRow {
+                    target_key: key,
+                    target_value: value,
+                    order_key: order,
+                    pending,
+                });
+            }
+            // The target row pairs with another order row: this one is the stray.
+            Some(_) => found.reject(order, marker, false),
+            None => {
+                let reaction = pending_reaction_encoding(&value)
+                    && (value.len() > pending_recovery_value_bound()
+                        || decode_pending(account, target, &value).is_err());
+                found.reject(key, value, reaction);
+                found.reject(order, marker, false);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Takes this conversation's pending rows for `target`. A malformed or unpaired row moves to
+/// the quarantine instead of refusing the admission; with `retain_reactions`, reaction rows,
+/// malformed ones included, stay for the reaction path.
 fn take_pending_in_conversation_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
@@ -736,54 +881,26 @@ fn take_pending_in_conversation_in_write(
     let mut table = write
         .open_table(schema::MESSAGE_ARCHIVE_PENDING)
         .map_err(StoreError::from)?;
-    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
-    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
-    let mut rows = Vec::new();
-    for (count, item) in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-        .enumerate()
-    {
-        let (order, marker) = item.map_err(StoreError::from)?;
-        if count == MAX_PENDING_CHANGES_PER_CONVERSATION
-            || order.value().len() != PENDING_ORDER_KEY_BYTES
-            || marker.value().len() != DELIVERY_BYTES
-        {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        if marker.value() != target.as_bytes() {
+    let found = conversation_rows_for_target(&table, account, peer, target)?;
+    for (key, value, reaction) in &found.malformed {
+        if retain_reactions && *reaction {
             continue;
         }
-        let source = DeliveryId::from_bytes(
-            order.value()[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
-                .try_into()
-                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
-        );
-        let key = pending_target_key(account, target, source);
-        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        };
-        if value.value().len() > pending_recovery_value_bound() {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        let pending = decode_pending(account, target, value.value())?;
-        if pending.peer_account_id() != peer
-            || pending.source() != source
-            || pending_order_key(account, peer, pending.admitted_at_ms(), source).as_slice()
-                != order.value()
-        {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        if retain_reactions && matches!(pending, PendingChange::Reaction(_)) {
-            continue;
-        }
-        rows.push((key, order.value().to_vec(), pending));
-    }
-    let mut taken = Vec::with_capacity(rows.len());
-    for (key, order, pending) in rows {
+        super::repair::quarantine_pending(write, key, value)?;
         table.remove(key.as_slice()).map_err(StoreError::from)?;
-        table.remove(order.as_slice()).map_err(StoreError::from)?;
-        taken.push(pending);
+    }
+    let mut taken = Vec::with_capacity(found.rows.len());
+    for row in found.rows {
+        if retain_reactions && matches!(row.pending, PendingChange::Reaction(_)) {
+            continue;
+        }
+        table
+            .remove(row.target_key.as_slice())
+            .map_err(StoreError::from)?;
+        table
+            .remove(row.order_key.as_slice())
+            .map_err(StoreError::from)?;
+        taken.push(row.pending);
     }
     Ok(taken)
 }
@@ -1206,62 +1323,33 @@ pub(super) struct PendingReactionSnapshot {
     pub(super) reaction: super::reactions::PendingReaction,
 }
 
-/// Scan only this conversation's bounded shared order space. Wrong-conversation
-/// ciphertext is never opened, and lengths are admitted before copying.
+/// This conversation's pending reactions for `target`. Wrong-conversation ciphertext is never
+/// opened. A reaction row of this conversation that does not decode refuses the read: its
+/// ciphertext stays in place for repair. Other malformed rows are skipped; the admission's
+/// writer quarantines them.
 pub(super) fn pending_reactions_for_target(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     account: AccountId,
     peer: AccountId,
     target: DeliveryId,
 ) -> Result<Vec<PendingReactionSnapshot>, MessageArchiveStoreError> {
-    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
-    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
-    let mut selected = Vec::new();
-    for (count, item) in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-        .enumerate()
-    {
-        let (order, marker) = item.map_err(StoreError::from)?;
-        if count == MAX_PENDING_CHANGES_PER_CONVERSATION
-            || order.value().len() != PENDING_ORDER_KEY_BYTES
-            || marker.value().len() != DELIVERY_BYTES
-        {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        if marker.value() != target.as_bytes() {
-            continue;
-        }
-        let source = DeliveryId::from_bytes(
-            order.value()[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
-                .try_into()
-                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
-        );
-        let key = pending_target_key(account, target, source);
-        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        };
-        if value.value().len() > MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        let pending = decode_pending(account, target, value.value())?;
-        if pending.peer_account_id() != peer
-            || pending.source() != source
-            || pending_order_key(account, peer, pending.admitted_at_ms(), source).as_slice()
-                != order.value()
-        {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        if let PendingChange::Reaction(reaction) = pending {
-            selected.push(PendingReactionSnapshot {
-                target_key: key.to_vec(),
-                target_value: value.value().to_vec(),
-                order_key: order.value().to_vec(),
-                reaction,
-            });
-        }
+    let found = conversation_rows_for_target(table, account, peer, target)?;
+    if found.malformed.iter().any(|(_, _, reaction)| *reaction) {
+        return Err(MessageArchiveStoreError::InvalidRecord);
     }
-    Ok(selected)
+    Ok(found
+        .rows
+        .into_iter()
+        .filter_map(|row| match row.pending {
+            PendingChange::Reaction(reaction) => Some(PendingReactionSnapshot {
+                target_key: row.target_key,
+                target_value: row.target_value,
+                order_key: row.order_key,
+                reaction,
+            }),
+            _ => None,
+        })
+        .collect())
 }
 
 pub(super) fn consume_pending_reaction_snapshots(
@@ -1317,7 +1405,7 @@ pub(super) struct PendingAuthorDeleteSnapshot {
     pub(super) change: DeleteChange,
 }
 /// Inspect only delete metadata in this conversation. A valid author deletion
-/// suppresses the target before reaction ciphertext is opened.
+/// suppresses the target before reaction ciphertext is opened. Malformed rows are skipped.
 pub(super) fn pending_author_delete_snapshot(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     account: AccountId,
@@ -1325,61 +1413,25 @@ pub(super) fn pending_author_delete_snapshot(
     target: DeliveryId,
     author: AccountId,
 ) -> Result<Option<PendingAuthorDeleteSnapshot>, MessageArchiveStoreError> {
-    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
-    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
     let mut selected: Option<PendingAuthorDeleteSnapshot> = None;
-    for (count, item) in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-        .enumerate()
-    {
-        let (order, marker) = item.map_err(StoreError::from)?;
-        if count == MAX_PENDING_CHANGES_PER_CONVERSATION
-            || order.value().len() != PENDING_ORDER_KEY_BYTES
-            || marker.value().len() != DELIVERY_BYTES
-        {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        if marker.value() != target.as_bytes() {
+    for row in conversation_rows_for_target(table, account, peer, target)?.rows {
+        let PendingChange::Delete(change) = row.pending else {
             continue;
-        }
-        let source = DeliveryId::from_bytes(
-            order.value()[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
-                .try_into()
-                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
-        );
-        let key = pending_target_key(account, target, source);
-        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
-            return Err(MessageArchiveStoreError::InvalidRecord);
         };
-        if value.value().get(2) != Some(&PENDING_DELETE_KIND) {
-            continue;
-        }
-        // Exact fixed delete encoding, checked before copying the proof.
-        if value.value().len() != 3 + ACCOUNT_BYTES * 2 + DELIVERY_BYTES + 16 + CHECKSUM_BYTES {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        let PendingChange::Delete(change) = decode_pending(account, target, value.value())? else {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        };
-        if change.peer_account_id != peer
-            || change.delete_delivery_id != source
-            || pending_order_key(account, peer, change.admitted_at_ms, source).as_slice()
-                != order.value()
+        // Only the exact fixed delete encoding is a proof.
+        if row.target_value.len() != 3 + ACCOUNT_BYTES * 2 + DELIVERY_BYTES + 16 + CHECKSUM_BYTES
+            || change.author_account_id != author
         {
-            return Err(MessageArchiveStoreError::InvalidRecord);
-        }
-        if change.author_account_id != author {
             continue;
         }
         if selected
             .as_ref()
-            .is_none_or(|old| source < old.change.delete_delivery_id)
+            .is_none_or(|old| change.delete_delivery_id < old.change.delete_delivery_id)
         {
             selected = Some(PendingAuthorDeleteSnapshot {
-                target_key: key.to_vec(),
-                target_value: value.value().to_vec(),
-                order_key: order.value().to_vec(),
+                target_key: row.target_key,
+                target_value: row.target_value,
+                order_key: row.order_key,
                 change,
             });
         }

@@ -1434,7 +1434,7 @@ fn prune_pending(
     Ok(resume_after(&rows))
 }
 
-fn quarantine_pending(
+pub(super) fn quarantine_pending(
     write: &redb::WriteTransaction,
     key: &[u8],
     value: &[u8],

@@ -65,8 +65,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// migration step to the current one is refused, never reset.
 /// Schema117: local history-window and backfill-cursor tables, initially empty.
 /// Migration preserves all source, lane floors and existing local preferences.
-//117: RH2 local preferences/cursors; no source or floor authority changes.
-pub const CURRENT_SCHEMA_VERSION: u64 = 117;
+/// Schema 118: the exact owner-locator reverse index replaces the Bloom-paged one of schema
+/// 110, which is dropped unread; a store holding owner rows builds it after the open.
+pub const CURRENT_SCHEMA_VERSION: u64 = 118;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -84,8 +85,11 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_usage");
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
+/// The owner-locator index schema 110 added and schema 118 removed.
+const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
+    redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 42] = [
+static MIGRATIONS: [Migration; 43] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -478,7 +482,10 @@ static MIGRATIONS: [Migration; 42] = [
         from: 109,
         added_tables: &["physical_owner_locators"],
         removed_tables: &[],
-        apply: crate::physical_blobs::owner_locator_index::initialize_in_write,
+        apply: |write| {
+            write.open_table(PHYSICAL_OWNER_LOCATORS)?;
+            Ok(())
+        },
     },
     //111: local reaction binding v2 and shared pending kind3; no wire changes.
     Migration {
@@ -533,6 +540,13 @@ static MIGRATIONS: [Migration; 42] = [
             write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
             Ok(())
         },
+    },
+    // The old index is derived and never read here, so even corrupt rows go with it.
+    Migration {
+        from: 117,
+        added_tables: &["physical_blob_owner_locators"],
+        removed_tables: &["physical_owner_locators"],
+        apply: crate::physical_blobs::owner_locator_index::initialize_in_write,
     },
 ];
 
@@ -637,16 +651,22 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
-    open_schema_114_tables(write)?;
+    open_tables_kept_since_114(write)?;
+    write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;
     write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
     write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
     Ok(())
 }
 
-// The exact201 typed definitions shared by schemas114â€“116. Historical
+// The exact201 typed definitions shared by schemas 114 to 116. Historical
 // cleanup repair must not create a future table while checking their types.
 fn open_schema_114_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
-    write.open_table(schema::PHYSICAL_OWNER_LOCATORS)?;
+    write.open_table(PHYSICAL_OWNER_LOCATORS)?;
+    open_tables_kept_since_114(write)
+}
+
+// The schema 114 tables every later schema keeps.
+fn open_tables_kept_since_114(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
     write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
     write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;

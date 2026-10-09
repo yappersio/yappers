@@ -43,4 +43,6 @@ hub-mailbox = { path = "../../apps/hub-mailbox" }
 # ADR 0055 plan slice S46h: tests compare the content index and the subject
 # model against the joint fold, which only this feature compiles.
 hub-room = { workspace = true, features = ["fold-oracle"] }
+# Tests compare persisted-row fingerprints, which only this feature compiles.
+hub-store = { workspace = true, features = ["test-support"] }
 tracing-subscriber.workspace = true

@@ -1,22 +1,33 @@
-//! Schema110 derived locator reverse index. It is NOT custody or authority.
-//! Startup initializes only empty control metadata. Bounded explicit chunks
-//! clear/rebuild from authoritative OWNERS; incomplete/invalid index uses the
-//! original global uniqueness path. No Mirror producer is activated here.
+//! Schema 118: the exact reverse index of physical blob owners, keyed by owner
+//! locator then blob, with empty values. It is derived from OWNERS and is never
+//! custody or authority. Every owner insert, removal and budget eviction keeps
+//! it in the same writer. A store that predates it fills it in bounded,
+//! resumable chunks after the open ([`Store::run_deferred_audits`]); until that
+//! build ends, a uniqueness check also scans the owner rows it has not reached.
 use super::{OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobStoreError, codec::*};
-use crate::{Store, StoreError, schema};
+use crate::{Store, StoreError, StoreResult, StoreTableState, schema};
 use redb::{ReadableTable, ReadableTableMetadata};
-use std::ops::Bound;
+use std::{
+    ops::Bound,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
-const CONTROL: &[u8] = b"control";
-const FILTER_PAGES: u8 = 16;
-const FILTER_PAGE_BYTES: usize = 512;
-const MAX_ROW: usize = FILTER_PAGE_BYTES + 33;
+/// The progress row. Index keys are 65 bytes and start with an owner kind of 1
+/// to 4, so no index key equals it.
+const CONTROL: &[u8] = &[0];
+/// Every index row's value: the key alone says which blob holds which owner.
+const PRESENT: &[u8] = &[];
+const LOCATOR_BYTES: usize = 33;
+const INDEX_KEY_BYTES: usize = LOCATOR_BYTES + 32;
 const CHUNK: usize = 256;
+const CONTROL_CONTEXT: &str = "hub.physical-owner-locator-index.v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnerLocatorIndexPhase {
-    Clearing,
+    /// Adding the index row of every owner row, in owner key order.
     Building,
+    /// Every owner row has its index row; dropping index rows without one.
+    Sweeping,
     Ready,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,143 +37,133 @@ pub struct OwnerLocatorIndexProgress {
 }
 struct State {
     phase: OwnerLocatorIndexPhase,
+    /// The last owner row (Building) or index row (Sweeping) visited.
     after: Option<Vec<u8>>,
 }
-struct Entry {
-    blob: PhysicalBlobKey,
-    owner_digest: [u8; 32],
-}
-
-pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
-    let mut index = write.open_table(schema::PHYSICAL_OWNER_LOCATORS)?;
-    if index.len()? != 0 {
-        return Err(StoreError::Corrupt(
-            "owner locator migration requires empty index",
-        ));
-    }
-    index.insert(
-        CONTROL,
-        encode_state(State {
+impl State {
+    fn restart() -> Self {
+        Self {
             phase: OwnerLocatorIndexPhase::Building,
             after: None,
-        })
-        .as_slice(),
-    )?;
-    reset_filter(&mut index)
-        .map_err(|_| StoreError::Corrupt("owner locator filter initialization failed"))?;
+        }
+    }
+}
+type IndexTable<'txn> = redb::Table<'txn, &'static [u8], &'static [u8]>;
+
+#[cfg(test)]
+thread_local! {
+    static FALLBACK_VISITED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn reset_fallback_visited_rows() {
+    FALLBACK_VISITED_ROWS.with(|rows| rows.set(0));
+}
+#[cfg(test)]
+fn fallback_visited_rows() -> usize {
+    FALLBACK_VISITED_ROWS.with(std::cell::Cell::get)
+}
+
+/// A fresh store, or the schema 118 step: no owner row means nothing to build.
+pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
+    let empty = write.open_table(OWNERS)?.is_empty()?;
+    let state = if empty {
+        State {
+            phase: OwnerLocatorIndexPhase::Ready,
+            after: None,
+        }
+    } else {
+        State::restart()
+    };
+    write
+        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?
+        .insert(CONTROL, encode_state(&state).as_slice())?;
     Ok(())
 }
 
-/// None means FALLBACK, never vacant. Ready requires matching cardinality.
-/// Positive mappings are checked against exact authoritative owner bytes.
-pub(crate) fn check_unique_in_write(
+/// Refuses `owner` when an owner row of another blob holds it. The caller has
+/// already answered an exact forward duplicate. O(log n) once the build is
+/// done; before, the owner rows past the build cursor are scanned as well.
+pub(crate) fn require_unique_in_write(
     write: &redb::WriteTransaction,
     owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    blob: PhysicalBlobKey,
     owner: &PhysicalBlobOwner,
-) -> Result<bool, PhysicalBlobStoreError> {
-    let mut index = write
-        .open_table(schema::PHYSICAL_OWNER_LOCATORS)
-        .map_err(StoreError::from)?;
-    if !ready(&index, owners)? {
-        return Ok(false);
-    }
+) -> Result<(), PhysicalBlobStoreError> {
     let locator = owner_locator(owner)?;
-    let found = index
-        .get(locator.as_slice())
-        .map_err(StoreError::from)?
-        .map(|row| decode_entry(&locator, row.value()));
-    let Some(entry) = found else {
-        // A possibly-present member whose mapping vanished is NOT vacant.
-        // This guards equal-cardinality reverse-key relocation/corruption.
-        return match filter_maybe_contains(&index, &locator)? {
-            Some(false) => Ok(true),
-            Some(true) => Ok(false),
-            None => {
-                invalidate(&mut index)?;
-                Ok(false)
-            }
-        };
-    };
-    let Some(entry) = entry.ok() else {
-        invalidate(&mut index)?;
-        return Ok(false);
-    };
-    let key = owner_key(entry.blob, owner)?;
-    let source = owners.get(key.as_slice()).map_err(StoreError::from)?;
-    let valid = source.as_ref().is_some_and(|value| {
-        decode_owner(entry.blob, value.value()).is_ok_and(|known| known == *owner)
-            && *blake3::hash(value.value()).as_bytes() == entry.owner_digest
-    });
-    if !valid {
-        invalidate(&mut index)?;
-        return Ok(false);
+    let mut index = write
+        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
+        .map_err(StoreError::from)?;
+    let mut state = load_state(&index)?;
+    if state.phase == OwnerLocatorIndexPhase::Ready && !counts_match(&index, owners)? {
+        // An index row was lost or added outside this module: build again,
+        // and scan until that build ends.
+        state = State::restart();
+        store_state(&mut index, &state)?;
     }
-    if entry.blob != blob {
+    if held_elsewhere(&mut index, owners, &locator, owner)? {
         return Err(PhysicalBlobStoreError::OwnerConflict);
     }
-    // Caller checked exact forward duplicate before this path; an indexed exact
-    // duplicate here indicates conflicting evidence, not a new owner.
-    Err(PhysicalBlobStoreError::OwnerConflict)
+    if state.phase != OwnerLocatorIndexPhase::Building {
+        return Ok(());
+    }
+    drop(index);
+    let start = state
+        .after
+        .as_deref()
+        .map_or(Bound::Unbounded, Bound::Excluded);
+    for row in owners
+        .range::<&[u8]>((start, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        #[cfg(test)]
+        FALLBACK_VISITED_ROWS.with(|rows| rows.set(rows.get().saturating_add(1)));
+        let (existing_key, value) = row.map_err(StoreError::from)?;
+        let (existing_blob, existing_locator) = decode_owner_key(existing_key.value())?;
+        let existing = decode_owner(existing_blob, value.value())?;
+        if owner_key(existing_blob, &existing)? != existing_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        if existing_locator == locator {
+            return Err(PhysicalBlobStoreError::OwnerConflict);
+        }
+    }
+    Ok(())
 }
 
-/// Called AFTER forward insertion in the SAME transaction, including duplicate
-/// refreshes. This does not upgrade readiness or bypass legacy uniqueness.
+/// Called with the forward insert, in the same writer.
 pub(crate) fn inserted_in_write(
     write: &redb::WriteTransaction,
     blob: PhysicalBlobKey,
     owner: &PhysicalBlobOwner,
 ) -> Result<(), PhysicalBlobStoreError> {
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-    let key = owner_key(blob, owner)?;
-    let value = owners
-        .get(key.as_slice())
+    let key = index_key(&owner_locator(owner)?, blob);
+    write
+        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
         .map_err(StoreError::from)?
-        .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
-    let encoded = encode_entry(
-        &owner_locator(owner)?,
-        Entry {
-            blob,
-            owner_digest: *blake3::hash(value.value()).as_bytes(),
-        },
-    );
-    let mut index = write
-        .open_table(schema::PHYSICAL_OWNER_LOCATORS)
-        .map_err(StoreError::from)?;
-    ensure_state(&mut index)?;
-    let locator = owner_locator(owner)?;
-    set_filter_bits(&mut index, &locator)?;
-    index
-        .insert(locator.as_slice(), encoded.as_slice())
+        .insert(key.as_slice(), PRESENT)
         .map_err(StoreError::from)?;
     Ok(())
 }
 
-/// Budget eviction and normal removal call this in their forward writer.
+/// Called with the forward removal (normal removal and budget eviction), in
+/// the same writer.
 pub(crate) fn removed_in_write(
     write: &redb::WriteTransaction,
     blob: PhysicalBlobKey,
     owner: &PhysicalBlobOwner,
 ) -> Result<(), PhysicalBlobStoreError> {
-    let locator = owner_locator(owner)?;
-    let mut index = write
-        .open_table(schema::PHYSICAL_OWNER_LOCATORS)
-        .map_err(StoreError::from)?;
-    ensure_state(&mut index)?;
-    let existing = index
-        .get(locator.as_slice())
+    let key = index_key(&owner_locator(owner)?, blob);
+    write
+        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
         .map_err(StoreError::from)?
-        .map(|row| decode_entry(&locator, row.value()));
-    if existing.is_some_and(|entry| entry.is_err() || entry.is_ok_and(|entry| entry.blob != blob)) {
-        invalidate(&mut index)?;
-    }
-    index.remove(locator.as_slice()).map_err(StoreError::from)?;
+        .remove(key.as_slice())
+        .map_err(StoreError::from)?;
     Ok(())
 }
 
 impl Store {
-    /// Explicit background work, never startup/admission. No unbounded cleanup:
-    /// at most256 rows are processed, plus one lookahead and17 fixed metadata rows.
+    /// One bounded chunk of the index build in its own durable writer: at most
+    /// `limit` rows (capped at 256) are visited. Background work, never the open
+    /// or an admission.
     pub fn backfill_owner_locator_index(
         &self,
         limit: usize,
@@ -174,378 +175,298 @@ impl Store {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-        let (phase, visited) = {
+        let progress = {
             let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
             let mut index = write
-                .open_table(schema::PHYSICAL_OWNER_LOCATORS)
+                .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
                 .map_err(StoreError::from)?;
-            let mut state = ensure_state(&mut index)?;
-            if state.phase != OwnerLocatorIndexPhase::Clearing {
-                let mut pages_valid = true;
-                for page in 0..FILTER_PAGES {
-                    pages_valid &= filter_page(&index, page)?.is_some();
-                }
-                if !pages_valid {
-                    invalidate(&mut index)?;
-                    state = State {
-                        phase: OwnerLocatorIndexPhase::Clearing,
-                        after: None,
-                    };
-                }
-            }
-            if state.phase == OwnerLocatorIndexPhase::Ready {
-                if ready(&index, &owners)? {
-                    return Ok(OwnerLocatorIndexProgress {
-                        phase: state.phase,
-                        visited_rows: 0,
-                    });
-                }
-                invalidate(&mut index)?;
-                state = State {
-                    phase: OwnerLocatorIndexPhase::Clearing,
-                    after: None,
-                };
-            }
-            let mut visited = 0;
-            match state.phase {
-                OwnerLocatorIndexPhase::Clearing => {
-                    let start = state
-                        .after
-                        .as_deref()
-                        .map_or(Bound::Unbounded, Bound::Excluded);
-                    let mut keys = Vec::new();
-                    let mut more = false;
-                    for entry in index
-                        .range::<&[u8]>((start, Bound::<&[u8]>::Unbounded))
-                        .map_err(StoreError::from)?
-                    {
-                        let (key, _) = entry.map_err(StoreError::from)?;
-                        if key.value() == CONTROL || is_filter_key(key.value()) {
-                            continue;
-                        }
-                        if keys.len() == limit {
-                            more = true;
-                            break;
-                        }
-                        if key.value().len() > 65 {
-                            return Err(PhysicalBlobStoreError::InvalidRecord);
-                        }
-                        keys.push(key.value().to_vec());
+            let mut state = load_state(&index)?;
+            let visited_rows = match state.phase {
+                OwnerLocatorIndexPhase::Ready => {
+                    if counts_match(&index, &owners)? {
+                        return Ok(OwnerLocatorIndexProgress {
+                            phase: OwnerLocatorIndexPhase::Ready,
+                            visited_rows: 0,
+                        });
                     }
-                    visited = keys.len();
-                    for key in keys {
-                        state.after = Some(key.clone());
-                        index.remove(key.as_slice()).map_err(StoreError::from)?;
-                    }
-                    if !more {
-                        reset_filter(&mut index)?;
-                        state = State {
-                            phase: OwnerLocatorIndexPhase::Building,
-                            after: None,
-                        };
-                    }
+                    state = State::restart();
+                    0
                 }
                 OwnerLocatorIndexPhase::Building => {
-                    let start = state
-                        .after
-                        .as_deref()
-                        .map_or(Bound::Unbounded, Bound::Excluded);
-                    let mut more = false;
-                    for entry in owners
-                        .range::<&[u8]>((start, Bound::<&[u8]>::Unbounded))
-                        .map_err(StoreError::from)?
-                    {
-                        let (key, value) = entry.map_err(StoreError::from)?;
-                        if visited == limit {
-                            more = true;
-                            break;
-                        }
-                        let (blob, locator) = decode_owner_key(key.value())?;
-                        let owner = decode_owner(blob, value.value())?;
-                        if owner_key(blob, &owner)? != key.value() {
-                            return Err(PhysicalBlobStoreError::InvalidRecord);
-                        }
-                        if let Some(raw) =
-                            index.get(locator.as_slice()).map_err(StoreError::from)?
-                        {
-                            let old = decode_entry(&locator, raw.value())?;
-                            if old.blob != blob {
-                                return Err(PhysicalBlobStoreError::OwnerConflict);
-                            }
-                        }
-                        set_filter_bits(&mut index, &locator)?;
-                        index
-                            .insert(
-                                locator.as_slice(),
-                                encode_entry(
-                                    &locator,
-                                    Entry {
-                                        blob,
-                                        owner_digest: *blake3::hash(value.value()).as_bytes(),
-                                    },
-                                )
-                                .as_slice(),
-                            )
-                            .map_err(StoreError::from)?;
-                        state.after = Some(key.value().to_vec());
-                        visited += 1;
-                    }
-                    if !more {
-                        if index.len().map_err(StoreError::from)?
-                            != owners
-                                .len()
-                                .map_err(StoreError::from)?
-                                .saturating_add(1 + u64::from(FILTER_PAGES))
-                        {
-                            invalidate(&mut index)?;
-                            state = State {
-                                phase: OwnerLocatorIndexPhase::Clearing,
-                                after: None,
-                            };
-                        } else {
-                            state = State {
-                                phase: OwnerLocatorIndexPhase::Ready,
-                                after: None,
-                            };
-                        }
-                    }
+                    build_chunk(&owners, &mut index, &mut state, limit)?
                 }
-                OwnerLocatorIndexPhase::Ready => unreachable!(),
-            }
-            let phase = state.phase;
-            index
-                .insert(CONTROL, encode_state(state).as_slice())
-                .map_err(StoreError::from)?;
-            (phase, visited)
-        };
-        write.commit().map_err(StoreError::from)?;
-        Ok(OwnerLocatorIndexProgress {
-            phase,
-            visited_rows: visited,
-        })
-    }
-}
-
-fn ready(
-    index: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
-) -> Result<bool, PhysicalBlobStoreError> {
-    let state = index
-        .get(CONTROL)
-        .map_err(StoreError::from)?
-        .and_then(|row| decode_state(row.value()).ok());
-    Ok(
-        state.is_some_and(|state| state.phase == OwnerLocatorIndexPhase::Ready)
-            && index.len().map_err(StoreError::from)?
-                == owners
-                    .len()
-                    .map_err(StoreError::from)?
-                    .saturating_add(1 + u64::from(FILTER_PAGES)),
-    )
-}
-fn ensure_state(
-    index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-) -> Result<State, PhysicalBlobStoreError> {
-    let state = index
-        .get(CONTROL)
-        .map_err(StoreError::from)?
-        .and_then(|row| decode_state(row.value()).ok());
-    if let Some(state) = state {
-        return Ok(state);
-    }
-    invalidate(index)?;
-    Ok(State {
-        phase: OwnerLocatorIndexPhase::Clearing,
-        after: None,
-    })
-}
-fn invalidate(
-    index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-) -> Result<(), PhysicalBlobStoreError> {
-    index
-        .insert(
-            CONTROL,
-            encode_state(State {
-                phase: OwnerLocatorIndexPhase::Clearing,
-                after: None,
-            })
-            .as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-// Fixed512-byte pages. Adds touch at most four pages; removals never clear.
-// False positives (including saturation) mean extra fallback, never false absence.
-fn filter_key(page: u8) -> [u8; 8] {
-    let mut key = *b"filter-0";
-    key[7] = page;
-    key
-}
-fn is_filter_key(key: &[u8]) -> bool {
-    key.len() == 8 && &key[..7] == b"filter-" && key[7] < FILTER_PAGES
-}
-fn filter_positions(locator: &[u8]) -> [(u8, usize, u8); 4] {
-    let digest = blake3::derive_key("hub.physical-owner-locator-membership.v1", locator);
-    std::array::from_fn(|n| {
-        let bit = usize::from(u16::from_be_bytes([digest[n * 2], digest[n * 2 + 1]]));
-        (
-            (bit / (FILTER_PAGE_BYTES * 8)) as u8,
-            (bit / 8) % FILTER_PAGE_BYTES,
-            1u8 << (bit % 8),
-        )
-    })
-}
-fn filter_page(
-    index: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    page: u8,
-) -> Result<Option<[u8; FILTER_PAGE_BYTES]>, PhysicalBlobStoreError> {
-    let key = filter_key(page);
-    let raw = index.get(key.as_slice()).map_err(StoreError::from)?;
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let Ok(b) = body(&key, raw.value()) else {
-        return Ok(None);
-    };
-    if b.len() != FILTER_PAGE_BYTES + 1 || b[0] != 1 {
-        return Ok(None);
-    }
-    Ok(b[1..].try_into().ok())
-}
-fn store_page(
-    index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    page: u8,
-    bits: &[u8; FILTER_PAGE_BYTES],
-) -> Result<(), PhysicalBlobStoreError> {
-    let key = filter_key(page);
-    let mut bytes = vec![1];
-    bytes.extend_from_slice(bits);
-    index
-        .insert(key.as_slice(), seal(&key, bytes).as_slice())
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-fn reset_filter(
-    index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-) -> Result<(), PhysicalBlobStoreError> {
-    for page in 0..FILTER_PAGES {
-        store_page(index, page, &[0; FILTER_PAGE_BYTES])?;
-    }
-    Ok(())
-}
-fn set_filter_bits(
-    index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    locator: &[u8],
-) -> Result<(), PhysicalBlobStoreError> {
-    let mut pages = std::collections::BTreeMap::<u8, [u8; FILTER_PAGE_BYTES]>::new();
-    for (page, byte, mask) in filter_positions(locator) {
-        if !pages.contains_key(&page) {
-            let bits = match filter_page(index, page)? {
-                Some(bits) => bits,
-                None => {
-                    invalidate(index)?;
-                    [0; FILTER_PAGE_BYTES]
+                OwnerLocatorIndexPhase::Sweeping => {
+                    sweep_chunk(&owners, &mut index, &mut state, limit)?
                 }
             };
-            pages.insert(page, bits);
-        }
-        pages.get_mut(&page).expect("page inserted")[byte] |= mask;
-    }
-    for (page, bits) in pages {
-        store_page(index, page, &bits)?;
-    }
-    Ok(())
-}
-fn filter_maybe_contains(
-    index: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    locator: &[u8],
-) -> Result<Option<bool>, PhysicalBlobStoreError> {
-    let mut possible = true;
-    // Validate ALL required pages before returning even one definite negative.
-    for (page, byte, mask) in filter_positions(locator) {
-        let Some(bits) = filter_page(index, page)? else {
-            return Ok(None);
+            store_state(&mut index, &state)?;
+            OwnerLocatorIndexProgress {
+                phase: state.phase,
+                visited_rows,
+            }
         };
-        possible &= bits[byte] & mask != 0;
+        write.commit().map_err(StoreError::from)?;
+        Ok(progress)
     }
-    Ok(Some(possible))
+
+    /// Runs the build to its end, chunk by chunk, checking `cancel` between
+    /// two. False when cancelled. A failed chunk, or a build that has to start
+    /// over twice, is a finding; the build then waits for the next open and the
+    /// uniqueness checks keep their scan.
+    pub(crate) fn complete_owner_locator_index(&self, cancel: &AtomicBool) -> bool {
+        let mut last = None;
+        let mut restarts = 0;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
+            let phase = match self.backfill_owner_locator_index(CHUNK) {
+                Ok(progress) => progress.phase,
+                Err(error) => {
+                    self.note_table_health(
+                        "physical_blob_owner_locators",
+                        StoreTableState::Degraded,
+                        format!("owner locator index build: {error}"),
+                    );
+                    return true;
+                }
+            };
+            match phase {
+                OwnerLocatorIndexPhase::Ready => return true,
+                OwnerLocatorIndexPhase::Building
+                    if last.is_some_and(|last| last != OwnerLocatorIndexPhase::Building) =>
+                {
+                    restarts += 1;
+                    if restarts > 1 {
+                        self.note_table_health(
+                            "physical_blob_owner_locators",
+                            StoreTableState::Degraded,
+                            "owner locator index build did not settle".to_owned(),
+                        );
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            last = Some(phase);
+        }
+    }
 }
 
-fn checksum(key: &[u8], body: &[u8]) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new_derive_key("hub.physical-owner-locator-index.v1");
-    hash.update(key);
-    hash.update(body);
-    *hash.finalize().as_bytes()
-}
-fn seal(key: &[u8], mut body: Vec<u8>) -> Vec<u8> {
-    body.extend_from_slice(&checksum(key, &body));
-    body
-}
-fn body<'a>(key: &[u8], raw: &'a [u8]) -> Result<&'a [u8], PhysicalBlobStoreError> {
-    if !(33..=MAX_ROW).contains(&raw.len()) {
-        return Err(PhysicalBlobStoreError::InvalidRecord);
+fn build_chunk(
+    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    index: &mut IndexTable<'_>,
+    state: &mut State,
+    limit: usize,
+) -> Result<usize, PhysicalBlobStoreError> {
+    let start = state
+        .after
+        .as_deref()
+        .map_or(Bound::Unbounded, Bound::Excluded);
+    let mut rows = Vec::new();
+    let mut more = false;
+    for row in owners
+        .range::<&[u8]>((start, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = row.map_err(StoreError::from)?;
+        if rows.len() == limit {
+            more = true;
+            break;
+        }
+        let (blob, locator) = decode_owner_key(key.value())?;
+        let owner = decode_owner(blob, value.value())?;
+        if owner_key(blob, &owner)? != key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        rows.push((key.value().to_vec(), index_key(&locator, blob)));
     }
-    let (body, digest) = raw.split_at(raw.len() - 32);
-    if checksum(key, body).as_slice() != digest {
-        return Err(PhysicalBlobStoreError::InvalidRecord);
+    for (_, key) in &rows {
+        index
+            .insert(key.as_slice(), PRESENT)
+            .map_err(StoreError::from)?;
     }
-    Ok(body)
+    let visited = rows.len();
+    *state = if more {
+        State {
+            phase: OwnerLocatorIndexPhase::Building,
+            after: rows.pop().map(|(key, _)| key),
+        }
+    } else {
+        State {
+            phase: OwnerLocatorIndexPhase::Sweeping,
+            after: None,
+        }
+    };
+    Ok(visited)
 }
-fn encode_state(state: State) -> Vec<u8> {
+
+fn sweep_chunk(
+    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    index: &mut IndexTable<'_>,
+    state: &mut State,
+    limit: usize,
+) -> Result<usize, PhysicalBlobStoreError> {
+    let start = state
+        .after
+        .as_deref()
+        .map_or(Bound::Unbounded, Bound::Excluded);
+    let mut keys = Vec::new();
+    let mut more = false;
+    for row in index
+        .range::<&[u8]>((start, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, _) = row.map_err(StoreError::from)?;
+        if key.value() == CONTROL {
+            continue;
+        }
+        if keys.len() == limit {
+            more = true;
+            break;
+        }
+        keys.push(key.value().to_vec());
+    }
+    for key in &keys {
+        if !names_owner_row(owners, key)? {
+            index.remove(key.as_slice()).map_err(StoreError::from)?;
+        }
+    }
+    let visited = keys.len();
+    *state = if more {
+        State {
+            phase: OwnerLocatorIndexPhase::Sweeping,
+            after: keys.pop(),
+        }
+    } else if counts_match(&*index, owners)? {
+        State {
+            phase: OwnerLocatorIndexPhase::Ready,
+            after: None,
+        }
+    } else {
+        State::restart()
+    };
+    Ok(visited)
+}
+
+/// Whether a valid owner row of another blob holds `owner`, by its index rows.
+/// An index row whose owner row is gone is dropped, never trusted.
+fn held_elsewhere(
+    index: &mut IndexTable<'_>,
+    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    locator: &[u8],
+    owner: &PhysicalBlobOwner,
+) -> Result<bool, PhysicalBlobStoreError> {
+    let start = [locator, [0_u8; 32].as_slice()].concat();
+    let end = [locator, [u8::MAX; 32].as_slice()].concat();
+    let keys = index
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .map(|row| row.map(|(key, _)| key.value().to_vec()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)?;
+    let mut held = false;
+    for key in keys {
+        let source = match decode_record_key(&key[LOCATOR_BYTES..]) {
+            Ok(blob) => owners
+                .get(owner_key(blob, owner)?.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_owner(blob, value.value()))
+                .transpose()?,
+            Err(_) => None,
+        };
+        if source.as_ref() == Some(owner) {
+            held = true;
+        } else {
+            index.remove(key.as_slice()).map_err(StoreError::from)?;
+        }
+    }
+    Ok(held)
+}
+
+fn names_owner_row(
+    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Result<bool, PhysicalBlobStoreError> {
+    if key.len() != INDEX_KEY_BYTES || !matches!(key[0], 1..=4) {
+        return Ok(false);
+    }
+    let (locator, blob) = key.split_at(LOCATOR_BYTES);
+    let source = [blob, locator].concat();
+    Ok(owners
+        .get(source.as_slice())
+        .map_err(StoreError::from)?
+        .is_some())
+}
+
+fn counts_match(
+    index: &impl ReadableTableMetadata,
+    owners: &impl ReadableTableMetadata,
+) -> Result<bool, PhysicalBlobStoreError> {
+    Ok(index.len().map_err(StoreError::from)?
+        == owners.len().map_err(StoreError::from)?.saturating_add(1))
+}
+
+fn index_key(locator: &[u8], blob: PhysicalBlobKey) -> Vec<u8> {
+    [locator, blob.as_bytes().as_slice()].concat()
+}
+
+/// A missing or unreadable progress row restarts the build: the scan covers
+/// every owner row meanwhile, so nothing is lost.
+fn load_state(index: &IndexTable<'_>) -> Result<State, PhysicalBlobStoreError> {
+    Ok(index
+        .get(CONTROL)
+        .map_err(StoreError::from)?
+        .and_then(|row| decode_state(row.value()))
+        .unwrap_or_else(State::restart))
+}
+fn store_state(index: &mut IndexTable<'_>, state: &State) -> Result<(), PhysicalBlobStoreError> {
+    index
+        .insert(CONTROL, encode_state(state).as_slice())
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+fn encode_state(state: &State) -> Vec<u8> {
     let mut bytes = vec![
         1,
         match state.phase {
-            OwnerLocatorIndexPhase::Clearing => 1,
-            OwnerLocatorIndexPhase::Building => 2,
+            OwnerLocatorIndexPhase::Building => 1,
+            OwnerLocatorIndexPhase::Sweeping => 2,
             OwnerLocatorIndexPhase::Ready => 3,
         },
     ];
-    match state.after {
-        None => bytes.push(0),
-        Some(cursor) => {
-            bytes.push(cursor.len() as u8);
-            bytes.extend(cursor);
-        }
-    }
-    seal(CONTROL, bytes)
+    let cursor = state.after.as_deref().unwrap_or_default();
+    bytes.push(cursor.len() as u8);
+    bytes.extend_from_slice(cursor);
+    let digest = blake3::derive_key(CONTROL_CONTEXT, &bytes);
+    bytes.extend_from_slice(&digest);
+    bytes
 }
-fn decode_state(raw: &[u8]) -> Result<State, PhysicalBlobStoreError> {
-    let b = body(CONTROL, raw)?;
-    if b.len() < 3 || b[0] != 1 || b[2] > 65 || b.len() != 3 + usize::from(b[2]) {
-        return Err(PhysicalBlobStoreError::InvalidRecord);
+fn decode_state(raw: &[u8]) -> Option<State> {
+    if raw.len() < 3 + 32 {
+        return None;
     }
-    let phase = match b[1] {
-        1 => OwnerLocatorIndexPhase::Clearing,
-        2 => OwnerLocatorIndexPhase::Building,
+    let (body, digest) = raw.split_at(raw.len() - 32);
+    if blake3::derive_key(CONTROL_CONTEXT, body).as_slice() != digest || body[0] != 1 {
+        return None;
+    }
+    let phase = match body[1] {
+        1 => OwnerLocatorIndexPhase::Building,
+        2 => OwnerLocatorIndexPhase::Sweeping,
         3 => OwnerLocatorIndexPhase::Ready,
-        _ => return Err(PhysicalBlobStoreError::InvalidRecord),
+        _ => return None,
     };
-    if phase == OwnerLocatorIndexPhase::Ready && b[2] != 0 {
-        return Err(PhysicalBlobStoreError::InvalidRecord);
-    }
-    Ok(State {
+    let cursor = &body[3..];
+    let valid = cursor.len() == usize::from(body[2])
+        && match phase {
+            OwnerLocatorIndexPhase::Ready => cursor.is_empty(),
+            _ => cursor.is_empty() || cursor.len() == INDEX_KEY_BYTES,
+        };
+    valid.then(|| State {
         phase,
-        after: (b[2] != 0).then(|| b[3..].to_vec()),
+        after: (!cursor.is_empty()).then(|| cursor.to_vec()),
     })
 }
-fn encode_entry(locator: &[u8], entry: Entry) -> Vec<u8> {
-    let mut b = vec![1];
-    b.extend_from_slice(entry.blob.as_bytes());
-    b.extend_from_slice(&entry.owner_digest);
-    seal(locator, b)
-}
-fn decode_entry(locator: &[u8], raw: &[u8]) -> Result<Entry, PhysicalBlobStoreError> {
-    let b = body(locator, raw)?;
-    if locator.len() != 33 || !matches!(locator[0], 1..=4) || b.len() != 65 || b[0] != 1 {
-        return Err(PhysicalBlobStoreError::InvalidRecord);
-    }
-    let blob = decode_record_key(&b[1..33])?;
-    Ok(Entry {
-        blob,
-        owner_digest: b[33..]
-            .try_into()
-            .map_err(|_| PhysicalBlobStoreError::InvalidRecord)?,
-    })
-}
+
 #[cfg(test)]
 mod tests;

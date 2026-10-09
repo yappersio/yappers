@@ -7,7 +7,7 @@ use super::{
     GC_CLAIMS, LEASES, OWNERS, RECORDS,
     codec::{
         claim_key, decode_lease, decode_lease_key, decode_owner, decode_owner_key, decode_record,
-        encode_lease, encode_owner, encode_record, lease_key, owner_key, owner_locator, record_key,
+        encode_lease, encode_owner, encode_record, lease_key, owner_key, record_key,
     },
     model::{
         MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
@@ -174,19 +174,6 @@ pub(crate) fn has_exact_owner_in_write(
     Ok(decode_owner(key, value.value())? == *owner)
 }
 
-#[cfg(test)]
-thread_local! {
-    static LOCATOR_FALLBACK_VISITED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-#[cfg(test)]
-pub(super) fn reset_locator_fallback_visited_rows() {
-    LOCATOR_FALLBACK_VISITED_ROWS.with(|rows| rows.set(0));
-}
-#[cfg(test)]
-pub(super) fn locator_fallback_visited_rows() -> usize {
-    LOCATOR_FALLBACK_VISITED_ROWS.with(std::cell::Cell::get)
-}
-
 pub(crate) fn add_owner_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
@@ -238,22 +225,7 @@ pub(crate) fn add_owner_in_write(
             Err(PhysicalBlobStoreError::OwnerConflict)
         };
     }
-    if !super::owner_locator_index::check_unique_in_write(write, &owners, key, &owner)? {
-        let locator = owner_locator(&owner)?;
-        for row in owners.iter().map_err(StoreError::from)? {
-            #[cfg(test)]
-            LOCATOR_FALLBACK_VISITED_ROWS.with(|rows| rows.set(rows.get().saturating_add(1)));
-            let (existing_key, value) = row.map_err(StoreError::from)?;
-            let (existing_blob, existing_locator) = decode_owner_key(existing_key.value())?;
-            let existing = decode_owner(existing_blob, value.value())?;
-            if owner_key(existing_blob, &existing)? != existing_key.value() {
-                return Err(PhysicalBlobStoreError::InvalidRecord);
-            }
-            if existing_locator == locator {
-                return Err(PhysicalBlobStoreError::OwnerConflict);
-            }
-        }
-    }
+    super::owner_locator_index::require_unique_in_write(write, &owners, &owner)?;
     let existed = current.is_some();
     drop(owners);
     drop(claims);

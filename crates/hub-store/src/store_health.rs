@@ -379,7 +379,8 @@ impl Store {
     }
 
     /// Runs the checks [`Store::open`] leaves for later, repairs what it may,
-    /// then holds the content to its storage budget, and returns every
+    /// then holds the content to its storage budget, finishes the owner
+    /// locator index build in bounded chunks, and returns every
     /// finding so far, those of the open included. Runs once per open; a later
     /// call only returns the findings, and a concurrent one waits for the
     /// first.
@@ -410,9 +411,11 @@ impl Store {
                         format!("storage budget: {error}"),
                     );
                 }
-                self.store_health
-                    .deferred_done
-                    .store(true, Ordering::Release);
+                if self.complete_owner_locator_index(cancel) {
+                    self.store_health
+                        .deferred_done
+                        .store(true, Ordering::Release);
+                }
             }
         }
         self.table_findings()
@@ -550,7 +553,7 @@ impl Store {
             .map(|entry| entry.state)
     }
 
-    fn table_findings(&self) -> Vec<StoreTableHealth> {
+    pub(crate) fn table_findings(&self) -> Vec<StoreTableHealth> {
         self.store_health
             .tables
             .lock()

@@ -211,9 +211,13 @@ impl OwnAccountBackupVersionRepository<'_> {
         self.observe_signed_floor_inner(binding.identity.account_id(), verified, Some(binding))
     }
 
-    /// Short promotion guard: caller stages/syncs bytes and verifies Crypto off-writer.
-    /// No Store rows change; keeping the writer until the atomic filesystem move
-    /// serializes promotion against authority/evidence and signed-floor changes.
+    /// Promotion check: the caller stages and syncs the bytes and verifies them off the store.
+    /// No store row changes. The check reads the binding and the signed floor in a short writer
+    /// it then drops, so `promote` -- the atomic filesystem move and its sync -- never runs
+    /// while the store's writer is held. The backup guard, held from the check through the
+    /// move, keeps identity installation and every other export promotion out meanwhile. A
+    /// later evidence or floor change only finds a file that was current when it was moved,
+    /// as it would had it come after the move; a crash leaves the old file or the new one.
     pub fn promote_current_export<T>(
         &self,
         binding: &OwnAccountBackupExportBinding,
@@ -229,27 +233,26 @@ impl OwnAccountBackupVersionRepository<'_> {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        require_export_binding(self.store, &write, binding)?;
-        let table = write
-            .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
-            .map_err(StoreError::from)?;
-        let floor = read_state(&table, owner)?
-            .signed_floor
-            .ok_or(OwnAccountBackupVersionError::StaleSnapshot)?;
-        if floor.version != verified.envelope().unsigned.metadata.backup_version
-            || floor.ciphertext_hash != verified.envelope().unsigned.ciphertext_hash
         {
-            return Err(OwnAccountBackupVersionError::StaleSnapshot);
+            let write = self
+                .store
+                .database()
+                .begin_write()
+                .map_err(StoreError::from)?;
+            require_export_binding(self.store, &write, binding)?;
+            let table = write
+                .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
+                .map_err(StoreError::from)?;
+            let floor = read_state(&table, owner)?
+                .signed_floor
+                .ok_or(OwnAccountBackupVersionError::StaleSnapshot)?;
+            if floor.version != verified.envelope().unsigned.metadata.backup_version
+                || floor.ciphertext_hash != verified.envelope().unsigned.ciphertext_hash
+            {
+                return Err(OwnAccountBackupVersionError::StaleSnapshot);
+            }
         }
-        let result = promote()?;
-        drop(table);
-        drop(write);
-        Ok(result)
+        Ok(promote()?)
     }
     fn observe_signed_floor_inner(
         &self,
