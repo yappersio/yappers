@@ -31,8 +31,8 @@ use super::{
 
 pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
-    // Replay state has no global bound (R-FRIEND-5); bindings are pruned per sender, so a
-    // receipt, a delivery row or a receipt sequence may outlive its binding.
+    // Bindings are pruned per sender (R-FRIEND-5) and evicted oldest first past the global bound
+    // (R01), so a receipt, a delivery row or a receipt sequence may outlive its binding.
     let states = read.open_table(schema::REPLAY)?;
     let sender_rows = states.len()?;
     let bindings = read.open_table(schema::REPLAY_BINDINGS)?;
@@ -384,7 +384,7 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
             "inbox usage disagrees with authoritative rows",
         ));
     }
-    Ok(())
+    super::replay_order::audit_in_read(&read)
 }
 
 pub(crate) fn audit_relationship_receipt_reference(

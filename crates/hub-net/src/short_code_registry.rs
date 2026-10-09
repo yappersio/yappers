@@ -1,6 +1,8 @@
 //! Where short codes live (plan slice FF1): pkarr records, one per chunk of
 //! a sealed ticket (`hub_crypto::short_code`), each signed by an Ed25519 key
-//! derived from the code.
+//! derived from the code. The record key only places the record: whoever
+//! holds a code can write there, so the ticket inside carries its own
+//! publisher signature, which the code binds (R-FRIEND-1).
 //!
 //! [`PkarrShortCodeRegistry`] publishes and resolves them through pkarr
 //! relays with iroh's own `PkarrRelayClient`, over the running endpoint's
@@ -727,8 +729,9 @@ mod tests {
         );
     }
 
-    /// The record key of the short code `7K2P-9QXM`'s first record, whose
-    /// seed `hub_crypto::short_code`'s own vector fixes.
+    /// The record key of one fixed seed (the first record of the retired
+    /// unbound code `7K2P-9QXM`): a record lives under its seed's Ed25519
+    /// public key.
     #[test]
     fn the_record_key_matches_its_vector() {
         let seed: [u8; 32] = [

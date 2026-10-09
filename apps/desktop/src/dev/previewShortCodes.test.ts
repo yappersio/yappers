@@ -117,7 +117,7 @@ describe("the preview's Space codes", () => {
     const codes = new Set<string>();
     for (let index = 0; index < 5; index += 1) codes.add((await createSpaceShortCode(HUB_DEV, AIKO)).code);
     expect(codes.size).toBe(5);
-    for (const code of codes) expect(code).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/u);
+    for (const code of codes) expect(code).toMatch(/^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/u);
   });
 });
 

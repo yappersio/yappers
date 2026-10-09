@@ -3,11 +3,15 @@ import { classifyScannedQr } from "./qrScanModel";
 
 describe("QR destination isolation", () => {
   it("fills only the matching form for short codes and signed link envelopes", () => {
+    // Friend and Space codes share one form: the backend tells them apart (`code_wrong_kind`).
     expect(classifyScannedQr("4XH2K-9MQ7R", "friend")).toBe("4XH2K-9MQ7R");
-    expect(classifyScannedQr("4XH2K-9MQ7R", "space")).toBeNull();
-    expect(classifyScannedQr("7K2P-9QXM", "space")).toBe("7K2P-9QXM");
+    expect(classifyScannedQr("4XH2K-9MQ7R", "space")).toBe("4XH2K-9MQ7R");
+    expect(classifyScannedQr("7K2P-9QXM", "space")).toBeNull();
     expect(classifyScannedQr("7K2P-9QXM", "friend")).toBeNull();
     expect(classifyScannedQr("hubfriend2:Abc_123", "friend")).toBe("hubfriend2:Abc_123");
+    const permanent = `hubcode1:${"Yp".repeat(35)}`;
+    expect(classifyScannedQr(permanent, "friend")).toBe(permanent);
+    expect(classifyScannedQr(permanent, "space")).toBeNull();
     expect(classifyScannedQr("hubjoin1:Abc_123", "space")).toBe("hubjoin1:Abc_123");
     expect(classifyScannedQr("iroh-hub://spaces/join?link=hubjoin1%3AAbc_123", "space")).toBe("hubjoin1:Abc_123");
     expect(classifyScannedQr("hubpair:ybndrfg8", "pair")).toBe("hubpair:ybndrfg8");

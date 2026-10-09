@@ -329,7 +329,7 @@ async fn resolve_code(
                             use a code of the Space's join link, or --join-link"
                     .into());
             }
-            Ok(Ok(ResolvedShortCode::FriendInvite(_))) => {
+            Ok(Ok(ResolvedShortCode::FriendInvite { .. })) => {
                 return Err("the code is a friend code, not a Space code".into());
             }
             Ok(Err(error)) => eprintln!("g4: resolving the code failed ({error}); retrying"),

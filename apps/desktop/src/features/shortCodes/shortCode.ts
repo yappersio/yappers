@@ -1,19 +1,21 @@
-// Short codes as people type them (plan slice FF1). A personal friend code
-// is 10 characters shown `XXXXX-XXXXX`, a Space code 8 shown `XXXX-XXXX`,
-// both in Crockford base32 (0-9 and A-Z without I, L, O, U). The backend
-// reads input forgivingly (uppercase, dashes and spaces dropped, I and L as
-// 1, O as 0); these helpers do the same for what the field shows while the
-// person types, and tell a code from a long invite (`hubfriend2:`,
-// `hubinvite1:`, `hubjoin1:`), which always carries a colon and is left
-// exactly as pasted. Besides the plain dash and space they take the ones a
-// paste brings (en and em dashes, the non-breaking hyphen, the no-break
-// space), which the backend itself would refuse: a code always goes out in
-// its displayed form.
+// Short codes as people type them (plan slice FF1, R-FRIEND-1). A friend
+// code and a Space code are both 10 characters shown `XXXXX-XXXXX`, in
+// Crockford base32 (0-9 and A-Z without I, L, O, U). The backend reads input
+// forgivingly (uppercase, dashes and spaces dropped, I and L as 1, O as 0);
+// these helpers do the same for what the field shows while the person types,
+// and tell a code from a long invite or a permanent friend code
+// (`hubfriend2:`, `hubinvite1:`, `hubjoin1:`, `hubcode1:`), which always
+// carries a colon and is left exactly as pasted. Besides the plain dash and
+// space they take the ones a paste brings (en and em dashes, the
+// non-breaking hyphen, the no-break space), which the backend itself would
+// refuse: a code always goes out in its displayed form.
 
-/** Which code a field expects: its grouping while typing (5 + 5, or 4 + 4). */
-export type ShortCodeKind = "friend" | "space";
+/** A short code's length, shown as two groups of 5. */
+export const SHORT_CODE_LENGTH = 10;
+const GROUP = SHORT_CODE_LENGTH / 2;
 
-export const SHORT_CODE_LENGTH: Record<ShortCodeKind, number> = { friend: 10, space: 8 };
+/** What a permanent friend code starts with (`hub_crypto::PERMANENT_CODE_PREFIX`). */
+export const PERMANENT_CODE_PREFIX = "hubcode1:";
 
 /**
  * What may stand between a code's groups, as the inside of a character
@@ -39,24 +41,23 @@ function codeCharacters(text: string): string {
 
 /**
  * What a code field shows for `text` (pure): a code is uppercased, read the
- * backend's way and grouped with one dash (after 5 for a friend code, after
- * 4 for a Space code) once it runs past the first group; a dash or space
+ * backend's way and grouped with one dash after 5 once it runs past the
+ * first group; a dash or space
  * typed right after a full first group stays, shown as that dash, so typing
  * the dash works (backspace takes it off again, one key at a time); anywhere
  * else a dash or space is only a separator and never shows. Anything longer
  * than the longest code shows without a dash; a long invite, or anything
  * else that cannot be a code, stays as typed.
  */
-export function formatShortCodeInput(text: string, kind: ShortCodeKind): string {
+export function formatShortCodeInput(text: string): string {
   if (!CODE_TEXT.test(text)) return text;
   const characters = codeCharacters(text);
-  if (characters.length > SHORT_CODE_LENGTH.friend) return characters;
-  const group = SHORT_CODE_LENGTH[kind] / 2;
-  if (characters.length < group) return characters;
-  if (characters.length === group) {
+  if (characters.length > SHORT_CODE_LENGTH) return characters;
+  if (characters.length < GROUP) return characters;
+  if (characters.length === GROUP) {
     return ENDS_IN_SEPARATOR.test(text) ? `${characters}-` : characters;
   }
-  return `${characters.slice(0, group)}-${characters.slice(group)}`;
+  return `${characters.slice(0, GROUP)}-${characters.slice(GROUP)}`;
 }
 
 /**
@@ -87,9 +88,9 @@ export type InviteInput =
   | { kind: "empty" }
   /** A code of a valid length, in its displayed form (the backend decides what it names). */
   | { kind: "code"; code: string }
-  /** Code-like text that is not 8 or 10 characters: refused as `code_malformed` without a call. */
+  /** Code-like text that is not 10 characters: refused as `code_malformed` without a call. */
   | { kind: "malformed" }
-  /** Anything else: a long invite or link, passed on trimmed for its own validation. */
+  /** Anything else: a long invite, link or permanent code, passed on trimmed for its own validation. */
   | { kind: "long"; text: string };
 
 export function parseInviteInput(text: string): InviteInput {
@@ -97,11 +98,8 @@ export function parseInviteInput(text: string): InviteInput {
   if (trimmed === "") return { kind: "empty" };
   if (!CODE_TEXT.test(trimmed)) return { kind: "long", text: trimmed };
   const characters = codeCharacters(trimmed);
-  if (characters.length === SHORT_CODE_LENGTH.friend) {
-    return { kind: "code", code: `${characters.slice(0, 5)}-${characters.slice(5)}` };
-  }
-  if (characters.length === SHORT_CODE_LENGTH.space) {
-    return { kind: "code", code: `${characters.slice(0, 4)}-${characters.slice(4)}` };
+  if (characters.length === SHORT_CODE_LENGTH) {
+    return { kind: "code", code: `${characters.slice(0, GROUP)}-${characters.slice(GROUP)}` };
   }
   return { kind: "malformed" };
 }
@@ -113,6 +111,8 @@ const INLINE_CODE_ERRORS = new Set([
   "code_expired",
   "code_unreachable",
   "code_wrong_kind",
+  "code_target_changed",
+  "own_friend_code",
 ]);
 
 /** Whether a command's error code belongs in the code field's own line (pure). */

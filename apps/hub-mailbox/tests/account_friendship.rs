@@ -665,7 +665,7 @@ async fn a_short_code_request_reaches_an_offline_recipient() {
             .resolve_short_code(&code.display(), current_time_ms())
             .await
             .unwrap();
-        let ResolvedShortCode::FriendInvite(invite) = resolved else {
+        let ResolvedShortCode::FriendInvite { invite, .. } = resolved else {
             panic!("a friend code stands for a friend invite");
         };
         assert_eq!(invite.card().unsigned.account_id, account_b);
@@ -845,7 +845,7 @@ async fn friend_requests_by_code_reach_an_account_whose_card_is_past_two_kilobyt
             .resolve_short_code(&code.display(), current_time_ms())
             .await
             .unwrap();
-        let ResolvedShortCode::FriendInvite(invite) = resolved else {
+        let ResolvedShortCode::FriendInvite { invite, .. } = resolved else {
             panic!("a friend code stands for a friend invite");
         };
         assert!(invite.card().unsigned.inline_manifest_proof.is_none());
@@ -864,7 +864,7 @@ async fn friend_requests_by_code_reach_an_account_whose_card_is_past_two_kilobyt
             .resolve_short_code(&code.display(), current_time_ms())
             .await
             .unwrap();
-        let ResolvedShortCode::FriendInvite(invite) = resolved else {
+        let ResolvedShortCode::FriendInvite { invite, .. } = resolved else {
             panic!("a friend code stands for a friend invite");
         };
         let requested = network_a

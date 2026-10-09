@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+
+import { parseInviteInput } from "../shortCodes/shortCode";
+
+import {
+  accountFingerprint,
+  friendCodeLookup,
+  friendCodeToLookUp,
+  previewStillShown,
+} from "./friendCodePreview";
+
+const OWN = "1".repeat(64);
+const AYLA = "ab12cd34".padEnd(64, "0");
+const PERMANENT = `hubcode1:${"Yp".repeat(35)}`;
+
+describe("what Add person looks up first (R-FRIEND-1)", () => {
+  it("looks up a short code and a permanent code, and sends a long invite as before", () => {
+    expect(friendCodeToLookUp(parseInviteInput(" 4xh2k 9mq7r "))).toBe("4XH2K-9MQ7R");
+    expect(friendCodeToLookUp(parseInviteInput(` ${PERMANENT} `))).toBe(PERMANENT);
+    expect(friendCodeToLookUp(parseInviteInput("hubfriend2:abc"))).toBeNull();
+    expect(friendCodeToLookUp(parseInviteInput(""))).toBeNull();
+    expect(friendCodeToLookUp(parseInviteInput("4XH2K-9MQ7"))).toBeNull();
+  });
+});
+
+describe("what a looked-up code shows", () => {
+  it("shows a friend code's owner with the name they signed, or none", () => {
+    for (const displayName of ["Ayla", null]) {
+      expect(
+        friendCodeLookup("4XH2K-9MQ7R", { kind: "friend", accountId: AYLA, displayName }, OWN),
+      ).toEqual({
+        kind: "preview",
+        preview: { code: "4XH2K-9MQ7R", accountId: AYLA, displayName },
+      });
+    }
+  });
+
+  it("refuses a Space code and the person's own code in the field, sending nothing", () => {
+    for (const kind of ["space_invite", "space_join"] as const) {
+      expect(friendCodeLookup("4XH2K-9MQ7R", { kind, spaceId: AYLA }, OWN)).toEqual({
+        kind: "refused",
+        errorCode: "code_wrong_kind",
+      });
+    }
+    expect(
+      friendCodeLookup("4XH2K-9MQ7R", { kind: "friend", accountId: OWN, displayName: "Me" }, OWN),
+    ).toEqual({ kind: "refused", errorCode: "own_friend_code" });
+  });
+
+  it("keeps a preview only while the field holds the code it was made of", () => {
+    const preview = { code: "4XH2K-9MQ7R", accountId: AYLA, displayName: "Ayla" };
+    expect(previewStillShown(preview, parseInviteInput("4xh2k9mq7r"))).toBe(true);
+    expect(previewStillShown(preview, parseInviteInput("4XH2K-9MQ7S"))).toBe(false);
+    expect(previewStillShown(preview, parseInviteInput("4XH2K-9MQ7"))).toBe(false);
+    expect(previewStillShown(null, parseInviteInput("4XH2K-9MQ7R"))).toBe(false);
+    const permanent = { code: PERMANENT, accountId: AYLA, displayName: null };
+    expect(previewStillShown(permanent, parseInviteInput(PERMANENT))).toBe(true);
+  });
+
+  it("shows the account's first eight hex digits beside the name", () => {
+    expect(accountFingerprint(AYLA)).toBe("AB12 CD34");
+  });
+});

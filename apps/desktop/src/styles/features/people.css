@@ -453,6 +453,49 @@
   color: var(--hub-text-tertiary);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Add person's look-up (R-FRIEND-1): who a friend code stands for, before a request goes out  */
+
+.hub-scope-people-code-preview.hub-part-root {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+  margin-block-start: var(--hub-space-3);
+  padding: var(--hub-space-3);
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  border-radius: var(--hub-radius-row);
+  background: var(--hub-surface-raised);
+}
+
+.hub-scope-people-code-preview.hub-part-who {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.hub-scope-people-code-preview.hub-part-name {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-people-code-preview.hub-part-name[data-empty] {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-people-code-preview.hub-part-account {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-scope-people-code-preview.hub-part-question {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
 /* Forced colours drop the highlight's and the selection's backgrounds: system outlines carry both. */
 @media (forced-colors: active) {
   .hub-scope-person-row.hub-part-root[aria-current="true"] {

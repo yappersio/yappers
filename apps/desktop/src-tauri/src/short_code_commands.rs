@@ -9,8 +9,8 @@ use tauri::{AppHandle, State};
 use crate::commands::{CommandError, emit_friend_result};
 use crate::state::{
     CurrentFriendShortCodeResponse, DesktopState, FriendControlResponse, FriendShortCodeResponse,
-    ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse, ScopedRedeemJoinLinkResponse,
-    SpaceShortCodeDto, SpaceShortCodesResponse,
+    PermanentFriendCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
+    ScopedRedeemJoinLinkResponse, SpaceShortCodeDto, SpaceShortCodesResponse,
 };
 
 #[tauri::command]
@@ -32,6 +32,23 @@ pub async fn rotate_friend_short_code(
     state: State<'_, DesktopState>,
 ) -> Result<FriendShortCodeResponse, CommandError> {
     state.rotate_friend_short_code().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn permanent_friend_code(
+    state: State<'_, DesktopState>,
+) -> Result<PermanentFriendCodeResponse, CommandError> {
+    state.permanent_friend_code().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn rotate_permanent_friend_code(
+    state: State<'_, DesktopState>,
+) -> Result<PermanentFriendCodeResponse, CommandError> {
+    state
+        .rotate_permanent_friend_code()
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -74,13 +91,16 @@ pub async fn resolve_short_code(
 pub async fn request_friend_by_code(
     code: String,
     display_name: String,
+    expected_account_id: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<FriendControlResponse, CommandError> {
     emit_friend_result(
         &app,
         &state,
-        state.request_friend_by_code(code, display_name).await,
+        state
+            .request_friend_by_code(code, display_name, expected_account_id)
+            .await,
     )
 }
 
@@ -106,10 +126,11 @@ pub async fn join_space_by_code(
     code: String,
     display_name: Option<String>,
     note: Option<String>,
+    expected_space_id: String,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
     state
-        .join_space_by_code(code, display_name, note)
+        .join_space_by_code(code, display_name, note, expected_space_id)
         .await
         .map_err(Into::into)
 }

@@ -1,5 +1,5 @@
 import { classifyScopedSpaceLink, isFriendInvite, parseOpenIntent } from "../app/open-intents/parseOpenIntent";
-import { parseInviteInput } from "../features/shortCodes/shortCode";
+import { PERMANENT_CODE_PREFIX, parseInviteInput } from "../features/shortCodes/shortCode";
 
 export type QrScanKind = "friend" | "space" | "pair";
 
@@ -9,8 +9,8 @@ export function classifyScannedQr(raw: string, kind: QrScanKind): string | null 
   const value = raw.trim();
   if (kind === "pair") return /^hubpair:[ybndrfg8ejkmcpqxot1uwisza345h769]+$/u.test(value) && value.length <= 1647 ? value : null;
   const input = parseInviteInput(value);
-  if (input.kind === "code") return input.code.replaceAll("-", "").length === (kind === "friend" ? 10 : 8) ? input.code : null;
-  if (kind === "friend" && isFriendInvite(value)) return value;
+  if (input.kind === "code") return input.code;
+  if (kind === "friend" && (isFriendInvite(value) || value.startsWith(PERMANENT_CODE_PREFIX))) return value;
   if (kind === "space" && classifyScopedSpaceLink(value) !== null) return value;
   const parsed = parseOpenIntent(value);
   if (!parsed.ok) return null;

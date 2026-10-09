@@ -267,6 +267,8 @@ pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("r
 pub(crate) const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("replay_bindings");
 pub(crate) const REPLAY_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_usage");
+// Schema 119 (R01): the replay bindings in store-wide admission order; derived from them.
+pub(crate) const REPLAY_ORDER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_order");
 pub(crate) const RECEIPT_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("receipt_allocators");
 pub(crate) const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
@@ -534,7 +536,7 @@ pub(crate) const BACKUP_HELD_META: TableDefinition<&[u8], &[u8]> =
 pub(crate) const BACKUP_HOLDER_CHECKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("backup_holder_checks");
 
-pub(crate) const TABLE_NAMES: [&str; 208] = [
+pub(crate) const TABLE_NAMES: [&str; 209] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -602,6 +604,7 @@ pub(crate) const TABLE_NAMES: [&str; 208] = [
     "replay",
     "replay_bindings",
     "replay_usage",
+    "replay_order",
     "receipt_allocators",
     "inbox_receipts",
     "outbox_receipts",

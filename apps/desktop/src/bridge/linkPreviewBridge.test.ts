@@ -97,7 +97,7 @@ describe("the Space join preview", () => {
     }
     const unreachableCode = { ...NO_LINK, status: "unreachable" };
     vi.mocked(invoke).mockResolvedValue(unreachableCode);
-    await expect(scopedPreviewJoin("7K2P-9QXM")).resolves.toEqual(unreachableCode);
+    await expect(scopedPreviewJoin("7K2P9-QXMAB")).resolves.toEqual(unreachableCode);
   });
 
   it("rejects a preview whose parts disagree", async () => {

@@ -1,6 +1,15 @@
 import { Copy, QrCode, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { loadFriendCode, rotateFriendCode, useFriendCode } from "../features/people/friendCodeStore";
+import {
+  FRIEND_CODE_REFRESH_MS,
+  loadFriendCode,
+  loadPermanentFriendCode,
+  refreshFriendCode,
+  rotateFriendCode,
+  rotatePermanentCode,
+  useFriendCode,
+  usePermanentFriendCode,
+} from "../features/people/friendCodeStore";
 import { useFriendCodeMasked } from "../features/people/friendCodeMask";
 import { useI18n } from "../i18n/I18nProvider";
 import { useNetworkPhase } from "../shared/network/useNetworkPhase";
@@ -8,6 +17,7 @@ import { showsNetworkLoader } from "../shared/network/networkPhase";
 import { useConfirm } from "../shared/ui/overlay/useConfirm";
 import { HubDialog } from "../shared/ui/overlay/HubDialog";
 import { HubButton } from "../shared/ui/primitive/HubButton";
+import { HubCopyField } from "../shared/ui/primitive/HubCopyField";
 import { HubQrFrame } from "../shared/ui/primitive/HubQrFrame";
 import { writeClipboardText } from "../shared/browser/writeClipboardText";
 import { announceMessage } from "../shared/ui/primitive/liveAnnouncer";
@@ -27,6 +37,10 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; if (timer.current) clearTimeout(timer.current); }; }, []);
   useEffect(() => { if (network !== "connecting") void loadFriendCode(accountId); }, [accountId, network]);
+  useEffect(() => {
+    const refresh = setInterval(() => void refreshFriendCode(accountId), FRIEND_CODE_REFRESH_MS);
+    return () => clearInterval(refresh);
+  }, [accountId]);
   useEffect(() => { if (masked) setQrOpen(false); }, [masked]);
   function current() {
     const load = canonicalStore.getState().loadState;
@@ -67,8 +81,41 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
         </div>
         {copy === "failed" && <p role="alert">{text.copyFailed}</p>}
         <HubDialog open={qrOpen && !masked} onClose={() => setQrOpen(false)} size="sm" title={text.friendCodeQrTitle} closeLabel={messages.common.close}>
-          <div className="mobile-home-qr"><HubQrFrame value={entry.code} label={text.codeQr(entry.code)} size={240} /><p translate="no">{entry.code}</p><p>{text.friendCodeQrDetail}</p></div>
+          <div className="mobile-home-qr"><MobilePermanentFriendCode accountId={accountId} current={current} /></div>
         </HubDialog>
       </> : null}
   </section>;
+}
+
+/**
+ * The friend QR (R-FRIEND-1): the permanent friend code, never typed, as a QR and a link to copy,
+ * with Change link behind its confirmation; read when first shown.
+ */
+function MobilePermanentFriendCode({ accountId, current }: { accountId: string; current(): boolean }) {
+  const { messages } = useI18n();
+  const text = messages.shortCodes;
+  const confirm = useConfirm();
+  const entry = usePermanentFriendCode(accountId);
+  useEffect(() => { void loadPermanentFriendCode(accountId); }, [accountId]);
+  function changeLink() {
+    if (!current()) return;
+    void confirm({ title: text.changeLinkTitle, description: text.changeLinkDetail, confirmLabel: text.changeLink,
+      action: async () => {
+        if (!current()) return { ok: false, message: messages.people.error("target_unavailable") };
+        const error = await rotatePermanentCode(accountId);
+        return error === null ? { ok: true } : { ok: false, message: messages.people.error(error) };
+      } });
+  }
+  if (entry === null || entry.phase === "loading") return <p role="status">{text.friendCodePreparing}</p>;
+  if (entry.phase === "failed") {
+    return <><p role="alert">{messages.people.error(entry.errorCode)}</p>
+      <HubButton variant="secondary" onClick={() => void loadPermanentFriendCode(accountId, true)}>{text.friendCodeRetry}</HubButton></>;
+  }
+  return <>
+    <HubQrFrame value={entry.code} label={text.friendCodeQrTitle} size={240} />
+    <HubCopyField value={entry.code} label={text.friendLinkLabel} copyLabel={messages.ui.copyField.copy}
+      copiedLabel={messages.ui.copyField.copied} failedLabel={messages.ui.copyField.failed} format="middle" />
+    <p>{text.friendCodeQrDetail}</p>
+    <HubButton type="button" variant="quiet" icon={<RefreshCw size={18} />} onClick={changeLink}>{text.changeLink}</HubButton>
+  </>;
 }

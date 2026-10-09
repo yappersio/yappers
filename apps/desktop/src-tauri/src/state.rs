@@ -222,8 +222,9 @@ pub use screen_share::{
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};
 pub use short_codes::{
-    CurrentFriendShortCodeResponse, FriendShortCodeResponse, ResolvedShortCodeResponse,
-    RevokeSpaceShortCodeResponse, SpaceShortCodeDto, SpaceShortCodesResponse,
+    CurrentFriendShortCodeResponse, FriendShortCodeResponse, PermanentFriendCodeResponse,
+    ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse, SpaceShortCodeDto,
+    SpaceShortCodesResponse,
 };
 
 pub struct DesktopState {
@@ -749,7 +750,8 @@ pub enum DesktopStateError {
     ContactNotBlocked,
     /// A friend removal for an account that is no friend here.
     ContactNotFriend,
-    /// Plan slice FF1: a short code that is not 8 or 10 code characters.
+    /// Plan slice FF1: neither a short code of 10 code characters nor a
+    /// permanent code.
     CodeMalformed,
     /// Plan slice FF1: no record, or none that opens, stands under the code.
     CodeNotFound,
@@ -760,6 +762,9 @@ pub enum DesktopStateError {
     /// Plan slice FF1: a friend code where a Space code was asked, or the
     /// reverse.
     CodeWrongKind,
+    /// R-FRIEND-1: the code no longer stands for the account or Space its
+    /// preview showed.
+    CodeTargetChanged,
     /// Plan slice FF1: this device shares as many Space codes as it may.
     SpaceCodesFull,
     /// Plan slice FF1: the Space member shares no usable friend code.

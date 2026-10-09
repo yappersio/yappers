@@ -890,3 +890,74 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
         Some(900)
     );
 }
+
+#[test]
+fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(240);
+    let (account, peer, other_peer) = (test_account(240), test_account(241), test_account(242));
+    let mut sequences = Vec::new();
+    for (marker, conversation_peer, created_at_ms) in [
+        (1, peer, 1_000),
+        (2, peer, 2_000),
+        (3, peer, 3_000),
+        (4, other_peer, 4_000),
+    ] {
+        match copied(
+            &store,
+            &device,
+            account,
+            conversation_peer,
+            marker,
+            created_at_ms,
+            LocalMessageDirection::Incoming,
+        ) {
+            MessageArchiveInsertOutcome::Inserted { archive_seq } => sequences.push(archive_seq),
+            _ => panic!("copied admission must insert"),
+        }
+    }
+    let cursor = sequences[1];
+    assert_eq!(
+        store
+            .message_archive()
+            .mark_read_through(account, peer, cursor)
+            .unwrap(),
+        cursor
+    );
+    let read_through = |store: &Store| {
+        store
+            .message_archive()
+            .page(account, peer, None, 10)
+            .unwrap()
+    };
+    assert_eq!(read_through(&store).read_through_seq, Some(cursor));
+
+    // Below the cursor, above it, and in another conversation: none is the record it names.
+    for (marker, target_peer) in [(1, peer), (3, peer), (4, other_peer)] {
+        assert!(copied_delete(
+            &store,
+            account,
+            target_peer,
+            DeliveryId::from_bytes([marker; 16]),
+            5_000,
+        ));
+        assert_eq!(read_through(&store).read_through_seq, Some(cursor));
+    }
+    super::super::audit::audit(store.database()).unwrap();
+    drop(store);
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(read_through(&reopened).read_through_seq, Some(cursor));
+    assert_eq!(read_through(&reopened).messages.len(), 1);
+
+    // Deleting the exact record the cursor names is what drops it.
+    assert!(copied_delete(
+        &reopened,
+        account,
+        peer,
+        DeliveryId::from_bytes([2; 16]),
+        5_000,
+    ));
+    assert_eq!(read_through(&reopened).read_through_seq, None);
+    super::super::audit::audit(reopened.database()).unwrap();
+}

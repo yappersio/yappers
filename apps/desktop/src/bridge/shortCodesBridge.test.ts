@@ -6,10 +6,13 @@ import {
   currentFriendShortCode,
   friendShortCode,
   joinSpaceByCode,
+  permanentFriendCode,
   requestFriendByCode,
   requestFriendFromSpace,
+  resolveShortCode,
   revokeSpaceShortCode,
   rotateFriendShortCode,
+  rotatePermanentFriendCode,
   spaceShortCodes,
 } from "./shortCodesBridge";
 
@@ -21,7 +24,7 @@ const SPACE_ID = "1".repeat(64);
 const ACCOUNT_ID = "2".repeat(64);
 const OPERATION_ID = "3".repeat(64);
 const SPACE_CODE = {
-  code: "7K2P-9QXM",
+  code: "7K2P9-QXMAB",
   spaceId: SPACE_ID,
   inviteOperationId: null,
   expiresAtMs: 1_700_000_000_000,
@@ -45,6 +48,57 @@ describe("the friend code", () => {
     await expect(friendShortCode()).rejects.toThrow("code is invalid");
     vi.mocked(invoke).mockResolvedValue({ code: "4XH2K-9MQ7U" });
     await expect(friendShortCode()).rejects.toThrow("code is invalid");
+  });
+});
+
+describe("the permanent friend code", () => {
+  const PERMANENT = `hubcode1:${"A".repeat(69)}_`;
+
+  it("reads and rotates the code as shared", async () => {
+    vi.mocked(invoke).mockResolvedValue({ code: PERMANENT });
+    await expect(permanentFriendCode()).resolves.toEqual({ code: PERMANENT });
+    expect(invoke).toHaveBeenCalledWith("permanent_friend_code");
+    await expect(rotatePermanentFriendCode()).resolves.toEqual({ code: PERMANENT });
+    expect(invoke).toHaveBeenCalledWith("rotate_permanent_friend_code");
+  });
+
+  it("rejects a short code or a cut permanent one", async () => {
+    for (const code of ["4XH2K-9MQ7R", `hubcode1:${"A".repeat(69)}`, `hubcode2:${"A".repeat(70)}`]) {
+      vi.mocked(invoke).mockResolvedValue({ code });
+      await expect(permanentFriendCode()).rejects.toThrow("code is invalid");
+    }
+  });
+});
+
+describe("what a code stands for", () => {
+  it("reads a friend preview with or without a name, and a Space preview", async () => {
+    for (const displayName of ["Ayla", null]) {
+      vi.mocked(invoke).mockResolvedValue({ kind: "friend", accountId: ACCOUNT_ID, displayName });
+      await expect(resolveShortCode("4xh2k 9mq7r")).resolves.toEqual({
+        kind: "friend",
+        accountId: ACCOUNT_ID,
+        displayName,
+      });
+    }
+    expect(invoke).toHaveBeenCalledWith("resolve_short_code", { code: "4xh2k 9mq7r" });
+    vi.mocked(invoke).mockResolvedValue({ kind: "space_join", spaceId: SPACE_ID });
+    await expect(resolveShortCode("7K2P9-QXMAB")).resolves.toEqual({
+      kind: "space_join",
+      spaceId: SPACE_ID,
+    });
+  });
+
+  it("rejects a preview of another shape", async () => {
+    for (const response of [
+      { kind: "friend", accountId: "nope", displayName: null },
+      { kind: "friend", accountId: ACCOUNT_ID, displayName: "" },
+      { kind: "friend", accountId: ACCOUNT_ID },
+      { kind: "space_join", spaceId: SPACE_ID, extra: 1 },
+      { kind: "unknown", spaceId: SPACE_ID },
+    ]) {
+      vi.mocked(invoke).mockResolvedValue(response);
+      await expect(resolveShortCode("4XH2K-9MQ7R")).rejects.toThrow("invalid");
+    }
   });
 });
 
@@ -83,14 +137,14 @@ describe("Space codes", () => {
       spaceId: SPACE_ID,
       targetAccountId: null,
     });
-    const invite = { ...SPACE_CODE, code: "ABCD-EF01", inviteOperationId: OPERATION_ID };
+    const invite = { ...SPACE_CODE, code: "ABCDE-F0123", inviteOperationId: OPERATION_ID };
     vi.mocked(invoke).mockResolvedValue({ codes: [SPACE_CODE, invite] });
     await expect(spaceShortCodes(SPACE_ID)).resolves.toEqual([SPACE_CODE, invite]);
     expect(invoke).toHaveBeenCalledWith("space_short_codes", { spaceId: SPACE_ID });
   });
 
   it("creates a code for one person's invite with the target account", async () => {
-    const invite = { ...SPACE_CODE, code: "ABCD-EF01", inviteOperationId: OPERATION_ID };
+    const invite = { ...SPACE_CODE, code: "ABCDE-F0123", inviteOperationId: OPERATION_ID };
     vi.mocked(invoke).mockResolvedValue(invite);
     await expect(createSpaceShortCode(SPACE_ID, ACCOUNT_ID)).resolves.toEqual(invite);
     expect(invoke).toHaveBeenCalledWith("create_space_short_code", {
@@ -112,19 +166,23 @@ describe("Space codes", () => {
 
   it("revokes by the displayed code", async () => {
     vi.mocked(invoke).mockResolvedValue({ revoked: true });
-    await expect(revokeSpaceShortCode("7K2P-9QXM")).resolves.toBe(true);
-    expect(invoke).toHaveBeenCalledWith("revoke_space_short_code", { code: "7K2P-9QXM" });
+    await expect(revokeSpaceShortCode("7K2P9-QXMAB")).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("revoke_space_short_code", { code: "7K2P9-QXMAB" });
   });
 });
 
 describe("requests and joins by code", () => {
-  it("passes a friend code as typed with the reader's name", async () => {
+  it("passes a friend code as typed with the reader's name and the previewed account", async () => {
     vi.mocked(invoke).mockResolvedValue({ snapshot: {} });
-    await requestFriendByCode("4xh2k 9mq7r", "Ayla");
+    await requestFriendByCode("4xh2k 9mq7r", "Ayla", ACCOUNT_ID);
     expect(invoke).toHaveBeenCalledWith("request_friend_by_code", {
       code: "4xh2k 9mq7r",
       displayName: "Ayla",
+      expectedAccountId: ACCOUNT_ID,
     });
+    await expect(requestFriendByCode("4xh2k 9mq7r", "Ayla", "nope")).rejects.toThrow(
+      "expectedAccountId is invalid",
+    );
   });
 
   it("sends a Space member's request by Space and account", async () => {
@@ -140,16 +198,22 @@ describe("requests and joins by code", () => {
 
   it("joins by code with either outcome", async () => {
     vi.mocked(invoke).mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
-    await expect(joinSpaceByCode("7K2P-9QXM", "Ayla", "Hi")).resolves.toEqual({
+    await expect(joinSpaceByCode("7K2P9-QXMAB", "Ayla", "Hi", SPACE_ID)).resolves.toEqual({
       outcome: "requestPending",
       spaceId: SPACE_ID,
     });
     expect(invoke).toHaveBeenCalledWith("join_space_by_code", {
-      code: "7K2P-9QXM",
+      code: "7K2P9-QXMAB",
       displayName: "Ayla",
       note: "Hi",
+      expectedSpaceId: SPACE_ID,
     });
     vi.mocked(invoke).mockResolvedValue({ outcome: "waiting", spaceId: SPACE_ID });
-    await expect(joinSpaceByCode("7K2P-9QXM", null, null)).rejects.toThrow("outcome is invalid");
+    await expect(joinSpaceByCode("7K2P9-QXMAB", null, null, SPACE_ID)).rejects.toThrow(
+      "outcome is invalid",
+    );
+    await expect(joinSpaceByCode("7K2P9-QXMAB", null, null, "nope")).rejects.toThrow(
+      "expectedSpaceId is invalid",
+    );
   });
 });
