@@ -394,6 +394,9 @@ pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::RECORDS;
 pub(crate) const PHYSICAL_BLOB_OWNERS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::OWNERS;
+//110: derived locator mappings/progress/paged membership, never custody.
+pub(crate) const PHYSICAL_OWNER_LOCATORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("physical_owner_locators");
 pub(crate) const PHYSICAL_BLOB_LEASES: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::LEASES;
 pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
@@ -507,7 +510,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 199] = [
+pub(crate) const TABLE_NAMES: [&str; 200] = [
+    "physical_owner_locators",
     "mirror_room_progress",
     "mirror_room_interests",
     "mirror_content_interests",

@@ -155,6 +155,19 @@ pub(crate) fn has_exact_owner_in_write(
     Ok(decode_owner(key, value.value())? == *owner)
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOCATOR_FALLBACK_VISITED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(super) fn reset_locator_fallback_visited_rows() {
+    LOCATOR_FALLBACK_VISITED_ROWS.with(|rows| rows.set(0));
+}
+#[cfg(test)]
+pub(super) fn locator_fallback_visited_rows() -> usize {
+    LOCATOR_FALLBACK_VISITED_ROWS.with(std::cell::Cell::get)
+}
+
 pub(crate) fn add_owner_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
@@ -206,16 +219,20 @@ pub(crate) fn add_owner_in_write(
             Err(PhysicalBlobStoreError::OwnerConflict)
         };
     }
-    let locator = owner_locator(&owner)?;
-    for row in owners.iter().map_err(StoreError::from)? {
-        let (existing_key, value) = row.map_err(StoreError::from)?;
-        let (existing_blob, existing_locator) = decode_owner_key(existing_key.value())?;
-        let existing = decode_owner(existing_blob, value.value())?;
-        if owner_key(existing_blob, &existing)? != existing_key.value() {
-            return Err(PhysicalBlobStoreError::InvalidRecord);
-        }
-        if existing_locator == locator {
-            return Err(PhysicalBlobStoreError::OwnerConflict);
+    if !super::owner_locator_index::check_unique_in_write(write, &owners, key, &owner)? {
+        let locator = owner_locator(&owner)?;
+        for row in owners.iter().map_err(StoreError::from)? {
+            #[cfg(test)]
+            LOCATOR_FALLBACK_VISITED_ROWS.with(|rows| rows.set(rows.get().saturating_add(1)));
+            let (existing_key, value) = row.map_err(StoreError::from)?;
+            let (existing_blob, existing_locator) = decode_owner_key(existing_key.value())?;
+            let existing = decode_owner(existing_blob, value.value())?;
+            if owner_key(existing_blob, &existing)? != existing_key.value() {
+                return Err(PhysicalBlobStoreError::InvalidRecord);
+            }
+            if existing_locator == locator {
+                return Err(PhysicalBlobStoreError::OwnerConflict);
+            }
         }
     }
     let existed = current.is_some();
@@ -242,6 +259,7 @@ pub(crate) fn add_owner_in_write(
         .map_err(StoreError::from)?
         .insert(exact_owner_key.as_slice(), value.as_slice())
         .map_err(StoreError::from)?;
+    super::owner_locator_index::inserted_in_write(write, key, &owner)?;
     Ok((
         record,
         if existed {
@@ -534,6 +552,7 @@ pub(crate) fn remove_owner_with_floor_in_write(
         .map_err(StoreError::from)?
         .remove(owner_key.as_slice())
         .map_err(StoreError::from)?;
+    super::owner_locator_index::removed_in_write(write, key, owner)?;
     Ok((record, PhysicalBlobApply::Updated))
 }
 

@@ -206,9 +206,17 @@ pub(crate) fn enforce_in_write(
             continue;
         }
         for owner_key in &copy.owner_keys {
+            let raw = owners
+                .get(owner_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(super::PhysicalBlobStoreError::InvalidRecord)?;
+            let (blob, _) = super::codec::decode_owner_key(owner_key)?;
+            let owner = super::codec::decode_owner(blob, raw.value())?;
+            drop(raw);
             owners
                 .remove(owner_key.as_slice())
                 .map_err(StoreError::from)?;
+            super::owner_locator_index::removed_in_write(write, blob, &owner)?;
         }
         let mut record = copy.record;
         let effective_now_ms = now_ms.max(record.last_used_at_ms);
@@ -269,5 +277,6 @@ pub(crate) fn seed_held_in_write(
             super::codec::encode_owner(key, owner)?.as_slice(),
         )
         .map_err(StoreError::from)?;
+    super::owner_locator_index::inserted_in_write(write, key, owner)?;
     Ok(())
 }

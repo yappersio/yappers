@@ -304,6 +304,7 @@ pub use physical_blobs::{
     PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass, PhysicalBlobStoreError,
     PhysicalBlobTag,
 };
+pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
     ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,

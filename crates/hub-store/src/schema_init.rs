@@ -63,7 +63,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 109;
+pub const CURRENT_SCHEMA_VERSION: u64 = 110;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -82,7 +82,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 34] = [
+static MIGRATIONS: [Migration; 35] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -471,6 +471,12 @@ static MIGRATIONS: [Migration; 34] = [
         removed_tables: &[],
         apply: crate::mirror_bookkeeping::custody_guard::initialize_fence_upgrade_in_write,
     },
+    Migration {
+        from: 109,
+        added_tables: &["physical_owner_locators"],
+        removed_tables: &[],
+        apply: crate::physical_blobs::owner_locator_index::initialize_in_write,
+    },
 ];
 
 #[cfg(test)]
@@ -546,6 +552,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
         crate::mirror_bookkeeping::initialize_in_write(&write)?;
+        crate::physical_blobs::owner_locator_index::initialize_in_write(&write)?;
     }
     if fresh {
         write.open_table(schema::OUTBOX_USAGE)?.insert(
@@ -564,6 +571,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    write.open_table(schema::PHYSICAL_OWNER_LOCATORS)?;
     write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
     write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
     write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
