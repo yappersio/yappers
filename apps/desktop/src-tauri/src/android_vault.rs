@@ -53,6 +53,11 @@ impl Drop for DekResponse {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyResponse {}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresenceResponse {
+    present: bool,
+}
 
 fn fixed_bytes<const N: usize>(encoded: &str) -> Result<[u8; N], VaultError> {
     if encoded.len() != N.div_ceil(3) * 4 {
@@ -138,12 +143,25 @@ impl<R: Runtime> AndroidDekStore for NativeDekStore<R> {
             .map_err(|_| VaultError::ProtectionFailed)?;
         Ok(())
     }
+
+    fn contains(&self, locator: [u8; 32]) -> Result<bool, VaultError> {
+        let response: PresenceResponse = self
+            .0
+            .run_mobile_plugin(
+                "contains",
+                AliasRequest {
+                    alias: android_keystore_alias(locator),
+                },
+            )
+            .map_err(|_| VaultError::ProtectorUnavailable)?;
+        Ok(response.present)
+    }
 }
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-vault")
         .setup(|_, api| {
-            let native = api.register_android_plugin("computer.iroh.hub", "AndroidVaultPlugin")?;
+            let native = api.register_android_plugin("io.yappers.app", "AndroidVaultPlugin")?;
             install_android_dek_store(Arc::new(NativeDekStore(native)))?;
             Ok(())
         })

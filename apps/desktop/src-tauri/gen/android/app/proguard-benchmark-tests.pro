@@ -5,5 +5,5 @@
 -keep class kotlin.Unit { *; }
 # The separate test APK calls these directly, while production reaches the
 # engine through AndroidVaultPlugin. Keep the test-facing API in this variant.
--keep class computer.iroh.hub.AndroidKeystoreEngine { *; }
--keep class computer.iroh.hub.WrappedDek { *; }
+-keep class io.yappers.app.AndroidKeystoreEngine { *; }
+-keep class io.yappers.app.WrappedDek { *; }

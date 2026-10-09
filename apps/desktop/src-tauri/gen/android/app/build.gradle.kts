@@ -16,18 +16,66 @@ val tauriProperties = Properties().apply {
 // Opt-in inspector for emulator measurements; the normal release keeps it disabled.
 val releaseBenchmark = providers.gradleProperty("hubReleaseBenchmark").orNull == "true"
 
+// The release key never lives in the repo. YAPPERS_ANDROID_SIGNING names a properties file
+// (storeFile, storePassword, keyAlias, keyPassword), by default
+// ~/.yappers/android-signing.properties; YAPPERS_ANDROID_STORE_FILE, _STORE_PASSWORD, _KEY_ALIAS
+// and _KEY_PASSWORD override single values. scripts/android-create-release-key.ps1 writes both.
+val releaseSigning = Properties().apply {
+    val propFile = file(
+        System.getenv("YAPPERS_ANDROID_SIGNING")
+            ?: "${System.getProperty("user.home")}/.yappers/android-signing.properties"
+    )
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+    mapOf(
+        "storeFile" to "YAPPERS_ANDROID_STORE_FILE",
+        "storePassword" to "YAPPERS_ANDROID_STORE_PASSWORD",
+        "keyAlias" to "YAPPERS_ANDROID_KEY_ALIAS",
+        "keyPassword" to "YAPPERS_ANDROID_KEY_PASSWORD",
+    ).forEach { (key, variable) -> System.getenv(variable)?.let { setProperty(key, it) } }
+}
+val hasReleaseSigning = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .all { !releaseSigning.getProperty(it).isNullOrEmpty() }
+if (!hasReleaseSigning) {
+    gradle.taskGraph.whenReady {
+        if (allTasks.any { it.name.contains("Release") }) {
+            logger.warn(
+                """
+                |
+                |*****************************************************************************
+                |* NO RELEASE KEY: this release APK is signed with the DEBUG keystore.       *
+                |* It cannot update a properly signed install. Testing only.                 *
+                |* Set up the key with scripts/android-create-release-key.ps1.               *
+                |*****************************************************************************
+                """.trimMargin()
+            )
+        }
+    }
+}
+
 android {
     compileSdk = 35
-    namespace = "computer.iroh.hub"
+    namespace = "io.yappers.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "computer.iroh.hub"
+        applicationId = "io.yappers.app"
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
         buildConfigField("boolean", "HUB_RELEASE_BENCHMARK", releaseBenchmark.toString())
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseSigning.getProperty("storeFile"))
+                storePassword = releaseSigning.getProperty("storePassword")
+                keyAlias = releaseSigning.getProperty("keyAlias")
+                keyPassword = releaseSigning.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -49,6 +97,8 @@ android {
             isJniDebuggable = false
             isProfileable = releaseBenchmark
             isMinifyEnabled = true
+            // Without a release key the APK is debug-signed; the warning above says so.
+            signingConfig = signingConfigs.getByName(if (hasReleaseSigning) "release" else "debug")
             proguardFiles(
                 *fileTree(".") {
                     include("**/*.pro")

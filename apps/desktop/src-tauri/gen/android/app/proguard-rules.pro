@@ -21,13 +21,13 @@
 #-renamesourcefileattribute SourceFile
 
 # Native registration and argument decoding use reflection; no JS API is exported.
--keep class computer.iroh.hub.AndroidVaultPlugin { public <init>(android.app.Activity); @app.tauri.annotation.Command public *; }
--keep class computer.iroh.hub.VaultAliasArgs { *; }
--keep class computer.iroh.hub.VaultWrapArgs { *; }
--keep class computer.iroh.hub.VaultUnwrapArgs { *; }
+-keep class io.yappers.app.AndroidVaultPlugin { public <init>(android.app.Activity); @app.tauri.annotation.Command public *; }
+-keep class io.yappers.app.VaultAliasArgs { *; }
+-keep class io.yappers.app.VaultWrapArgs { *; }
+-keep class io.yappers.app.VaultUnwrapArgs { *; }
 
 # Registered by class name; permission callbacks and native JNI names are reflective.
--keep class computer.iroh.hub.AndroidAudioPlugin {
+-keep class io.yappers.app.AndroidAudioPlugin {
   public <init>(android.app.Activity);
   @app.tauri.annotation.Command public *;
   @app.tauri.annotation.PermissionCallback *;
@@ -38,8 +38,8 @@
 -keep class androidx.tracing.Trace { *; }
 
 # Voice argument DTOs are decoded reflectively, and JNI names must survive R8.
--keep class computer.iroh.hub.AudioAcquireArgs { *; }
--keep class computer.iroh.hub.AudioStreamArgs { *; }
--keep class computer.iroh.hub.AudioRouteArgs { *; }
--keep class computer.iroh.hub.AudioMutedArgs { *; }
--keep class computer.iroh.hub.AndroidVoiceEngine { *; }
+-keep class io.yappers.app.AudioAcquireArgs { *; }
+-keep class io.yappers.app.AudioStreamArgs { *; }
+-keep class io.yappers.app.AudioRouteArgs { *; }
+-keep class io.yappers.app.AudioMutedArgs { *; }
+-keep class io.yappers.app.AndroidVoiceEngine { *; }

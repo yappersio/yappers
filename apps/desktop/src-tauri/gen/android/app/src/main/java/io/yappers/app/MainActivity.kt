@@ -1,0 +1,283 @@
+package io.yappers.app
+
+import android.os.Bundle
+import android.os.Build
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Rect
+import android.view.View
+import android.net.Uri
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.view.HapticFeedbackConstants
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.OnBackPressedCallback
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
+import org.json.JSONArray
+
+class MainActivity : TauriActivity() {
+  private var activeWebView: WebView? = null
+  private var previewWebView: WebView? = null
+  @Volatile private var insetJson = "{}"
+  private var backPending = false
+  private var networkMonitor: AndroidNetworkMonitor? = null
+  private var fileEngine: AndroidFileEngine? = null
+  private var notificationEngine: AndroidNotificationEngine? = null
+  private var qrScope: AndroidQrScanScope? = null
+  private val pendingUrls = java.util.ArrayDeque<String>()
+  private var urlOverflow = false
+  private var lastHaptic = 0L
+  private var drawerGesturesWanted=false
+  @Volatile private var drawerBandJson="{}"
+  private val drawerLayout=View.OnLayoutChangeListener { view,_,_,_,_,_,_,_,_ ->
+    if(view===activeWebView)updateDrawerGestureRects(view as WebView)
+  }
+  private fun updateDrawerGestureRects(view:WebView){
+    if(Build.VERSION.SDK_INT<29){drawerBandJson="{\"api\":${Build.VERSION.SDK_INT}}";return}
+    if(view!==activeWebView)return
+    val insets=ViewCompat.getRootWindowInsets(view)
+    val density=resources.displayMetrics.density
+    val bars=insets?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+    val top=bars?.top ?: 0
+    val bottom=(view.height-(bars?.bottom ?: 0)).coerceAtLeast(top)
+    val height=minOf((198*density).toInt(),bottom-top)
+    val start=(view.height*.42f-height/2).toInt().coerceIn(top,maxOf(top,bottom-height))
+    val edge=minOf((24*density).toInt(),view.width/2)
+    val enabled=drawerGesturesWanted&&insets?.isVisible(WindowInsetsCompat.Type.ime())!=true&&height>0&&edge>0&&!isDestroyed
+    view.systemGestureExclusionRects=if(enabled)listOf(Rect(0,start,edge,start+height),Rect(view.width-edge,start,view.width,start+height))else emptyList()
+    drawerBandJson=JSONObject().put("api",Build.VERSION.SDK_INT).put("reserved",enabled)
+      .put("top",start/density).put("bottom",(start+height)/density).put("edge",edge/density).toString()
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    enableEdgeToEdge()
+    super.onCreate(savedInstanceState)
+    fileEngine = AndroidFileEngine(this)
+    notificationEngine = AndroidNotificationEngine(this)
+    qrScope = AndroidQrScanScope(this)
+    networkMonitor = AndroidNetworkMonitor(this) {
+      runOnUiThread { activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:mobile-network'))", null) }
+    }.also { it.start() }
+    acceptNotificationIntent(intent)
+    acceptOpenIntent(intent)
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val view = activeWebView
+        if (view == null || backPending) return
+        val insets = ViewCompat.getRootWindowInsets(view)
+        if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+          WindowInsetsControllerCompat(window, view).hide(WindowInsetsCompat.Type.ime())
+          return
+        }
+        backPending = true
+        view.evaluateJavascript("(function(){if(Number(document.documentElement.dataset.mobileHistoryDepth||0)>0){window.dispatchEvent(new Event('hub:android-back'));return true;}return false;})()") { handled ->
+          backPending = false
+          if (handled != "true" && !isFinishing) {
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+          }
+        }
+      }
+    })
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG || BuildConfig.HUB_RELEASE_BENCHMARK)
+    // Wry can apply its own debug setting after this callback. Reassert the
+    // explicit build-variant policy once its current construction task ends.
+    webView.post { WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG || BuildConfig.HUB_RELEASE_BENCHMARK) }
+    installWindowShim(webView)
+    installNativeRequests(webView)
+    debugPreviewUrl(intent)?.let { url -> webView.post { openDebugPreview(url) } }
+  }
+
+  private fun installWindowShim(view: WebView) {
+    activeWebView?.let { previous ->
+      previous.removeOnLayoutChangeListener(drawerLayout)
+      if(Build.VERSION.SDK_INT>=29)previous.systemGestureExclusionRects=emptyList()
+    }
+    drawerGesturesWanted=false
+    activeWebView = view
+    view.addOnLayoutChangeListener(drawerLayout)
+    view.settings.textZoom = (resources.configuration.fontScale * 100).toInt().coerceAtLeast(1)
+    view.addJavascriptInterface(object {
+      @JavascriptInterface fun insets(): String = insetJson
+      @JavascriptInterface fun drawerBand():String=drawerBandJson
+      @JavascriptInterface fun drawers(active:Boolean){runOnUiThread{if(view===activeWebView){drawerGesturesWanted=active;updateDrawerGestureRects(view)}}}
+      @JavascriptInterface fun language(value: String) {
+        val locale = when { value == "tr" || value.startsWith("tr-") -> "tr"; value == "en" || value.startsWith("en-") -> "en"; else -> return }
+        val preferences = applicationContext.getSharedPreferences("voice_ui", MODE_PRIVATE)
+        if (preferences.getString("locale", null) == locale) return
+        preferences.edit().putString("locale", locale).apply()
+        runOnUiThread { AndroidVoiceService.refreshLocale() }
+      }
+      @JavascriptInterface fun network(): String = networkMonitor?.json ?: "{\"kind\":\"unknown\",\"metered\":true}"
+      @JavascriptInterface fun landscape(active: Boolean) {
+        runOnUiThread { requestedOrientation = if (active) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+      }
+      @JavascriptInterface fun bars(statusColor: String, navigationColor: String, lightStatus: Boolean, lightNavigation: Boolean) {
+        val status = try { Color.parseColor(statusColor) } catch (_: IllegalArgumentException) { return }
+        val navigation = try { Color.parseColor(navigationColor) } catch (_: IllegalArgumentException) { return }
+        runOnUiThread {
+          @Suppress("DEPRECATION")
+          window.statusBarColor = status
+          @Suppress("DEPRECATION")
+          window.navigationBarColor = navigation
+          WindowInsetsControllerCompat(window, view).apply {
+            isAppearanceLightStatusBars = lightStatus
+            isAppearanceLightNavigationBars = lightNavigation
+          }
+        }
+      }
+    }, "HubMobile")
+    ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets ->
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val density = resources.displayMetrics.density
+      insetJson = JSONObject().apply {
+        put("top", bars.top / density)
+        put("bottom", if (insets.isVisible(WindowInsetsCompat.Type.ime())) 0 else bars.bottom / density)
+        put("left", bars.left / density)
+        put("right", bars.right / density)
+        put("ime", insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / density)
+        val height = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) windowManager.currentWindowMetrics.bounds.height()
+          else view.rootView.height
+        put("screenHeight", height / density)
+        put("fontScale", resources.configuration.fontScale)
+      }.toString()
+      updateDrawerGestureRects(view)
+      view.evaluateJavascript("window.dispatchEvent(new Event('hub:insets'))", null)
+      insets
+    }
+    ViewCompat.requestApplyInsets(view)
+  }
+
+  private fun installNativeRequests(view: WebView) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+    WebViewCompat.addWebMessageListener(view, "HubNative", setOf("http://tauri.localhost", "https://tauri.localhost")) { _, message, origin, mainFrame, proxy ->
+      if (!mainFrame || origin.host != "tauri.localhost") return@addWebMessageListener
+      val text = try { message.data } catch (_: IllegalStateException) { null } ?: return@addWebMessageListener
+      if (text.length > 16_384) return@addWebMessageListener
+      try {
+        val request = JSONObject(text)
+        val id = request.getString("id").takeIf { it.length in 1..96 } ?: return@addWebMessageListener
+        val method = request.getString("method")
+        val args = request.optJSONObject("args") ?: JSONObject()
+        val reply: (JSONObject) -> Unit = { value -> runOnUiThread {
+          if (!isFinishing && !isDestroyed) {
+            try { proxy.postMessage(value.put("id", id).toString()) } catch (_: IllegalStateException) { /* The sending page has gone. */ }
+          }
+        } }
+        if (method == "takeOpenUrls") {
+          val urls = JSONArray()
+          while (!pendingUrls.isEmpty()) urls.put(pendingUrls.removeFirst())
+          if (urlOverflow) { urls.put("iroh-hub://invalid"); urlOverflow = false }
+          reply(JSONObject().put("ok", true).put("value", urls))
+        } else if (method == "haptics.perform") {
+          val kind = args.optString("kind")
+          val effect = when (kind) {
+            "longPress" -> HapticFeedbackConstants.LONG_PRESS
+            "send" -> if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+            "toggle" -> HapticFeedbackConstants.KEYBOARD_TAP
+            "error" -> if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS
+            else -> -1
+          }
+          val now = android.os.SystemClock.uptimeMillis()
+          val performed = effect >= 0 && now - lastHaptic >= 60 && view.performHapticFeedback(effect)
+          if (effect >= 0) lastHaptic = now
+          reply(JSONObject().put("ok", true).put("value", JSONObject().put("performed", performed)))
+        } else if (fileEngine?.handle(method, args, reply) != true && notificationEngine?.handle(method, args, reply) != true && qrScope?.handle(method, args, reply) != true) {
+          reply(JSONObject().put("ok", false).put("error", "android_native_unavailable"))
+        }
+      } catch (_: Exception) { /* Invalid requests never echo native exception details or supplied data. */ }
+    }
+  }
+
+  private fun acceptOpenIntent(source: Intent) {
+    if (source.action != Intent.ACTION_VIEW) return
+    val uri = source.data ?: return
+    val raw = when (uri.scheme) {
+      "iroh-hub" -> uri.toString()
+      "hubjoin1" -> "iroh-hub://spaces/join?link=" + Uri.encode(uri.toString())
+      else -> return
+    }
+    if (pendingUrls.size >= 8) urlOverflow = true
+    else pendingUrls.add(if (raw.length <= 9_000) raw else "iroh-hub://invalid")
+    activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:open-url'))", null)
+  }
+
+  private fun acceptNotificationIntent(source: Intent) {
+    if (notificationEngine?.acceptIntent(source) == true) {
+      activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:notification-click'))", null)
+    }
+  }
+
+  private fun debugPreviewUrl(source: Intent): String? {
+    if (!BuildConfig.DEBUG && !BuildConfig.HUB_RELEASE_BENCHMARK) return null
+    val raw = source.getStringExtra("hub.mb1.preview") ?: return null
+    val uri = Uri.parse(raw)
+    return raw.takeIf { uri.scheme == "http" && uri.host == "10.0.2.2" && uri.port == 1426 }
+  }
+
+  /** Emulator fixtures use a plain debug WebView: Tauri's immutable IPC remains untouched. */
+  private fun openDebugPreview(url: String) {
+    if (!BuildConfig.DEBUG && !BuildConfig.HUB_RELEASE_BENCHMARK) return
+    previewWebView?.let { previous -> (previous.parent as? android.view.ViewGroup)?.removeView(previous); previous.destroy() }
+    val preview = WebView(this)
+    previewWebView = preview
+    preview.settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      allowFileAccess = false
+      allowContentAccess = true
+    }
+    // The fixture is a plain WebView. Wry's chrome callbacks require RustWebView.
+    preview.webChromeClient = WebChromeClient()
+    preview.webViewClient = object : WebViewClient() {
+      override fun onPageFinished(view: WebView, loadedUrl: String) {
+        ViewCompat.requestApplyInsets(view)
+      }
+    }
+    WebView.setWebContentsDebuggingEnabled(true)
+    setContentView(preview)
+    installWindowShim(preview)
+    preview.loadUrl(url)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    acceptNotificationIntent(intent)
+    acceptOpenIntent(intent)
+    debugPreviewUrl(intent)?.let { openDebugPreview(it) }
+  }
+
+  override fun onConfigurationChanged(configuration: Configuration) {
+    super.onConfigurationChanged(configuration)
+    activeWebView?.settings?.textZoom = (configuration.fontScale * 100).toInt().coerceAtLeast(1)
+    activeWebView?.let { ViewCompat.requestApplyInsets(it) }
+  }
+
+  override fun onDestroy() {
+    networkMonitor?.close()
+    fileEngine?.close()
+    notificationEngine?.close()
+    qrScope?.close()
+    drawerGesturesWanted=false
+    activeWebView?.let { view ->view.removeOnLayoutChangeListener(drawerLayout);if(Build.VERSION.SDK_INT>=29)view.systemGestureExclusionRects=emptyList() }
+    activeWebView = null
+    previewWebView?.destroy()
+    previewWebView = null
+    super.onDestroy()
+  }
+}

@@ -383,10 +383,14 @@ impl VaultRecord {
         let ProtectorRecord::AndroidKeystore { credential_id, .. } = self.protector else {
             return Err(VaultError::ProtectorMismatch);
         };
+        // An absent alias is already clean, as a missing Linux secret is: an
+        // unpublished prepare's guard may delete it while its record stays on disk.
+        if !store.contains(credential_id)? {
+            return Ok(());
+        }
         // Persisted records are untrusted deletion requests. Authenticate both
         // layers and the role/account-bound plaintext before touching the alias.
-        // Missing or invalidated native keys fail closed here; only native
-        // deletion of an already-authenticated alias is idempotent.
+        // A present but invalidated native key fails closed here.
         let plaintext = self.unlock_android_raw_with(store)?;
         validate_plaintext(self.kind, self.account_id, &plaintext)
             .map_err(|_| VaultError::UnlockFailed)?;
@@ -607,6 +611,12 @@ impl VaultRecord {
         self.require_device_account(expected_account_id)?;
         if expected_device_id.as_bytes() == &[0; 32] || expected_generation == 0 {
             return Err(VaultError::InvalidRecord);
+        }
+        let ProtectorRecord::AndroidKeystore { credential_id, .. } = self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        if !store.contains(credential_id)? {
+            return Ok(());
         }
         // Authenticate the sealed device identity before destroying its alias.
         let plaintext = self.unlock_android_raw_with(store)?;

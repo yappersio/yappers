@@ -1,0 +1,217 @@
+package io.yappers.app
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.system.Os
+import android.system.OsConstants
+import android.webkit.MimeTypeMap
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** Main-frame, trusted-origin transport owns entry to this helper. No bytes cross JavaScript. */
+class AndroidFileEngine(private val activity: ComponentActivity) {
+  private val main = Handler(Looper.getMainLooper())
+  private val worker = Executors.newSingleThreadExecutor()
+  private val root = File(activity.cacheDir, "mobile-exports").canonicalFile
+  private val documents = mutableMapOf<String, Uri>()
+  private data class WriteOperation(val uri: Uri, @Volatile var cancelled: Boolean = false)
+  private val writes = mutableMapOf<String, WriteOperation>()
+  private var pendingPicker: ((JSONObject) -> Unit)? = null
+  private var pickerActive = false
+  private var pickerTimeout: Runnable? = null
+  private var viewedFile: File? = null
+  private var viewedUri: Uri? = null
+  private var viewActive = false
+  @Volatile private var closed = false
+  private val ttlMs = 5 * 60 * 1000L
+  private val create = activity.activityResultRegistry.register("hub-mobile-create-document", ActivityResultContracts.StartActivityForResult()) { result ->
+    val callback = pendingPicker
+    pendingPicker = null
+    pickerActive = false
+    pickerTimeout?.let { main.removeCallbacks(it) }; pickerTimeout = null
+    val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+    if (uri == null || uri.scheme != "content" || closed || callback == null) {
+      if (uri?.scheme == "content" && (closed || callback == null)) removeDocument(uri)
+      callback?.invoke(ok(JSONObject().put("destination", JSONObject.NULL).put("requestId", JSONObject.NULL)))
+    } else {
+      val token = UUID.randomUUID().toString()
+      documents[token] = uri
+      main.postDelayed({ discardDocument(token) }, ttlMs)
+      callback.invoke(ok(JSONObject().put("destination", JSONObject.NULL).put("requestId", token)))
+    }
+  }
+  private val view = activity.activityResultRegistry.register("hub-mobile-view-file", ActivityResultContracts.StartActivityForResult()) { viewActive = false; clearView() }
+
+  init { root.mkdirs(); worker.execute { sweepOldFiles() } }
+
+  /** Replies are exactly the value envelope; MainActivity adds the request id. Call on main. */
+  fun handle(method: String, args: JSONObject, reply: (JSONObject) -> Unit): Boolean {
+    if (method !in setOf("files.save", "files.view", "files.discard")) return false
+    if (Looper.myLooper() != Looper.getMainLooper()) { main.post { handle(method, args, reply) }; return true }
+    if (closed) { reply(failure("mobile_files_unavailable")); return true }
+    try {
+      when (method) {
+        "files.save" -> if (args.optBoolean("prepareOnly", false)) prepare(args, reply) else write(args, reply)
+        "files.view" -> open(args, reply)
+        "files.discard" -> {
+          val token = args.optString("requestId", "")
+          writes[token]?.cancelled = true
+          if (token.isNotEmpty()) discardDocument(token)
+          val path = args.optString("path", "")
+          if (path.isNotEmpty()) deleteStaged(checkedFile(path, false))
+          reply(ok(JSONObject().put("destination", JSONObject.NULL)))
+        }
+      }
+    } catch (_: Exception) { reply(failure("mobile_file_invalid")) }
+    return true
+  }
+
+  private fun prepare(args: JSONObject, reply: (JSONObject) -> Unit) {
+    if (pickerActive || documents.size >= 8) { reply(failure("mobile_files_busy")); return }
+    val name = args.optString("suggestedName", "").replace(Regex("[\\\\/\\p{Cntrl}]"), "_").take(180)
+    if (name.isBlank()) { reply(failure("mobile_file_invalid")); return }
+    pendingPicker = reply
+    pickerActive = true
+    val timeout = Runnable {
+      if (pendingPicker === reply) {
+        pendingPicker = null
+        reply(failure("android_native_timeout"))
+        // Keep the registry busy until the still-visible OS prompt returns. Its late URI
+        // is deleted by the callback above, rather than handed to another save operation.
+      }
+    }
+    pickerTimeout = timeout
+    main.postDelayed(timeout, ttlMs)
+    try {
+      create.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = mime(args.optString("mime", ""))
+        putExtra(Intent.EXTRA_TITLE, name)
+      })
+    } catch (_: Exception) {
+      pendingPicker = null; pickerActive = false
+      main.removeCallbacks(timeout); pickerTimeout = null
+      reply(failure("mobile_file_handler_unavailable"))
+    }
+  }
+
+  private fun write(args: JSONObject, reply: (JSONObject) -> Unit) {
+    if (writes.size >= 8) { reply(failure("mobile_files_busy")); return }
+    val token = args.optString("requestId", "")
+    val uri = documents.remove(token) ?: run { reply(failure("mobile_file_request_expired")); return }
+    val file = try { checkedFile(args.getString("path")) } catch (_: Exception) {
+      removeDocument(uri); reply(failure("mobile_file_invalid")); return
+    }
+    val operation = WriteOperation(uri)
+    writes[token] = operation
+    worker.execute {
+      val result = try {
+        if (closed || operation.cancelled) error("write cancelled")
+        val expected = file.length()
+        file.inputStream().use { input ->
+          (activity.contentResolver.openOutputStream(uri, "wt") ?: error("output unavailable")).use { output ->
+            val buffer = ByteArray(64 * 1024)
+            var copied = 0L
+            while (true) {
+              if (closed || operation.cancelled) error("write cancelled")
+              val count = input.read(buffer)
+              if (count < 0) break
+              copied += count
+              if (copied > expected) error("source grew")
+              output.write(buffer, 0, count)
+            }
+            if (copied != expected) error("source changed")
+            output.flush()
+          }
+        }
+        if (closed || operation.cancelled) error("write cancelled")
+        ok(JSONObject().put("destination", uri.toString()))
+      } catch (_: Exception) { removeDocument(uri); failure("mobile_file_save_failed") }
+      deleteStaged(file)
+      main.post {
+        writes.remove(token)
+        if (operation.cancelled || closed) { removeDocument(uri); reply(failure("mobile_file_save_failed")) }
+        else reply(result)
+      }
+    }
+  }
+
+  private fun open(args: JSONObject, reply: (JSONObject) -> Unit) {
+    if (viewActive) { reply(failure("mobile_files_busy")); return }
+    val file = checkedFile(args.getString("path"))
+    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.mobileexports", file)
+    viewedFile = file; viewedUri = uri
+    viewActive = true
+    try {
+      view.launch(Intent(Intent.ACTION_VIEW).apply {
+        val declared = mime(args.optString("mime", ""))
+        val resolved = if (declared == "application/octet-stream") {
+          activity.contentResolver.getType(uri)?.let { mime(it) }
+            ?.takeUnless { it == "application/octet-stream" }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase(java.util.Locale.ROOT))
+            ?: declared
+        } else declared
+        setDataAndType(uri, resolved)
+        clipData = ClipData.newRawUri("", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      })
+      main.postDelayed({ if (viewedUri == uri) clearView() }, ttlMs)
+      reply(ok(JSONObject().put("destination", uri.toString())))
+    } catch (_: Exception) { viewActive = false; clearView(); reply(failure("mobile_file_handler_unavailable")) }
+  }
+
+  private fun checkedFile(path: String, enforceReadLimit: Boolean = true): File {
+    if (path.length > 4096 || path.any { it.code < 32 }) error("path")
+    val supplied = File(path)
+    val file = supplied.canonicalFile
+    val folder = file.parentFile ?: error("parent")
+    if (!supplied.isAbsolute || folder.parentFile != root || !folder.name.matches(Regex("[0-9a-f]{32}")) ||
+        !OsConstants.S_ISREG(Os.lstat(supplied.path).st_mode) || !OsConstants.S_ISDIR(Os.lstat(folder.path).st_mode) ||
+        !file.isFile || (enforceReadLimit && file.length() > 64L * 1024 * 1024 * 1024)) error("outside export cache")
+    return file
+  }
+
+  private fun mime(value: String): String = if (value.matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+"))) value else "application/octet-stream"
+  private fun ok(value: JSONObject) = JSONObject().put("ok", true).put("value", value)
+  private fun failure(code: String) = JSONObject().put("ok", false).put("error", code)
+  private fun removeDocument(uri: Uri) {
+    try { DocumentsContract.deleteDocument(activity.contentResolver, uri) } catch (_: Exception) { /* Provider owns unsupported deletion. Never report Saved. */ }
+  }
+  private fun discardDocument(token: String) { documents.remove(token)?.let { removeDocument(it) } }
+  private fun deleteStaged(file: File) {
+    try { val held = checkedFile(file.path, false); held.delete(); held.parentFile?.delete() } catch (_: Exception) { /* Stale sweep retries only owned roots. */ }
+  }
+  private fun clearView() {
+    val uri = viewedUri; val file = viewedFile
+    viewedUri = null; viewedFile = null
+    try { uri?.let { activity.revokeUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } } catch (_: Exception) { /* The OS may already have revoked the grant. */ }
+    file?.let { deleteStaged(it) }
+  }
+  private fun sweepOldFiles() {
+    val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+    root.listFiles()?.forEach { folder ->
+      if (folder.name.matches(Regex("[0-9a-f]{32}")) && folder.canonicalFile.parentFile == root && folder.lastModified() < cutoff) {
+        folder.listFiles()?.forEach { file -> try { deleteStaged(checkedFile(file.path, false)) } catch (_: Exception) {} }
+        folder.delete()
+      }
+    }
+  }
+  fun close() {
+    closed = true
+    writes.values.forEach { it.cancelled = true }
+    pickerTimeout?.let { main.removeCallbacks(it) }; pickerTimeout = null
+    pendingPicker?.invoke(failure("mobile_files_unavailable")); pendingPicker = null
+    documents.keys.toList().forEach { discardDocument(it) }
+    clearView(); create.unregister(); view.unregister(); worker.shutdown()
+  }
+}

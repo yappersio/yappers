@@ -36,6 +36,9 @@ pub trait AndroidDekStore: Send + Sync {
         aad: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError>;
     fn delete(&self, locator: [u8; 32]) -> Result<(), VaultError>;
+    /// Whether the alias exists. A failed native query is an error, never `false`:
+    /// cleanup treats only a definitely absent alias as already discarded.
+    fn contains(&self, locator: [u8; 32]) -> Result<bool, VaultError>;
 }
 
 static STORE: OnceLock<Arc<dyn AndroidDekStore>> = OnceLock::new();
@@ -58,6 +61,8 @@ pub(super) fn system_store() -> Result<Arc<dyn AndroidDekStore>, VaultError> {
     STORE.get().cloned().ok_or(VaultError::ProtectorUnavailable)
 }
 
+/// Deletes an unpublished prepare's new alias. A journaled record may outlive it;
+/// discarding that record later finds the alias absent and counts it as clean.
 pub(super) struct PreparedAlias {
     pub store: Arc<dyn AndroidDekStore>,
     pub locator: [u8; 32],

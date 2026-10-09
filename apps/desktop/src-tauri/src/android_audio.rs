@@ -47,7 +47,9 @@ pub(crate) fn notify_muted(key: u64, muted: bool, idle: bool) {
 pub(crate) fn ended(key: u64) {
     crate::audio::end_android_idle(key);
     if let Some(control) = CONTROL.get() {
-        control.ended(key);
+        // Callers may hold a media mutex on a runtime worker; the native end is key-scoped.
+        let control = control.clone();
+        tauri::async_runtime::spawn_blocking(move || control.ended(key));
     }
 }
 thread_local! { static PURPOSE: std::cell::Cell<(crate::voice_audio::VoiceAudioPurpose,u64)> = const { std::cell::Cell::new((crate::voice_audio::VoiceAudioPurpose::Space,0)) }; }
@@ -232,7 +234,7 @@ impl Drop for AndroidNativeStreams {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_computer_iroh_hub_AndroidVoiceEngine_nativeCapture(
+pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativeCapture(
     env: JNIEnv<'_>,
     _: JObject<'_>,
     id: tauri::tao::platform::android::prelude::jni::sys::jlong,
@@ -252,7 +254,7 @@ pub extern "system" fn Java_computer_iroh_hub_AndroidVoiceEngine_nativeCapture(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_computer_iroh_hub_AndroidVoiceEngine_nativePlayback(
+pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativePlayback(
     env: JNIEnv<'_>,
     _: JObject<'_>,
     id: tauri::tao::platform::android::prelude::jni::sys::jlong,
@@ -267,7 +269,7 @@ pub extern "system" fn Java_computer_iroh_hub_AndroidVoiceEngine_nativePlayback(
     let _ = env.set_short_array_region(&array, 0, &data);
 }
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_computer_iroh_hub_AndroidVoiceEngine_nativeFault(
+pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativeFault(
     _: JNIEnv<'_>,
     _: JObject<'_>,
     id: tauri::tao::platform::android::prelude::jni::sys::jlong,
@@ -278,7 +280,7 @@ pub extern "system" fn Java_computer_iroh_hub_AndroidVoiceEngine_nativeFault(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_computer_iroh_hub_AndroidAudioPlugin_nativeAction(
+pub extern "system" fn Java_io_yappers_app_AndroidAudioPlugin_nativeAction(
     _: JNIEnv<'_>,
     _: JObject<'_>,
     key: tauri::tao::platform::android::prelude::jni::sys::jlong,
@@ -561,7 +563,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
                     }
                 });
             }));
-            let native = api.register_android_plugin("computer.iroh.hub", "AndroidAudioPlugin")?;
+            let native = api.register_android_plugin("io.yappers.app", "AndroidAudioPlugin")?;
             CONTROL
                 .set(Arc::new(Control(native)))
                 .map_err(|_| std::io::Error::other("Android audio already registered"))?;
@@ -572,7 +574,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_computer_iroh_hub_AndroidAudioPlugin_nativeInitialize(
+pub extern "system" fn Java_io_yappers_app_AndroidAudioPlugin_nativeInitialize(
     env: JNIEnv<'_>,
     _: JObject<'_>,
     context: JObject<'_>,
@@ -603,7 +605,7 @@ pub extern "system" fn Java_computer_iroh_hub_AndroidAudioPlugin_nativeInitializ
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_computer_iroh_hub_AndroidAudioPlugin_nativeState(
+pub extern "system" fn Java_io_yappers_app_AndroidAudioPlugin_nativeState(
     _: JNIEnv<'_>,
     _: JObject<'_>,
     foreground: jboolean,

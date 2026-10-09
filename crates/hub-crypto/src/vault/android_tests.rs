@@ -33,6 +33,7 @@ struct FakeStore {
     keys: Mutex<HashMap<[u8; 32], Zeroizing<[u8; 32]>>>,
     fail_wrap: AtomicBool,
     fail_unwrap: AtomicBool,
+    fail_contains: AtomicBool,
 }
 
 impl AndroidDekStore for FakeStore {
@@ -89,6 +90,13 @@ impl AndroidDekStore for FakeStore {
     fn delete(&self, locator: [u8; 32]) -> Result<(), VaultError> {
         self.keys.lock().unwrap().remove(&locator);
         Ok(())
+    }
+
+    fn contains(&self, locator: [u8; 32]) -> Result<bool, VaultError> {
+        if self.fail_contains.load(Ordering::SeqCst) {
+            return Err(VaultError::ProtectorUnavailable);
+        }
+        Ok(self.keys.lock().unwrap().contains_key(&locator))
     }
 }
 
@@ -258,10 +266,9 @@ async fn android_tampered_cleanup_cannot_delete_existing_alias() {
     }
     root.discard_android_credential_with(store.as_ref())
         .unwrap();
-    assert!(
-        root.discard_android_credential_with(store.as_ref())
-            .is_err()
-    );
+    // The alias is gone, so a repeated discard is already clean and touches nothing.
+    root.discard_android_credential_with(store.as_ref())
+        .unwrap();
     assert_eq!(store.keys.lock().unwrap().len(), 1);
     other
         .discard_android_credential_with(store.as_ref())
@@ -288,6 +295,51 @@ async fn android_failed_creation_publication_and_abandonment_cleanup() {
     store.fail_unwrap.store(true, Ordering::SeqCst);
     assert!(prepared.publish().await.is_err());
     assert!(store.keys.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn android_discard_of_a_journaled_record_without_its_alias_is_already_clean() {
+    let store = Arc::new(FakeStore::default());
+    let account = mnemonic().derive_root_signing_key().unwrap().account_id();
+    let device = DeviceKeyBundle::generate(1, &mut Entropy(120)).unwrap();
+    let endpoint = IrohEndpointSecret::from_bytes([8; 32]);
+    let prepared = VaultRecord::prepare_device_android_with(
+        account,
+        &device,
+        &endpoint,
+        &mut Entropy(130),
+        store.clone(),
+    )
+    .unwrap();
+    // The record reaches disk first; then publication fails and the guard drops the alias.
+    let journal = VaultRecord::decode(&prepared.record().encode().unwrap()).unwrap();
+    store.fail_unwrap.store(true, Ordering::SeqCst);
+    assert!(prepared.publish().await.is_err());
+    store.fail_unwrap.store(false, Ordering::SeqCst);
+    assert!(store.keys.lock().unwrap().is_empty());
+    assert!(journal.unlock_device_android_with(store.as_ref()).is_err());
+    // A failed Keystore query is not an absent alias.
+    store.fail_contains.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        journal.discard_device_android_credential_with(
+            account,
+            device.device_id(),
+            1,
+            store.as_ref(),
+        ),
+        Err(VaultError::ProtectorUnavailable)
+    ));
+    assert!(matches!(
+        journal.discard_android_credential_with(store.as_ref()),
+        Err(VaultError::ProtectorUnavailable)
+    ));
+    store.fail_contains.store(false, Ordering::SeqCst);
+    journal
+        .discard_device_android_credential_with(account, device.device_id(), 1, store.as_ref())
+        .unwrap();
+    journal
+        .discard_android_credential_with(store.as_ref())
+        .unwrap();
 }
 
 #[test]
@@ -366,6 +418,9 @@ impl AndroidDekStore for BlockingFakeStore {
         self.inner.delete(locator)?;
         self.deleted.notify_one();
         Ok(())
+    }
+    fn contains(&self, locator: [u8; 32]) -> Result<bool, VaultError> {
+        self.inner.contains(locator)
     }
 }
 

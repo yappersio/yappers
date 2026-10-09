@@ -18,8 +18,9 @@ $align = Join-Path $toolsDirectory.FullName 'zipalign.exe'
 $signer = Join-Path $toolsDirectory.FullName 'apksigner.bat'
 $aapt = Join-Path $toolsDirectory.FullName 'aapt.exe'
 $readElf = Join-Path $AndroidNdk 'toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe'
-$keyStore = Join-Path $env:USERPROFILE '.android/debug.keystore'
-if (!(Test-Path -LiteralPath $keyStore)) { throw 'Existing Android debug keystore is required.' }
+# Gradle signs: the release key from YAPPERS_ANDROID_SIGNING (or ~/.yappers/android-signing.properties),
+# else the debug keystore. See app/build.gradle.kts and scripts/android-create-release-key.ps1.
+$debugSigned = $false
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $kind = if ($Benchmark) { 'benchmark' } else { 'release' }
 $artifacts = Join-Path $workspace "target/mobile-$kind/$stamp"
@@ -49,15 +50,22 @@ try {
         $outputDirectory = Join-Path $frontend "src-tauri/gen/android/app/build/outputs/apk/$flavor/release"
         $outputMetadata = Get-Content -LiteralPath (Join-Path $outputDirectory 'output-metadata.json') -Raw | ConvertFrom-Json
         if ($outputMetadata.variantName -ne "${flavor}Release" -or $outputMetadata.elements.Count -ne 1) { throw 'Unexpected APK output variant.' }
-        $unsigned = Join-Path $outputDirectory $outputMetadata.elements[0].outputFile
-        $aligned = Join-Path $artifacts "$flavor-aligned.apk"
-        $signed = Join-Path $artifacts "yappers-$flavor-$kind.apk"
-        & $align -P 16 4 $unsigned $aligned
-        if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed.' }
-        & $signer sign --ks $keyStore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $signed $aligned
-        if ($LASTEXITCODE -ne 0) { throw 'APK signing failed.' }
-        & $signer verify --verbose $signed *> (Join-Path $artifacts "$flavor-signature.txt")
-        if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
+        $built = Join-Path $outputDirectory $outputMetadata.elements[0].outputFile
+        $signature = & $signer verify --verbose --print-certs $built
+        if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed; Gradle must sign the release.' }
+        $architectureDebugSigned = [bool]($signature -match 'CN=Android Debug')
+        $debugSigned = $debugSigned -or $architectureDebugSigned
+        $suffix = if ($architectureDebugSigned) { '-debugsigned' } else { '' }
+        $signed = Join-Path $artifacts "yappers-$flavor-$kind$suffix.apk"
+        Copy-Item -LiteralPath $built -Destination $signed
+        $signature | Set-Content -LiteralPath (Join-Path $artifacts "$flavor-signature.txt") -Encoding utf8
+        if ($architectureDebugSigned) {
+            Write-Warning '**********************************************************************'
+            Write-Warning "* $flavor APK is DEBUG-SIGNED: no release key was configured."
+            Write-Warning '* It cannot update a properly signed install. Testing only.'
+            Write-Warning '* Create the key with scripts/android-create-release-key.ps1.'
+            Write-Warning '**********************************************************************'
+        }
         & $align -c -P 16 4 $signed
         if ($LASTEXITCODE -ne 0) { throw 'Signed APK alignment verification failed.' }
         $badging = & $aapt dump badging $signed
@@ -85,7 +93,7 @@ try {
         } finally { $archive.Dispose() }
         $manifest += [ordered]@{ architecture = $architecture; path = $signed; bytes = (Get-Item -LiteralPath $signed).Length; sha256 = (Get-FileHash -LiteralPath $signed -Algorithm SHA256).Hash }
     }
-    [ordered]@{ kind = $kind; existingBuild = $PackageOnly.IsPresent; cargoOptimization = 3; cargoDebugInfo = 0; cargoStrip = 'symbols'; androidDebuggable = $false; r8 = $true; debugKeystoreSigned = $true; apks = $manifest } |
+    [ordered]@{ kind = $kind; existingBuild = $PackageOnly.IsPresent; cargoOptimization = 3; cargoDebugInfo = 0; cargoStrip = 'symbols'; androidDebuggable = $false; r8 = $true; debugKeystoreSigned = $debugSigned; apks = $manifest } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $artifacts 'artifacts.json') -Encoding utf8
     Write-Output "Artifacts: $artifacts"
 } finally {
