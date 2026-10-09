@@ -31,4 +31,6 @@ pub use model::{
 pub use repository::{PhysicalBlobClaimInput, PhysicalBlobLeaseInput, PhysicalBlobRepository};
 
 #[cfg(test)]
+mod owner_state_prefix_tests;
+#[cfg(test)]
 mod tests;

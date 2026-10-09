@@ -308,6 +308,33 @@ pub(crate) fn swap_scoped_attachment_mirror_in_write(
     Ok(record)
 }
 
+#[cfg(test)]
+thread_local! {
+    static OWNER_STATE_VISITED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(super) fn reset_owner_state_visited_rows() {
+    OWNER_STATE_VISITED_ROWS.with(|rows| rows.set(0));
+}
+#[cfg(test)]
+pub(super) fn owner_state_visited_rows() -> usize {
+    OWNER_STATE_VISITED_ROWS.with(std::cell::Cell::get)
+}
+
+/// Exclusive successor of the complete blob prefix, independent of owner-key
+/// shape. Using a fixed65-byte upper bound would hide malformed longer keys.
+fn owner_prefix_end(key: PhysicalBlobKey) -> Option<[u8; 32]> {
+    let mut end = *key.as_bytes();
+    for byte in end.iter_mut().rev() {
+        if *byte != u8::MAX {
+            *byte += 1;
+            return Some(end);
+        }
+        *byte = 0;
+    }
+    None
+}
+
 fn owner_state(
     owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: PhysicalBlobKey,
@@ -315,17 +342,27 @@ fn owner_state(
 ) -> Result<(usize, Option<PhysicalBlobServeClass>), PhysicalBlobStoreError> {
     let mut count = 0_usize;
     let mut class = None;
-    for row in owners.iter().map_err(StoreError::from)? {
+    let end = owner_prefix_end(key);
+    let upper = end.as_ref().map_or(std::ops::Bound::Unbounded, |end| {
+        std::ops::Bound::Excluded(end.as_slice())
+    });
+    for row in owners
+        .range((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))
+        .map_err(StoreError::from)?
+    {
+        #[cfg(test)]
+        OWNER_STATE_VISITED_ROWS.with(|rows| rows.set(rows.get().saturating_add(1)));
         let (stored_key, value) = row.map_err(StoreError::from)?;
         let (existing_key, _) = decode_owner_key(stored_key.value())?;
         if existing_key != key {
-            continue;
+            return Err(PhysicalBlobStoreError::InvalidRecord);
         }
         let existing = decode_owner(existing_key, value.value())?;
         if owner_key(existing_key, &existing)? != stored_key.value() {
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
-        if existing_key == key && excluding != Some(stored_key.value()) {
+        // Validate even an excluded row before removing its contribution.
+        if excluding != Some(stored_key.value()) {
             count += 1;
             let existing_class = owner_serve_class(&existing);
             if class.is_some() && existing_class.is_some() && class != existing_class {
