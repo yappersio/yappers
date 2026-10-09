@@ -1183,12 +1183,18 @@ mod tests {
                     hostile.document.delete(ROOT, key.as_str()).unwrap();
                 }
                 1 => {
+                    // A byte-identical put is elided by Automerge. Keep the
+                    // operation id/key but change its canonical signature bytes
+                    // so this fixture really writes over an existing value.
+                    let mut overwritten = signed.clone();
+                    overwritten.device_signature = Ed25519Signature::from_bytes([98; 64]);
+                    assert_ne!(overwritten.device_signature, signed.device_signature);
                     hostile
                         .document
                         .put(
                             ROOT,
                             key.as_str(),
-                            ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+                            ScalarValue::Bytes(encode_canonical_body(&overwritten).unwrap()),
                         )
                         .unwrap();
                 }
