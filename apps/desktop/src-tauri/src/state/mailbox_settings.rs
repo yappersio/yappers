@@ -9,9 +9,10 @@
 //! (`hub_mailbox::MailboxRouteFile`), found in order: the file the
 //! `HUB_OPERATOR_MAILBOX` environment variable names (development and
 //! tests), then `operator-mailbox.json` in the app's resource directory,
-//! which the build bundles when the operator provides one. A file that does
-//! not read, parse or suit the network's transport is logged and treated as
-//! absent; it never stops the app.
+//! which the build bundles when the operator provides one. Android, whose
+//! resources no file path reaches, compiles that same file in instead. A file
+//! that does not read, parse or suit the network's transport is logged and
+//! treated as absent; it never stops the app.
 //!
 //! ## The choice
 //!
@@ -735,7 +736,32 @@ pub(super) fn load_operator_mailbox(
     mode: EndpointMode,
 ) -> Option<DefaultMailboxRoute> {
     let path = path?;
-    let route = MailboxRouteFile::read(path)
+    usable_operator_route(MailboxRouteFile::read(path), path.display(), mode)
+}
+
+/// The operator's route file as the Android build embeds it: an APK's
+/// resources are assets that no file path reaches (`resource_dir` is
+/// `asset://localhost/`), so the one file the desktop bundles is compiled in.
+#[cfg(any(test, target_os = "android"))]
+const EMBEDDED_OPERATOR_MAILBOX: &[u8] = include_bytes!("../../operator/operator-mailbox.json");
+
+/// The embedded operator's mailbox for `mode`'s transport, read like the
+/// bundled file: one that does not parse or suit the transport is logged and none.
+#[cfg(any(test, target_os = "android"))]
+pub(super) fn load_embedded_operator_mailbox(mode: EndpointMode) -> Option<DefaultMailboxRoute> {
+    usable_operator_route(
+        MailboxRouteFile::decode(EMBEDDED_OPERATOR_MAILBOX),
+        "embedded in the build",
+        mode,
+    )
+}
+
+fn usable_operator_route(
+    file: Result<MailboxRouteFile, hub_mailbox::MailboxRouteFileError>,
+    source: impl std::fmt::Display,
+    mode: EndpointMode,
+) -> Option<DefaultMailboxRoute> {
+    let route = file
         .and_then(|route| route.endpoint_addr_for(mode))
         .map_err(|error| error.to_string())
         .and_then(|address| {
@@ -745,8 +771,7 @@ pub(super) fn load_operator_mailbox(
         Ok(route) => Some(route),
         Err(error) => {
             eprintln!(
-                "Hub desktop operator mailbox route {} is unusable and ignored: {error}",
-                path.display()
+                "Hub desktop operator mailbox route {source} is unusable and ignored: {error}"
             );
             None
         }
@@ -1348,6 +1373,18 @@ mod tests {
             operator_mailbox_path(Some(named.clone().into_os_string()), Some(resources.path())),
             Some(named)
         );
+    }
+
+    #[test]
+    fn the_embedded_operator_route_is_the_bundled_file() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/operator/operator-mailbox.json");
+        let bundled = std::fs::read(file).unwrap();
+        assert_eq!(EMBEDDED_OPERATOR_MAILBOX, bundled.as_slice());
+        let embedded = load_embedded_operator_mailbox(EndpointMode::Public).unwrap();
+        let id = endpoint_id(&embedded);
+        let route = MailboxRouteFile::decode(&bundled).unwrap();
+        assert_eq!(data_encoding::HEXLOWER.encode(id.as_bytes()), route.endpoint_id);
+        assert!(load_embedded_operator_mailbox(EndpointMode::LocalOnly).is_some());
     }
 
     #[test]
