@@ -2384,7 +2384,7 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
             .authorize_device(
                 &sibling,
                 endpoint,
-                MailboxInboxId::from_bytes([71; 32]),
+                MailboxInboxId::from_bytes([70; 32]),
                 GovernanceRefs::new(frontier.clone()).unwrap(),
                 1,
             )
