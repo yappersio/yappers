@@ -2542,12 +2542,7 @@ async fn handle_inbound_frame(
         }
         RoomScopedFrameKind::CheckpointPages(_) => Ok(LoopControl::Continue),
         RoomScopedFrameKind::HistoryPull(pull) => {
-            if let Err(error) = serve_history_pull(app, room_id, peer_account_id, queue, peer, pull) {
-                tracing::debug!(?error, "history page unavailable; preserve full-history fallback");
-                let _queued = queue.enqueue_required(RoomScopedFrame {
-                    version: WireVersion::new(), kind: RoomScopedFrameKind::Unsupported { kind: 54 }
-                })?;
-            }
+            answer_history_pull(app, room_id, peer_account_id, queue, peer, pull)?;
             Ok(LoopControl::Continue)
         }
         // RH3b owns matching outstanding requests, admission and local floor
@@ -8268,13 +8263,19 @@ impl HistoryChain {
     }
 }
 
-#[derive(Clone)]
+/// RH3: whether a `HistoryPull` is served. No client sends one yet, so every
+/// pull is answered `Unsupported` at once and the full-history fallback stays.
+/// Serving needs, before this turns on: a merge over a channel's writer chains
+/// that pages past `ROOM_SCOPED_SESSION_NOT_HELD_CHAINS` instead of refusing
+/// (chain tips loaded lazily, floors claimed only for chains it reached), a
+/// per-peer serving budget, and the client that sends pulls and admits pages
+/// (RH3b). A retry is answered by a fresh merge, never a cached page.
+const HISTORY_PULL_SERVING: bool = false;
+
 struct HistoryServe {
     since: u64,
     now_ms: u64,
     expected: Option<HistoryPosition>,
-    last_request: Option<Option<HistoryPosition>>,
-    last_page: Option<hub_core::room_scoped_session::RoomScopedHistoryPage>,
     chains: BTreeMap<PullChain, HistoryChain>,
     heap: BinaryHeap<HistoryKey>,
     lowest_sent: BTreeMap<ChainRef, hub_core::room_scoped_session::RoomScopedHistoryFloor>,
@@ -8292,8 +8293,6 @@ impl HistoryServe {
             since,
             now_ms,
             expected: before,
-            last_request: None,
-            last_page: None,
             chains: BTreeMap::new(),
             heap: BinaryHeap::new(),
             lowest_sent: BTreeMap::new(),
@@ -8396,6 +8395,35 @@ impl HistoryServe {
     }
 }
 
+/// A peer's `HistoryPull`: a page while [`HISTORY_PULL_SERVING`]; otherwise,
+/// or when no page is available, `Unsupported` at once, which keeps the
+/// full-history fallback and starts no merge.
+fn answer_history_pull(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account: AccountId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<(), ScopedSyncError> {
+    let served = HISTORY_PULL_SERVING
+        && serve_history_pull(app, room_id, peer_account, queue, peer, pull)
+            .inspect_err(|error| {
+                tracing::debug!(
+                    ?error,
+                    "history page unavailable; preserve full-history fallback"
+                );
+            })
+            .is_ok();
+    if !served {
+        let _queued = queue.enqueue_required(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Unsupported { kind: 54 },
+        })?;
+    }
+    Ok(())
+}
+
 fn serve_history_pull(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -8448,50 +8476,28 @@ fn serve_history_pull(
         .iter()
         .map(derive_room_scope_id)
         .collect::<Result<_, _>>()?;
+    // Only the exact continuation resumes a merge; a retry starts a fresh one.
     let compatible = peer.history_served.get(&pull.topic).is_some_and(|served| {
         served.since == since
             && served.chains.keys().all(|chain| visible.contains(&chain.0))
-            && (served.expected == pull.before || served.last_request == Some(pull.before))
+            && served.expected == pull.before
     });
-    let mut served = if compatible {
-        peer.history_served[&pull.topic].clone()
+    let served = if compatible {
+        peer.history_served.remove(&pull.topic)
     } else {
-        if peer.history_served.len() >= SCOPED_SYNC_MAX_PULLS
-            && !peer.history_served.contains_key(&pull.topic)
-        {
-            return Err(ScopedSyncError::Protocol("too many served history topics"));
-        }
-        HistoryServe::start(app.store(), &scopes, since, pull.before, now_ms)?
+        None
     };
-    if served.last_request == Some(pull.before)
-        && let Some(page) = &served.last_page
-    {
-        let mut entitlement = objects::ObjectEntitlement::new(peer_account);
-        let mut current_objects = Vec::new();
-        for operation in page.operations.as_slice() {
-            if !history_original_available(app.store(), operation)? {
-                return Err(ScopedSyncError::Protocol(
-                    "history replay no longer has ORIGINAL evidence",
-                ));
-            }
-            if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
-                && entitlement.sends(app, room_id, operation)?
-                && let Some(object) = resolve_object_for_operation(app.store(), operation)?
+    let mut served = match served {
+        Some(served) => served,
+        None => {
+            if peer.history_served.len() >= SCOPED_SYNC_MAX_PULLS
+                && !peer.history_served.contains_key(&pull.topic)
             {
-                current_objects.push(object);
+                return Err(ScopedSyncError::Protocol("too many served history topics"));
             }
+            HistoryServe::start(app.store(), &scopes, since, pull.before, now_ms)?
         }
-        if current_objects.as_slice() != page.objects.as_slice() {
-            return Err(ScopedSyncError::Protocol(
-                "history replay object entitlement or durable data changed",
-            ));
-        }
-        let _queued = queue.enqueue_bulk(RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::HistoryPage(page.clone()),
-        })?;
-        return Ok(());
-    }
+    };
     let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
     let (operations, next) = served.take(app.store(), limit)?;
     let mut entitlement = objects::ObjectEntitlement::new(peer_account);
@@ -8518,10 +8524,8 @@ fn serve_history_pull(
     };
     if queue.enqueue_bulk(RoomScopedFrame {
         version: WireVersion::new(),
-        kind: RoomScopedFrameKind::HistoryPage(page.clone()),
+        kind: RoomScopedFrameKind::HistoryPage(page),
     })? {
-        served.last_request = Some(pull.before);
-        served.last_page = Some(page);
         peer.history_served.insert(pull.topic, served);
     }
     Ok(())
@@ -8534,16 +8538,20 @@ impl HistoryServeProbe {
     pub(super) fn new() -> Self {
         Self(PeerKnowledge::default())
     }
-    pub(super) fn lose_cached_objects(&mut self, topic: RoomScopeId) {
-        let page = self
-            .0
-            .history_served
-            .get_mut(&topic)
-            .unwrap()
-            .last_page
-            .as_mut()
-            .unwrap();
-        page.objects = RoomScopedObjectBatch::new(Vec::new()).unwrap();
+    /// What the session's frame handler answers a pull with.
+    pub(super) fn answer(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        peer: AccountId,
+        queue: &WriterQueue,
+        pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+    ) -> Result<(), ScopedSyncError> {
+        answer_history_pull(app, room, peer, queue, &mut self.0, pull)
+    }
+    /// How many topics' merges this session keeps.
+    pub(super) fn served_topics(&self) -> usize {
+        self.0.history_served.len()
     }
     pub(super) fn request(
         &mut self,

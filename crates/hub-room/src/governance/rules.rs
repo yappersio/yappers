@@ -869,21 +869,26 @@ impl<'a> Ctx<'a> {
                     live &= !view.ended.contains(latest.operation_id);
                 }
                 for current in &changes {
-                    if let Action::Denial(action) = &self.record(*current).action
-                        && action.subject_account_id == account
-                        && self.verdict(*current).is_effective()
-                        && action.grant_operation_id.map_or_else(
-                            || {
-                                self.frontier_contains(
-                                    *current,
-                                    self.graph
-                                        .get(latest.operation_id)
-                                        .expect("retained incarnation"),
-                                )
-                            },
-                            |id| id == latest.operation_id,
-                        )
+                    let Action::Denial(action) = &self.record(*current).action else {
+                        continue;
+                    };
+                    if action.subject_account_id != account
+                        || !self.verdict(*current).is_effective()
                     {
+                        continue;
+                    }
+                    let ends = match action.grant_operation_id {
+                        Some(id) => id == latest.operation_id,
+                        None => {
+                            // A baseline founder may name a record this graph no longer
+                            // holds; peer input must not reach a panic here.
+                            let Some(incarnation) = self.graph.get(latest.operation_id) else {
+                                return Err(dependency());
+                            };
+                            self.frontier_contains(*current, incarnation)
+                        }
+                    };
+                    if ends {
                         live = false;
                     }
                 }

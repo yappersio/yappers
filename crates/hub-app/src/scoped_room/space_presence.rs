@@ -1609,19 +1609,33 @@ impl ScopedSpacePresence {
             .filter(|(_, held)| held.mirror(now_ms))
             .map(|((account, _), _)| *account)
             .collect();
-        if book.sharing.is_on()
-            && !book.offline
-            && room.started > 0
-            && let Some(local) = book.local.as_ref()
-            && let Some(own) = room.own.as_ref()
-            && local.is_current(own)
-            && own.unsigned.account_id == local.account_id
-            && is_live_at(&own.unsigned, now_ms)
-            && own.unsigned.mirror()
-            && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
-        {
-            result.insert(own.unsigned.account_id);
-        }
+        result.extend(own_mirror(&book, room, now_ms));
+        result
+    }
+
+    /// [`Self::mirrored_accounts`] among `accounts` alone: one bounded range of
+    /// each account's devices, never a walk of every held presence.
+    pub(super) fn mirrored_among(
+        &self,
+        room_id: RoomId,
+        accounts: &BTreeSet<AccountId>,
+        now_ms: u64,
+    ) -> BTreeSet<AccountId> {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return BTreeSet::new();
+        };
+        let (first, last) = (DeviceId::from_bytes([0; 32]), DeviceId::from_bytes([u8::MAX; 32]));
+        let mut result: BTreeSet<_> = accounts
+            .iter()
+            .copied()
+            .filter(|account| {
+                room.held
+                    .range((*account, first)..=(*account, last))
+                    .any(|(_, held)| held.mirror(now_ms))
+            })
+            .collect();
+        result.extend(own_mirror(&book, room, now_ms).filter(|own| accounts.contains(own)));
         result
     }
     fn state(&self) -> MutexGuard<'_, PresenceBook> {
@@ -2951,7 +2965,54 @@ impl SessionPresence {
     }
 }
 
+/// The local account, when this device's own live state in `room` offers it as
+/// a mirror.
+fn own_mirror(book: &PresenceBook, room: &RoomBook, now_ms: u64) -> Option<AccountId> {
+    let local = book.local.as_ref()?;
+    let own = room.own.as_ref()?;
+    if book.sharing.is_on()
+        && !book.offline
+        && room.started > 0
+        && local.is_current(own)
+        && own.unsigned.account_id == local.account_id
+        && is_live_at(&own.unsigned, now_ms)
+        && own.unsigned.mirror()
+        && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
+    {
+        Some(own.unsigned.account_id)
+    } else {
+        None
+    }
+}
+
 impl ScopedRoomUseCases {
+    /// [`Self::mirrored_peers`] among `accounts` alone, with the same
+    /// membership and block filters: what a session reconcile asks of its
+    /// candidates and covered peers.
+    pub(super) fn mirrored_among(
+        &self,
+        room_id: RoomId,
+        accounts: &BTreeSet<AccountId>,
+    ) -> BTreeSet<AccountId> {
+        if accounts.is_empty() {
+            return BTreeSet::new();
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return BTreeSet::new();
+        };
+        let Ok(state) = governance::state(&self.app, room_id) else {
+            return BTreeSet::new();
+        };
+        let blocked = super::blocks::blocked_accounts(&self.app);
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .mirrored_among(room_id, accounts, now_ms)
+            .into_iter()
+            .filter(|account| state.is_member(*account) && !blocked.contains(account))
+            .collect()
+    }
+
     /// Fresh verified presence is a routing hint only. Membership and block filters
     /// remain mandatory, and every consumer still verifies the data it fetches.
     pub fn mirrored_peers(&self, room_id: RoomId) -> BTreeSet<AccountId> {

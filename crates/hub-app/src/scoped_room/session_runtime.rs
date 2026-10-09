@@ -4753,7 +4753,13 @@ fn reconcile_targets_with_budget(
         recent_first.sort_by_key(|key| Reverse(recent.get(key).copied()));
         shuffle_randomly(&mut rest);
         recent_first.extend(rest);
-        let mirrors = app.scoped_rooms().mirrored_peers(room_id);
+        // Only these candidates and the covered peers are ever asked about.
+        let asked: BTreeSet<AccountId> = recent_first
+            .iter()
+            .filter_map(|key| key.1.member())
+            .chain(covered.iter().copied())
+            .collect();
+        let mirrors = app.scoped_rooms().mirrored_among(room_id, &asked);
         if !mirrors.is_empty() {
             // Never replace an available non-mirror safety link with a hint.
             // Small B2 allocations/visits stay non-mirror; this does not enlarge

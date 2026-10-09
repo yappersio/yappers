@@ -3047,9 +3047,47 @@ async fn a_lane_gap_closed_by_reordering_asks_nobody() {
     drop(lone);
 }
 
+/// RH3: no client sends a `HistoryPull` yet, so a member's pull is answered
+/// `Unsupported` at once: no merge starts and the session keeps nothing.
+#[tokio::test]
+async fn history_pull_is_answered_unsupported_while_serving_is_off() {
+    use hub_core::room_scoped_session::RoomScopedHistoryPull;
+    let owner = TestAccount::create("rh3-off-owner").await;
+    let member = TestAccount::create("rh3-off-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "history", 3000)
+        .unwrap();
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut probe = sync::HistoryServeProbe::new();
+    probe
+        .answer(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            RoomScopedHistoryPull {
+                topic: channel_topic(room_id, channel_id),
+                since_ms: 0,
+                before: None,
+                max_ops: 64,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        frames.try_recv().unwrap().frame.kind,
+        RoomScopedFrameKind::Unsupported { kind: 54 }
+    ));
+    assert!(frames.try_recv().is_err(), "no history page is served");
+    assert_eq!(probe.served_topics(), 0, "no merge is kept for the session");
+}
+
 /// RH3a: real durable ChainPositions, objects and WriterQueue. A retry
-/// returns the same page; its continuation returns older lane positions,
-/// and unreadable topics never yield a history page.
+/// returns the same page, merged afresh; its continuation returns older lane
+/// positions, and unreadable topics never yield a history page.
 #[tokio::test]
 async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gates() {
     use hub_core::room_scoped_session::{RoomScopedHistoryPage, RoomScopedHistoryPull};
@@ -3148,7 +3186,7 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
             room_id,
             member.account_id(),
             &queue,
-            continuation.clone(),
+            continuation,
         )
         .unwrap();
     match frames.try_recv().unwrap().frame.kind {
@@ -3172,24 +3210,6 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
         }
         other => panic!("expected final page, got {other:?}"),
     }
-    // Cached envelope objects are not authority or current availability:
-    // make the cached page older than the actual durable object view.
-    probe.lose_cached_objects(topic);
-    assert!(
-        probe
-            .request(
-                &owner.app,
-                room_id,
-                member.account_id(),
-                &queue,
-                continuation
-            )
-            .is_err()
-    );
-    assert!(
-        frames.try_recv().is_err(),
-        "a stale-object replay must enqueue no page"
-    );
     assert!(
         probe
             .request(
