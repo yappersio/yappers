@@ -272,13 +272,16 @@ impl AudioWorkerStreams for IosNativeStreams {
 }
 impl Drop for IosNativeStreams {
     fn drop(&mut self) {
+        // The command handler reads the native handle while holding this lock.
+        // Close under the same lock so a route query cannot race disposal.
+        let mut lock = active()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe {
             yappers_voice_close(self.handle.as_ptr());
         }
-        if let Ok(mut lock) = active().lock() {
-            if lock.as_ref().is_some_and(|current| current.key == self.key) {
-                *lock = None;
-            }
+        if lock.as_ref().is_some_and(|current| current.key == self.key) {
+            *lock = None;
         }
     }
 }
