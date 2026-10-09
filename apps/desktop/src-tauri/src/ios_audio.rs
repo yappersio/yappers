@@ -3,9 +3,10 @@
 use std::{
     ffi::c_void,
     ptr::NonNull,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
+use hub_app::LiveAudioMediaHandle;
 use hub_audio_platform::{
     AudioCallbackReport, AudioPlatformError, AudioSampleFormat, AudioStreamFault,
     AudioWorkerStreams, NativeAudioBuffers, SelectedAudioDevices,
@@ -66,6 +67,7 @@ struct Active {
     key: u64,
     handle: usize,
     started: bool,
+    media: Option<Weak<LiveAudioMediaHandle>>,
 }
 static ACTIVE: OnceLock<Mutex<Option<Active>>> = OnceLock::new();
 fn active() -> &'static Mutex<Option<Active>> {
@@ -126,6 +128,7 @@ pub(crate) fn route_state(
         aec_available: Some(true),
         aec_enabled: Some(current.started),
         capture_active: current.started,
+        muted: crate::mobile_audio_commands::ios_live_muted(current.media.as_ref()),
         ..Default::default()
     })
 }
@@ -143,6 +146,7 @@ impl IosNativeStreams {
         selection: &VoiceDeviceSelection,
         purpose: VoiceAudioPurpose,
         key: u64,
+        media: Option<Weak<LiveAudioMediaHandle>>,
     ) -> Result<Self, VoiceAudioError> {
         if key == 0
             || selection
@@ -189,6 +193,7 @@ impl IosNativeStreams {
             key,
             handle: handle.as_ptr() as usize,
             started: false,
+            media,
         });
         Ok(Self {
             key,
@@ -208,15 +213,17 @@ impl IosNativeStreams {
     }
     pub(crate) fn open_for_current(
         selection: &VoiceDeviceSelection,
+        media: Weak<LiveAudioMediaHandle>,
     ) -> Result<Self, VoiceAudioError> {
         let (purpose, key) = PURPOSE.with(|value| value.get());
-        Self::open(selection, purpose, key)
+        Self::open(selection, purpose, key, Some(media))
     }
     pub(crate) fn open_test(selection: &VoiceDeviceSelection) -> Result<Self, VoiceAudioError> {
         Self::open(
             selection,
             VoiceAudioPurpose::MicrophoneTest,
             crate::voice_audio::next_audio_session(),
+            None,
         )
     }
 }

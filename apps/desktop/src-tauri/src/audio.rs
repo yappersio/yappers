@@ -269,7 +269,10 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         let streams =
             crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
         #[cfg(target_os = "ios")]
-        let streams = crate::ios_audio::IosNativeStreams::open_for_current(selection)?;
+        let streams = crate::ios_audio::IosNativeStreams::open_for_current(
+            selection,
+            Arc::downgrade(&media),
+        )?;
         let bridge = HubDesktopAudioBridge {
             #[cfg(target_os = "android")]
             idle: android_idle(&media, &gate, crate::android_audio::current_session())?,
