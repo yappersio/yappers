@@ -13,7 +13,7 @@ fn state_error(error: impl std::error::Error + Send + Sync + 'static) -> Profile
 }
 
 /// The one current-participant gate for serving, initial fetch, and post-transfer keep.
-fn participants(
+pub(crate) fn participants(
     app: &HubApp,
     local: AccountId,
     local_endpoint: IrohEndpointId,
@@ -102,7 +102,7 @@ fn participants(
     Ok(endpoints)
 }
 
-pub(super) fn authorize(
+pub(crate) fn authorize(
     app: &HubApp,
     owner: AccountId,
     provider: IrohEndpointId,

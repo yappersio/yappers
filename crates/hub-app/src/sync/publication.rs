@@ -1,4 +1,4 @@
-use hub_core::ids::GovernanceOpId;
+use hub_core::{governance::SignedOp, ids::GovernanceOpId};
 use hub_crypto::LocallyAuthoredSourceOperation;
 use hub_store::{SourceAppendOutcome, SourceHead, SourceSelector, SourceStoreError, Store};
 
@@ -339,6 +339,48 @@ impl<'app> LocalDocumentUseCases<'app> {
             limits,
         )
     }
+
+    /// P-ACCOUNT-BACKUP adoption: merges verified original signed operations into the account
+    /// document they were authored in, as sibling sync would, under the document's owner.
+    /// Merging authorizes nothing; the account reduction still checks every record.
+    pub(crate) fn merge_carried_operations(
+        &self,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        operations: &[SignedOp],
+    ) -> Result<CarriedOperationsMerge, PublicationError> {
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let registry = DocumentRegistry::new(self.app.store());
+        let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
+        let mut merge = CarriedOperationsMerge::default();
+        for operation in operations {
+            // A refused record leaves the document as it was; the others still merge.
+            match persisted.document_mut().append(operation) {
+                Ok(AppendOutcome::Inserted) => merge.inserted += 1,
+                Ok(AppendOutcome::AlreadyPresent) => {}
+                Err(_) => merge.refused += 1,
+            }
+        }
+        if merge.inserted > 0 {
+            registry.persist_and_clear_peer_states(&mut persisted)?;
+        }
+        Ok(merge)
+    }
+}
+
+/// What one [`LocalDocumentUseCases::merge_carried_operations`] call did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CarriedOperationsMerge {
+    pub(crate) inserted: usize,
+    pub(crate) refused: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

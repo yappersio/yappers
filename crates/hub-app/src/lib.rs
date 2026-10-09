@@ -5,6 +5,14 @@ mod account_backup;
 mod account_state_export;
 pub use account_state_export::{
     AccountStateExportError, AccountStateExportSaveOutcome, PendingAccountStateExport,
+    StagedAccountStateExport,
+};
+mod account_backup_buddies;
+pub use account_backup_buddies::{BackupBuddiesStatus, BackupBuddy, BackupBuddyError};
+mod account_state_import;
+pub use account_state_import::{
+    AccountBackupAdoption, AccountBackupImportError, AccountBackupVersionRelation,
+    read_account_backup_file,
 };
 mod account_checkpoint;
 mod account_core_recovery;
@@ -616,6 +624,8 @@ pub struct HubApp {
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
+    /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
+    backup_buddy_wake: tokio::sync::Notify,
     physical_blob_operations: tokio::sync::Mutex<()>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     dm_attachment_audience_owner: Mutex<std::sync::Weak<dm_attachment_audience::DmServeContext>>,
@@ -770,6 +780,7 @@ impl HubApp {
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
+            backup_buddy_wake: tokio::sync::Notify::new(),
             physical_blob_operations: tokio::sync::Mutex::new(()),
             physical_gc_recovery_cursor: Mutex::new(None),
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),

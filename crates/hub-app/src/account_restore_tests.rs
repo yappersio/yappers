@@ -478,16 +478,27 @@ struct JoinedFriendRestoreFixture {
     mailbox: crate::DefaultMailboxRoute,
     nonce: [u8; 32],
     old_governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    /// The lost device's exported backup, when the fixture was asked for one.
+    owner_backup: Option<Vec<u8>>,
 }
 
 #[cfg(windows)]
 async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
-    joined_friend_restore_fixture_with_mailbox(None).await
+    joined_friend_restore_fixture_with(None, false).await
 }
 
 #[cfg(windows)]
 async fn joined_friend_restore_fixture_with_mailbox(
     override_mailbox: Option<crate::DefaultMailboxRoute>,
+) -> JoinedFriendRestoreFixture {
+    joined_friend_restore_fixture_with(override_mailbox, false).await
+}
+
+/// With `backup`, the lost device first sets a profile and exports an account backup.
+#[cfg(windows)]
+async fn joined_friend_restore_fixture_with(
+    override_mailbox: Option<crate::DefaultMailboxRoute>,
+    backup: bool,
 ) -> JoinedFriendRestoreFixture {
     use hub_core::{restore_locator::RecoveryHolderHint, wire::WireVersion};
     use hub_net::{EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, write_wire_body};
@@ -509,6 +520,39 @@ async fn joined_friend_restore_fixture_with_mailbox(
         .create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
         .unwrap();
     let old_identity = owner.store().local_identity().unwrap().unwrap();
+    let owner_backup = if backup {
+        owner
+            .profile_authoring()
+            .set(
+                owner.unlock_local_device_windows().unwrap().signing_device(),
+                crate::ProfileUpdate {
+                    display_name: hub_core::bounded::BoundedString::new(
+                        "Restored from backup".to_owned(),
+                    )
+                    .unwrap(),
+                    about: None,
+                    status: None,
+                    avatar: crate::ProfileAvatarUpdate::Remove,
+                    banner: crate::ProfileBannerUpdate::Remove,
+                },
+                now(),
+            )
+            .unwrap();
+        let root = owner.unlock_local_root_platform_user().await.unwrap();
+        let exported = owner
+            .export_account_state(
+                Some(&root),
+                backup_fixture_preferences(),
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap()
+            .bytes()
+            .to_vec();
+        root.lock();
+        Some(exported)
+    } else {
+        None
+    };
     let owner_node = owner
         .unlock_local_device_windows()
         .unwrap()
@@ -673,7 +717,90 @@ async fn joined_friend_restore_fixture_with_mailbox(
         mailbox,
         nonce,
         old_governance,
+        owner_backup,
     }
+}
+
+#[cfg(windows)]
+fn backup_fixture_preferences() -> hub_core::account_state_export::ExportPreferences {
+    use hub_core::bounded::{BoundedString, BoundedVec};
+    hub_core::account_state_export::ExportPreferences {
+        language: BoundedString::new("en".to_owned()).unwrap(),
+        theme: BoundedString::new("dark".to_owned()).unwrap(),
+        requests_with_code: None,
+        requests_from_spaces: None,
+        protect_trusted_friends: None,
+        nicknames: BoundedVec::new(Vec::new()).unwrap(),
+        spaces: BoundedVec::new(Vec::new()).unwrap(),
+        desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+        ext: hub_core::codec::OpaqueExtensions::default(),
+    }
+}
+
+/// R-PAIR-5 then P-ACCOUNT-BACKUP: the restored device adopts the lost device's exported
+/// file. Its original profile record verifies under the recovered governance and applies;
+/// nothing in the file authorizes a device or changes the recovered governance.
+#[cfg(windows)]
+#[tokio::test]
+async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() {
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = joined_friend_restore_fixture_with(None, true).await;
+        let backup = fixture.owner_backup.clone().unwrap();
+        let restored = &fixture.restored;
+        let identity = restored.store().local_identity().unwrap().unwrap();
+        let frontier = restored
+            .store()
+            .governance()
+            .frontier(identity.account_id())
+            .unwrap();
+        let root = restored.unlock_local_root_platform_user().await.unwrap();
+        let adoption = restored
+            .adopt_account_backup(Some(&root), &backup)
+            .unwrap();
+        assert_eq!(
+            adoption.relation,
+            crate::AccountBackupVersionRelation::NoKnownFloor
+        );
+        assert!(adoption.account_records_merged > 0);
+        assert!(adoption.preferences.is_some());
+        let view = restored
+            .current_account_view(identity.account_id())
+            .unwrap();
+        assert_eq!(
+            view.snapshot.id_body.profile.unwrap().display_name.as_str(),
+            "Restored from backup"
+        );
+        assert_eq!(restored.store().local_identity().unwrap(), Some(identity));
+        assert_eq!(
+            restored
+                .store()
+                .governance()
+                .frontier(identity.account_id())
+                .unwrap(),
+            frontier
+        );
+        // The next export of the restored device reserves above the adopted version.
+        let floor = restored
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap()
+            .signed_floor
+            .unwrap();
+        assert_eq!(floor.version, adoption.version);
+        assert!(
+            restored
+                .finish_account_backup_adoption(adoption.ciphertext_hash)
+                .unwrap()
+        );
+        root.lock();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+        fixture.runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[cfg(windows)]

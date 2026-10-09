@@ -1,0 +1,479 @@
+//! The account-backup exchange over `ALPN_ACCOUNT_BACKUP`: one request and one response per
+//! connection, a file following either as chunk frames. A friend's MEET and OFFER are served
+//! only to an endpoint of that accepted, unblocked friend; RETRIEVE only for the owner's root.
+use std::{fmt, sync::Arc, time::Duration};
+
+use hub_core::{
+    account_backup::MAX_ACCOUNT_BACKUP_BYTES,
+    account_backup_buddy::{
+        BACKUP_FILE_CHUNK_BYTES, BackupBuddyRequest, BackupBuddyResponse, BackupFileChunk,
+        BackupHeldCopy, BackupRetrieveUnsigned, SignedBackupTrust, backup_file_chunks,
+        backup_possession_proof,
+    },
+    bounded::BoundedBytes,
+    codec::OpaqueExtensions,
+    ids::{AccountId, IrohEndpointId},
+    wire::{BackupBuddyOutcome, BackupBuddyRequestKind, WireVersion},
+};
+use hub_crypto::{
+    EntropySource, OsEntropy, RootSigningKey,
+    account_backup::{verify_account_backup, verify_backup_retrieve},
+};
+use hub_net::{
+    HubBiStream, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint,
+    IrohEndpointAddr, ProtocolAcceptError, read_wire_body, write_wire_body,
+};
+use hub_store::{BackupHolderCheck, HeldBackupMeta};
+
+use crate::HubApp;
+
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BackupExchangeError {
+    #[error(transparent)]
+    Frame(#[from] hub_net::FrameIoError),
+    #[error(transparent)]
+    Connect(#[from] hub_net::HubConnectError),
+    #[error(transparent)]
+    Stream(#[from] hub_net::HubStreamError),
+    #[error(transparent)]
+    Entropy(#[from] hub_crypto::EntropyError),
+    #[error("backup exchange peer is not authorized")]
+    Unauthorized,
+    #[error("backup exchange message is invalid")]
+    Invalid,
+    #[error("backup exchange state is unavailable")]
+    State,
+    #[error("no device of the backup buddy answered")]
+    Unreachable,
+}
+
+/// What one meeting with a buddy established.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MeetOutcome {
+    /// The buddy proved it holds this account's newest backup.
+    Verified,
+    /// Statements were exchanged; there is no mutual trust or no backup to hand out.
+    Exchanged,
+    /// The buddy refused the newest backup or failed the challenge after receiving it.
+    Refused,
+}
+
+pub(crate) struct BackupBuddyHandler {
+    app: Arc<HubApp>,
+    local: AccountId,
+    local_endpoint: IrohEndpointId,
+}
+
+impl fmt::Debug for BackupBuddyHandler {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BackupBuddyHandler")
+            .field("alpn", &hub_core::ALPN_ACCOUNT_BACKUP)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BackupBuddyHandler {
+    pub(crate) fn new(app: Arc<HubApp>, local: AccountId, local_endpoint: IrohEndpointId) -> Self {
+        Self {
+            app,
+            local,
+            local_endpoint,
+        }
+    }
+
+    async fn serve(&self, connection: HubConnection) -> Result<(), BackupExchangeError> {
+        let remote = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
+        let mut stream = connection.accept_bi().await?;
+        let request: BackupBuddyRequest = read_wire_body(stream.recv_mut(), CONTROL_TIMEOUT).await?;
+        let file = match request.file_len {
+            0 => None,
+            length => Some(read_file(&mut stream, length).await?),
+        };
+        stream.require_request_end(CONTROL_TIMEOUT).await?;
+        let app = Arc::clone(&self.app);
+        let (local, local_endpoint) = (self.local, self.local_endpoint);
+        // Store reads and the possession hash run off the networking task.
+        let (response, file) = tokio::task::spawn_blocking(move || {
+            answer(&app, local, local_endpoint, remote, request, file, now_ms())
+        })
+        .await
+        .map_err(|_| BackupExchangeError::State)??;
+        write_wire_body(stream.send_mut(), &response, CONTROL_TIMEOUT).await?;
+        if let Some(file) = file {
+            write_file(&mut stream, &file).await?;
+        }
+        stream.finish_response(CONTROL_TIMEOUT).await?;
+        Ok(())
+    }
+}
+
+impl HubProtocolHandler for BackupBuddyHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        self.serve(connection)
+            .await
+            .map_err(ProtocolAcceptError::from_err)
+    }
+}
+
+fn answer(
+    app: &HubApp,
+    local: AccountId,
+    local_endpoint: IrohEndpointId,
+    remote: IrohEndpointId,
+    request: BackupBuddyRequest,
+    file: Option<Vec<u8>>,
+    now_ms: u64,
+) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+    let buddies = app.store().backup_buddies();
+    if request.kind == BackupBuddyRequestKind::RETRIEVE {
+        let retrieve = request.retrieve.ok_or(BackupExchangeError::Invalid)?;
+        verify_backup_retrieve(&retrieve, remote, local_endpoint)
+            .map_err(|_| BackupExchangeError::Unauthorized)?;
+        let owner = retrieve.unsigned.owner;
+        // A device never serves its own account's copy to a claimant of that account.
+        let held = if owner == local {
+            None
+        } else {
+            buddies
+                .held_file(owner)
+                .map_err(|_| BackupExchangeError::State)?
+        };
+        return Ok(match held {
+            Some((held, file)) => (
+                response(
+                    BackupBuddyOutcome::OK,
+                    None,
+                    Some(held_copy(&held, owner, local, &request.nonce, &file)),
+                    file.len(),
+                ),
+                Some(file),
+            ),
+            None => (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None),
+        });
+    }
+    let trust = request.trust.ok_or(BackupExchangeError::Invalid)?;
+    let requester = trust.unsigned.grantor;
+    if trust.unsigned.grantee != local {
+        return Err(BackupExchangeError::Invalid);
+    }
+    crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
+        .map_err(|_| BackupExchangeError::Unauthorized)?;
+    buddies
+        .record_trust(local, &trust)
+        .map_err(|_| BackupExchangeError::Invalid)?;
+    let standing = buddies
+        .trust(local, requester)
+        .map_err(|_| BackupExchangeError::State)?;
+    if !standing.mutual() {
+        let refused = response(BackupBuddyOutcome::NOT_TRUSTED, standing.own, None, 0);
+        return Ok((refused, None));
+    }
+    if let Some(file) = file {
+        // A stale, conflicting or invalid offer keeps the last valid copy.
+        if buddies.hold(local, requester, &file, now_ms).is_err() {
+            let refused = response(BackupBuddyOutcome::REFUSED, standing.own, None, 0);
+            return Ok((refused, None));
+        }
+    }
+    let held = buddies
+        .held_file(requester)
+        .map_err(|_| BackupExchangeError::State)?
+        .map(|(held, file)| held_copy(&held, requester, local, &request.nonce, &file));
+    if held.is_some() {
+        buddies
+            .mark_challenged(requester, now_ms)
+            .map_err(|_| BackupExchangeError::State)?;
+    }
+    Ok((response(BackupBuddyOutcome::OK, standing.own, held, 0), None))
+}
+
+fn held_copy(
+    held: &HeldBackupMeta,
+    owner: AccountId,
+    holder: AccountId,
+    nonce: &[u8; 32],
+    file: &[u8],
+) -> BackupHeldCopy {
+    BackupHeldCopy {
+        backup_version: held.backup_version,
+        ciphertext_hash: held.ciphertext_hash,
+        proof: backup_possession_proof(owner, holder, nonce, file),
+    }
+}
+
+fn response(
+    outcome: BackupBuddyOutcome,
+    trust: Option<SignedBackupTrust>,
+    held: Option<BackupHeldCopy>,
+    file_len: usize,
+) -> BackupBuddyResponse {
+    BackupBuddyResponse {
+        version: WireVersion::new(),
+        outcome,
+        trust,
+        held,
+        file_len: file_len as u32,
+        ext: OpaqueExtensions::default(),
+    }
+}
+
+/// Meets `peer`: exchanges trust statements, challenges the copy it holds of this account's
+/// newest backup, and hands over that backup when the copy is missing, stale or wrong.
+pub(super) async fn meet(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    peer: AccountId,
+    now_ms: u64,
+) -> Result<MeetOutcome, BackupExchangeError> {
+    let identity = app
+        .store()
+        .local_identity()
+        .map_err(|_| BackupExchangeError::State)?
+        .ok_or(BackupExchangeError::State)?;
+    let local = identity.account_id();
+    let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+    let own = app
+        .store()
+        .backup_buddies()
+        .trust(local, peer)
+        .map_err(|_| BackupExchangeError::State)?
+        .own
+        .ok_or(BackupExchangeError::Unauthorized)?;
+    let reader = Arc::clone(app);
+    let own_copy = tokio::task::spawn_blocking(move || {
+        reader.store().backup_buddies().held_file(local)
+    })
+    .await
+    .map_err(|_| BackupExchangeError::State)?
+    .map_err(|_| BackupExchangeError::State)?;
+    let providers = crate::profile_photo::participants(app, local, local_endpoint, peer, None)
+        .map_err(|_| BackupExchangeError::Unauthorized)?;
+    for provider in providers {
+        let Ok(address) = crate::profile_photo::provider_address(app, local, peer, provider)
+        else {
+            continue;
+        };
+        let attempt = meet_device(app, endpoint, address, local, peer, &own, own_copy.as_ref());
+        if let Ok(outcome) = attempt.await {
+            if outcome == MeetOutcome::Verified
+                && let Some((held, _)) = &own_copy
+            {
+                app.store()
+                    .backup_buddies()
+                    .record_holder_check(BackupHolderCheck {
+                        holder: peer,
+                        backup_version: held.backup_version,
+                        ciphertext_hash: held.ciphertext_hash,
+                        verified_at_ms: now_ms,
+                    })
+                    .map_err(|_| BackupExchangeError::State)?;
+            }
+            return Ok(outcome);
+        }
+    }
+    Err(BackupExchangeError::Unreachable)
+}
+
+async fn meet_device(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    address: IrohEndpointAddr,
+    local: AccountId,
+    peer: AccountId,
+    own: &SignedBackupTrust,
+    own_copy: Option<&(HeldBackupMeta, Vec<u8>)>,
+) -> Result<MeetOutcome, BackupExchangeError> {
+    let nonce = fresh_nonce()?;
+    let (response, _) = exchange(
+        endpoint,
+        address.clone(),
+        &request(BackupBuddyRequestKind::MEET, Some(own.clone()), nonce, 0, None),
+        None,
+    )
+    .await?;
+    if let Some(trust) = &response.trust {
+        if trust.unsigned.grantor != peer || trust.unsigned.grantee != local {
+            return Err(BackupExchangeError::Invalid);
+        }
+        app.store()
+            .backup_buddies()
+            .record_trust(local, trust)
+            .map_err(|_| BackupExchangeError::Invalid)?;
+    }
+    let Some((held, file)) = own_copy.filter(|_| response.outcome == BackupBuddyOutcome::OK)
+    else {
+        return Ok(MeetOutcome::Exchanged);
+    };
+    if proves(response.held, held, local, peer, &nonce, file) {
+        return Ok(MeetOutcome::Verified);
+    }
+    let nonce = fresh_nonce()?;
+    let offer = request(
+        BackupBuddyRequestKind::OFFER,
+        Some(own.clone()),
+        nonce,
+        file.len(),
+        None,
+    );
+    let (response, _) = exchange(endpoint, address, &offer, Some(file.as_slice())).await?;
+    // An installation is followed by a fresh challenge over the stored copy.
+    Ok(
+        if response.outcome == BackupBuddyOutcome::OK
+            && proves(response.held, held, local, peer, &nonce, file)
+        {
+            MeetOutcome::Verified
+        } else {
+            MeetOutcome::Refused
+        },
+    )
+}
+
+/// The holder answered this exact challenge over this exact version of the file.
+fn proves(
+    answer: Option<BackupHeldCopy>,
+    held: &HeldBackupMeta,
+    owner: AccountId,
+    holder: AccountId,
+    nonce: &[u8; 32],
+    file: &[u8],
+) -> bool {
+    answer.is_some_and(|answer| {
+        answer.backup_version == held.backup_version
+            && answer.ciphertext_hash == held.ciphertext_hash
+            && answer.proof == backup_possession_proof(owner, holder, nonce, file)
+    })
+}
+
+/// Asks the holder at `candidate` -- found while restoring from the recovery words -- for the
+/// copy it holds of `owner`'s backup, with a request the recovered root signs for this
+/// `claimant` endpoint. A verified copy goes to the adoption journal unless a copy at least
+/// as new is already there. Returns whether one was kept.
+pub(crate) async fn retrieve_backup_for_restore(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    candidate: IrohEndpointAddr,
+    root: &RootSigningKey,
+    claimant: IrohEndpointId,
+) -> bool {
+    let attempt = async {
+        let nonce = fresh_nonce()?;
+        let owner = root.account_id();
+        let retrieve = root
+            .sign_backup_retrieve(BackupRetrieveUnsigned {
+                version: WireVersion::new(),
+                owner,
+                holder_endpoint_id: IrohEndpointId::from_bytes(*candidate.id.as_bytes()),
+                claimant_endpoint_id: claimant,
+                nonce,
+                ext: OpaqueExtensions::default(),
+            })
+            .map_err(|_| BackupExchangeError::Invalid)?;
+        let retrieve = request(BackupBuddyRequestKind::RETRIEVE, None, nonce, 0, Some(retrieve));
+        let (response, file) = exchange(endpoint, candidate, &retrieve, None).await?;
+        let (Some(held), Some(file)) = (response.held, file) else {
+            return Ok(false);
+        };
+        let verified = verify_account_backup(&file, owner)
+            .map_err(|_| BackupExchangeError::Invalid)?;
+        if verified.envelope().unsigned.metadata.backup_version != held.backup_version
+            || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
+        {
+            return Err(BackupExchangeError::Invalid);
+        }
+        app.offer_retrieved_backup_for_restore(&file)
+            .map_err(|_| BackupExchangeError::State)
+    };
+    attempt.await.unwrap_or(false)
+}
+
+fn request(
+    kind: BackupBuddyRequestKind,
+    trust: Option<SignedBackupTrust>,
+    nonce: [u8; 32],
+    file_len: usize,
+    retrieve: Option<hub_core::account_backup_buddy::SignedBackupRetrieve>,
+) -> BackupBuddyRequest {
+    BackupBuddyRequest {
+        version: WireVersion::new(),
+        kind,
+        trust,
+        nonce,
+        file_len: file_len as u32,
+        retrieve,
+        ext: OpaqueExtensions::default(),
+    }
+}
+
+async fn exchange(
+    endpoint: &IrohEndpoint,
+    address: IrohEndpointAddr,
+    request: &BackupBuddyRequest,
+    file: Option<&[u8]>,
+) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+    let connection = HubDialer::new(HubProtocol::AccountBackup)
+        .connect(endpoint, address)
+        .await?;
+    let mut stream = connection.open_bi().await?;
+    write_wire_body(stream.send_mut(), request, CONTROL_TIMEOUT).await?;
+    if let Some(file) = file {
+        write_file(&mut stream, file).await?;
+    }
+    stream.finish_request()?;
+    let response: BackupBuddyResponse = read_wire_body(stream.recv_mut(), CHUNK_TIMEOUT).await?;
+    let file = match response.file_len {
+        0 => None,
+        length => Some(read_file(&mut stream, length).await?),
+    };
+    stream.require_response_end(CONTROL_TIMEOUT).await?;
+    Ok((response, file))
+}
+
+async fn write_file(stream: &mut HubBiStream, file: &[u8]) -> Result<(), BackupExchangeError> {
+    for piece in file.chunks(BACKUP_FILE_CHUNK_BYTES) {
+        let chunk = BackupFileChunk {
+            version: WireVersion::new(),
+            bytes: BoundedBytes::new(piece.to_vec()).map_err(|_| BackupExchangeError::Invalid)?,
+            ext: OpaqueExtensions::default(),
+        };
+        write_wire_body(stream.send_mut(), &chunk, CHUNK_TIMEOUT).await?;
+    }
+    Ok(())
+}
+
+/// Reads exactly the chunks a `length`-byte file takes; every chunk but the last is full.
+async fn read_file(stream: &mut HubBiStream, length: u32) -> Result<Vec<u8>, BackupExchangeError> {
+    if length as usize > MAX_ACCOUNT_BACKUP_BYTES {
+        return Err(BackupExchangeError::Invalid);
+    }
+    let chunks = backup_file_chunks(length);
+    let mut file = Vec::with_capacity(length as usize);
+    for index in 0..chunks {
+        let chunk: BackupFileChunk = read_wire_body(stream.recv_mut(), CHUNK_TIMEOUT).await?;
+        let expected = if index + 1 == chunks {
+            length as usize - index * BACKUP_FILE_CHUNK_BYTES
+        } else {
+            BACKUP_FILE_CHUNK_BYTES
+        };
+        if chunk.bytes.len() != expected {
+            return Err(BackupExchangeError::Invalid);
+        }
+        file.extend_from_slice(chunk.bytes.as_slice());
+    }
+    Ok(file)
+}
+
+fn fresh_nonce() -> Result<[u8; 32], BackupExchangeError> {
+    let mut nonce = [0; 32];
+    OsEntropy.fill(&mut nonce)?;
+    Ok(nonce)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}

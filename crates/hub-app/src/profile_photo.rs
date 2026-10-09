@@ -77,6 +77,8 @@ use custody::{photo_path, verify};
 pub(crate) use custody::{read_photo, store_photo};
 pub(crate) use protocol::ProfilePhotoHandler;
 pub use protocol::fetch_profile_photo;
+// The account-backup exchange authorizes and dials friends exactly as photo transfers do.
+pub(crate) use protocol::{authorize, participants, provider_address};
 pub(crate) use recovery::ProfilePhotoRuntime;
 #[cfg(test)]
 use recovery::*;
@@ -86,5 +88,3 @@ mod recovery_scheduler_tests;
 #[cfg(test)]
 #[path = "profile_photo/retention_tests.rs"]
 mod retention_tests;
-#[cfg(test)]
-use protocol::authorize;
