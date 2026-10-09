@@ -25,7 +25,8 @@ export function ExperienceStep({ onContinue }: { onContinue(): void }) {
   const titleId = useId();
 
   const commit = () => {
-    // The choice is stored synchronously; the switch it belongs to settles on its own.
+    // The choice is stored when its switch applies (at once if it already has); that switch
+    // settles on its own, and the rollback of the unmounting picker spares it.
     void picker.current?.commit();
     onContinue();
   };

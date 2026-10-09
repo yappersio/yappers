@@ -406,6 +406,38 @@ describe("experience switch requests", () => {
     expect(announced).toEqual(["relay-dark"]);
   });
 
+  it("D1: Continue after the preview applied, then the picker unmounts: the choice is stored once", async () => {
+    const announced: LookId[] = [];
+    setSwitchAnnouncer((look) => announced.push(look));
+    let committed: Promise<void> | null = null;
+    // Continue lands while the switch still animates, after its preview reached the store.
+    onClassChange = () => {
+      onClassChange = null;
+      queueMicrotask(() => {
+        committed = commitSwitch(fixed("relay-dark"));
+        rollbackInstantly(); // the picker unmounts right after Continue
+      });
+    };
+    // commitPreview, then pick: two committed documents, written once.
+    let writes = 0;
+    const unsubscribe = appearanceStore.subscribe((next, previous) => {
+      if (next.committed !== previous.committed) writes += 1;
+    });
+    const preview = switchLook(fixed("relay-dark"));
+    fonts.open();
+    await preview;
+    expect(committed).not.toBeNull();
+    await committed;
+    const state = appearanceStore.getState();
+    expect(state.committed.selection).toEqual({ kind: "fixed", look: "relay-dark" });
+    expect(state.committed.pickedAt).not.toBeNull();
+    expect(state.preview).toBeNull();
+    expect(lookOnScreen()).toBe("relay-dark");
+    expect(writes).toBe(2);
+    unsubscribe();
+    expect(announced).toEqual(["relay-dark"]);
+  });
+
   it("D1: committing a different choice than the running preview cancels the preview", async () => {
     void switchLook(fixed("relay-dark"));
     await tick();

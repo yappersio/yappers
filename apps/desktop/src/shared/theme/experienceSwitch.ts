@@ -147,6 +147,8 @@ interface SwitchRequest extends SwitchQueueRequest {
   readonly controller: AbortController;
   cancelled: boolean;
   applied: boolean;
+  /** A commit reached the store; `writeStore` writes a commit once. */
+  stored: boolean;
   failed: boolean;
   readonly finished: Promise<void>;
   resolve(): void;
@@ -282,6 +284,7 @@ function createRequest(patch: AppearancePatch, mode: Mode, options: SwitchOption
     controller: new AbortController(),
     cancelled: false,
     applied: false,
+    stored: false,
     failed: false,
     finished,
     resolve,
@@ -319,7 +322,8 @@ function changedFields(patch: AppearancePatch): AppearancePatch {
 }
 
 function writeStore(request: SwitchRequest): void {
-  if (request.mode === "none") return;
+  if (request.mode === "none" || request.stored) return;
+  if (request.commit) request.stored = true;
   if (request.mode === "choice") {
     const { selection, schemePreference } = request.patch;
     if (selection !== undefined && schemePreference !== undefined) {
@@ -481,7 +485,8 @@ export function commitPickedLook(choice: PickerChoice, options: SwitchOptions = 
 /**
  * Commits a change the picker already stored with `pick()`: a queued or
  * running request for the same change becomes the committing one (so no
- * stray preview follows it), every other uncommitted request is cancelled,
+ * stray preview follows it; one already on screen as a preview is stored at
+ * once), every other uncommitted request is cancelled,
  * and without a matching request a committing switch is started.
  */
 export function commitSwitch(patch: AppearancePatch, options: SwitchOptions = {}): Promise<void> {
@@ -493,6 +498,8 @@ export function commitSwitch(patch: AppearancePatch, options: SwitchOptions = {}
     .at(-1);
   if (newest !== undefined && carries(newest, patch)) {
     newest.mode = "commit";
+    // Already on screen as a preview: its next store write never comes, so the commit lands now.
+    if (newest.applied) writeStore(newest);
     cancelSwitches();
     return newest.finished;
   }
@@ -1062,10 +1069,15 @@ async function run(request: SwitchRequest): Promise<void> {
       eachParticipant("settle");
       performance.mark(SWITCH_MARKS.settled);
     }
-    // A commit is never lost: whatever failed above, it reaches the screen and the store.
-    if (request.commit && !request.applied && !request.cancelled && !request.failed &&
-      isPackEssentialsReady(resolveEffective(documentFor(request), environment).experience)) {
-      applyRequest(request);
+    // A commit is never lost: whatever failed above (a failed load rejects instead), it
+    // reaches the store, and the screen at once or through the re-apply owed once it settles.
+    if (request.commit && !request.applied && !request.cancelled && !request.failed) {
+      if (isPackEssentialsReady(resolveEffective(documentFor(request), environment).experience)) {
+        applyRequest(request);
+      } else {
+        writeStore(request);
+        reapplyPending = true;
+      }
     }
     settled(request);
   }
