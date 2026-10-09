@@ -252,6 +252,12 @@ included -- until released, for loading, pending and late-arrival shots
 (`space-portal-late-arrival` holds the destination's first
 `scoped_channel_messages`).
 
+For shorter read-latency screenshots, `capture.mjs --delay 4000 --settle 500` forwards
+the existing preview `delay=` control. It waits for the preview's ready promise to be
+installed before awaiting it. An unknown app-lock status renders a named opaque loading
+cover in a separate portal, with private app children unmounted. That visible cover is
+a valid loading surface; an unnamed or hidden cover and an otherwise empty root fail.
+
 ### Wave 3: invites and short codes (T41, T29f)
 
 - `short-code-backend.mjs` answers `create_space_short_code({ spaceId,
@@ -431,14 +437,83 @@ the ones that already exist in today's UI run for real (see the
 `TRANSITIONS` registry) -- the rest report "not wired yet" rather than
 fabricate a pass.
 
-## Fidelity: implemented screen against its concept mockup
+## Experience loading verification
+
+Normal startup loads the common foundation, shared completion and one experience stylesheet.
+`experienceStyles.ts` resolves Vite URL assets and awaits stylesheet load; `packRegistry` also
+awaits the layout/decor JS. The old look stays applied until both are ready. Pack styles are
+inserted before shared completion to preserve specificity and source order. Successful resources
+stay cached; a failed stylesheet is removed and can be requested again. Optional art/accent
+preparation keeps its own timeout, separate from essential readiness.
+
+Picker SVG colours come from the small scoped `tokens/previews.css`; displaying cards does not
+load all six skins. Regenerate/check colours with existing Node:
 
 ```powershell
-node e2e/preview/fidelity.mjs --experience sky --state chat --port 1430
+node scripts/generate-preview-tokens.mjs --check
+node e2e/preview/lazy-preview.mjs --port 5174 --part all
+node e2e/preview/lazy-retry.mjs --port 5174
+node e2e/preview/lazy-build-metrics.mjs .ui-local/lazy-after-final after-build-final
+```
+
+The main loading proof covers nine cold starts, all 81 origin/target pairs, both pickers and real
+CSS delay/abort/retry. It records screenshots, every-frame CSS/decor readiness, saved preference
+stability, resource URLs, CSSOM size/rules and cold/warm timings. The focused retry proof covers
+all nine looks in EN/TR and ensures the old load-error toast closes while another toast remains.
+Reports live under `out/lazy-2026-10-07/`. Build metrics distinguish static entry bytes from the
+completion/active CSS that startup also needs; static CSS alone is not the startup total.
+
+## Current UI quality
+
+The owner's 2026-10-07 follow-up allows the current feature set to evolve beyond the original
+concept coordinates. `fidelity.mjs` now defaults to a current-product quality gate. It measures
+visible required surfaces, a single stage column, working control hit targets, viewport bounds,
+role-specific type floors, text contrast, reading backings, physical paint ownership, rounded
+clipping and settings save stability. It does not generate a baseline from the app itself.
+
+```powershell
+node e2e/preview/fidelity.mjs --experience all --look all --state all --port 5174 --out quality
+node --test e2e/preview/quality-rules.test.mjs
+node e2e/preview/quality-mutation.mjs 5174
+```
+
+The full gate covers nine looks, EN/TR and 1440x900/1060x720 across chat, voice, messages, Home,
+Contribution settings and empty Spaces: 216 cases. Use `--locale en,tr` and `--viewport
+1440x900,1060x720` to select contexts. Each case saves a screenshot and measured JSON; `report.md`
+and `report.json` summarize coverage and failures. Exit 0 means all selected checks pass; exit 1
+means a quality failure, and exit 2 means a runner error. Inspect screenshots as well: automated
+geometry and sampled solid-surface contrast cannot judge every image, font or UX decision.
+
+`quality-mutation.mjs` temporarily replays five repaired defects in isolated browser pages and
+requires rejection, then a clean pass after restoration. It does not edit application files.
+
+## Historical concept diagnostics
+
+The owner explicitly requested a reference refresh on 2026-10-07, after allowing the current
+feature set to grow beyond the original concepts. Reviewed current references live in
+`docs/design/references/ui-2026-10-07/`: nine looks × chat/voice, EN, 1440x900, scale 1.
+Each reference has a PNG and static geometry/type/paint JSON; its manifest records source,
+review and repeat proof. Speaking state, clock values and world pixels are outside this static
+comparison. Dynamic voice tile height is excluded; tile position/width and avatar/name anatomy
+remain measured. Validation also runs the quality checks and never creates missing references.
+
+```powershell
+node e2e/preview/fidelity.mjs --mode reference --experience all --look all --state all --port 5174
+```
+
+Reference mode checks geometry within 1px and exact computed type, colour, border and radius.
+It defaults to the canonical reference context; use quality mode for EN/TR and compact checks.
+Refreshing references is a separate explicit command, `refresh-reference.mjs --refresh`;
+capture alone cannot mark them reviewed. The original HTML mockups, mappings and pixel
+thresholds remain unchanged in the historical mode below.
+
+```powershell
+node e2e/preview/fidelity.mjs --mode concept --experience sky --state chat --port 1430
 ```
 
 Measures how far a screen is from its approved concept
-(`docs/design/mockups/<exp>/index.html`, 1:1 by owner decision). One run
+(`docs/design/mockups/<exp>/index.html`). The original mappings and strict thresholds remain
+available for diagnostics; they are not the current-product quality acceptance gate. One run
 freezes and captures the mockup state (`#chat`, `#voice` or `#portal`) and
 the matching catalogue scenario (`mockup-<exp>-chat` or `-voice`, in the
 experience's look, English) at 1440x900, then writes

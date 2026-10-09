@@ -38,6 +38,8 @@ export const homeMessages = {
   unreadSpacesTitle: "Unread in Spaces",
   unreadSpacesAll: "See all",
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
+  unreadMentionsLabel: (count: string) => `${count} unread mention${count === "1" ? "" : "s"}`,
+  unreadMentionsPartial: "Some mentions may be missing",
   unreadSpaceLabel: (space: string, count: string, channel: string) =>
     `${space}: ${count} unread. Open #${channel}`,
   moreDevices: (count: number) => `+${count} more`,

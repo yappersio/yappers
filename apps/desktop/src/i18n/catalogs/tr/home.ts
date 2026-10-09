@@ -37,6 +37,8 @@ export const homeMessages: MessageCatalog["home"] = {
   unreadSpacesTitle: "Space'lerde okunmamış",
   unreadSpacesAll: "Tümünü gör",
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
+  unreadMentionsLabel: (count: string) => `${count} okunmamış bahsetme`,
+  unreadMentionsPartial: "Bazı bahsetmeler görünmeyebilir",
   unreadSpaceLabel: (space: string, count: string, channel: string) =>
     `${space}: ${count} okunmamış. #${channel} kanalını aç`,
   moreDevices: (count: number) => `+${count} daha`,

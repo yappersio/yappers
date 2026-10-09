@@ -227,7 +227,7 @@ describe("IconPicker", () => {
       </I18nProvider>,
     );
     expect(optionValues(html, "Simgeler")).toHaveLength(ICON_COUNT);
-    expect(isSelected(html, "Crown")).toBe(true);
+    expect(isSelected(html, trCatalog.iconPicker.names.crown)).toBe(true);
     expect(byRole(html, "button", "Simge yok")).not.toBeNull();
   });
 });

@@ -2,20 +2,25 @@ import { useEffect } from "react";
 
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
-import { useUtilityStore, type FocusOrigin } from "../../state/utility/utilityStore";
+import { utilityStore, useUtilityStore, type FocusOrigin } from "../../state/utility/utilityStore";
+import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { ConfirmHost } from "../ui/overlay/ConfirmHost";
 import { FeedbackHost } from "./FeedbackHost";
 import { FloatingHost } from "./FloatingHost";
 import { InspectorHost } from "./InspectorHost";
 import { ModalHost } from "./ModalHost";
 
-/** A confirmation's target goes stale in the canonical snapshot or the Space queries. */
+/** A confirmation's target can leave its account, Space, layout or modal session. */
 function subscribeInvalidation(listener: () => void): () => void {
   const stopCanonical = canonicalStore.subscribe(listener);
   const stopSpaces = scopedSpaceQueryStore.subscribe(listener);
+  const stopLayout = uiLayoutStore.subscribe(listener);
+  const stopUtility = utilityStore.subscribe(listener);
   return () => {
     stopCanonical();
     stopSpaces();
+    stopLayout();
+    stopUtility();
   };
 }
 

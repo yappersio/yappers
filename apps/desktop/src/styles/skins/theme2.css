@@ -11,14 +11,17 @@
 
 .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header {
   grid-row: 1;
+  grid-column: 1;
 }
 
 .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-notice {
   grid-row: 2;
+  grid-column: 1;
 }
 
 .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-content {
   grid-row: 3;
+  grid-column: 1;
 }
 
 /* A route without a stage header (Home, an empty Spaces screen): no empty bar across the top,

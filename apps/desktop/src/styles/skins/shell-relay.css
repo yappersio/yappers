@@ -1102,7 +1102,7 @@
 .hub-exp-relay .hub-scope-identity-strip.hub-part-secondary {
   margin-top: 5px;
   color: var(--hub-accent);
-  font: 500 9.5px/1 var(--hub-font-mono);
+  font: 500 10px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
@@ -1456,9 +1456,15 @@
   box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
 }
 
-/* Home's "Your devices" gives a map 180 to 220 px beside the rows; Relay's is 272 wide with its margins, so it stands above them. */
+/* Relay needs a 264px track; narrower cards stack the map above the rows. */
 .hub-exp-relay .hub-scope-home-devices.hub-part-root:not([data-alone]) {
   grid-template-columns: minmax(0, 1fr);
+}
+
+@container home-devices (min-width: 540px) {
+  .hub-exp-relay .hub-scope-home-devices.hub-part-root:not([data-alone]) {
+    grid-template-columns: 264px minmax(0, 1fr);
+  }
 }
 
 .hub-exp-relay .hub-scope-home-devices.hub-part-map {

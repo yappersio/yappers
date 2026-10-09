@@ -90,7 +90,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   profileStatusUseCustom: (value: string) => `"${value}" kullan`,
   profileStatusOptionCount: (count: number) => `${count} seçenek mevcut`,
   profileStatusChooseCustom: "Kaydetmeden önce özel durumu listeden seç.",
-  profileStatusCount: (count: number, limit: number) => `${limit} karakterden ${count}`,
+  profileStatusCount: (count: number, limit: number) => `${count} / ${limit} karakter`,
   profilePrivacy:
     "Görünen adlar global olarak benzersiz değildir ve arkadaşlık öncesinde görünebilir. Hakkında ve durum, kabul edilmiş kişilerle paylaşılır. Durum, canlı çevrimiçi bilgisi değildir.",
   skipProfile: "Şimdilik atla",

@@ -2,9 +2,11 @@ import "./roleLook.css";
 
 import { Ban } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { useI18n } from "../../i18n/I18nProvider";
 
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { gameIconDef, useGameIcons } from "../../shared/ui/icons/game/registry";
+import { iconDisplayName } from "../../shared/ui/icons/game/displayName";
 import { IconPicker } from "../../shared/ui/iconPicker/IconPicker";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import type { HubFieldControlProps } from "../../shared/ui/primitive/HubField";
@@ -42,6 +44,7 @@ export function ScopedIconField({
   disabled?: boolean;
 }) {
   const load = useGameIcons();
+  const { messages } = useI18n();
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const pickerId = useId();
@@ -75,7 +78,9 @@ export function ScopedIconField({
         <span data-scope="icon-field" data-part="name"
           className="hub-has-scope hub-scope-icon-field hub-has-part hub-part-name"
         >
-          {value === null ? words.none : (def?.name ?? (missing ? value : ""))}
+          {value === null ? words.none : (def !== null
+            ? iconDisplayName(value, def, messages.iconPicker.names)
+            : missing ? value : "")}
         </span>
         <HubButton
           ref={toggle}

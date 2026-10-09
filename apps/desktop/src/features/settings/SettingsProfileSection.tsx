@@ -357,12 +357,6 @@ export function SettingsProfileSection({
             </HubButton>
           </SettingsResult>
         )}
-        {result !== null && !(result.code !== null && FIELD_ERROR_CODES.has(result.code)) && (
-          <SettingsResult tone={result.tone}>
-            <span>{result.message}</span>
-            {result.code !== null && <code>{messages.feedback.diagnosticCode(result.code)}</code>}
-          </SettingsResult>
-        )}
         <SettingsSaveBar
           dirty={dirty}
           canSave={canSave}
@@ -370,6 +364,12 @@ export function SettingsProfileSection({
           label={messages.common.save}
           icon={<Check aria-hidden="true" size={16} />}
           onDiscard={resetDraft}
+          feedback={result !== null &&
+            !(result.code !== null && FIELD_ERROR_CODES.has(result.code)) ? {
+              id: result.code ?? result.tone,
+              tone: result.tone,
+              message: result.message,
+            } : null}
         />
       </form>
     </SettingsPage>

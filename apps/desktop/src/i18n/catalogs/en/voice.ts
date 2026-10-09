@@ -220,6 +220,7 @@ export const voiceMessages = {
   unavailableDevice: "Unavailable device",
   unavailableDeviceHint: "This device isn't connected. Choose another one.",
   devicesLoading: "Loading audio devices\u2026",
+  devicesUnavailable: "Audio device list unavailable",
   inputMode: "Input mode",
   voiceActivity: "Voice activity",
   pushToTalk: "Push to talk",

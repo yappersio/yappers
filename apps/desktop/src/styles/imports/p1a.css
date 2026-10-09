@@ -6,21 +6,7 @@
 @import url("../reset.css") layer(hub.reset);
 
 @import url("../tokens/foundation.css") layer(hub.tokens);
-@import url("../tokens/looks/sky-light.css") layer(hub.tokens);
-@import url("../tokens/looks/sky-dark.css") layer(hub.tokens);
-@import url("../tokens/looks/night-dark.css") layer(hub.tokens);
-@import url("../tokens/looks/lens-light.css") layer(hub.tokens);
-@import url("../tokens/looks/lens-dark.css") layer(hub.tokens);
-@import url("../tokens/looks/horizon-dark.css") layer(hub.tokens);
-@import url("../tokens/looks/pixel-light.css") layer(hub.tokens);
-@import url("../tokens/looks/pixel-dark.css") layer(hub.tokens);
-@import url("../tokens/looks/relay-dark.css") layer(hub.tokens);
-@import url("../tokens/experiences/sky.css") layer(hub.tokens);
-@import url("../tokens/experiences/night.css") layer(hub.tokens);
-@import url("../tokens/experiences/lens.css") layer(hub.tokens);
-@import url("../tokens/experiences/horizon.css") layer(hub.tokens);
-@import url("../tokens/experiences/pixel.css") layer(hub.tokens);
-@import url("../tokens/experiences/relay.css") layer(hub.tokens);
+@import url("../tokens/previews.css") layer(hub.tokens);
 
 @import url("../../shared/fonts/fonts.css") layer(hub.base);
 @import url("../base/type.css") layer(hub.base);

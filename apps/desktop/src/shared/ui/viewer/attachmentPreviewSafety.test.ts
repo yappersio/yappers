@@ -8,9 +8,45 @@ describe("authenticated type before preview", () => {
     expect(result.ok && result.content).toEqual({ kind: "other", reason: "mismatch" });
     expect(file.load).not.toHaveBeenCalled();
   });
-  it("fails closed to a no-preview card when authenticated inspection fails", async () => {
-    const file = source({ inspectSafety: async () => { throw { code: "scoped_attachment_not_downloaded" }; } });
-    expect(await loadPreview(file)).toEqual({ ok: true, content: { kind: "other", reason: "unsupported" } });
+  it.each([
+    ["backend_unavailable", "failed"],
+    ["scoped_attachment_not_downloaded", "not_downloaded"],
+    ["scoped_attachment_preview_unsupported", "failed"],
+  ] as const)("fails closed without a fabricated type verdict after inspection error %s", async (code, failure) => {
+    const file = source({ inspectSafety: async () => { throw { code }; } });
+    expect(await loadPreview(file)).toEqual({ ok: false, failure });
+    expect(file.load).not.toHaveBeenCalled();
+  });
+  it("drops a late safe verdict when the target changed before the inspection returned", async () => {
+    let finish!: (value: Awaited<ReturnType<NonNullable<ViewerSource["inspectSafety"]>>>) => void;
+    let current = true;
+    const file = source({
+      actionTarget: { key: "old:file", isCurrent: () => current },
+      inspectSafety: () => new Promise((resolve) => { finish = resolve; }),
+    });
+    const pending = loadPreview(file);
+    current = false;
+    finish({ detectedType: "png", dangerous: false, mismatch: false, previewAllowed: true });
+    expect(await pending).toEqual({ ok: false, failure: "not_downloaded" });
+    expect(file.load).not.toHaveBeenCalled();
+  });
+  it("drops a late inspection error when its viewer closed", async () => {
+    let fail!: (reason: unknown) => void;
+    let open = true;
+    const file = source({ inspectSafety: () => new Promise((_, reject) => { fail = reject; }) });
+    const pending = loadPreview(file, { live: () => open });
+    open = false;
+    fail({ code: "backend_unavailable" });
+    expect(await pending).toEqual({ ok: false, failure: "not_downloaded" });
+    expect(file.load).not.toHaveBeenCalled();
+  });
+  it("keeps an actual unsupported inspected format opaque without retrying a byte read", async () => {
+    const file = source({ fileName: "notes.pdf", mediaType: "application/pdf",
+      inspectSafety: async () => ({ detectedType: "unknown", dangerous: false,
+        mismatch: false, previewAllowed: false }),
+    });
+    expect(await loadPreview(file)).toMatchObject({ ok: true,
+      content: { kind: "other", reason: "unsupported" } });
     expect(file.load).not.toHaveBeenCalled();
   });
   it("keeps the above-cap no-request rule before prefix inspection", async () => {

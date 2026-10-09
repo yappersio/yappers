@@ -15,6 +15,21 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
+const saveBar = vi.hoisted(() => ({
+  feedback: null as { id: string; tone: string; message: string } | null,
+}));
+
+vi.mock("./SettingsPage", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./SettingsPage")>();
+  return {
+    ...original,
+    SettingsSaveBar: (props: Parameters<typeof original.SettingsSaveBar>[0]) => {
+      saveBar.feedback = props.feedback ?? null;
+      return <original.SettingsSaveBar {...props} />;
+    },
+  };
+});
+
 const RELAY = "https://relay.example.org/";
 
 const DEFAULT_SETTINGS: RelaySettings = {
@@ -70,6 +85,7 @@ function render({
         onRemove={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onRetry={() => {}}
         onDiscard={() => {}}
       />
     </I18nProvider>,
@@ -160,16 +176,18 @@ describe("NetworkSettingsView", () => {
     expect(field(html, 2)).toContain("Only a relay on this computer may use http://.");
   });
 
-  it("shows list errors and other refusals below the fields", () => {
+  it("shows list errors at the fields and sends write refusals to the save bar", () => {
     expect(
       render({ settings: CUSTOM_SETTINGS, applyError: { kind: "list", error: "empty" } }),
     ).toContain("Add at least one relay.");
-    const refused = render({
+    render({
       settings: CUSTOM_SETTINGS,
       applyError: { kind: "refused", code: "relay_settings_unavailable" },
     });
-    expect(refused).toContain('role="alert"');
-    expect(refused).toContain("Network settings can&#x27;t be changed right now.");
+    expect(saveBar.feedback?.tone).toBe("error");
+    expect(saveBar.feedback?.message).toBe(
+      "Network settings can't be changed right now. Try again.",
+    );
   });
 
   it("shows each test's outcome at its field", () => {

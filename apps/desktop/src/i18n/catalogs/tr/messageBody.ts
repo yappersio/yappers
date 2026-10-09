@@ -113,5 +113,8 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     trustedDescription: "Bu sitelere giden bağlantılar sormadan açılır.",
     trustedEmpty: "Henüz güvenilen site yok. Bir bağlantı açılmak için sorduğunda “Güven”i seç.",
     untrust: (host) => `${host} sitesine güvenmeyi bırak`,
+    untrustConfirmTitle: (host) => `${host} güvenilir sitelerden kaldırılsın mı?`,
+    untrustConfirmDescription: "Bu sitedeki bağlantılar bu cihazda açılmadan önce sorulacak.",
+    untrustConfirmAction: "Güvenilen siteyi kaldır",
   },
 };

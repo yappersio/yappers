@@ -40,7 +40,7 @@ import { switchLook } from "../shared/theme/experienceSwitch";
 import { isLookId, LOOKS, type LookId } from "../shared/theme/experiences";
 import { appearanceStore, currentDocument } from "../state/appearance/appearanceStore";
 import type { PickerChoice } from "../state/appearance/appearanceSchema";
-import { setSpaceArt, type PlaceRef } from "../state/appearance/spaceArtStore";
+import { parsePlaceRef, setSpaceArt } from "../state/appearance/spaceArtStore";
 import { createDefaultUiLayout, type DockLayout } from "../state/layout/schema";
 import { storageKey } from "../state/layout/storageAdapter";
 
@@ -110,11 +110,13 @@ export function switchPreviewLook(look: string): Promise<void> {
  * `spaceArtStore` also reads `hub.space-art.v1` once, at its own module
  * evaluation, long before a preview entry's dynamic import even starts, so a
  * plain `localStorage` write alone would never reach an already-created
- * store. A Space id absent from `entries` keeps its default generated place.
+ * store. An absent or retired place keeps the current default catalog image.
  */
-export function seedPreviewSpaceArt(entries: Readonly<Record<string, PlaceRef>>): void {
+export function seedPreviewSpaceArt(entries: Readonly<Record<string, unknown>>): void {
   for (const [spaceId, place] of Object.entries(entries)) {
-    setSpaceArt(spaceId, place);
+    // Old mockup fixtures can outlive the artwork catalog. Use the same validation as reload:
+    // retired Tokyo selects the current default; legacy Istanbul selects its catalog image.
+    setSpaceArt(spaceId, parsePlaceRef(place));
   }
 }
 

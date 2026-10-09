@@ -250,11 +250,11 @@ describe("what the lock layer shows for each phase", () => {
     }
   });
 
-  it("is an opaque cover, with no words and hidden from assistive technology, before the lock is known", () => {
+  it("is an opaque loading cover, without app controls, before the lock is known", () => {
     const html = render(<LockScreen phase="unknown" />);
     expect(html).toContain('data-part="cover"');
-    expect(html).toContain('aria-hidden="true"');
-    expect(textContent(parseMarkup(html)).trim()).toBe("");
+    expect(byRole(html, "status", "Loading")).not.toBeNull();
+    expect(textContent(parseMarkup(html)).trim()).toBe("Loading");
   });
 
   it("says the lock could not be read, and offers a retry, with nothing of the app", () => {

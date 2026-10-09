@@ -318,6 +318,11 @@
       > .hub-part-layout[data-layout="horizon"] {
       grid-template-columns: var(--_lead) 0 0 minmax(0, 1fr) 0 0 var(--_trail);
     }
+
+    /* The ornament keeps its own lane; the channel drawer starts beside it. */
+    .hub-scope-shell.hub-part-nav[data-drawer] {
+      margin-inline-start: var(--_lead);
+    }
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -758,6 +763,12 @@
     height: 0;
     opacity: var(--beacon-opacity);
     transition: opacity var(--_glide);
+  }
+
+  /* Invisible arc entries stay reachable by the keys, but never capture an empty-area press. */
+  .hub-scope-switcher.hub-part-entry[data-arc][data-far],
+  .hub-scope-switcher.hub-part-entry[data-arc][data-far] * {
+    pointer-events: none;
   }
 
   /* A beacon beyond reach leaves the keys and presses, not the arc: it fades where it stands. */
@@ -1602,7 +1613,8 @@
     margin: 0;
     color: var(--hub-text-secondary);
     font: 400 12px/20px var(--hub-font-ui);
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
 
     svg {
       flex: none;
@@ -2105,6 +2117,22 @@
     font: 500 10.5px/14px var(--hub-font-mono);
     letter-spacing: 0.06em;
     text-transform: uppercase;
+  }
+
+  /* The artwork's caption and profile action must leave the greeting room in a narrow stage. */
+  @container hub-stage (max-width: 560px) {
+    .hub-scope-home-hero.hub-part-content {
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-areas:
+        "place place"
+        "avatar identity"
+        "actions actions";
+      row-gap: var(--hub-space-2);
+    }
+
+    .hub-scope-home-hero.hub-part-actions {
+      justify-content: flex-start;
+    }
   }
 
   .hub-scope-onboarding-stage.hub-part-backdrop {

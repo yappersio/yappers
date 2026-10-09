@@ -1,5 +1,11 @@
 # Preview harness screenshots (e2e/preview/capture.mjs).
 /e2e/preview/out/
 
+# Generated numeric performance evidence, profiles and screenshots.
+/e2e/perf/out/
+
+# Checkout-local preview, build and test caches.
+.ui-local/
+
 # The preview mode's env file is committed; the root ignores every .env.*.
 !/.env.preview

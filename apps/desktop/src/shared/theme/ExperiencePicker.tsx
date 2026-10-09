@@ -521,7 +521,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     void switchChoice(
       { selection: next.selection, schemePreference: next.schemePreference },
       { origin: trigger?.getBoundingClientRect(), trigger: trigger ?? undefined },
-    ).then(() => {
+    ).catch(() => undefined).then(() => {
       if (requested.current?.token !== token) return;
       requested.current = null;
       // Dropped or cancelled rather than applied: show what is stored.
@@ -542,7 +542,6 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
           selection: current.selection,
           schemePreference: current.schemePreference,
         });
-        appearanceStore.getState().pick(current);
         return committed;
       },
     }),

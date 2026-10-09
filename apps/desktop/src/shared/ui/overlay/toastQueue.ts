@@ -6,6 +6,8 @@ export type ToastTone = "info" | "positive" | "warning" | "danger" | "progress";
 
 export interface ToastAction {
   label: string;
+  /** Waiting without removing or disabling the focused action element. */
+  busy?: boolean;
   onAction(): void;
 }
 

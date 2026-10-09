@@ -1,11 +1,5 @@
-// Home's unread Spaces (owner 2026-09-29): the Spaces with unread messages, for the bottom of
-// "Needs attention". Pure: computed from the Space list and the channel lists already cached
-// (the switcher's idle prefetch caches every member Space's list, and a message's
-// `spaceChannel` invalidation refetches it), so no Space is fetched for Home alone.
-//
-// What the data cannot say yet: the Space list carries no newest-activity time and no mention
-// count, per Space or per channel. Until it does, the most unread come first (then by name),
-// and mentions cannot be put first.
+// Home's unread Spaces: confirmed mentions first, then latest activity. The dashboard supplies
+// those facts; cached channel lists remain useful while it loads, with missing facts unknown.
 
 import type {
   ScopedCategorySummary,
@@ -13,6 +7,7 @@ import type {
   ScopedSpaceAvatarSummary,
   ScopedSpaceSummary,
 } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import { groupScopedChannels, SCOPED_CHANNEL_UNREAD_COUNT_CAP } from "../scopedSpaces/scopedSpaceViewModel";
 
 export interface UnreadChannel {
@@ -29,6 +24,9 @@ export interface UnreadSpace {
   total: number;
   /** Whether a channel's count reached the backend's counting cap, so `total` is a floor. */
   saturated: boolean;
+  mentionCount: number | null;
+  mentionsPartial: boolean | null;
+  lastActivityMs: number | null;
   /** The text channels with unread messages, in the order the Space's channel list shows them. */
   channels: UnreadChannel[];
 }
@@ -42,14 +40,18 @@ export function deriveUnreadSpaces(
   spaces: readonly ScopedSpaceSummary[],
   lists: ReadonlyMap<string, CachedChannelList>,
   compareNames: (left: string, right: string) => number,
+  dashboards: readonly ScopedSpaceDashboard[] = [],
 ): UnreadSpace[] {
   const rows: UnreadSpace[] = [];
+  const facts = new Map(dashboards.map((dashboard) => [dashboard.spaceId, dashboard]));
   for (const space of spaces) {
     if (!space.isMember || space.archived) continue;
     const list = lists.get(space.spaceId);
-    if (list === undefined) continue;
-    const channels = groupScopedChannels(list.channels, list.categories)
-      .flatMap((group) => group.channels)
+    const dashboard = facts.get(space.spaceId);
+    if (list === undefined && dashboard === undefined) continue;
+    const orderedChannels = dashboard?.channels ?? (list === undefined ? [] :
+      groupScopedChannels(list.channels, list.categories).flatMap((group) => group.channels));
+    const channels = orderedChannels
       .filter((channel) => channel.channelType === "text" && channel.unreadCount > 0)
       .map((channel) => ({ channelId: channel.channelId, name: channel.name, unread: channel.unreadCount }));
     if (channels.length === 0) continue;
@@ -57,10 +59,24 @@ export function deriveUnreadSpaces(
       spaceId: space.spaceId,
       name: space.name,
       avatar: space.avatar,
-      total: channels.reduce((sum, channel) => sum + channel.unread, 0),
+      total: dashboard?.unreadCount ?? channels.reduce((sum, channel) => sum + channel.unread, 0),
       saturated: channels.some((channel) => channel.unread >= SCOPED_CHANNEL_UNREAD_COUNT_CAP),
+      mentionCount: dashboard?.mentionCount ?? null,
+      mentionsPartial: dashboard?.mentionsPartial ?? null,
+      lastActivityMs: dashboard?.lastActivityMs ?? null,
       channels,
     });
   }
-  return rows.sort((left, right) => right.total - left.total || compareNames(left.name, right.name));
+  return rows.sort((left, right) => {
+    const mentions = Number((right.mentionCount ?? 0) > 0) -
+      Number((left.mentionCount ?? 0) > 0);
+    if (mentions !== 0) return mentions;
+    if (left.lastActivityMs !== right.lastActivityMs) {
+      if (left.lastActivityMs === null) return 1;
+      if (right.lastActivityMs === null) return -1;
+      return right.lastActivityMs - left.lastActivityMs;
+    }
+    return compareNames(left.name, right.name) ||
+      (left.spaceId < right.spaceId ? -1 : left.spaceId > right.spaceId ? 1 : 0);
+  });
 }

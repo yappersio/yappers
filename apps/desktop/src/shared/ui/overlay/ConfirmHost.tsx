@@ -108,6 +108,7 @@ function ConfirmDialog({
 
   async function confirm() {
     if (busyRef.current || !typedOk) return;
+    if (invalidateIfStale()) return;
     if (request.action === undefined) {
       settle({ status: "confirmed" });
       return;
@@ -195,6 +196,7 @@ function ConfirmDialog({
           <HubTextField
             ref={fieldRef}
             value={typed}
+            readOnly={busy}
             onChange={(event) => setTyped(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && typedOk) {

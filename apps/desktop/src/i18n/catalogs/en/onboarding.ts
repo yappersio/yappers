@@ -92,7 +92,7 @@ export const onboardingMessages = {
   profileStatusOptionCount: (count: number) =>
     `${count} ${count === 1 ? "option" : "options"} available`,
   profileStatusChooseCustom: "Choose the custom status from the list before saving.",
-  profileStatusCount: (count: number, limit: number) => `${count} of ${limit} characters`,
+  profileStatusCount: (count: number, limit: number) => `${count} / ${limit} characters`,
   profilePrivacy:
     "Display names are not globally unique and may be visible before friendship. About and status are shared with accepted contacts. Status is not live presence.",
   skipProfile: "Skip for now",

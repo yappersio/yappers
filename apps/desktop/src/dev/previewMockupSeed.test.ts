@@ -6,7 +6,7 @@ import {
   previewIds,
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
-import { spaceArtStore } from "../state/appearance/spaceArtStore";
+import { parsePlaceRef, spaceArtStore } from "../state/appearance/spaceArtStore";
 import { seedMockupLocalState } from "./previewMockupSeed";
 
 /** A `localStorage` stand-in; the tests run in Node, with no `window`. */
@@ -38,14 +38,14 @@ afterEach(() => {
 });
 
 describe("seedMockupLocalState", () => {
-  it("seeds each world's artwork under the Space ids the switcher and place tiles read", () => {
+  it("seeds only current valid places under the Space ids the switcher and tiles read", () => {
     for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
       const experience = MOCKUP_EXPERIENCES[expKey];
       if (experience === undefined) throw new Error(`no experience for ${expKey}`);
       seedMockupLocalState(`mockup-${expKey}` as PreviewScenarioName);
       const entries = spaceArtStore.getState().entries;
       for (const [spaceKey, place] of Object.entries(experience.places)) {
-        expect(entries[previewIds.space(spaceKey)]).toEqual(place);
+        expect(entries[previewIds.space(spaceKey)]).toEqual(parsePlaceRef(place) ?? undefined);
         expect(entries[spaceKey]).toBeUndefined();
       }
     }

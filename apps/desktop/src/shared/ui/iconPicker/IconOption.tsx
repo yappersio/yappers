@@ -8,6 +8,7 @@ const ICON_SIZE = 24;
 export interface IconOptionProps {
   id: string;
   def: GameIconDef;
+  displayName?: string;
   selected: boolean;
   /** Whether this option holds the grid's one tab stop. */
   tabStop: boolean;
@@ -25,6 +26,7 @@ export interface IconOptionProps {
 export const IconOption = memo(function IconOption({
   id,
   def,
+  displayName = def.name,
   selected,
   tabStop,
   onPick,
@@ -37,16 +39,16 @@ export const IconOption = memo(function IconOption({
       type="button"
       role="option"
       aria-selected={selected}
-      aria-label={def.name}
+      aria-label={displayName}
       tabIndex={tabStop ? 0 : -1}
       data-scope="icon-picker"
       data-part="option"
       data-value={id}
       data-state={selected ? "checked" : "unchecked"}
       onClick={() => onPick(id)}
-      onFocus={() => onFocusOption(id, def.name)}
+      onFocus={() => onFocusOption(id, displayName)}
       onBlur={onBlurOption}
-      onPointerEnter={() => onHint(def.name)}
+      onPointerEnter={() => onHint(displayName)}
       className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-option"
     >
       <GameIconSvg id={id} def={def} size={ICON_SIZE} />

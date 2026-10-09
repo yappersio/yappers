@@ -9,6 +9,8 @@ export const commandMessages = {
   placeholder: "Search Spaces, people, places and settings",
   closeHint: "Esc closes",
   clearRecents: "Clear recents",
+  clearRecentsConfirmTitle: "Clear recent commands?",
+  clearRecentsConfirmDescription: "Your command history on this device will be removed.",
   empty: (query: string) => `No matches for "${query}"`,
   emptyQuery: "Recents and suggestions",
   groups: {

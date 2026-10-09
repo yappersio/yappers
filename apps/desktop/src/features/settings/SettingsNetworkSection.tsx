@@ -15,6 +15,7 @@ import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
@@ -64,6 +65,7 @@ export function SettingsNetworkSection() {
   const [applyError, setApplyError] = useState<RelayApplyError | null>(null);
   const [applied, setApplied] = useState(false);
   const loadGeneration = useRef(0);
+  const readBusy = useRef(false);
   const actionGeneration = useRef(0);
   const mounted = useRef(false);
   /** An apply is under way, a question to the person included: a second click starts nothing. */
@@ -72,24 +74,34 @@ export function SettingsNetworkSection() {
   const confirm = useConfirm();
   const { messages } = useI18n();
 
-  useEffect(() => {
-    mounted.current = true;
+  async function loadCurrent() {
+    if (readBusy.current || !mounted.current) return;
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
-    getRelaySettings()
-      .then((value) => {
-        if (loadGeneration.current !== generation) return;
-        setSettings(value);
-        setStatus((held) => latestRelayStatus(held, value.status));
-        dispatch({ type: "reset", settings: value });
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        if (loadGeneration.current === generation) setLoadError(commandErrorCode(error));
-      })
-      .finally(() => {
-        if (loadGeneration.current === generation) setLoading(false);
-      });
+    readBusy.current = true;
+    setLoading(true);
+    try {
+      const value = await getRelaySettings();
+      if (!mounted.current || loadGeneration.current !== generation) return;
+      setSettings(value);
+      setStatus((held) => latestRelayStatus(held, value.status));
+      dispatch({ type: "reset", settings: value });
+      setLoadError(null);
+    } catch (error) {
+      if (mounted.current && loadGeneration.current === generation) {
+        setLoadError(commandErrorCode(error));
+      }
+    } finally {
+      if (mounted.current && loadGeneration.current === generation) {
+        readBusy.current = false;
+        setLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    mounted.current = true;
+    void loadCurrent();
     let disposed = false;
     let unlisten: (() => void) | null = null;
     listenForRelayStatus((event) => {
@@ -103,6 +115,7 @@ export function SettingsNetworkSection() {
     return () => {
       disposed = true;
       mounted.current = false;
+      readBusy.current = false;
       loadGeneration.current += 1;
       actionGeneration.current += 1;
       unlisten?.();
@@ -208,6 +221,7 @@ export function SettingsNetworkSection() {
       }}
       onTest={(field) => void test(field)}
       onApply={() => void apply()}
+      onRetry={() => void loadCurrent()}
       onDiscard={() => {
         if (settings === null) return;
         dispatch({ type: "reset", settings });
@@ -253,6 +267,7 @@ export function NetworkSettingsView({
   onRemove,
   onTest,
   onApply,
+  onRetry,
   onDiscard,
 }: {
   settings: RelaySettings | null;
@@ -272,11 +287,14 @@ export function NetworkSettingsView({
   onRemove(id: number): void;
   onTest(field: RelayField): void;
   onApply(): void;
+  onRetry(): void;
   /** Returns the draft to the saved relays. */
   onDiscard(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.network;
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-network-title")
+    ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -299,7 +317,7 @@ export function NetworkSettingsView({
       title={text.title}
       description={text.description}
     >
-      {loading && settings === null && (
+      {loading && settings === null && loadError === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
         >
@@ -309,7 +327,12 @@ export function NetworkSettingsView({
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          {text.loadError}
+          <span>{text.loadError}</span>
+          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+            disabled={loading} busyLabel={messages.common.loading}
+            onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
+            {messages.common.retry}
+          </HubButton>
         </SettingsResult>
       )}
       {settings !== null && (
@@ -373,18 +396,21 @@ export function NetworkSettingsView({
               </div>
             </SettingsGroup>
           )}
-          {applyError?.kind === "refused" && (
-            <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-              {text.refusal(applyError.code)}
-            </SettingsResult>
-          )}
-          {applied && <SettingsResult tone="success">{text.saved}</SettingsResult>}
           <SettingsSaveBar
             dirty={dirty}
             busy={applying}
             label={text.save}
             icon={<Check aria-hidden="true" size={16} />}
             onDiscard={onDiscard}
+            feedback={applyError?.kind === "refused" ? {
+              id: `refused:${applyError.code}`,
+              tone: "error",
+              message: text.refusal(applyError.code),
+            } : applied ? {
+              id: "applied",
+              tone: "success",
+              message: text.saved,
+            } : null}
           />
         </form>
       )}

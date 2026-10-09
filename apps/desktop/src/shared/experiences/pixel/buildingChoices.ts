@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
-import { isPixelBuildingId, type PixelBuildingId } from "./art/buildings";
+import { isPixelBuildingId, type PixelBuildingId } from "./buildingCatalog";
 
 export const PIXEL_BUILDING_STORAGE_PREFIX = "hub.pixel-buildings.v1:";
 /** A Space id is short; a key longer than this is not one. */

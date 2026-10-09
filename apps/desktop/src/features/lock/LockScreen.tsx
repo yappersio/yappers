@@ -16,6 +16,7 @@ import { PreProductChrome } from "../../app/shell/WindowChromeStrip";
 import { useI18n } from "../../i18n/I18nProvider";
 import { registerDefaultDecor, useDecor } from "../../shared/theme/decorSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { ONBOARDING_PLACE } from "../../state/appearance/spaceArtStore";
 import { PanicPrompt } from "../deadhand/PanicPrompt";
 import { usePanicOpen } from "../deadhand/panicStore";
@@ -51,11 +52,19 @@ export function LockFrame({ children, plain = false }: { children: ReactNode; pl
   );
 }
 
-/** Nothing shows until the lock is known: the window's own colour, no words, no controls. */
+/** An opaque loading surface until the lock is known; no app data or controls mount beneath it. */
 export function LockCover() {
-  return <div data-scope="lock" data-part="cover" aria-hidden="true"
+  const { messages } = useI18n();
+  return <div data-scope="lock" data-part="cover" role="status" aria-label={messages.common.loading}
     className="hub-has-scope hub-scope-lock hub-has-part hub-part-cover"
-  />;
+  >
+    <div data-scope="lock" data-part="loading"
+      className="hub-has-scope hub-scope-lock hub-has-part hub-part-loading"
+    >
+      <HubSpinner size={24} />
+      <span>{messages.common.loading}</span>
+    </div>
+  </div>;
 }
 
 /** The status could not be read: nothing of the app shows, and reading it again is offered. */

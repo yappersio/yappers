@@ -12,6 +12,7 @@ import {
   aroundConversationWindow,
   appendConversationOlder,
   emptyConversationWindow,
+  dropDeletedConversationMessage,
   refreshConversationTail,
   replaceConversationWindow,
   type ConversationWindow,
@@ -51,6 +52,7 @@ interface ConversationState {
   entries: Record<string, ConversationEntry>;
   activateAccount(accountId: string): void;
   reset(): void;
+  applyDeletedMessage(accountId: string, peerAccountId: string, deliveryId: string): boolean;
   beginNewest(
     key: string,
     strategy: "refresh" | "replace" | "around",
@@ -145,6 +147,30 @@ export function createConversationStore(): ConversationStore {
           : { accountId, entries: {} },
       ),
     reset: () => set({ accountId: null, entries: {} }),
+    applyDeletedMessage: (accountId, peerAccountId, deliveryId) => {
+      if (get().accountId !== accountId) return false;
+      const key = conversationKey(accountId, peerAccountId);
+      const current = get().entries[key];
+      if (current === undefined) return false;
+      const window = dropDeletedConversationMessage(current.window, deliveryId);
+      if (window === current.window) return false;
+      set((state) => ({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...current,
+            window,
+            messages: window.messages,
+            newestGeneration: nextOperationId(),
+            newestStrategy: null,
+            olderGeneration: nextOperationId(),
+            older: { status: "idle" },
+            status: "ready",
+          },
+        },
+      }));
+      return true;
+    },
     beginNewest: (key, strategy, invalidationRevision) => {
       const current = get().entries[key] ?? emptyEntry();
       if (current.clear.status === "pending") return null;

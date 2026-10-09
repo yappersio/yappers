@@ -119,7 +119,8 @@ describe("Missing-local photo surfaces", () => {
   it("mounts Home's unread shared avatar view despite missing local ciphertext", () => {
     list(avatar);
     const html = render(<HomeUnreadSpaces accountId="account" rows={[{ spaceId: SPACE, name: "Family", avatar,
-      total: 2, saturated: false, channels: [{ channelId: "channel", name: "general", unread: 2 }] }]} />);
+      total: 2, saturated: false, mentionCount: null, mentionsPartial: null, lastActivityMs: null,
+      channels: [{ channelId: "channel", name: "general", unread: 2 }] }]} />);
     expect(html).toContain("Family icon");
     expect(html).toContain('data-scope="avatar"');
   });

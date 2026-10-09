@@ -1,3 +1,5 @@
+// Current-product quality by default (2026-10-07 owner's updated brief).
+// --mode concept preserves the historical strict comparison below.
 // Measures how far an implemented screen is from its approved concept mockup
 // (docs/design/mockups/<exp>/index.html; the owner's rule of 2026-09-25 and
 // 2026-09-26: every theme matches its concept 1:1). For each run it freezes
@@ -44,6 +46,7 @@ import {
 } from "./fidelity-page.mjs";
 import { accountId, BASE_TIME_MS } from "./ids.mjs";
 import { waitForMotionLockFree } from "./motion.mjs";
+import { QUALITY_STATES, runQuality } from "./quality-runner.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
@@ -120,6 +123,7 @@ function list(value) {
 
 function parseArgs(argv) {
   const options = {
+    mode: "quality",
     experiences: ["sky"],
     states: ["chat"],
     look: null,
@@ -131,6 +135,8 @@ function parseArgs(argv) {
     out: "fidelity",
     determinism: false,
     outline: false,
+    locales: ["en", "tr"],
+    viewports: [{ width: 1440, height: 900 }, { width: 1060, height: 720 }],
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -145,11 +151,24 @@ function parseArgs(argv) {
     const value = argv[index + 1];
     if (value === undefined) throw new Error(`${flag} needs a value`);
     switch (flag) {
+      case "--mode":
+        options.mode = value;
+        break;
+      case "--locale":
+        options.locales = list(value);
+        break;
+      case "--viewport":
+        options.viewports = list(value).map((entry) => {
+          const match = /^(\d+)x(\d+)$/.exec(entry);
+          if (!match) throw new Error(`Invalid viewport ${entry}`);
+          return { width: Number(match[1]), height: Number(match[2]) };
+        });
+        break;
       case "--experience":
         options.experiences = value === "all" ? EXPERIENCES : list(value);
         break;
       case "--state":
-        options.states = value === "all" ? STATES : list(value);
+        options.states = value === "all" ? ["all"] : list(value);
         break;
       case "--look":
         options.look = value;
@@ -180,16 +199,31 @@ function parseArgs(argv) {
   for (const experience of options.experiences) {
     if (!EXPERIENCES.includes(experience)) throw new Error(`unknown experience ${experience}`);
   }
+  if (!["quality", "concept", "reference"].includes(options.mode)) {
+    throw new Error("--mode is quality, reference or concept");
+  }
+  const states = options.mode === "concept" ? STATES :
+    options.mode === "reference" ? ["chat", "voice"] : QUALITY_STATES;
+  if (options.states.includes("all")) options.states = states;
+  if (options.mode === "reference") {
+    if (!argv.includes("--locale")) options.locales = ["en"];
+    if (!argv.includes("--viewport")) options.viewports = [VIEWPORT];
+    if (options.locales.some((locale) => locale !== "en") ||
+      options.viewports.some((view) => view.width !== 1440 || view.height !== 900) || options.scale !== 1) {
+      throw new Error("Approved reference contexts are EN, 1440x900, scale 1; use quality for other contexts");
+    }
+  }
   for (const state of options.states) {
-    if (!STATES.includes(state)) throw new Error(`unknown state ${state}`);
+    if (!states.includes(state)) throw new Error(`unknown ${options.mode} state ${state}`);
   }
   if (options.at.some((p) => p !== "still" && !(p >= 0 && p <= 1))) {
     throw new Error("--at takes fractions from 0 to 1, or still");
   }
   if (!(options.scale > 0)) throw new Error("--scale must be positive");
-  if (options.experiences.length > 1 && options.look !== null) {
+  if (options.mode === "concept" && options.experiences.length > 1 && options.look !== null) {
     throw new Error("--look applies to one experience at a time");
   }
+  if (options.locales.some((locale) => !["en", "tr"].includes(locale))) throw new Error("Unsupported locale");
   return options;
 }
 
@@ -235,7 +269,8 @@ async function startServer(port) {
   if (await serverReady(origin)) return null;
   const server = spawn(
     process.execPath,
-    [vite, "--mode", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    [vite, "--configLoader", "runner", "--mode", "preview", "--host", "127.0.0.1",
+      "--port", String(port), "--strictPort"],
     { cwd: desktopDir, stdio: "ignore", windowsHide: true },
   );
   const exited = new Promise((resolve) => server.once("exit", resolve));
@@ -1053,6 +1088,19 @@ function portalPoints(experience, mapping, requested) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.mode !== "concept") {
+    await waitForMotionLockFree();
+    const server = await startServer(options.port);
+    let browser = null;
+    try {
+      browser = await launchBrowser();
+      if (await runQuality(browser, options)) process.exitCode = 1;
+    } finally {
+      await browser?.close();
+      await stopServer(server);
+    }
+    return;
+  }
   const mappings = new Map();
   for (const experience of options.experiences) mappings.set(experience, await loadMapping(experience));
   FONT_ALIASES = await loadFontAliases();

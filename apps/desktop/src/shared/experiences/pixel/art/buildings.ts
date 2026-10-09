@@ -7,6 +7,9 @@
 
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { BLINK, LANDMARK_SPRITES, LIT, type LandmarkSprite } from "./sprites";
+import { PIXEL_BUILDING_IDS, type PixelBuildingId } from "../buildingCatalog";
+
+export { PIXEL_BUILDING_IDS, isPixelBuildingId, type PixelBuildingId } from "../buildingCatalog";
 
 const WATER_TOWER: LandmarkSprite = {
   palette: { T: "#7fa7c4", t: "#4e7591", W: "#f7f2e4", A: "#56697a", a: "#8e9aa5", R: "#c8442b" },
@@ -51,13 +54,7 @@ export const PIXEL_BUILDINGS = {
   skyscraper: SKYSCRAPER,
   windmill: WINDMILL,
   "tv-tower": TV_TOWER,
-} as const satisfies Readonly<Record<string, LandmarkSprite>>;
-export type PixelBuildingId = keyof typeof PIXEL_BUILDINGS;
-export const PIXEL_BUILDING_IDS = Object.keys(PIXEL_BUILDINGS) as PixelBuildingId[];
-
-export function isPixelBuildingId(value: unknown): value is PixelBuildingId {
-  return typeof value === "string" && Object.hasOwn(PIXEL_BUILDINGS, value);
-}
+} as const satisfies Readonly<Record<PixelBuildingId, LandmarkSprite>>;
 
 /** A stable hash of a Space id (FNV-1a), for spreading the automatic buildings. */
 function hashOf(text: string): number {

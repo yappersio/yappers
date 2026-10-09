@@ -17,6 +17,23 @@ import {
 import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
+  it("applies a confirmed delete only to its current account and rejects older in-flight pages", () => {
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedTail(store, key, ["5", "4"], null);
+    const generation = operation(store.getState().beginNewest(key, "refresh"));
+    expect(store.getState().applyDeletedMessage("other-account", "peer", "delivery-5"))
+      .toBe(false);
+    expect(store.getState().applyDeletedMessage("account", "peer", "delivery-5"))
+      .toBe(true);
+    expect(store.getState().entries[key]?.messages.map((row) => row.archiveSeq)).toEqual(["4"]);
+    expect(store.getState().applyNewest(key, generation, page(["5", "4"], null), "refresh"))
+      .toBe(false);
+    store.getState().activateAccount("other-account");
+    expect(store.getState().applyDeletedMessage("account", "peer", "delivery-4"))
+      .toBe(false);
+    expect(store.getState().entries).toEqual({});
+  });
   it("preserves the shared read watermark across older pages and stale refreshes", async () => {
     const bridge = bridgeMock();
     bridge.getPage.mockResolvedValueOnce({ ...page(["5"], "4"), readThroughCreatedAtMs: 2000 })

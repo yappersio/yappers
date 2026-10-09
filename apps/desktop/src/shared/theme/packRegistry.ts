@@ -1,7 +1,7 @@
 // Maps experience ids to their pack manifests (design-system 2.6). Manifests
 // are small and imported statically; their `art`, `decor` and `portals` kits
-// load lazily: the active pack's right after first paint, a switch target's
-// during the switch preparation. Packs are never unloaded, so switching back
+// load lazily: styles and decor before the first product render or switch,
+// art and portals during optional preparation. Packs are never unloaded, so switching back
 // is instant. This module, the packs themselves and the art cache keys are
 // the only code that may branch on the experience (design-system 2.9).
 
@@ -17,6 +17,8 @@ import { skyPack } from "../experiences/sky";
 import type { DecorKit } from "./decorSlots";
 import { LOOKS, type ExperienceId, type LookId } from "./experiences";
 import type { ArtKit, PackPalette, PortalKit, ThemePack } from "./themePack";
+import { isExperienceStyleReady, loadExperienceStyles } from "./experienceStyles";
+import { createResourceLoader } from "./resourceLoader";
 
 /** The looks one experience has (`"sky-light" | "sky-dark"` for `"sky"`). */
 export type LooksOf<E extends ExperienceId> = Extract<LookId, `${E}-${string}`>;
@@ -94,6 +96,21 @@ export interface LoadedPackKits {
 
 const loading = new Map<ExperienceId, Promise<LoadedPackKits>>();
 
+const decorLoading = createResourceLoader(async (id: ExperienceId) => {
+  const decor = await PACKS[id].decor();
+  packKitsStore.setState((state) => ({ decor: { ...state.decor, [id]: decor } }));
+  return decor;
+});
+
+/** Layout components and styles must be ready before a look becomes visible. */
+export function loadPackEssentials(id: ExperienceId): Promise<void> {
+  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id)]).then(() => undefined);
+}
+
+export function isPackEssentialsReady(id: ExperienceId): boolean {
+  return isExperienceStyleReady(id) && decorLoading.isReady(id);
+}
+
 /**
  * Loads the three lazy kits of a pack once; later calls share the first
  * promise. A failed load is forgotten so the next switch retries it.
@@ -102,7 +119,7 @@ export function loadPackKits(id: ExperienceId): Promise<LoadedPackKits> {
   const pending = loading.get(id);
   if (pending !== undefined) return pending;
   const pack = PACKS[id];
-  const promise = Promise.all([pack.art(), pack.decor(), pack.portals()]).then(
+  const promise = Promise.all([pack.art(), decorLoading.ensure(id), pack.portals()]).then(
     ([art, decor, portals]) => {
       packKitsStore.setState((state) => ({
         art: { ...state.art, [id]: art },
@@ -112,7 +129,9 @@ export function loadPackKits(id: ExperienceId): Promise<LoadedPackKits> {
       return { art, decor, portals };
     },
   );
-  promise.catch(() => loading.delete(id));
+  void promise.catch(() => {
+    if (loading.get(id) === promise) loading.delete(id);
+  });
   loading.set(id, promise);
   return promise;
 }

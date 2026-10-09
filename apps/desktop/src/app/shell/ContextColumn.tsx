@@ -19,7 +19,7 @@ import { createContextInertRestore, type ContextInertRestore } from "./contextHo
 import { mountHost } from "./NavColumn";
 import type { ContextColumnMode } from "./RegionSlots";
 import { useContextSwap } from "./routeTransition";
-import { HorizonDockMotionContext } from "../../shared/experiences/horizon/decor/contextDockMotion";
+import { HorizonDockMotionContext } from "./dockMotionContext";
 
 export type ContextMode = ContextColumnMode;
 

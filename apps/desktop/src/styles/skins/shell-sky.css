@@ -1535,7 +1535,9 @@
   }
 
   .hub-scope-home-hero.hub-part-content {
-    padding: 0 var(--hub-space-1);
+    padding: var(--hub-space-3);
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-reading);
   }
 }
 

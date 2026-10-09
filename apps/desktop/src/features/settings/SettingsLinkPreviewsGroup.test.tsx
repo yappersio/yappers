@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
+import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import {
   byRole,
   countRole,
@@ -21,6 +22,14 @@ const seen = vi.hoisted(() => ({
   trusted: [] as string[],
   onPreviewsChange: null as ((next: boolean) => void) | null,
   onUntrust: null as ((host: string) => void) | null,
+  confirmRequest: null as ConfirmRequest | null,
+}));
+
+vi.mock("../../shared/ui/overlay/useConfirm", () => ({
+  useConfirm: () => (request: ConfirmRequest) => {
+    seen.confirmRequest = request;
+    return Promise.resolve({ status: "cancelled" });
+  },
 }));
 
 vi.mock("../messageBody/linkPolicyStore", async (importOriginal) => ({
@@ -139,6 +148,7 @@ describe("the group on this device", () => {
     seen.trusted = [];
     seen.onPreviewsChange = null;
     seen.onUntrust = null;
+    seen.confirmRequest = null;
     linkPolicyStore.setState({ policy: DEFAULT_LINK_POLICY, saveFailed: false });
   });
 
@@ -166,12 +176,16 @@ describe("the group on this device", () => {
     expect(linkPolicyStore.getState().policy.previews).toBe(true);
   });
 
-  it("takes trust back for this account only, so the next link from that site asks again", () => {
+  it("takes trust back for this account only after confirmation", async () => {
     linkPolicyStore.getState().trustHost(ACCOUNT_ID, "docs.example.com");
     linkPolicyStore.getState().trustHost(OTHER_ACCOUNT_ID, "docs.example.com");
     seen.trusted = ["docs.example.com"];
     drawGroup();
     seen.onUntrust?.("docs.example.com");
+    expect(linkPolicyStore.getState().policy.trusted[ACCOUNT_ID]).toEqual(["docs.example.com"]);
+    expect(seen.confirmRequest?.title).toBe("Stop trusting docs.example.com?");
+    expect(seen.confirmRequest?.tone).toBe("danger");
+    await seen.confirmRequest?.action?.(new AbortController().signal);
     expect(linkPolicyStore.getState().policy.trusted[ACCOUNT_ID]).toBeUndefined();
     const { trusted } = linkPolicyStore.getState().policy;
     expect(trusted[OTHER_ACCOUNT_ID]).toEqual(["docs.example.com"]);

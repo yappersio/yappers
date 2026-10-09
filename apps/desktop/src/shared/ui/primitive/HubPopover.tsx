@@ -80,6 +80,7 @@ export function HubPopover({
   morphFrom = false,
   portal = true,
   defaultOpen = false,
+  ownedElements,
 }: {
   label: string;
   trigger: HubPopoverTrigger;
@@ -101,10 +102,14 @@ export function HubPopover({
   /** `false`: a static specimen (galleries, markup tests), rendered in place; with `defaultOpen`, open. */
   portal?: boolean;
   defaultOpen?: boolean;
+  /** Related portaled notices remain inside for pointer and non-modal focus dismissal. */
+  ownedElements?(): Element[];
 }) {
   const staticSpecimen = !portal;
   const [open, setOpenState] = useState(staticSpecimen && defaultOpen);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  const ownedRef = useRef(ownedElements);
+  ownedRef.current = ownedElements;
   const returnToTrigger = useRef(false);
   const dismissLockedRef = useRef(dismissLocked);
   dismissLockedRef.current = dismissLocked;
@@ -128,7 +133,8 @@ export function HubPopover({
   useLayer(open && !staticSpecimen, {
     kind: "popover",
     element: () => floating.refs.floating.current,
-    inside: (target) => trigger.current?.contains(target) ?? false,
+    inside: (target) => (trigger.current?.contains(target) ?? false) ||
+      (ownedRef.current?.().some((element) => element.contains(target)) ?? false),
     locked: () => dismissLockedRef.current,
     onDismiss: (reason) => setOpen(false, reason === "escape" ? "trigger" : "preserve"),
     opener: trigger.current,
@@ -139,6 +145,40 @@ export function HubPopover({
   useLayoutEffect(() => {
     if (disabled && open) setOpen(false);
   });
+
+  // Floating UI 0.27's getInsideElements only controls aria/inert marking. Opt-in notices
+  // therefore use this local focus predicate; every ordinary popover keeps the library policy.
+  // Child menus/selects are reached through the controls in this surface, never an entire root.
+  useLayoutEffect(() => {
+    if (!open || ownedElements === undefined || dismissLocked) return;
+    const inside = (target: Node): boolean => {
+      if (trigger.current?.contains(target)) return true;
+      const content = floating.refs.floating.current;
+      const queue = [...(content === null ? [] : [content]), ...(ownedRef.current?.() ?? [])];
+      const visited = new Set<Element>();
+      for (const element of queue) {
+        if (visited.has(element)) continue;
+        visited.add(element);
+        if (element.contains(target)) return true;
+        for (const control of element.querySelectorAll("[aria-controls]")) {
+          for (const id of (control.getAttribute("aria-controls") ?? "").split(/\s+/)) {
+            const child = document.getElementById(id);
+            if (child !== null && !visited.has(child)) queue.push(child);
+          }
+        }
+      }
+      return false;
+    };
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) ||
+        (target instanceof Element && target.hasAttribute("data-floating-ui-focus-guard")) ||
+        inside(target)) return;
+      setOpen(false, "preserve");
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, [dismissLocked, floating.refs.floating, open, ownedElements]);
 
   // Initial focus and the morph, once positioned (the first frame the surface shows).
   useLayoutEffect(() => {
@@ -252,7 +292,8 @@ export function HubPopover({
                 modal={false}
                 initialFocus={-1}
                 returnFocus={false}
-                closeOnFocusOut={!dismissLocked}
+                closeOnFocusOut={!dismissLocked && ownedElements === undefined}
+                getInsideElements={() => ownedRef.current?.() ?? []}
               >
                 {surface}
               </FloatingFocusManager>

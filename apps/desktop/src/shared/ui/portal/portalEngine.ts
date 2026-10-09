@@ -145,6 +145,8 @@ export interface PortalEngine {
   travel(req: PortalRequest, options?: TravelOptions): Promise<void>;
   /** Prepares the portal to `req` ahead of a click (pointer intent, keyboard focus, idle). */
   prepare(req: PortalRequest): void;
+  /** Releases an unused preparation when its look or host leaves. Running travel is unaffected. */
+  discardPrepared(): void;
   /** The destination signals "committed and laid out" (`usePortalArrival`). */
   arrive(arrivalKey: string): void;
   registerParticipant(participant: PortalParticipant): () => void;
@@ -180,6 +182,8 @@ interface PreparedEntry {
   arrivalKey: string;
   variant: PortalVariant;
   viewport: string;
+  root: HTMLElement;
+  chrome: HTMLElement;
   world: PortalContext["world"] | null;
   front: HTMLElement | null;
   back: HTMLElement | null;
@@ -335,12 +339,18 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     guard(() => preparation.container.remove());
     preparation.result.then(({ prepared: portal }) => guard(() => portal.dispose()), ignore);
   };
+  const discardPrepared = () => {
+    const entry = prepared;
+    prepared = null;
+    if (entry !== null) abandon(entry.preparation);
+  };
 
   const takePrepared = (arrivalKey: string, variant: PortalVariant, ctx: PortalContext, experience: ExperienceId): Preparation | null => {
     const entry = prepared;
     prepared = null;
     if (entry === null) return null;
-    if (entry.arrivalKey === arrivalKey && entry.variant === variant && entry.viewport === viewportKey(ctx, experience) &&
+    if (entry.root === ctx.root && entry.chrome === ctx.regions.chrome &&
+      entry.arrivalKey === arrivalKey && entry.variant === variant && entry.viewport === viewportKey(ctx, experience) &&
       (experience !== "horizon" || (entry.world === ctx.world && entry.front === ctx.world.slotA() && entry.back === ctx.world.slotB()))) {
       return entry.preparation;
     }
@@ -743,8 +753,9 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
       }
       return job.finished;
     },
+    discardPrepared,
     prepare(original) {
-      if (queue.running !== null) return;
+      if (queue.running !== null || !host.switchIdle()) return;
       const req = host.request(original);
       const settings = host.settings();
       const variant = choosePortalVariant({
@@ -757,15 +768,19 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
       });
       if (variant === "crossfade" || variant === "instant") return;
       const same = prepared !== null && prepared.arrivalKey === req.arrivalKey && prepared.variant === variant;
-      if (same && settings.experience !== "horizon") return;
       const ctx = host.context(settings);
       if (ctx === null) return;
-      if (same && prepared !== null && prepared.viewport === viewportKey(ctx, settings.experience) && prepared.world === ctx.world && prepared.front === ctx.world.slotA() && prepared.back === ctx.world.slotB()) return;
-      if (prepared !== null) abandon(prepared.preparation);
+      if (same && prepared !== null && prepared.root === ctx.root && prepared.chrome === ctx.regions.chrome &&
+        prepared.viewport === viewportKey(ctx, settings.experience) &&
+        (settings.experience !== "horizon" || (prepared.world === ctx.world &&
+          prepared.front === ctx.world.slotA() && prepared.back === ctx.world.slotB()))) return;
+      discardPrepared();
       const entry: PreparedEntry = {
         arrivalKey: req.arrivalKey,
         variant,
         viewport: viewportKey(ctx, settings.experience),
+        root: ctx.root,
+        chrome: ctx.regions.chrome,
         world: settings.experience === "horizon" ? ctx.world : null,
         front: settings.experience === "horizon" ? ctx.world.slotA() : null,
         back: settings.experience === "horizon" ? ctx.world.slotB() : null,
@@ -966,6 +981,7 @@ export function installPortalRuntime(): void {
   let releaseAmbient: (() => void) | null = null;
   registerSwitchParticipant({
     freeze() {
+      portalEngine.discardPrepared();
       releaseAmbient ??= holdAmbient();
     },
     settle() {

@@ -5,20 +5,20 @@
 // colours, display resolution), shows documents the store changes, runs the
 // graphics safety check once per device after the first render has settled,
 // announces committed switches through the app's live region, raises the
-// save-failure toast, and holds its children's first render until the active
-// experience's faces have loaded (at most 300 ms), so no visible text
-// reflows.
+// save-failure toast, and holds its children until the active styles and layout
+// kit are ready. Fonts retain their separate 300 ms first-paint allowance.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { appearanceStore, currentDocument, saveFailureIsNews } from "../../state/appearance/appearanceStore";
 import { utilityStore } from "../../state/utility/utilityStore";
-import { toast } from "../ui/overlay/toast";
+import { toast, type ToastId } from "../ui/overlay/toast";
 import { announceMessage } from "../ui/primitive/liveAnnouncer";
 import {
   MEDIA_QUERIES,
   appliedAppearanceStore,
+  applyAppearanceToDocument,
   effectiveEqual,
   readAppearanceEnv,
   resolveEffective,
@@ -26,13 +26,13 @@ import {
 } from "./applyAppearance";
 import { OS_FLIP_INPUT_EVENTS, decideOsFlip } from "./experiencePickerModel";
 import {
-  applyInstantly,
   getAppearanceEnv,
   reapplyAppearance,
   registerSwitchGate,
   registerSwitchParticipant,
   setAppearanceEnv,
   setSwitchAnnouncer,
+  setSwitchLoadFailure,
   subscribeSwitchGates,
   switchBlocked,
   switchForEnvironment,
@@ -40,7 +40,7 @@ import {
 } from "./experienceSwitch";
 import { LOOKS, type LookId } from "./experiences";
 import { browserSafetyHost, startGraphicsCheck } from "./featureSupport";
-import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
+import { FONT_SAMPLE, loadPackEssentials, loadPackKits, packFonts } from "./packRegistry";
 import { lookLabel } from "./useAppearance";
 
 /** The first render waits at most this long for fonts (design-system 2.4 step 4). */
@@ -65,18 +65,29 @@ function waitForFonts(look: LookId): Promise<void> {
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { messages } = useI18n();
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
   useEffect(() => {
     let active = true;
-    void waitForFonts(appliedAppearanceStore.getState().effective.look).then(() => {
-      if (active) setReady(true);
-    });
+    setFailed(false);
+    const load = async () => {
+      while (active) {
+        const look = appliedAppearanceStore.getState().effective.look;
+        await loadPackEssentials(LOOKS[look].experience);
+        await waitForFonts(look);
+        if (look !== appliedAppearanceStore.getState().effective.look) continue;
+        if (active) setReady(true);
+        return;
+      }
+    };
+    void load().catch(() => { if (active) setFailed(true); });
     return () => {
       active = false;
     };
-  }, []);
+  }, [attempt]);
 
   // The graphics safety check (design-system 2.11): once per device, after the first render.
   useEffect(() => {
@@ -95,7 +106,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     };
 
     setAppearanceEnv(readAppearanceEnv(window));
-    applyInstantly(currentDocument(appearanceStore.getState()));
+    // Boot may seed classes before the assets arrive; children remain gated above.
+    applyAppearanceToDocument(currentDocument(appearanceStore.getState()), getAppearanceEnv());
 
     // Documents changed through the store's own actions (switches write theirs already applied).
     cleanups.push(
@@ -130,6 +142,18 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       announceMessage(copy.applied(lookLabel(copy, look)), { dedupeKey: `appearance-applied-${announcements}` });
     });
     cleanups.push(() => setSwitchAnnouncer(null));
+    let loadFailureToast: ToastId | null = null;
+    setSwitchLoadFailure(() => {
+      loadFailureToast = toast.show({ tone: "danger", title: messagesRef.current.appearance.loadFailed,
+        description: messagesRef.current.appearance.loadFailedDetail,
+        dedupeKey: "appearance-load-failed", owner: "appearance" });
+    });
+    cleanups.push(() => setSwitchLoadFailure(null));
+    cleanups.push(appliedAppearanceStore.subscribe((state, previous) => {
+      if (loadFailureToast === null || effectiveEqual(state.effective, previous.effective)) return;
+      toast.dismiss(loadFailureToast);
+      loadFailureToast = null;
+    }));
 
     // A write that failed (design-system 2.3): the document stays in use in
     // memory. One user commit may write twice in the same task (the picker's
@@ -263,12 +287,38 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
 
     // The active pack's kits load right after first paint, at idle priority.
     const idle = window.requestIdleCallback(() => {
-      void loadPackKits(appliedAppearanceStore.getState().effective.experience);
+      void loadPackKits(appliedAppearanceStore.getState().effective.experience).catch(() => undefined);
     });
     cleanups.push(() => window.cancelIdleCallback(idle));
 
     return () => cleanups.forEach((cleanup) => cleanup());
   }, []);
 
-  return ready ? children : null;
+  if (ready) return children;
+  return (
+    <main data-appearance-loading="" style={{ minHeight: "100dvh", display: "grid", placeItems: "center",
+      padding: "24px", boxSizing: "border-box", color: "CanvasText", background: "Canvas",
+      fontFamily: "Segoe UI, sans-serif" }}>
+      <section aria-live="polite" style={{ maxWidth: "32rem" }}>
+        <h1>{failed ? messages.appearance.loadFailed : messages.appearance.loading}</h1>
+        {failed && (
+          <>
+            <p>{messages.appearance.loadFailedDetail}</p>
+            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+              <button type="button" onClick={() => setAttempt((value) => value + 1)}
+                style={{ padding: "8px 12px", border: "1px solid ButtonBorder", borderRadius: "4px",
+                  background: "ButtonFace", color: "ButtonText", font: "inherit", outline: "revert" }}>
+                {messages.common.retry}
+              </button>
+              <button type="button" onClick={() => window.location.reload()}
+                style={{ padding: "8px 12px", border: "1px solid ButtonBorder", borderRadius: "4px",
+                  background: "ButtonFace", color: "ButtonText", font: "inherit", outline: "revert" }}>
+                {messages.appearance.reload}
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+    </main>
+  );
 }

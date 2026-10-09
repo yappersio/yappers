@@ -14,6 +14,7 @@
 //     [--route a,b] [--look a,b|all] [--locale en,tr] [--scale 1,1.25]
 //     [--out dir] [--viewport 1440x900,1060x720] [--theme a,b] [--scheme dark,light]
 //     [--browser edge|chromium|webkit] [--settle ms]
+//     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
 //     [--zoom 2] [--browser-keys] [--layout-shift] [--list]
 //
@@ -151,6 +152,7 @@ function parseArgs(argv) {
     schemes: ["dark"],
     browser: null,
     settleMs: 1_500,
+    delayMs: null,
     keyboard: false,
     forcedColors: false,
     reducedMotion: false,
@@ -178,6 +180,12 @@ function parseArgs(argv) {
     switch (flag) {
       case "--port":
         options.port = Number(value);
+        break;
+      case "--delay":
+        options.delayMs = Number(value);
+        if (!Number.isFinite(options.delayMs) || options.delayMs < 0) {
+          throw new Error("--delay must be a non-negative finite number");
+        }
         break;
       case "--scenario":
         options.scenarios = list(value);
@@ -275,6 +283,7 @@ function casesForScenario(scenarioId, options) {
               // way this machine's own graphics safety check happens to
               // land, on a fresh profile every context either way.
               query.set("quality", "full");
+              if (options.delayMs !== null) query.set("delay", String(options.delayMs));
               if (options.material !== null) query.set("material", options.material);
               cases.push({
                 scenario: scenarioId,
@@ -318,7 +327,8 @@ async function startServer(port) {
   if (await serverReady(origin)) return null;
   const server = spawn(
     process.execPath,
-    [vite, "--mode", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    [vite, "--configLoader", "runner", "--mode", "preview", "--host", "127.0.0.1",
+      "--port", String(port), "--strictPort"],
     { cwd: desktopDir, stdio: "ignore", windowsHide: true },
   );
   const deadline = Date.now() + 30_000;
@@ -525,6 +535,9 @@ async function capture(browser, testCase, options) {
   const problems = [];
   try {
     await page.goto(testCase.url, { waitUntil: "load" });
+    // Do not race an undefined promise before the dynamically imported preview installs.
+    await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready !== undefined,
+      undefined, { timeout: READY_TIMEOUT_MS });
     await page
       .evaluate(
         (ms) => Promise.race([window.__HUB_PREVIEW__?.ready, new Promise((resolve) => setTimeout(resolve, ms))]),
@@ -532,8 +545,19 @@ async function capture(browser, testCase, options) {
       )
       .catch(() => undefined);
     await page.waitForTimeout(options.settleMs);
-    // An uncaught error unmounts the whole React tree, leaving a blank window.
-    if (await page.evaluate(() => document.getElementById("root")?.firstElementChild == null)) {
+    // An unknown lock status keeps private app children unmounted. Its named, visible,
+    // opaque loading cover is a real surface in a separate portal; an empty root alone
+    // is not enough to call that state a crashed app. An empty/hidden cover still fails.
+    if (await page.evaluate(() => {
+      if (document.getElementById("root")?.firstElementChild != null) return false;
+      const cover = document.querySelector('[data-scope="lock"][data-part="cover"][role="status"]');
+      if (!cover || !cover.textContent.trim() || !cover.getAttribute('aria-label') ||
+        cover.getAttribute('aria-hidden') === 'true') return true;
+      const box = cover.getBoundingClientRect(), css = getComputedStyle(cover);
+      const visible = css.display !== 'none' && css.visibility === 'visible' && Number(css.opacity) >= 0.99;
+      const fillsWindow = box.left <= 0 && box.top <= 0 && box.right >= innerWidth && box.bottom >= innerHeight;
+      return !visible || !fillsWindow || !document.documentElement.hasAttribute('data-app-locked');
+    })) {
       errors.push("#root is empty");
     }
     if (options.zoom !== null) {

@@ -481,15 +481,32 @@ export const layerStack: LayerStack = createLayerStack(browserHost);
 
 /**
  * Moves focus back after a layer closes: to its opener while that is still
- * connected and not inert, else to the owner's fallback, else to the route's
+ * connected and usable. A stale inner layer preserves focus already restored
+ * elsewhere; otherwise use the owner's fallback, then the route's
  * `[data-route-focus-fallback]` (design-system 7.2, 8.3).
  */
 export function returnFocus(opener: HTMLElement | null, fallback?: () => HTMLElement | null): void {
-  const usable = (element: HTMLElement | null | undefined): element is HTMLElement =>
-    element !== null && element !== undefined && element.isConnected && element.closest("[inert]") === null;
-  const target = [opener, fallback?.(), document.querySelector<HTMLElement>("[data-route-focus-fallback]")].find(
-    usable,
-  );
+  const usable = (element: Element | null | undefined): boolean => {
+    if (element === null || element === undefined || !element.isConnected ||
+      element === document.body || element === document.documentElement ||
+      element.hasAttribute("data-hub-layer-root") ||
+      element.closest("[inert], [hidden], [aria-hidden='true']") !== null ||
+      element.closest("[data-scope='dialog'][data-status='close'], " +
+        "[data-scope='sheet'][data-status='close']") !== null ||
+      element.matches(":disabled, [aria-disabled='true']") || element.getClientRects().length === 0) {
+      return false;
+    }
+    const visibility = getComputedStyle(element).visibility;
+    return visibility !== "hidden" && visibility !== "collapse";
+  };
+  if (opener !== null && usable(opener)) {
+    opener.focus({ preventScroll: true });
+    return;
+  }
+  // The parent may have closed first and returned focus while this child's exit was playing.
+  if (usable(document.activeElement)) return;
+  const target = [fallback?.(), document.querySelector<HTMLElement>("[data-route-focus-fallback]")]
+    .find((element): element is HTMLElement => element !== null && element !== undefined && usable(element));
   target?.focus({ preventScroll: true });
 }
 

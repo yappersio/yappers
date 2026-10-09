@@ -43,6 +43,22 @@
   color: var(--hub-text-secondary);
 }
 
+.hub-scope-short-code.hub-part-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+.hub-scope-short-code.hub-part-code-row > .hub-part-code {
+  min-inline-size: 0;
+}
+
+.hub-scope-short-code.hub-part-code-row > .hub-scope-icon-button {
+  flex: none;
+}
+
 .hub-scope-short-code.hub-part-actions {
   display: flex;
   flex-wrap: wrap;

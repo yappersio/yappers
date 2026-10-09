@@ -12,6 +12,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { shortId } from "../../shared/format/shortId";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -57,6 +58,7 @@ export function SettingsMailboxSection() {
   const [applied, setApplied] = useState(false);
   const [routeTest, setRouteTest] = useState<MailboxRouteTest>(IDLE_ROUTE_TEST);
   const loadGeneration = useRef(0);
+  const readBusy = useRef(false);
   const actionGeneration = useRef(0);
   const mounted = useRef(false);
   /** An apply is under way, a question to the person included: a second click starts nothing. */
@@ -64,18 +66,26 @@ export function SettingsMailboxSection() {
   const guard = useNetworkRestartGuard();
 
   async function loadCurrent(resetDraft: boolean) {
+    if (readBusy.current || !mounted.current) return;
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
+    readBusy.current = true;
+    if (resetDraft) setLoading(true);
     try {
       const value = await getMailboxSettings();
-      if (loadGeneration.current !== generation) return;
+      if (!mounted.current || loadGeneration.current !== generation) return;
       setSettings(value);
       if (resetDraft) setDraft(toMailboxDraft(value));
       setLoadError(null);
     } catch (error) {
-      if (loadGeneration.current === generation) setLoadError(commandErrorCode(error));
+      if (mounted.current && loadGeneration.current === generation) {
+        setLoadError(commandErrorCode(error));
+      }
     } finally {
-      if (loadGeneration.current === generation) setLoading(false);
+      if (mounted.current && loadGeneration.current === generation) {
+        readBusy.current = false;
+        setLoading(false);
+      }
     }
   }
 
@@ -84,6 +94,7 @@ export function SettingsMailboxSection() {
     void loadCurrent(true);
     return () => {
       mounted.current = false;
+      readBusy.current = false;
       loadGeneration.current += 1;
       actionGeneration.current += 1;
     };
@@ -157,6 +168,7 @@ export function SettingsMailboxSection() {
       }}
       onTest={() => void test()}
       onApply={() => void apply()}
+      onRetry={() => void loadCurrent(true)}
       onDiscard={() => {
         if (settings === null) return;
         setDraft(toMailboxDraft(settings));
@@ -201,6 +213,7 @@ export function MailboxSettingsView({
   onDraft,
   onTest,
   onApply,
+  onRetry,
   onDiscard,
 }: {
   settings: MailboxSettings | null;
@@ -215,11 +228,14 @@ export function MailboxSettingsView({
   onDraft(draft: MailboxDraft): void;
   onTest(): void;
   onApply(): void;
+  onRetry(): void;
   /** Returns the draft to the saved choice. */
   onDiscard(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.mailbox;
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-mailbox-title")
+    ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
   const graceEnds =
     settings === null || settings.graceEndsAtMs === null
       ? null
@@ -267,7 +283,7 @@ export function MailboxSettingsView({
       title={text.title}
       description={text.description}
     >
-      {loading && settings === null && (
+      {loading && settings === null && loadError === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
         >
@@ -277,7 +293,12 @@ export function MailboxSettingsView({
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          {text.loadError}
+          <span>{text.loadError}</span>
+          <HubButton type="button" variant="secondary" size="sm" busy={loading}
+            disabled={loading} busyLabel={messages.common.loading}
+            onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
+            {messages.common.retry}
+          </HubButton>
         </SettingsResult>
       )}
       {settings !== null && draft !== null && (
@@ -377,14 +398,6 @@ export function MailboxSettingsView({
               {text.checking}
             </p>
           )}
-          {applyError?.kind === "refused" && (
-            <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-              {text.refusal(applyError.code, graceEnds)}
-            </SettingsResult>
-          )}
-          {applied && settings.fallbackReason !== "waits_for_network" && (
-            <SettingsResult tone="success">{text.applied}</SettingsResult>
-          )}
           <SettingsSaveBar
             dirty={dirty}
             canSave={canSave}
@@ -392,6 +405,15 @@ export function MailboxSettingsView({
             label={text.apply}
             icon={<Check aria-hidden="true" size={16} />}
             onDiscard={onDiscard}
+            feedback={applyError?.kind === "refused" ? {
+              id: `refused:${applyError.code}`,
+              tone: "error",
+              message: text.refusal(applyError.code, graceEnds),
+            } : applied && settings.fallbackReason !== "waits_for_network" ? {
+              id: "applied",
+              tone: "success",
+              message: text.applied,
+            } : null}
           />
         </form>
       )}

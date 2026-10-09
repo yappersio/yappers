@@ -17,6 +17,21 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
+const saveBar = vi.hoisted(() => ({
+  feedback: null as { id: string; tone: string; message: string } | null,
+}));
+
+vi.mock("./SettingsPage", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./SettingsPage")>();
+  return {
+    ...original,
+    SettingsSaveBar: (props: Parameters<typeof original.SettingsSaveBar>[0]) => {
+      saveBar.feedback = props.feedback ?? null;
+      return <original.SettingsSaveBar {...props} />;
+    },
+  };
+});
+
 const OPERATOR_ID = "d".repeat(64);
 const GRACE_ENDS_AT_MS = Date.UTC(2026, 9, 2, 12, 0, 0);
 
@@ -65,6 +80,7 @@ function render({
         onDraft={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onRetry={() => {}}
         onDiscard={() => {}}
       />
     </I18nProvider>,
@@ -165,8 +181,8 @@ describe("MailboxSettingsView", () => {
       applyError: { kind: "refused", code: "mailbox_rotation_in_grace" },
     });
     const date = formatDateTime(GRACE_ENDS_AT_MS, "en-US");
-    expect(html).toContain('role="alert"');
-    expect(html).toContain(`You can switch to another one after ${date}`);
+    expect(saveBar.feedback?.tone).toBe("error");
+    expect(saveBar.feedback?.message).toContain(`You can switch to another one after ${date}`);
     expect(html).toContain(`Your previous mailbox is still checked until ${date}.`);
   });
 
@@ -188,7 +204,8 @@ describe("MailboxSettingsView", () => {
     });
     expect(html).toContain(`Another mailbox (${shortId(OPERATOR_ID)})`);
     expect(html).toContain("Your chosen mailbox couldn&#x27;t be set up");
-    expect(html).toContain("Mailbox settings applied.");
+    expect(saveBar.feedback?.tone).toBe("success");
+    expect(saveBar.feedback?.message).toBe("Mailbox settings applied.");
   });
 
   it("says the operator's mailbox is the default", () => {
@@ -218,15 +235,15 @@ describe("MailboxSettingsView", () => {
   });
 
   it.each([
-    ["mailbox_unreachable", "The mailbox didn&#x27;t answer, so nothing changed."],
-    ["mailbox_not_a_mailbox", "but it isn&#x27;t a Hub mailbox, so nothing changed."],
+    ["mailbox_unreachable", "The mailbox didn't answer, so nothing changed."],
+    ["mailbox_not_a_mailbox", "but it isn't a Hub mailbox, so nothing changed."],
   ])("explains the refusal %s", (code, sentence) => {
-    const html = render({
+    render({
       draft: { choice: "custom", customText: "{}" },
       applyError: { kind: "refused", code },
     });
-    expect(html).toContain('role="alert"');
-    expect(html).toContain(sentence);
+    expect(saveBar.feedback?.tone).toBe("error");
+    expect(saveBar.feedback?.message).toContain(sentence);
   });
 
   it("says the route is being checked while a custom mailbox applies", () => {
@@ -302,13 +319,12 @@ describe("MailboxSettingsView", () => {
     expect(
       render({ locale: "tr", settings: { ...SETTINGS, fallbackReason: "changed_elsewhere" } }),
     ).toContain("başka bir cihazı");
-    expect(
-      render({
-        locale: "tr",
-        draft: { choice: "custom", customText: "{}" },
-        applyError: { kind: "refused", code: "mailbox_unreachable" },
-      }),
-    ).toContain("Posta kutusu yanıt vermedi");
+    render({
+      locale: "tr",
+      draft: { choice: "custom", customText: "{}" },
+      applyError: { kind: "refused", code: "mailbox_unreachable" },
+    });
+    expect(saveBar.feedback?.message).toContain("Posta kutusu yanıt vermedi");
     const text = "{}";
     const tested = render({
       locale: "tr",

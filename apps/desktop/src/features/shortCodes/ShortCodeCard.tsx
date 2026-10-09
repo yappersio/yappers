@@ -62,6 +62,7 @@ export function ShortCodeCard({
   caption,
   qrSize,
   actions,
+  utility,
 }: {
   kind: "friend" | "space";
   code: string;
@@ -69,10 +70,19 @@ export function ShortCodeCard({
   /** The QR's size beside the code; none for a narrow column, which opens it instead. */
   qrSize?: number;
   actions?: ReactNode;
+  /** An optional secondary action beside the code, separate from its sharing actions. */
+  utility?: ReactNode;
 }) {
   const { messages } = useI18n();
   const text = messages.shortCodes;
   const copyCode = useCopyAction(text.copied);
+  const codeValue = (
+    <p data-scope="short-code" data-part="code" translate="no"
+      className="hub-has-scope hub-scope-short-code hub-has-part hub-part-code"
+    >
+      {code}
+    </p>
+  );
   return (
     <div data-scope="short-code" data-part="root" data-kind={kind}
       className="hub-has-scope hub-scope-short-code hub-has-part hub-part-root"
@@ -80,11 +90,13 @@ export function ShortCodeCard({
       <div data-scope="short-code" data-part="main"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-main"
       >
-        <p data-scope="short-code" data-part="code" translate="no"
-          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-code"
-        >
-          {code}
-        </p>
+        {utility === undefined ? codeValue : (
+          <div data-scope="short-code" data-part="code-row"
+            className="hub-has-scope hub-scope-short-code hub-has-part hub-part-code-row">
+            {codeValue}
+            {utility}
+          </div>
+        )}
         <p data-scope="short-code" data-part="caption" data-type="caption"
           className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
         >

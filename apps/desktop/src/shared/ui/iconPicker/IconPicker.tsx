@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { iconDisplayName } from "../icons/game/displayName";
 import { gameIconDef, useGameIcons, type GameIconsLoad } from "../icons/game/registry";
 import { HubButton } from "../primitive/HubButton";
 import { HubEmptyState } from "../primitive/HubEmptyState";
@@ -123,8 +124,8 @@ export function IconPickerView(props: IconPickerViewProps) {
 
   const ready = load.status === "ready";
   const matches = useMemo(
-    () => (load.status === "ready" ? searchGameIcons(load.icons, query) : []),
-    [load, query],
+    () => (load.status === "ready" ? searchGameIcons(load.icons, query, text.names) : []),
+    [load, query, text.names],
   );
   const shown = useMemo(() => filterByCategory(matches, category), [matches, category]);
   const shownIds = useMemo(() => shown.map((entry) => entry.id), [shown]);
@@ -149,7 +150,9 @@ export function IconPickerView(props: IconPickerViewProps) {
   }, [query, category]);
 
   const chosen = value !== null && load.status === "ready" ? gameIconDef(load.icons, value) : null;
-  const caption = hint ?? chosen?.name ?? (ready ? text.resultCount(shown.length) : "");
+  const caption = hint ?? (chosen !== null && value !== null
+    ? iconDisplayName(value, chosen, text.names)
+    : ready ? text.resultCount(shown.length) : "");
 
   function onSearchKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowDown" || isAppShortcutChord(event)) return;
@@ -203,6 +206,7 @@ export function IconPickerView(props: IconPickerViewProps) {
             key={entry.id}
             id={entry.id}
             def={entry.def}
+            displayName={iconDisplayName(entry.id, entry.def, text.names)}
             selected={entry.id === value}
             tabStop={entry.id === tabStop}
             onPick={pick}

@@ -1626,6 +1626,30 @@
   row-gap: 32px;
 }
 
+/* Four lenses keep balanced rows when the compact stage cannot fit the full line. */
+@container hub-stage (max-width: 859.98px) {
+  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-tiles:has(
+    > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
+  ) {
+    display: grid;
+    grid-template-columns: repeat(2, var(--voice-pitch));
+    max-inline-size: calc(2 * var(--voice-pitch) + var(--voice-gap));
+    row-gap: var(--hub-space-2);
+  }
+
+  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-scroll:has(
+    > .hub-part-tiles > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
+  ) {
+    padding-block: var(--hub-space-2);
+  }
+
+  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-tiles:has(
+    > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
+  ) > .hub-scope-voice-tile.hub-part-root {
+    gap: var(--hub-space-4);
+  }
+}
+
 .hub-exp-lens .hub-scope-voice-tile.hub-part-root {
   gap: 20px;
   padding: 0;
@@ -1980,6 +2004,13 @@
   --voice-pitch-max: 170px;
   --voice-pitch-min: 150px;
   --voice-gap: 14px;
+}
+
+/* The wide labelled dock leaves four pods less room; keep their arc on one row. */
+@container hub-stage (min-width: 620px) {
+  .hub-exp-horizon .hub-scope-voice-stage.hub-part-root[data-crowd="few"] {
+    --voice-pitch-min: 120px;
+  }
 }
 
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-top {
@@ -2638,17 +2669,17 @@
   display: flex;
 }
 
-/* The foot pill (`.vfoot .pill`) stays translucent white over the stage, by day and night. */
+/* The foot pill pairs the active look's surface and readable text. */
 .hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status > span {
   block-size: 24px;
   padding: 0 8px;
   border-radius: var(--hub-radius-xs);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--hub-surface-raised);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 rgba(255, 255, 255, 0.92),
-    0 var(--hub-px) 0 rgba(255, 255, 255, 0.92),
-    calc(var(--hub-px) * -1) 0 0 rgba(255, 255, 255, 0.92),
-    var(--hub-px) 0 0 rgba(255, 255, 255, 0.92);
+    0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
+    0 var(--hub-px) 0 var(--hub-surface-raised),
+    calc(var(--hub-px) * -1) 0 0 var(--hub-surface-raised),
+    var(--hub-px) 0 0 var(--hub-surface-raised);
   color: var(--hub-text-secondary);
   font: 500 12px/20px var(--hub-font-ui);
 }
@@ -3297,7 +3328,7 @@
   padding: 0 24px;
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
+  font: 500 10px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }

@@ -43,6 +43,17 @@ describe("foldSearchText", () => {
 });
 
 describe("searchGameIcons", () => {
+  it("searches localized names while retaining vendor names, IDs and tags", () => {
+    const turkish = { crown: "Taç", "queen-crown": "Vezir tacı" };
+    const english = { crown: "Crown", "queen-crown": "Queen crown" };
+    expect(ids(searchGameIcons(FIXTURE, "VEZİR", turkish))).toEqual(["queen-crown"]);
+    expect(ids(searchGameIcons(FIXTURE, "queen", turkish))).toEqual(["queen-crown"]);
+    expect(ids(searchGameIcons(FIXTURE, "royal", turkish))).toEqual(["crown", "queen-crown"]);
+    expect(ids(searchGameIcons(FIXTURE, "vezir", english))).toEqual([]);
+    expect(ids(searchGameIcons(FIXTURE, "vezir", turkish))).toEqual(["queen-crown"]);
+    expect(ids(searchGameIcons(FIXTURE, "howl", turkish))).toEqual(["wolf-head"]);
+  });
+
   it("returns every icon in library order for an empty query", () => {
     expect(ids(searchGameIcons(FIXTURE, ""))).toEqual(Object.keys(FIXTURE));
     expect(ids(searchGameIcons(FIXTURE, "   "))).toEqual(Object.keys(FIXTURE));

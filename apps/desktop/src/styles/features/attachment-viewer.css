@@ -119,10 +119,14 @@
 }
 
 .hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action,
-.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-text,
 .hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message {
   position: relative;
   z-index: var(--hub-layer-local-overlay);
+}
+
+/* The reserved feedback row must not block the file's Preview hit target when empty. */
+.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message:empty {
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------------------------------ */

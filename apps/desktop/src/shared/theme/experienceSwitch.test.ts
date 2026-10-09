@@ -27,6 +27,17 @@ import { FEATURES } from "./featureSupport";
 import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
 import { STALL_BEAT_MS } from "./stallWatch";
 
+const styleLoader = vi.hoisted(() => ({
+  ready: (_id: string): boolean => true,
+  load: (_id: string): Promise<void> => Promise.resolve(),
+}));
+
+vi.mock("./experienceStyles", () => ({
+  loadExperienceStyles: (id: string) => styleLoader.load(id),
+  isExperienceStyleReady: (id: string) => styleLoader.ready(id),
+  ensureCommonStyles: () => Promise.resolve(),
+}));
+
 // A minimal DOM: the switch runs its no-View-Transition path (FEATURES is
 // detected without a window, so the scrim fallback plays), and every font load
 // waits on a gate the test opens, which holds a switch in Prepare.
@@ -166,7 +177,123 @@ const fixed = (look: LookId) => ({ selection: { kind: "fixed", look } as const, 
 const lookOnScreen = () => appliedAppearanceStore.getState().effective.look;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+describe("essential theme readiness", () => {
+  it("keeps the old look and stored choice beyond the optional preparation budget", async () => {
+    vi.useFakeTimers();
+    fonts.open();
+    let ready = false;
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    styleLoader.ready = (id) => id !== "relay" || ready;
+    styleLoader.load = (id) => id === "relay" ? pending : Promise.resolve();
+    const finished = switchLook(fixed("relay-dark"), { commit: true });
+    await vi.advanceTimersByTimeAsync(PREPARE_LIMIT_MS + 100);
+    expect(lookOnScreen()).toBe("sky-light");
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "sky-light" });
+    ready = true;
+    release();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await finished;
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+
+  it("a failed committed load preserves the old choice, settles, and retries", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fonts.open();
+    let ready = false;
+    let attempts = 0;
+    const stored = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => { stored.set(key, value); },
+    } as Storage;
+    Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+    const before = JSON.stringify(appearanceStore.getState().committed);
+    storage.setItem(APPEARANCE_STORAGE_KEY, before);
+    styleLoader.ready = (id) => id !== "relay" || ready;
+    styleLoader.load = async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("Styles unavailable");
+      ready = true;
+    };
+    await expect(switchLook(fixed("relay-dark"), { commit: true })).rejects.toThrow("Styles unavailable");
+    expect(lookOnScreen()).toBe("sky-light");
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "sky-light" });
+    expect(storage.getItem(APPEARANCE_STORAGE_KEY)).toBe(before);
+    expect(switchStatusStore.getState().phase).toBe("idle");
+    await switchLook(fixed("relay-dark"), { commit: true });
+    expect(attempts).toBe(2);
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+
+  it("a hidden window also waits for essential assets", async () => {
+    fonts.open();
+    Reflect.set(document, "visibilityState", "hidden");
+    let ready = false;
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    styleLoader.ready = (id) => id !== "relay" || ready;
+    styleLoader.load = () => pending;
+    const finished = switchLook(fixed("relay-dark"), { commit: true });
+    await tick();
+    expect(lookOnScreen()).toBe("sky-light");
+    ready = true;
+    release();
+    await finished;
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+
+  it("an environment retarget waits for the new experience too", async () => {
+    fonts.open();
+    const ready = new Set(["sky"]);
+    let releaseDay = () => {};
+    let releaseNight = () => {};
+    const day = new Promise<void>((resolve) => { releaseDay = resolve; });
+    const night = new Promise<void>((resolve) => { releaseNight = resolve; });
+    styleLoader.ready = (id) => ready.has(id);
+    styleLoader.load = (id) => id === "lens" ? day : night;
+    const finished = switchLook({
+      selection: { kind: "auto", day: "lens-light", night: "relay-dark" },
+      schemePreference: "system",
+    }, { commit: true });
+    await tick();
+    setAppearanceEnv({ ...DEFAULT_ENV, prefersDark: true });
+    ready.add("lens");
+    releaseDay();
+    await tick();
+    expect(lookOnScreen()).toBe("sky-light");
+    ready.add("relay");
+    releaseNight();
+    await finished;
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+
+  it("rollback waits when the committed OS target has never loaded", async () => {
+    fonts.open();
+    const committed = { ...appearanceStore.getState().committed,
+      selection: { kind: "auto", day: "sky-light", night: "relay-dark" } as const };
+    appearanceStore.setState({ committed, preview: null });
+    setAppearanceEnv({ ...DEFAULT_ENV, prefersDark: true });
+    let ready = false;
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    styleLoader.ready = (id) => id !== "relay" || ready;
+    styleLoader.load = () => pending;
+    rollbackInstantly();
+    await tick();
+    expect(lookOnScreen()).toBe("sky-light");
+    ready = true;
+    release();
+    await tick();
+    await tick();
+    expect(lookOnScreen()).toBe("relay-dark");
+    expect(appearanceStore.getState().committed).toBe(committed);
+  });
+});
+
 beforeEach(() => {
+  styleLoader.ready = () => true;
+  styleLoader.load = () => Promise.resolve();
   installDom();
   fonts = fontGate();
   setAppearanceEnv(DEFAULT_ENV);
@@ -268,7 +395,6 @@ describe("experience switch requests", () => {
     void switchLook(fixed("relay-dark"));
     await tick();
     const committed = commitSwitch(fixed("relay-dark"));
-    appearanceStore.getState().pick(fixed("relay-dark"));
     rollbackInstantly(); // the picker unmounts right after Continue
     fonts.open();
     await committed;
@@ -284,7 +410,6 @@ describe("experience switch requests", () => {
     void switchLook(fixed("relay-dark"));
     await tick();
     const committed = commitSwitch(fixed("lens-dark"));
-    appearanceStore.getState().pick(fixed("lens-dark"));
     fonts.open();
     await committed;
     expect(lookOnScreen()).toBe("lens-dark");
@@ -388,7 +513,6 @@ describe("experience switch requests, second review", () => {
     await tick();
     void switchLook(fixed("horizon-dark"), { commit: true });
     const committed = commitSwitch(fixed("lens-dark"));
-    appearanceStore.getState().pick(fixed("lens-dark"));
     await committed;
     await tick();
     await tick();
@@ -513,10 +637,9 @@ describe("the picker's card schedule with the real switch (P-1, P-2, P-3)", () =
     expect(launched).toHaveLength(1);
     schedule.accent("relay", 1, lateReport);
     clock.advance(1_000);
-    // commit(): the picker cancels its schedule, commits and picks.
+    // commit(): the picker cancels its schedule; the ready switch stores the choice.
     schedule.cancel();
     const committed = commitSwitch(relay);
-    appearanceStore.getState().pick(relay);
     schedule.accent("relay", 1, lateReport);
     clock.advance(1_000);
     fonts.open();
@@ -651,7 +774,7 @@ function scriptedTransitions(script: TransitionScript) {
   const calls = { started: 0, skipped: 0 };
   Object.assign(document, {
     hasFocus: () => true,
-    startViewTransition(update: () => void) {
+    startViewTransition(update: () => void | Promise<void>) {
       calls.started += 1;
       let skipped = false;
       let updated = false;
@@ -659,6 +782,7 @@ function scriptedTransitions(script: TransitionScript) {
       let rejectReady: (reason: unknown) => void = () => undefined;
       let finish: () => void = () => undefined;
       let resolveUpdate: () => void = () => undefined;
+      let rejectUpdate: (error: unknown) => void = () => undefined;
       const ready = new Promise<void>((resolve, reject) => {
         resolveReady = resolve;
         rejectReady = reject;
@@ -666,23 +790,25 @@ function scriptedTransitions(script: TransitionScript) {
       const finished = new Promise<void>((resolve) => {
         finish = resolve;
       });
-      const updateCallbackDone = new Promise<void>((resolve) => {
+      const updateCallbackDone = new Promise<void>((resolve, reject) => {
         resolveUpdate = resolve;
+        rejectUpdate = reject;
       });
       const runUpdate = () => {
-        if (updated) return;
+        if (updated) return updateCallbackDone;
         updated = true;
-        update();
-        resolveUpdate();
+        void Promise.resolve().then(update).then(resolveUpdate, rejectUpdate);
+        return updateCallbackDone;
       };
       setTimeout(() => {
         if (skipped) return;
-        runUpdate();
-        setTimeout(() => {
-          if (skipped) return;
-          resolveReady();
-          if (script.animationMs !== null) setTimeout(finish, script.animationMs);
-        }, script.readyMs);
+        void runUpdate().then(() => {
+          setTimeout(() => {
+            if (skipped) return;
+            resolveReady();
+            if (script.animationMs !== null) setTimeout(finish, script.animationMs);
+          }, script.readyMs);
+        }, rejectReady);
       }, script.captureMs);
       return {
         ready,
@@ -742,6 +868,37 @@ function withViewTransitions() {
     FEATURES.viewTransitions = supported;
   });
 }
+
+describe("essential readiness inside the transition callback", () => {
+  withViewTransitions();
+
+  it("a late environment retarget cannot apply before its stylesheet is ready", async () => {
+    vi.useFakeTimers();
+    fonts.open();
+    let ready = false;
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    styleLoader.ready = (id) => id !== "relay" || ready;
+    styleLoader.load = () => pending;
+    const calls = scriptedTransitions({ captureMs: 100, readyMs: 20, animationMs: 50 });
+    const finished = track(switchLook({
+      selection: { kind: "auto", day: "lens-light", night: "relay-dark" },
+      schemePreference: "system",
+    }, { commit: true }));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls.started).toBe(1);
+    setAppearanceEnv({ ...DEFAULT_ENV, prefersDark: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lookOnScreen()).toBe("sky-light");
+    expect(finished.done).toBe(false);
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "sky-light" });
+    ready = true;
+    release();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(finished.done).toBe(true);
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+});
 
 describe("view transitions in windows that render no frames", () => {
   withViewTransitions();
@@ -995,11 +1152,9 @@ describe("the bound is on silence, never on work", () => {
 describe("a palette switch while something holds the gate", () => {
   withViewTransitions();
 
-  /** What the palette does: commit the switch, then store the choice at once; the provider re-applies. */
+  /** What the palette does: the switch stores the choice only when it applies. */
   function paletteCommit(look: LookId) {
     const committed = track(commitSwitch(fixed(look)));
-    appearanceStore.getState().pick(fixed(look));
-    void reapplyAppearance();
     return committed;
   }
 
@@ -1014,8 +1169,8 @@ describe("a palette switch while something holds the gate", () => {
     expect(lookOnScreen()).toBe("sky-light");
     expect(calls.started).toBe(0);
     expect(committed.done).toBe(false);
-    // The store already holds the choice; the screen waits for the portal.
-    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "horizon-dark" });
+    // Neither the stored choice nor the screen changes while the portal holds the switch.
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "sky-light" });
     portal.set(false);
     await vi.advanceTimersByTimeAsync(40 + 40 + 1);
     expect(rootShape()).toEqual(STANDARD_ROOT);

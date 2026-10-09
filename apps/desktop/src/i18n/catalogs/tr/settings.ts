@@ -31,8 +31,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   profileTitle: "Profil",
   profileDescription: "Profilin, arkadaşlarının gördüğü gibi.",
   profileBanner: "Kapak",
-  profileSaved:
-    "Profil yerel olarak kaydedildi. Bu, uzak eşlerin onu gördüğünü kanıtlamaz.",
+  profileSaved: "Profil bu cihaza kaydedildi.",
   profileRefreshPending:
     "Profil güncellemesi uygulanmış olabilir. Geçerli hesap durumu yenilendi.",
   profileRefreshFailed:

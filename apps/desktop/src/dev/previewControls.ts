@@ -290,7 +290,8 @@ function waitForMount(): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
       const root = document.getElementById("root");
-      if (root !== null && root.firstElementChild !== null) resolve();
+      if (root !== null && root.firstElementChild !== null &&
+        root.querySelector("[data-appearance-loading]") === null) resolve();
       else requestAnimationFrame(check);
     };
     check();

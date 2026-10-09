@@ -14,7 +14,10 @@
 // scroll (useSwitcherScroller; owner 2026-09-29).
 
 import { ArrowDown, ArrowUp, Building2, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import {
+  lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState,
+  type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent,
+} from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -40,7 +43,7 @@ import {
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { BuildingPicker } from "../../shared/experiences/pixel/decor/BuildingPicker";
+import { loadPixelBuildingPicker } from "../../shared/experiences/pixel/decor/loadBuildingPicker";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
@@ -124,6 +127,10 @@ export function useSwitcherItems({
 
 const NO_SYNCING: readonly ScopedSyncingSpace[] = [];
 const NO_OPEN_FOLDERS: ReadonlySet<string> = new Set();
+
+const LazyBuildingPicker = lazy(() => loadPixelBuildingPicker().then((module) => ({
+  default: module.BuildingPicker,
+})));
 
 function itemName(item: SwitcherItem): string {
   switch (item.kind) {
@@ -209,6 +216,12 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   // Pixel City draws each Space as a building, which a person can choose (owner 2026-10-03).
   const pixel = useStore(appliedAppearanceStore, (state) => state.effective.experience === "pixel");
   const [buildingTarget, setBuildingTarget] = useState<{ accountId: string; spaceId: string; name: string } | null>(null);
+  const buildingRequest = useRef(0);
+  const buildingMounted = useRef(false);
+  const buildingLive = useRef({ accountId, pixel, items: data.items,
+    failed: messages.experiencePixel.building.loadFailed });
+  buildingLive.current = { accountId, pixel, items: data.items,
+    failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
@@ -223,6 +236,48 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
+
+  useEffect(() => {
+    buildingMounted.current = true;
+    return () => {
+      buildingMounted.current = false;
+      buildingRequest.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    buildingRequest.current += 1;
+    setBuildingTarget(null);
+  }, [accountId, pixel]);
+
+  function preloadBuildingPicker(item: SwitcherItem) {
+    if (pixel && item.kind === "space" && item.syncing === null) {
+      void loadPixelBuildingPicker().catch(() => {});
+    }
+  }
+
+  function currentBuildingSpace(request: number, spaceId: string) {
+    const live = buildingLive.current;
+    if (!buildingMounted.current || request !== buildingRequest.current ||
+      live.accountId !== accountId || !live.pixel) return null;
+    const space = live.items.flatMap((item) => item.kind === "group" ? item.children : [item])
+      .find((item) => item.kind === "space" && item.spaceId === spaceId && item.syncing === null);
+    return space?.kind === "space" ? space : null;
+  }
+
+  async function openBuildingPicker(spaceId: string) {
+    const request = ++buildingRequest.current;
+    try {
+      await loadPixelBuildingPicker();
+      const space = currentBuildingSpace(request, spaceId);
+      if (space === null) return;
+      setBuildingTarget({ accountId, spaceId, name: space.name });
+    } catch {
+      if (currentBuildingSpace(request, spaceId) !== null) {
+        toast.show({ tone: "warning", title: buildingLive.current.failed,
+          dedupeKey: "pixel:building-picker-load" });
+      }
+    }
+  }
 
   useEffect(() => {
     const lifecycle = createFolderArtLayoutSync(accountId, folderArtStore);
@@ -335,7 +390,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     }
     if (pixel) {
       entries.push({ id: "building", label: messages.experiencePixel.building.choose, icon: <Building2 size={14} aria-hidden="true" />,
-        onSelect: () => setBuildingTarget({ accountId, spaceId: item.spaceId, name: item.name }) });
+        onSelect: () => openBuildingPicker(item.spaceId) });
     }
     entries.push(spaceNotificationsMenuEntry(item.spaceId, messages.notifications));
     entries.push(mirrorMenuEntry(mirrors(item.spaceId), messages.scopedSpaces.mirrorOnDevice));
@@ -512,6 +567,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     const label = labelOf(index);
     const openMenu = (at: { x: number; y: number } | HTMLElement) => {
       if (menuEntries(item).length === 0) return;
+      preloadBuildingPicker(item);
       setMenu(
         at instanceof HTMLElement
           ? { item, anchor: at, position: menuPoint(at, orientation) }
@@ -602,6 +658,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     },
     onContextMenu: (item, at) => {
       if (menuEntries(item).length === 0) return;
+      preloadBuildingPicker(item);
       setMenu(
         at instanceof HTMLElement
           ? { item, anchor: at, position: menuPoint(at, orientation) }
@@ -635,8 +692,11 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           onClose={() => setArtTarget(null)} />
       )}
       {pixel && buildingTarget !== null && buildingTarget.accountId === accountId && (
-        <BuildingPicker key={`${accountId}:${buildingTarget.spaceId}`} accountId={accountId} spaceId={buildingTarget.spaceId}
-          spaceName={buildingTarget.name} onClose={() => setBuildingTarget(null)} />
+        <Suspense fallback={null}>
+          <LazyBuildingPicker key={`${accountId}:${buildingTarget.spaceId}`} accountId={accountId}
+            spaceId={buildingTarget.spaceId} spaceName={buildingTarget.name}
+            onClose={() => setBuildingTarget(null)} />
+        </Suspense>
       )}
     </nav>
   );

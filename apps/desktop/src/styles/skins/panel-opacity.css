@@ -19,17 +19,19 @@
   .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
   .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
   .hub-scope-shell.hub-part-root :is(.hub-scope-space-channel.hub-part-root,
-    .hub-scope-messages-conversation.hub-part-root, .hub-scope-shell.hub-part-stage-header,
+    .hub-scope-messages-conversation.hub-part-root,
+    .hub-scope-shell.hub-part-stage-header:not([data-empty]),
     .hub-scope-shell.hub-part-stage-content:has(> .hub-scope-people-stage.hub-part-body)) {
   background: var(--hub-surface-reading);
 }
 
-/* Activity, Devices and Settings read on the world in Sky and Night, where no skin plate sits
- * under them (Lens's sheet, Pixel's and Relay's layout and Horizon's stage pane already do). */
+/* Activity, Devices, Settings and Space edge states need one reading plate in Sky and Night.
+ * Lens's sheet, Pixel's/Relay's layout and Horizon's stage pane already provide theirs. */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark)
   .hub-scope-shell.hub-part-root
-  .hub-scope-shell.hub-part-stage-content:has(> :is(.activity-route, .devices-route,
-    .settings-route)) {
+  .hub-scope-shell.hub-part-stage-content:has(
+    > :is(.activity-route, .devices-route, .settings-route),
+    > .hub-scope-spaces-route > .hub-scope-space-edge.hub-part-root) {
   background: var(--hub-surface-reading);
 }
 
@@ -80,6 +82,46 @@
   .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
   .hub-scope-settings-page .hub-scope-surface.hub-part-root.settings-group {
   background: color-mix(in srgb, var(--hub-surface-raised) var(--hub-panel-opacity), transparent);
+}
+
+/* Aperture's stage and dock share one physical sheet. Its own paint already supplies the
+ * reading/aside tint, so channel and header fills must not compound it to 99% opacity. */
+:root:is(.hub-look-lens-light, .hub-look-lens-dark) {
+  .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root
+    :is(.hub-scope-space-channel.hub-part-root,
+    .hub-scope-shell.hub-part-stage-header),
+  .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root .hub-scope-shell.hub-part-context
+    > .hub-scope-sheet.hub-part-content[role="complementary"],
+  .hub-scope-shell.hub-part-root
+    .hub-scope-shell.hub-part-stage-header[data-spanning][data-layout="lens"] {
+    background: transparent;
+  }
+}
+
+/* Sky's outdoor voice header consists of two independent glass pills, with the place between. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark) .hub-scope-shell.hub-part-root
+  .hub-scope-shell.hub-part-stage[data-sky-voice-stage]
+  > .hub-scope-shell.hub-part-stage-header {
+  background: transparent;
+}
+
+/* Horizon's world panes own the nav, stage and dock tint. Foreground frame paint would add a
+ * second alpha over those same rectangles. Its channel header stays inside the stage box. */
+@media (forced-colors: none) {
+  :root.hub-look-horizon-dark .hub-scope-shell.hub-part-root {
+    .hub-scope-shell.hub-part-nav:not([data-drawer]) > .hub-scope-shell.hub-part-nav-surface,
+    .hub-scope-shell.hub-part-stage :is(.hub-scope-space-channel.hub-part-root,
+      .hub-scope-shell.hub-part-stage-header:not([data-spanning])),
+    .hub-scope-shell.hub-part-context[data-state="docked"]
+      > .hub-scope-sheet.hub-part-content[role="complementary"] {
+      background: transparent;
+    }
+
+    /* A compact drawer floats over the stage, beyond its resting world pane. */
+    .hub-scope-shell.hub-part-nav[data-drawer] > .hub-scope-shell.hub-part-nav-surface {
+      background: var(--hub-surface-overlay-solid);
+    }
+  }
 }
 
 /* Floating decisions and menus remain opaque. A docked complementary sheet

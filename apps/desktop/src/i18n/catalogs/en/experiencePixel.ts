@@ -53,6 +53,7 @@ export const experiencePixelMessages = {
     automatic: "Automatic",
     use: "Use building",
     failed: "The building could not be saved on this device.",
+    loadFailed: "Couldn't open the building picker.",
     names: {
       "lattice-tower": "Lattice tower",
       "round-tower": "Round tower",

@@ -30,6 +30,8 @@ import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import type { UiLayoutDocument } from "../../state/layout/schema";
 import { orderHomeSpaces } from "./homeDockOrder";
 import { useHomeSpaceReorder } from "./useHomeSpaceReorder";
+import { homeSpacesPhase, HomeSpacesNotice } from "./HomeSpacesNotice";
+import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 
 /** Each Home nav list shows its first rows, then "Show all" (design-system 10.10). */
 const MAX_HOME_LIST_ROWS = 8;
@@ -78,8 +80,11 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
   const listRef = useRef<HTMLUListElement>(null);
   const reorder = useHomeSpaceReorder(accountId, listRef, ordered.map((space) => space.spaceId));
   const visible = ordered.slice(0, MAX_HOME_LIST_ROWS);
-  const empty = visible.length === 0 && syncing.length === 0;
-
+  const phase = homeSpacesPhase(entry?.kind === "spaceList" ? entry : null,
+    visible.length + syncing.length);
+  const empty = phase === "empty";
+  const retryFocus = useOwnedRetryFocus(() => document.getElementById("home-nav-spaces")
+    ?.closest("section") ?? null, phase === "loading", accountId);
   return (
     <section
       data-scope="home-nav"
@@ -90,6 +95,7 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
       <div data-scope="home-nav" data-part="section-header" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section-header">
         <h2
           id="home-nav-spaces"
+          tabIndex={-1}
           data-scope="home-nav"
           data-part="section-title"
           data-type="section-label" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section-title"
@@ -97,7 +103,10 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
           {text.spacesSectionTitle}
         </h2>
       </div>
-      {empty ? (
+      {phase === "loading" || phase === "error" ? (
+        <HomeSpacesNotice accountId={accountId} failed={phase === "error"}
+          errorCode={entry?.errorCode ?? null} onRetryFocus={retryFocus} />
+      ) : empty ? (
         <p data-scope="home-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-note">
           {text.noSpacesYet}
         </p>
@@ -112,7 +121,7 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
         </ul>
       )}
       {reorder.menuNode}
-      {!empty && (
+      {!empty && phase !== "loading" && (
         <Link
           to={productRoutePaths.spaces}
           state={productLocationState(accountId)}
