@@ -1,5 +1,5 @@
 import type { ContactSnapshot } from "../../bridge/backend";
-import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import type {
   AppOpenIntent,
   OpenIntentRejection,
@@ -37,18 +37,18 @@ export class OpenIntentCoordinator {
   private readonly seen = new Map<string, number>();
   private activeAccountId: string | null = null;
 
-  constructor(private readonly retainAndroidJoin = isAndroidRuntime()) {}
+  constructor(private readonly retainMobileJoin = isMobileRuntime()) {}
 
   setGate(gate: OpenIntentGate): void {
     const nextAccountId = gate.mode === "ready" ? gate.accountId : null;
     if (
       this.activeAccountId !== null &&
       nextAccountId !== this.activeAccountId &&
-      (!this.retainAndroidJoin || gate.mode !== "launching")
+      (!this.retainMobileJoin || gate.mode !== "launching")
     ) {
       this.clearPending();
       this.handlers?.onClearEphemeral();
-      if (this.retainAndroidJoin) this.activeAccountId = null;
+      if (this.retainMobileJoin) this.activeAccountId = null;
     }
     if (nextAccountId !== null) this.activeAccountId = nextAccountId;
     this.gate = gate;
@@ -57,11 +57,11 @@ export class OpenIntentCoordinator {
       gate.mode === "backup-pending" ||
       gate.mode === "recovery"
     ) {
-      const retained = this.retainAndroidJoin
+      const retained = this.retainMobileJoin
         ? this.pending.filter(intent => intent.kind === "join-space")
         : [];
       if (retained.length !== this.pending.length) {
-        if (this.retainAndroidJoin) this.pending = retained;
+        if (this.retainMobileJoin) this.pending = retained;
         else this.clearPending();
         this.handlers?.onRejected("account-not-ready");
       }
@@ -93,7 +93,7 @@ export class OpenIntentCoordinator {
       (this.gate.mode === "uninitialized" ||
         this.gate.mode === "backup-pending" ||
         this.gate.mode === "recovery") &&
-      !(this.retainAndroidJoin && intent.kind === "join-space")
+      !(this.retainMobileJoin && intent.kind === "join-space")
     ) {
       this.handlers?.onRejected("account-not-ready");
       return "rejected";
