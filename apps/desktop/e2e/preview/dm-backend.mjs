@@ -53,6 +53,7 @@ export function createDirectMessageBackend(world, host, mock) {
           editedAtMs: world.dmEdited?.[peerAccountId]?.includes(index) ? minutesAgo(minutes - 1) : null,
           text,
           seq: index + 1,
+          reactions: structuredClone(world.dmReactions?.[peerAccountId]?.[index] ?? []),
           // The files the DM carries (test round 1, T29h): records `dm-files-backend.mjs` reads and changes.
           files: files ?? [],
           // The DM this one answers (test round 1, T20): the index of an earlier one, or "missing".
@@ -151,6 +152,7 @@ export function createDirectMessageBackend(world, host, mock) {
       editedAtMs: message.editedAtMs ?? null,
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
+      reactions: structuredClone(message.reactions ?? []),
     };
   }
 
@@ -285,6 +287,33 @@ export function createDirectMessageBackend(world, host, mock) {
       message.text = args.text;
       message.editedAtMs = Date.now();
       return changeResponse(args.peerAccountId, args.deliveryId);
+    },
+    react_to_direct_message(args) {
+      const message = conversation(args.peerAccountId).messages.find(
+        (candidate) => deliveryIdFor(args.peerAccountId, candidate.seq) === args.deliveryId,
+      );
+      if (message === undefined) throw { code: "direct_message_reaction_unavailable" };
+      if (typeof args.emoji !== "string" || args.emoji.length === 0 ||
+          new TextEncoder().encode(args.emoji).length > 64 ||
+          /[\p{White_Space}\p{Cc}]/u.test(args.emoji) ||
+          [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(args.emoji)].length !== 1) {
+        throw { code: "message_history_failed" };
+      }
+      const reactions = message.reactions ?? [];
+      const existing = reactions.find((reaction) => reaction.emoji === args.emoji);
+      if (args.present && !existing?.reactedByMe &&
+          reactions.filter((reaction) => reaction.reactedByMe).length >= 20) {
+        throw { code: "direct_message_reaction_at_capacity" };
+      }
+      const count = (existing?.count ?? 0) + (args.present ? (existing?.reactedByMe ? 0 : 1) : (existing?.reactedByMe ? -1 : 0));
+      message.reactions = reactions.filter((reaction) => reaction.emoji !== args.emoji);
+      if (count > 0) message.reactions.push({ emoji: args.emoji, count, reactedByMe: Boolean(args.present) });
+      const reachable = !world.offline && !UNREACHABLE_FRIENDS.has(args.peerAccountId);
+      return {
+        ...changeResponse(args.peerAccountId, args.deliveryId),
+        deliveryPath: reachable ? "direct_receipt" : "deferred",
+        outboxPending: !reachable,
+      };
     },
     delete_direct_message(args) {
       const message = ownMessage(args.peerAccountId, args.deliveryId);
