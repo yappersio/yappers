@@ -2477,3 +2477,68 @@ fn cleanup_includes_malformed_short_long_and_oversized_suffixes_without_blind_re
         );
     }
 }
+
+#[test]
+fn opened_read_rejects_wrong_author_marker_instead_of_hiding_bad_reaction_ciphertext() {
+    let (_dir, store, device, account, peer, target) = fixture();
+    let row = prepared(
+        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+    );
+    apply(&store, &row);
+    let write = store.database().begin_write().unwrap();
+    let original = {
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
+        let (key, mut value) = {
+            let (key, value) = table.iter().unwrap().next().unwrap().unwrap();
+            (key.value().to_vec(), value.value().to_vec())
+        };
+        let end = value.len() - super::super::codec::CHECKSUM_BYTES;
+        value[end - 1] ^= 1;
+        let checksum =
+            super::super::codec::checksum("hub.message-archive-reaction.v1", &value[..end]);
+        value[end..].copy_from_slice(checksum.as_bytes());
+        table.insert(key.as_slice(), value.as_slice()).unwrap();
+        (key, value)
+    };
+    // The outgoing target's real author is account, not peer.
+    super::super::changes::write_tombstone_in_write(
+        &write,
+        account,
+        target,
+        super::super::changes::Tombstone {
+            peer_account_id: peer,
+            author_account_id: peer,
+            deleted_at_ms: 200,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        store.message_archive().reactions(account, peer, target),
+        Err(MessageArchiveStoreError::InvalidRecord)
+    ));
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
+    assert_eq!(
+        table.get(original.0.as_slice()).unwrap().unwrap().value(),
+        original.1.as_slice()
+    );
+    drop(table);
+    drop(read);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .unwrap()
+        .remove(super::super::keys::delivery_index_key(account, target).as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    let opened = store
+        .message_archive()
+        .reactions(account, peer, target)
+        .unwrap();
+    assert_eq!(opened.len(), 1);
+    assert!(
+        opened[0].open(&device).is_err(),
+        "a marker cannot make damaged sealed content disappear silently"
+    );
+}

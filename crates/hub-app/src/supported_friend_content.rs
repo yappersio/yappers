@@ -14,7 +14,8 @@ use hub_core::{
     },
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
     profile_card::PROFILE_CARD_CONTENT_TYPE,
     stream::{
@@ -63,6 +64,7 @@ pub(crate) enum SupportedFriendPacketContent {
     /// A delete for everyone of an earlier DM (P-MULTI-DEVICE-DM, D4): accepted and receipted,
     /// applied from slice MD6 on.
     DirectMessageDelete,
+    DirectMessageReaction,
     ProfileCard,
     StreamOffer,
     StreamAccept,
@@ -120,6 +122,7 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => Self::DirectMessageAttachments,
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Self::DirectMessageEdit,
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
+            DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
             STREAM_OFFER_CONTENT_TYPE => Self::StreamOffer,
             STREAM_ACCEPT_CONTENT_TYPE => Self::StreamAccept,
@@ -143,6 +146,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageAttachments
             | Self::DirectMessageEdit
             | Self::DirectMessageDelete
+            | Self::DirectMessageReaction
             | Self::ProfileCard
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,

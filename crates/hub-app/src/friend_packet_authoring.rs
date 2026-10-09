@@ -4,7 +4,8 @@ use hub_core::{
     codec::decode_canonical_body,
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
@@ -112,10 +113,13 @@ impl<'app> FriendPacketAuthoring<'app> {
                     | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
                     | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                     | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+                    | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
             );
         let changes_dm = matches!(
             content_type.as_str(),
-            DIRECT_MESSAGE_EDIT_CONTENT_TYPE | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE
+                | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+                | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
         );
         let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {

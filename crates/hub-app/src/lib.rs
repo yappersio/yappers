@@ -352,9 +352,9 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationPlaceholder, ConversationReply, ConversationReplyState, DirectMessageDraft,
-    DirectMessageSharedContentPage, DirectMessageSharedEntry, DirectMessageSharedItem,
-    MessageHistoryError, MessageHistoryUseCases,
+    ConversationPlaceholder, ConversationReaction, ConversationReply, ConversationReplyState,
+    DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
+    DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,

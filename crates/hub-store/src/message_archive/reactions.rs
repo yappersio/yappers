@@ -1503,3 +1503,116 @@ impl PreparedPendingReactions {
         Ok(())
     }
 }
+
+impl super::model::MessageArchiveRepository<'_> {
+    /// Sealed winners only, in two bounded participant groups. This read never
+    /// decrypts another conversation and admits lengths before copying.
+    pub fn reactions(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<Vec<ArchivedReaction>, MessageArchiveStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let records = read
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let deliveries = read
+            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+            .map_err(StoreError::from)?;
+        let tombstones = read
+            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let copied = read
+            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let target_key = super::keys::delivery_index_key(account, target);
+        let sequence = deliveries
+            .get(target_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| super::keys::decode_sequence(value.value()))
+            .transpose()?;
+        let message = if let Some(sequence) = sequence {
+            records
+                .get(super::keys::record_key(account, sequence).as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| super::codec::decode_record(account, sequence, value.value()))
+                .transpose()?
+        } else {
+            None
+        };
+        if message
+            .as_ref()
+            .is_some_and(|message| message.delivery_id != target || message.peer_account_id != peer)
+        {
+            return Err(MessageArchiveStoreError::ReactionTargetUnavailable);
+        }
+        if let Some(value) = tombstones
+            .get(target_key.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let proof = super::changes::decode_tombstone(value.value())?;
+            if proof.peer_account_id != peer
+                || (proof.author_account_id != account && proof.author_account_id != peer)
+                || message.as_ref().is_some_and(|message| {
+                    super::changes::author_of(message) != proof.author_account_id
+                })
+            {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Vec::new());
+        }
+        if let Some(value) = copied
+            .get(target_key.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let proof = super::sibling_changes::decode_copied_tombstone(value.value())?;
+            if proof.peer_account_id != peer {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Vec::new());
+        }
+        if message.is_none() {
+            return Ok(Vec::new());
+        }
+        let table = read
+            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+            .map_err(StoreError::from)?;
+        let mut result = Vec::new();
+        for reactor in [account, peer] {
+            for (key, value) in group_rows(&table, &group(account, peer, target, reactor))? {
+                result.push(archived_reaction(&key, &value)?);
+            }
+        }
+        Ok(result)
+    }
+}
+pub(super) fn apply_packet_reaction_in_write(
+    write: &redb::WriteTransaction,
+    row: &PreparedReaction,
+) -> Result<super::changes::ChangeOutcome, MessageArchiveStoreError> {
+    let outcome = apply_reaction_in_write(write, row)?;
+    if row.direction == LocalMessageDirection::Outgoing {
+        return match outcome {
+            ReactionOutcome::Applied | ReactionOutcome::Older => {
+                Ok(super::changes::ChangeOutcome::Applied)
+            }
+            ReactionOutcome::RetryPrepared => Err(MessageArchiveStoreError::PreparedStateChanged),
+            ReactionOutcome::AtCapacity => Err(MessageArchiveStoreError::ReactionAtCapacity),
+            _ => Err(MessageArchiveStoreError::ReactionTargetUnavailable),
+        };
+    }
+    match outcome {
+        ReactionOutcome::Applied => Ok(super::changes::ChangeOutcome::Applied),
+        ReactionOutcome::MissingTarget => {
+            queue_reaction_in_write(write, row)?;
+            Ok(super::changes::ChangeOutcome::Pending)
+        }
+        ReactionOutcome::RetryPrepared => Err(MessageArchiveStoreError::PreparedStateChanged),
+        _ => Ok(super::changes::ChangeOutcome::Dropped),
+    }
+}

@@ -8,8 +8,9 @@ use hub_core::{
     codec::decode_canonical_body,
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageAttachments, DirectMessageDelete,
+        DirectMessageEdit, DirectMessageReaction, DirectMessageReply,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -176,6 +177,7 @@ fn copied_activity(
 /// What one DM packet does to the archive, prepared outside the write: archives a message, or
 /// edits or deletes one (P-MULTI-DEVICE-DM, D4).
 pub(crate) enum PreparedDirectMessage {
+    Reaction(super::reactions::PreparedReaction),
     Message(PreparedMessageArchiveInsert),
     Edit(PreparedEdit),
     Delete(DeleteChange),
@@ -197,6 +199,7 @@ pub(crate) fn prepare_direct_message(
     let content_type = envelope.content_type.as_str();
     if content_type != DIRECT_MESSAGE_EDIT_CONTENT_TYPE
         && content_type != DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+        && content_type != DIRECT_MESSAGE_REACTION_CONTENT_TYPE
     {
         return prepare_insert(
             store,
@@ -216,6 +219,25 @@ pub(crate) fn prepare_direct_message(
         LocalMessageDirection::Outgoing => account_id,
         LocalMessageDirection::Incoming => peer_account_id,
     };
+    if content_type == DIRECT_MESSAGE_REACTION_CONTENT_TYPE {
+        let body = decode_canonical_body::<DirectMessageReaction>(plaintext)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        return super::reactions::prepare_reaction(
+            store,
+            device,
+            super::reactions::ReactionChange {
+                account: account_id,
+                peer: peer_account_id,
+                reactor: author_account_id,
+                delivery: envelope.delivery_id,
+                reacted_at_ms: envelope.created_at_ms,
+                body: &body,
+            },
+            admitted_at_ms,
+            entropy,
+        )
+        .map(PreparedDirectMessage::Reaction);
+    }
     if content_type == DIRECT_MESSAGE_EDIT_CONTENT_TYPE {
         let edit = decode_canonical_body::<DirectMessageEdit>(plaintext)
             .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
@@ -254,6 +276,9 @@ pub(crate) fn apply_prepared_direct_message_in_write(
     prepared: &PreparedDirectMessage,
 ) -> Result<ChangeOutcome, MessageArchiveStoreError> {
     match prepared {
+        PreparedDirectMessage::Reaction(row) => {
+            super::reactions::apply_packet_reaction_in_write(write, row)
+        }
         PreparedDirectMessage::Message(prepared) => {
             Ok(match apply_prepared_in_write_default(write, prepared)? {
                 MessageArchiveInsertOutcome::Deleted => ChangeOutcome::Dropped,

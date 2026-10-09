@@ -695,6 +695,10 @@ impl GlobalUsage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageArchiveStoreError {
+    #[error("reaction target is unavailable in this conversation")]
+    ReactionTargetUnavailable,
+    #[error("twenty active emoji are already held for this actor and target")]
+    ReactionAtCapacity,
     #[error("message archive local clock precedes the Unix epoch")]
     Clock(#[from] std::time::SystemTimeError),
     #[error("message archive local clock does not fit milliseconds")]

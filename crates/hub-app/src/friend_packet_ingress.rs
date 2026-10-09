@@ -354,7 +354,8 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageReply
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
-                    | SupportedFriendPacketContent::DirectMessageDelete => self
+                    | SupportedFriendPacketContent::DirectMessageDelete
+                    | SupportedFriendPacketContent::DirectMessageReaction => self
                         .app
                         .store()
                         .inbox()
@@ -522,7 +523,8 @@ impl FriendPacketIngress {
                 | SupportedFriendPacketContent::DirectMessageReply
                 | SupportedFriendPacketContent::DirectMessageAttachments
                 | SupportedFriendPacketContent::DirectMessageEdit
-                | SupportedFriendPacketContent::DirectMessageDelete => true,
+                | SupportedFriendPacketContent::DirectMessageDelete
+                | SupportedFriendPacketContent::DirectMessageReaction => true,
                 SupportedFriendPacketContent::Unknown => {
                     crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),

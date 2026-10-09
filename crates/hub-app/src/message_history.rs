@@ -6,8 +6,9 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageAttachment, DirectMessageAttachments,
-        DirectMessageAttachmentsText, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
+        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction, DirectMessageReply,
         DirectMessageText,
     },
     dm_history::{
@@ -46,6 +47,7 @@ pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
                 | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
                 | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+                | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
         )
 }
 
@@ -92,6 +94,15 @@ pub struct ConversationMessage {
     /// The files the DM carries (test round 1, T29h), in the order its
     /// sender picked them; empty for a DM that carries none.
     pub attachments: Vec<ConversationAttachment>,
+    pub reactions: Vec<ConversationReaction>,
+}
+
+/// Opened present winners only. Actor ids identify the two participants;
+/// no device-local key or sealed row binding leaves the App.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationReaction {
+    pub emoji: String,
+    pub reactors: Vec<AccountId>,
 }
 
 /// One file a DM carries (test round 1, T29h): what its sender claims about
@@ -368,6 +379,87 @@ impl<'app> MessageHistoryUseCases<'app> {
             content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
             payload: encode_canonical_body(&body)?,
         })
+    }
+
+    pub fn reaction_draft(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        emoji: &str,
+        present: bool,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let message = self
+            .app
+            .store()
+            .message_archive()
+            .message(local_account, target)?
+            .filter(|message| message.peer_account_id() == peer)
+            .ok_or(MessageHistoryError::ReactionTargetUnavailable)?;
+        message.binding(device)?;
+        let emoji = hub_core::channel_reaction::ChannelReactionEmoji::new(emoji.to_owned())?;
+        let body = DirectMessageReaction {
+            version: WireVersion::new(),
+            target,
+            emoji,
+            present,
+            ext: Default::default(),
+        };
+        let payload = encode_canonical_body(&body)?;
+        let rows = self
+            .app
+            .store()
+            .message_archive()
+            .reactions(local_account, peer, target)?;
+        let mut own = Vec::new();
+        for row in rows
+            .into_iter()
+            .filter(|row| row.reactor() == local_account)
+        {
+            own.push(row.open(device)?);
+        }
+        if own.len() == 20
+            && !own.iter().any(|known| known.emoji == body.emoji)
+            && own.iter().all(|body| body.present)
+        {
+            return Err(MessageHistoryError::ReactionAtCapacity);
+        }
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned())?,
+            payload,
+        })
+    }
+
+    fn opened_reactions(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<Vec<ConversationReaction>, MessageHistoryError> {
+        let mut opened: BTreeMap<String, Vec<AccountId>> = BTreeMap::new();
+        for row in self
+            .app
+            .store()
+            .message_archive()
+            .reactions(local_account, peer, target)?
+        {
+            let body = row.open(device)?;
+            if body.present {
+                let actors = opened.entry(body.emoji.as_str().to_owned()).or_default();
+                if !actors.contains(&row.reactor()) {
+                    actors.push(row.reactor());
+                }
+            }
+        }
+        Ok(opened
+            .into_iter()
+            .map(|(emoji, mut reactors)| {
+                reactors.sort();
+                ConversationReaction { emoji, reactors }
+            })
+            .collect())
     }
 
     /// Frames an edit (P-MULTI-DEVICE-DM, D4) of the DM delivered as `target`:
@@ -833,6 +925,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                 text: body.text,
                 edited_at_ms,
                 reply_to,
+                reactions: self.opened_reactions(
+                    device,
+                    local_account,
+                    peer,
+                    message.delivery_id(),
+                )?,
             });
         }
         Ok(ConversationHistoryPage {
@@ -982,6 +1080,10 @@ fn message_history_now_ms() -> Result<u64, MessageHistoryError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageHistoryError {
+    #[error("reaction target is unavailable in this conversation")]
+    ReactionTargetUnavailable,
+    #[error("twenty active emoji are already held for this actor and target")]
+    ReactionAtCapacity,
     #[error(transparent)]
     Outbox(#[from] OutboxStoreError),
     #[error("system clock is invalid")]
@@ -989,7 +1091,7 @@ pub enum MessageHistoryError {
     #[error("delivery coordination is unavailable")]
     CoordinationUnavailable,
     #[error(transparent)]
-    Store(#[from] MessageArchiveStoreError),
+    Store(MessageArchiveStoreError),
     #[error(transparent)]
     LocalMessage(#[from] LocalMessageError),
     /// Test round 1, T20: a reply names a DM this device archived in
@@ -1019,4 +1121,14 @@ pub enum MessageHistoryError {
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     ContentType(#[from] ContentTypeError),
+}
+
+impl From<MessageArchiveStoreError> for MessageHistoryError {
+    fn from(error: MessageArchiveStoreError) -> Self {
+        match error {
+            MessageArchiveStoreError::ReactionTargetUnavailable => Self::ReactionTargetUnavailable,
+            MessageArchiveStoreError::ReactionAtCapacity => Self::ReactionAtCapacity,
+            error => Self::Store(error),
+        }
+    }
 }
