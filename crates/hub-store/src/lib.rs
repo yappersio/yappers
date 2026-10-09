@@ -258,7 +258,8 @@ pub use message_archive::{
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
-    MirrorInterestObservation, MirrorInterestPage, MirrorRoomProgress, MirrorSourceTarget,
+    MirrorGovernanceCommit, MirrorGovernanceStamp, MirrorInterestObservation, MirrorInterestPage,
+    MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
     AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,

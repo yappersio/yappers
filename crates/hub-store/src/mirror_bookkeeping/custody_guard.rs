@@ -78,9 +78,14 @@ pub struct MirrorCustodySourceSnapshot {
     room_revision: u64,
     index_fence: u64,
     room_index_fence: u64,
+    governance_stamp: MirrorGovernanceStamp,
     rows: Vec<InputRow>,
 }
 impl MirrorCustodySourceSnapshot {
+    pub fn governance_stamp(&self) -> MirrorGovernanceStamp {
+        self.governance_stamp
+    }
+
     pub fn target(&self) -> MirrorSourceTarget {
         self.target
     }
@@ -89,6 +94,7 @@ impl MirrorCustodySourceSnapshot {
     }
 
     fn check_in_write(&self, write: &redb::WriteTransaction) -> Result<(), MirrorBookkeepingError> {
+        self.governance_stamp.check_in_write(write)?;
         let table = write
             .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
             .map_err(StoreError::from)?;
@@ -179,6 +185,7 @@ impl Store {
             .map_err(StoreError::from)?;
         let index_fence = read_fence(&states)?;
         let room_index_fence = read_room_fence(&states, target.room_id)?;
+        let governance_stamp = governance_fence::capture_in_read(&read, target.room_id)?;
         let mut rows = Vec::new();
         let mut bytes = 0usize;
         capture_row(
@@ -245,6 +252,7 @@ impl Store {
             room_revision: revision,
             index_fence,
             room_index_fence,
+            governance_stamp,
             rows,
         })
     }

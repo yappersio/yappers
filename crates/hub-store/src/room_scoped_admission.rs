@@ -291,10 +291,16 @@ pub struct RoomScopedAuthorChainTip {
 /// list, in the same order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionOutcome {
+    mirror_governance_commit: Option<crate::MirrorGovernanceCommit>,
     pub revision: u64,
     pub operations: Vec<RoomScopedAdmissionItem>,
     pub objects: Vec<RoomScopedAdmissionItem>,
     pub heads: Vec<RoomScopedAdmissionScopeHeads>,
+}
+impl RoomScopedAdmissionOutcome {
+    pub fn mirror_governance_commit(&self) -> Option<crate::MirrorGovernanceCommit> {
+        self.mirror_governance_commit
+    }
 }
 
 // Variant order fixes the postcard enum discriminant; this is a hub-store
@@ -1527,6 +1533,8 @@ fn commit_batch_in_transaction(
     {
         return Err(RoomScopedAdmissionError::WrongRoom);
     }
+    let mirror_before =
+        crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
     let mut changed = false;
     let mut operation_outcomes = Vec::with_capacity(batch.operations.len());
     let mut heads_cache: BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>> =
@@ -1726,7 +1734,13 @@ fn commit_batch_in_transaction(
         current_revision
     };
 
+    let mirror_after =
+        crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
     Ok(RoomScopedAdmissionOutcome {
+        mirror_governance_commit: crate::mirror_bookkeeping::governance_fence::commit_witness(
+            mirror_before,
+            mirror_after,
+        ),
         revision,
         operations: operation_outcomes,
         objects: object_outcomes,
@@ -3194,6 +3208,82 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn sealed_commit_witness_covers_content_revision_and_intervening_external_governance() {
+        let (_dir, store, account) = heads_fixture();
+        store.begin_mirror_epoch(ROOM, 0, true).unwrap();
+        let cached = store.mirror_governance_stamp(ROOM).unwrap();
+        let first = account.message(ROOM, 1, None, 5);
+        let batch = batch_of(&account, ROOM, vec![first.clone()]);
+        let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+        let commit = outcome.mirror_governance_commit().unwrap();
+        assert_eq!(commit.before(), cached);
+        assert_eq!(commit.after().admission_revision(), outcome.revision);
+        assert_ne!(commit.after(), cached);
+        assert_eq!(commit.after(), store.mirror_governance_stamp(ROOM).unwrap());
+        let actor_old = commit.after();
+        let mut external = crate::RoomScopedIndexDelta::for_room(ROOM);
+        external.put(
+            crate::RoomScopedIndexTable::GovSubjects,
+            &[91; 64],
+            b"external-derived-change",
+        );
+        store.commit_room_scoped_index(&external).unwrap();
+        let second = account.message(ROOM, 2, Some(first.unsigned.operation_id), 6);
+        let outcome = store
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, vec![second]), 64)
+            .unwrap();
+        let commit = outcome.mirror_governance_commit().unwrap();
+        assert_ne!(commit.before(), actor_old);
+        assert_eq!(commit.after(), store.mirror_governance_stamp(ROOM).unwrap());
+    }
+
+    #[test]
+    fn corrupt_or_exhausted_governance_metadata_never_blocks_signed_admission() {
+        for raw in [b"malformed".to_vec(), {
+            // Existing key-bound row codec. MAX is valid before the write.
+            let mut key = b"gov-index/".to_vec();
+            key.extend_from_slice(ROOM.as_bytes());
+            let mut raw = postcard::to_allocvec(&u64::MAX).unwrap();
+            let mut hash = blake3::Hasher::new_derive_key("hub.mirror-bookkeeping-row.v1");
+            hash.update(&key);
+            hash.update(&raw);
+            raw.extend_from_slice(hash.finalize().as_bytes());
+            raw
+        }] {
+            let (_dir, store, account) = heads_fixture();
+            store.begin_mirror_epoch(ROOM, 0, true).unwrap();
+            let mut key = b"gov-index/".to_vec();
+            key.extend_from_slice(ROOM.as_bytes());
+            let write = store.database().begin_write().unwrap();
+            write
+                .open_table(schema::MIRROR_ROOM_PROGRESS)
+                .unwrap()
+                .insert(key.as_slice(), raw.as_slice())
+                .unwrap();
+            write.commit().unwrap();
+            let operation = account.message(ROOM, 1, None, 5);
+            let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);
+            batch.index = crate::RoomScopedIndexDelta::for_room(ROOM);
+            batch.index.put(
+                crate::RoomScopedIndexTable::GovSubjects,
+                &[91; 64],
+                b"ordinary",
+            );
+            let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+            assert!(outcome.mirror_governance_commit().is_none());
+            assert_eq!(outcome.revision, 1);
+            let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+            assert!(
+                store
+                    .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(store.mirror_governance_stamp(ROOM).is_err());
+        }
     }
 
     /// Every byte-keyed table's rows, by table name.

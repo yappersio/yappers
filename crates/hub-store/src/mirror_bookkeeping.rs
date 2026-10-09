@@ -139,6 +139,7 @@ impl Store {
             };
             if old.epoch == 0 {
                 custody_guard::bootstrap_room_fence(&mut states, room)?;
+                governance_fence::bootstrap_in_table(&mut states, room)?;
             }
             pending_transition(&mut states, old.pending(), next.pending())?;
             put_state(&mut states, room, &next)?;
@@ -473,6 +474,7 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
     drop(states);
     custody_guard::initialize_fence_upgrade_in_write(write)?;
     custody_guard::initialize_room_fence_format_in_write(write)?;
+    governance_fence::initialize_in_write(write)?;
     Ok(())
 }
 fn validate_interest(row: &InterestRow) -> Result<(), MirrorBookkeepingError> {
@@ -644,7 +646,9 @@ fn durable(write: &mut redb::WriteTransaction) -> Result<(), MirrorBookkeepingEr
     Ok(())
 }
 pub(crate) mod custody_guard;
+pub(crate) mod governance_fence;
 pub use custody_guard::{MirrorCustodySourceSnapshot, MirrorSourceTarget};
+pub use governance_fence::{MirrorGovernanceCommit, MirrorGovernanceStamp};
 
 #[cfg(test)]
 mod tests;

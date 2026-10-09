@@ -1058,6 +1058,9 @@ pub(crate) fn apply_index_delta_in_write(
             write,
             delta.room_context(),
         )?;
+        crate::mirror_bookkeeping::governance_fence::note_governance_index_write_in_write(
+            write, delta,
+        )?;
     }
     // A bounded batch may replace a retained record with its stub. Only that
     // same-write replacement keeps the derived summary when the record goes.
