@@ -1,7 +1,25 @@
 /** A bounded native shim supplies WebView insets and system-bar appearance, with no plugin. */
+import { layerStack } from "../shared/ui/overlay/layerStack";
 import { installMobileFocusFollow } from "./focusViewport";
 interface MobileWindow extends Window {
-  HubMobile?: { insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void; language?(locale: string): void };
+  HubMobile?: { drawers?(active:boolean):void; drawerBand?():string; insets(): string; bars(status: string, navigation: string, lightStatus: boolean, lightNavigation: boolean): void; landscape(active: boolean): void; language?(locale: string): void };
+}
+
+let drawerGestureEligible=false;
+function syncDrawerGestures():void {
+  (window as MobileWindow).HubMobile?.drawers?.(drawerGestureEligible&&layerStack.top()===null&&document.documentElement.dataset.mobileKeyboard!=="open");
+}
+export function setMobileDrawerGestureEligible(active:boolean):void {drawerGestureEligible=active;syncDrawerGestures();}
+export function mobileDrawerOpeningPoint(x:number,y:number):boolean {
+  const native=(window as MobileWindow).HubMobile;
+  try {
+    const band=native?.drawerBand?JSON.parse(native.drawerBand()) as Record<string,unknown>:null;
+    if(band&&typeof band.api==="number"&&band.api>=29){
+      return band.reserved===true&&typeof band.edge==="number"&&typeof band.top==="number"&&typeof band.bottom==="number"&&
+        (x<=band.edge||x>=window.innerWidth-band.edge)&&y>=band.top&&y<=band.bottom;
+    }
+  }catch{return false;}
+  return x<=24||x>=window.innerWidth-24;
 }
 
 type Paint = { rgb: number[]; alpha: number };
@@ -25,6 +43,7 @@ export function setMobileLandscape(active: boolean): void {
 export function installMobileNativeMetrics(): () => void {
   const stopFocus = installMobileFocusFollow();
   const root = document.documentElement;
+  const stopLayers=layerStack.subscribe(syncDrawerGestures);
   let nativeHeight: number | null = null;
   function publish() {
     const native = (window as MobileWindow).HubMobile;
@@ -48,6 +67,7 @@ export function installMobileNativeMetrics(): () => void {
         root.style.setProperty("--hub-mobile-native-viewport-height", `${available}px`);
       }
     } catch { /* Keep the existing env/fallback values until the native window has insets. */ }
+    syncDrawerGestures();
     const available = Math.min(window.visualViewport?.height ?? window.innerHeight, nativeHeight ?? Infinity);
     const height = `${Math.max(0, available)}px`;
     if (root.style.getPropertyValue("--hub-mobile-viewport-height") !== height || fontChanged) {
@@ -80,7 +100,7 @@ export function installMobileNativeMetrics(): () => void {
   const observer = new MutationObserver(appearance);
   observer.observe(root, { attributes: true, attributeFilter: ["class", "data-hub-scheme", "lang"] });
   return () => {
-    stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish);window.removeEventListener("hub:mobile-chrome-ready", appearance);
+    setMobileDrawerGestureEligible(false);stopLayers();stopFocus(); observer.disconnect(); window.removeEventListener("hub:insets", publish);window.removeEventListener("hub:mobile-chrome-ready", appearance);
     window.removeEventListener("resize", publish);
     window.visualViewport?.removeEventListener("resize", publish);
     window.visualViewport?.removeEventListener("scroll", publish);

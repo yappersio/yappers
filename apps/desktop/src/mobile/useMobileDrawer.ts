@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { layerStack, useLayer } from "../shared/ui/overlay/layerStack";
+import { mobileDrawerOpeningPoint } from "./nativeMetrics";
 import { settleMobileSpring } from "./mobileSpring";
 
 export type MobileDrawerSide = "left" | "right";
@@ -74,7 +75,8 @@ export function useMobileDrawer(enabled = true) {
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
     if (event.isPrimary) suppressClick.current = false;
-    if (!enabled || event.pointerType === "mouse" || !event.isPrimary) return;
+    if ((!enabled && side===null) || event.pointerType === "mouse" || !event.isPrimary) return;
+    if(side===null&&!mobileDrawerOpeningPoint(event.clientX,event.clientY))return;
     const top = layerStack.top();
     if (top !== null && top.id !== layer.current?.id && top.kind !== "tooltip" && top.kind !== "hover-card") return;
     const target = event.target as Element;
