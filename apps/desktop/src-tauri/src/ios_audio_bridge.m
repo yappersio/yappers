@@ -16,25 +16,69 @@ typedef void (*YappersFault)(const void *);
     int16_t input[4096];
     BOOL wantsSpeaker;
     BOOL started;
+    BOOL sessionActive;
+    BOOL interrupted;
+    BOOL resumeAfterInterruption;
+    BOOL closed;
 }
 @end
 
 @implementation YappersVoiceIO
 - (void)interrupted:(NSNotification *)notification {
-    NSNumber *kind = notification.userInfo[AVAudioSessionInterruptionTypeKey];
-    if (kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan && fault) fault(context);
+    @synchronized (self) {
+        if (closed) return;
+        NSNumber *kind = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan) {
+            if (interrupted) return;
+            interrupted = YES;
+            sessionActive = NO;
+            resumeAfterInterruption = started;
+            if (started) AudioOutputUnitStop(unit);
+            started = NO;
+        } else if (kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded) {
+            if (!interrupted) return;
+            interrupted = NO;
+            NSNumber *options = notification.userInfo[AVAudioSessionInterruptionOptionKey];
+            BOOL resume = resumeAfterInterruption &&
+                (options.unsignedIntegerValue & AVAudioSessionInterruptionOptionShouldResume) != 0;
+            resumeAfterInterruption = NO;
+            if (!resume) return;
+            NSError *error = nil;
+            AVAudioSession *session = AVAudioSession.sharedInstance;
+            if (![session setActive:YES error:&error]) { if (fault) fault(context); return; }
+            sessionActive = YES;
+            if (![self applyRoute] || AudioOutputUnitStart(unit) != noErr) {
+                if (fault) fault(context);
+                return;
+            }
+            started = YES;
+        }
+    }
 }
 - (void)routeChanged:(NSNotification *)notification {
-    // Reapply the preference after accessory removal; an attached headset wins.
-    [self applyRoute];
+    (void)notification;
+    @synchronized (self) {
+        if (!closed && !interrupted) [self applyRoute];
+    }
 }
-- (BOOL)hasHeadset {
-    for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.availableInputs) {
+- (AVAudioSessionPortDescription *)headsetInput {
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    for (AVAudioSessionPortDescription *port in session.currentRoute.inputs) {
         NSString *type = port.portType;
         if ([type isEqualToString:AVAudioSessionPortHeadsetMic] ||
             [type isEqualToString:AVAudioSessionPortBluetoothHFP] ||
-            [type isEqualToString:AVAudioSessionPortUSBAudio]) return YES;
+            [type isEqualToString:AVAudioSessionPortUSBAudio]) return port;
     }
+    for (AVAudioSessionPortDescription *port in session.availableInputs) {
+        NSString *type = port.portType;
+        if ([type isEqualToString:AVAudioSessionPortHeadsetMic] ||
+            [type isEqualToString:AVAudioSessionPortBluetoothHFP] ||
+            [type isEqualToString:AVAudioSessionPortUSBAudio]) return port;
+    }
+    return nil;
+}
+- (BOOL)hasHeadset {
+    if ([self headsetInput]) return YES;
     for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.currentRoute.outputs) {
         NSString *type = port.portType;
         if ([type isEqualToString:AVAudioSessionPortHeadphones] ||
@@ -48,12 +92,25 @@ typedef void (*YappersFault)(const void *);
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetoothHFP;
     if (wantsSpeaker && ![self hasHeadset]) options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
-    if ([session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord] &&
-        [session.mode isEqualToString:AVAudioSessionModeVoiceChat] &&
-        session.categoryOptions == options) return YES;
     NSError *error = nil;
-    [session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeVoiceChat options:options error:&error];
-    return error == nil;
+    if (![session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord] ||
+        ![session.mode isEqualToString:AVAudioSessionModeVoiceChat] ||
+        session.categoryOptions != options) {
+        if (![session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeVoiceChat
+                           options:options error:&error]) return NO;
+    }
+    if (!sessionActive) return YES;
+    AVAudioSessionPortDescription *headset = [self headsetInput];
+    AVAudioSessionPortDescription *preferred = session.preferredInput;
+    if (headset) {
+        // Selecting an HFP input also selects its output. Avoid another route notification
+        // when the preferred port is already the one we requested.
+        if (![preferred.UID isEqualToString:headset.UID] &&
+            ![session setPreferredInput:headset error:&error]) return NO;
+    } else if (preferred && ![session setPreferredInput:nil error:&error]) {
+        return NO;
+    }
+    return YES;
 }
 @end
 
@@ -101,6 +158,8 @@ int32_t yappers_voice_open(bool speaker, const void *context, YappersCapture cap
     [session setPreferredSampleRate:48000 error:&error];
     [session setPreferredIOBufferDuration:0.02 error:&error];
     if (![session setActive:YES error:&error]) return 1;
+    io->sessionActive = YES;
+    if (![io applyRoute]) goto failed;
     AudioComponentDescription desc = { .componentType = kAudioUnitType_Output,
         .componentSubType = kAudioUnitSubType_VoiceProcessingIO,
         .componentManufacturer = kAudioUnitManufacturer_Apple };
@@ -137,41 +196,72 @@ failed:
 
 int32_t yappers_voice_start(void *handle) {
     YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
-    if (io->started) return 0;
-    OSStatus status = AudioOutputUnitStart(io->unit);
-    if (status == noErr) io->started = YES;
-    return status == noErr ? 0 : 1;
+    @synchronized (io) {
+        if (io->closed) return 1;
+        if (io->interrupted) { io->resumeAfterInterruption = YES; return 0; }
+        if (io->started) return 0;
+        if (!io->sessionActive) {
+            NSError *error = nil;
+            if (![AVAudioSession.sharedInstance setActive:YES error:&error]) return 1;
+            io->sessionActive = YES;
+            if (![io applyRoute]) return 1;
+        }
+        OSStatus status = AudioOutputUnitStart(io->unit);
+        if (status == noErr) io->started = YES;
+        return status == noErr ? 0 : 1;
+    }
 }
 int32_t yappers_voice_pause(void *handle) {
     YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
-    if (!io->started) return 0;
-    OSStatus status = AudioOutputUnitStop(io->unit);
-    if (status == noErr) io->started = NO;
-    return status == noErr ? 0 : 1;
+    @synchronized (io) {
+        if (io->closed) return 1;
+        io->resumeAfterInterruption = NO;
+        if (io->started && AudioOutputUnitStop(io->unit) != noErr) return 1;
+        io->started = NO;
+        if (io->sessionActive && !io->interrupted) {
+            NSError *error = nil;
+            if (![AVAudioSession.sharedInstance setActive:NO error:&error]) return 1;
+            io->sessionActive = NO;
+        }
+        return 0;
+    }
 }
 void yappers_voice_close(void *handle) {
     YappersVoiceIO *io = (__bridge_transfer YappersVoiceIO *)handle;
-    [NSNotificationCenter.defaultCenter removeObserver:io];
-    if (io->started) AudioOutputUnitStop(io->unit);
-    AudioUnitUninitialize(io->unit);
-    AudioComponentInstanceDispose(io->unit);
-    [AVAudioSession.sharedInstance setActive:NO error:nil];
+    @synchronized (io) {
+        io->closed = YES;
+        io->resumeAfterInterruption = NO;
+        [NSNotificationCenter.defaultCenter removeObserver:io];
+        if (io->started) AudioOutputUnitStop(io->unit);
+        io->started = NO;
+        AudioUnitUninitialize(io->unit);
+        AudioComponentInstanceDispose(io->unit);
+        io->unit = NULL;
+        [AVAudioSession.sharedInstance setActive:NO error:nil];
+        io->sessionActive = NO;
+    }
 }
 int32_t yappers_voice_set_speaker(void *handle, bool speaker) {
     YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
-    io->wantsSpeaker = speaker;
-    return [io applyRoute] ? 0 : 1;
+    @synchronized (io) {
+        if (io->closed) return 1;
+        io->wantsSpeaker = speaker;
+        return io->interrupted || [io applyRoute] ? 0 : 1;
+    }
 }
 int32_t yappers_voice_route(void *handle) {
-    (void)handle;
-    for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.currentRoute.outputs) {
-        NSString *type = port.portType;
-        if ([type isEqualToString:AVAudioSessionPortBuiltInSpeaker]) return 2;
-        if ([type isEqualToString:AVAudioSessionPortBuiltInReceiver]) return 1;
-        if ([type isEqualToString:AVAudioSessionPortHeadphones] ||
-            [type isEqualToString:AVAudioSessionPortUSBAudio]) return 3;
-        if ([type isEqualToString:AVAudioSessionPortBluetoothHFP] ||
-            [type isEqualToString:AVAudioSessionPortBluetoothA2DP]) return 4;
+    YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
+    @synchronized (io) {
+        if (io->closed) return 0;
+        for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.currentRoute.outputs) {
+            NSString *type = port.portType;
+            if ([type isEqualToString:AVAudioSessionPortBuiltInSpeaker]) return 2;
+            if ([type isEqualToString:AVAudioSessionPortBuiltInReceiver]) return 1;
+            if ([type isEqualToString:AVAudioSessionPortHeadphones] ||
+                [type isEqualToString:AVAudioSessionPortUSBAudio]) return 3;
+            if ([type isEqualToString:AVAudioSessionPortBluetoothHFP] ||
+                [type isEqualToString:AVAudioSessionPortBluetoothA2DP]) return 4;
+        }
+        return 0;
     }
-    return 0;
 }
