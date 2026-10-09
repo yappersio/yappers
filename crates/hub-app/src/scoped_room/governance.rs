@@ -120,6 +120,7 @@ pub(super) struct RoomGovernance {
     authored_changed: BTreeSet<RoomOperationId>,
     /// Derived from ORIGINAL governance; invalidated on every verdict flip.
     line_cache: BTreeMap<(RoomChannelId, RoomChannelId, Vec<RoomOperationId>), RoomChannelId>,
+    bundle_cache: BTreeMap<hub_core::ids::ChannelKeyEpochId, Option<hub_room::BundleEpochStanding>>,
     #[cfg(test)]
     line_walks: usize,
 }
@@ -140,6 +141,7 @@ impl RoomGovernance {
         let report = self.evaluator.insert(inputs);
         if !report.changed.is_empty() {
             self.line_cache.clear();
+            self.bundle_cache.clear();
         }
         report
     }
@@ -148,6 +150,7 @@ impl RoomGovernance {
         let report = self.evaluator.remove(ids);
         if !report.changed.is_empty() || !report.removed.is_empty() {
             self.line_cache.clear();
+            self.bundle_cache.clear();
         }
         report
     }
@@ -222,6 +225,7 @@ impl RoomGovernance {
         let changed = self.evaluator.set_now(now_ms);
         if !changed.is_empty() {
             self.line_cache.clear();
+            self.bundle_cache.clear();
         }
         changed
     }
@@ -937,6 +941,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         authored: BTreeMap::new(),
         authored_changed: BTreeSet::new(),
         line_cache: BTreeMap::new(),
+        bundle_cache: BTreeMap::new(),
         #[cfg(test)]
         line_walks: 0,
     })
@@ -2202,4 +2207,38 @@ mod stub_scope_ownership_tests {
 #[cfg(test)]
 pub(super) fn channel_line_walks(app: &HubApp, room: RoomId) -> usize {
     with(app, room, |governance| Ok(governance.line_walks)).expect("load line-walk count")
+}
+
+/// Once per ORIGINAL governance revision/epoch, never once per message.
+pub(super) fn bundle_epoch_standing(
+    app: &HubApp,
+    room: RoomId,
+    epoch: hub_core::ids::ChannelKeyEpochId,
+) -> Result<Option<hub_room::BundleEpochStanding>, ScopedRoomError> {
+    with(app, room, |governance| {
+        if let Some(cached) = governance.bundle_cache.get(&epoch) {
+            return Ok(cached.clone());
+        }
+        let state = governance.state();
+        let result = governance.evaluator.bundle_epoch_standing(&state, epoch);
+        if governance.bundle_cache.len() >= 4096 {
+            governance.bundle_cache.clear();
+        }
+        governance.bundle_cache.insert(epoch, result.clone());
+        Ok(result)
+    })
+}
+
+pub(super) fn bundle_reader_owed(
+    app: &HubApp,
+    room: RoomId,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+) -> Result<Option<bool>, ScopedRoomError> {
+    with(app, room, |governance| {
+        let state = governance.state();
+        Ok(governance
+            .evaluator
+            .bundle_reader_owed(&state, epoch, account))
+    })
 }

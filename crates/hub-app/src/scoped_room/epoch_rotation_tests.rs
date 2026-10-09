@@ -764,3 +764,295 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     let expected = ["unreachable", "resealed"];
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
 }
+
+/// KB4's real sealer at 65 current reader devices, plus the actual
+/// custodian server/reader handlers. No network poll or synthetic grants.
+#[test]
+fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_original_fails_closed() {
+    use hub_core::{
+        codec::decode_canonical_body,
+        key_bundle::{KeyBundle, KeyBundleHeader},
+        room_scoped_session::RoomScopedFrameKind,
+    };
+    use std::collections::BTreeMap;
+    let owner = TestAccount::create("kb4-real-65-owner");
+    let members: Vec<_> = (0..64)
+        .map(|index| TestAccount::create(&format!("kb4-real-65-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, channel) = room_with_members(&owner, &refs, 1000);
+    let rooms = owner.app.scoped_rooms();
+    let authority = rooms.local_account_authority(room).unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            owner.device(),
+            &authority,
+            &state,
+            channel,
+            &[],
+            10000,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        prepared.operations.len(),
+        1,
+        "65 devices must not produce inline seal operations"
+    );
+    let operation = prepared.operations[0].clone();
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(action) =
+        decode_room_scoped_control_action(&operation).unwrap()
+    else {
+        panic!("announcement");
+    };
+    let commitment = action.ext.key_bundle.unwrap();
+    let epoch = prepared.epoch_id;
+    owner
+        .app
+        .scoped_room_runtime
+        .cache_channel_epoch_key(epoch, prepared.epoch_key);
+    assert!(
+        rooms
+            .resolve_channel_epoch_key(room, channel, owner.device(), epoch)
+            .unwrap()
+            .is_none(),
+        "cached plaintext cannot replace the missing durable ORIGINAL"
+    );
+    let mut authorities = BTreeMap::new();
+    authorities.insert((room, owner.account_id()), authority);
+    rooms
+        .commit_operations(
+            room,
+            prepared.operations,
+            Vec::new(),
+            &authorities,
+            Vec::new(),
+        )
+        .unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    assert_eq!(
+        super::epoch_rotation::epoch_refresh_with_bundles(&owner.app, &state, channel).unwrap(),
+        EpochRefresh::Fresh
+    );
+    let header_bytes = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&commitment.hash, 0)
+        .unwrap()
+        .unwrap();
+    let header = decode_canonical_body::<KeyBundleHeader>(&header_bytes).unwrap();
+    assert_eq!(header.entry_count, 65);
+    let chunks = (1..=header.chunks.len())
+        .map(|index| {
+            owner
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&commitment.hash, u16::try_from(index).unwrap())
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let bundle = KeyBundle {
+        header: header.clone(),
+        header_bytes: header_bytes.clone(),
+        chunks,
+    };
+    let reader = &members[0];
+    let custodian = &members[1];
+    import_scope(
+        &owner,
+        reader,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    import_scope(
+        &owner,
+        custodian,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    assert!(
+        reader
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room, channel, reader.device(), epoch)
+            .unwrap()
+            .is_none(),
+        "a bundle Root with no verified own part has no inline key fallback"
+    );
+    custodian
+        .app
+        .store()
+        .put_room_scoped_key_bundle(room, channel, &bundle, 10000)
+        .unwrap();
+    let (request_queue, mut requested) = super::sync::WriterQueue::new_for_test();
+    let (serve_queue, mut served) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&reader.app, room, &request_queue).unwrap();
+    let wanted = match requested.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {
+            assert_eq!(hash, commitment.hash);
+            parts
+        }
+        other => panic!("header fetch, got {other:?}"),
+    };
+    assert_eq!(wanted.as_slice(), &[0]);
+    // All replies are served by the actual custodian, with no call to the
+    // sealer after its bundle was copied into custody.
+    super::sync::serve_bundle_parts_for_test(
+        &custodian.app,
+        &serve_queue,
+        commitment.hash,
+        wanted.as_slice(),
+    )
+    .unwrap();
+    let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
+        served.try_recv().unwrap().frame.kind
+    else {
+        panic!("header reply");
+    };
+    let mut wrong = bytes.as_slice().to_vec();
+    wrong[0] ^= 1;
+    probe
+        .receive(
+            &reader.app,
+            room,
+            reader.device(),
+            &request_queue,
+            hash,
+            index,
+            &wrong,
+        )
+        .unwrap();
+    assert!(
+        requested.try_recv().is_err(),
+        "bad header must not authorize any chunk request"
+    );
+    probe
+        .receive(
+            &reader.app,
+            room,
+            reader.device(),
+            &request_queue,
+            hash,
+            index,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    let wanted = match requested.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::KeyBundleFetch { parts, .. } => parts,
+        other => panic!("own chunk fetch, got {other:?}"),
+    };
+    assert_eq!(
+        wanted.as_slice(),
+        &[u16::try_from(header.chunk_for(reader.device().device_id()).unwrap() + 1).unwrap()]
+    );
+    super::sync::serve_bundle_parts_for_test(&custodian.app, &serve_queue, hash, wanted.as_slice())
+        .unwrap();
+    let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
+        served.try_recv().unwrap().frame.kind
+    else {
+        panic!("chunk reply");
+    };
+    probe
+        .receive(
+            &reader.app,
+            room,
+            reader.device(),
+            &request_queue,
+            hash,
+            index,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    let saved = reader
+        .app
+        .store()
+        .room_scoped_key_part(room, channel, epoch)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved.group.devices.len(),
+        1,
+        "another reader's grant must not be stored locally"
+    );
+    assert_eq!(saved.group.target_account_id, reader.account_id());
+    assert!(
+        reader
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room, channel, reader.device(), epoch)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        super::key_bundle::open_part(
+            &reader.app,
+            custodian.device(),
+            &governance::state(&reader.app, room).unwrap(),
+            state.channel_key_epoch_by_id(channel, epoch).unwrap(),
+            &saved
+        )
+        .unwrap()
+        .is_none(),
+        "foreign device cannot open this own part"
+    );
+    // The account query used by role deltas equals KB2's full oracle but
+    // visits only this account's access sources, with a memoized frontier.
+    let standing = governance::bundle_epoch_standing(&reader.app, room, epoch)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        governance::bundle_reader_owed(&reader.app, room, epoch, reader.account_id()).unwrap(),
+        Some(standing.owed.contains(&reader.account_id()))
+    );
+    let lost = members[63].account_id();
+    rooms
+        .kick_member(owner.device(), room, lost, 15000)
+        .unwrap();
+    let after_loss = governance::state(&owner.app, room).unwrap();
+    let rotated = after_loss.channel_key_epoch(channel).unwrap();
+    assert_ne!(
+        rotated.epoch_id, epoch,
+        "a bundle holder loss rekeys in the denial batch"
+    );
+    assert!(
+        !index::counted_key_holders(owner.app.store(), &after_loss, rotated.epoch_id)
+            .unwrap()
+            .iter()
+            .any(|(account, _, _)| *account == lost),
+        "lost reader receives no replacement key"
+    );
+    let inline = rooms
+        .author_channel_epoch_with_bundles(
+            owner.device(),
+            &rooms.local_account_authority(room).unwrap(),
+            &after_loss,
+            channel,
+            &[],
+            16000,
+            true,
+        )
+        .unwrap();
+    assert!(
+        inline.operations.len() > 1,
+        "64 actual reader devices must stay inline"
+    );
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(inline_action) =
+        decode_room_scoped_control_action(&inline.operations[0]).unwrap()
+    else {
+        panic!("64 reader announcement");
+    };
+    assert!(inline_action.ext.key_bundle.is_none());
+    let reader = members.into_iter().next().unwrap().restart(20000);
+    assert!(
+        reader
+            .app
+            .scoped_rooms()
+            .resolve_channel_epoch_key(room, channel, reader.device(), epoch)
+            .unwrap()
+            .is_some(),
+        "restart opens only verified saved ciphertext, not the old plaintext cache"
+    );
+}

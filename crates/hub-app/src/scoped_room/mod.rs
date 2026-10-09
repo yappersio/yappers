@@ -108,6 +108,7 @@ mod epoch_rotation_tests;
 mod g1_scenario_tests;
 #[cfg(test)]
 mod g2_scale_tests;
+mod key_bundle;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
@@ -1680,7 +1681,7 @@ impl ScopedRoomUseCases {
         let mut epoch_grants =
             self.seal_retained_epochs(device, &local_authority, &granted, channel_id, &whole)?;
         let recipients: Vec<(AccountId, RoomOperationId)> =
-            epoch_rotation::unsealed_readers(self.app.store(), &granted, channel_id)?
+            epoch_rotation::unsealed_readers_with_bundles(&self.app, &granted, channel_id)?
                 .into_iter()
                 .filter(|reader| !whole.contains(reader))
                 .collect();
@@ -1876,7 +1877,7 @@ impl ScopedRoomUseCases {
             let whole = epoch_rotation::reads_whole_history(&state, joiner_account_id, channel_id);
             let grants = if whole {
                 self.seal_retained_epochs(device, &local_authority, &state, channel_id, &joiner)?
-            } else if epoch_rotation::unsealed_readers(self.app.store(), &state, channel_id)?
+            } else if epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
                 .contains(&joiner[0])
             {
                 self.seal_current_epoch(device, &local_authority, &state, channel_id, &joiner)?
@@ -3624,6 +3625,14 @@ impl ScopedRoomUseCases {
         local_device: &DeviceKeyBundle,
         epoch_id: ChannelKeyEpochId,
     ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
+        // An old plaintext cache cannot bless a Pending/ineffective Root.
+        let state = governance::state(&self.app, room_id)?;
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
+            return Ok(None);
+        };
+        if key_bundle::epoch_original(&self.app, &state, &epoch)?.is_none() {
+            return Ok(None);
+        }
         if let Some(cached) = self
             .app
             .scoped_room_runtime
@@ -3631,10 +3640,6 @@ impl ScopedRoomUseCases {
         {
             return Ok(Some(cached));
         }
-        let state = governance::state(&self.app, room_id)?;
-        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
-            return Ok(None);
-        };
         let Some(epoch_key) = self.open_sealed_epoch_key(room_id, local_device, &state, &epoch)?
         else {
             return Ok(None);

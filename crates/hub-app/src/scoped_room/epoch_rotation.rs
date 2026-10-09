@@ -475,6 +475,27 @@ impl ScopedRoomUseCases {
         context: &[SignedRoomScopedOperation],
         now_ms: u64,
     ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
+        self.author_channel_epoch_with_bundles(
+            device,
+            author,
+            state,
+            channel_id,
+            context,
+            now_ms,
+            super::key_bundle::BUNDLE_ROTATIONS_ENABLED,
+        )
+    }
+
+    pub(super) fn author_channel_epoch_with_bundles(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+        context: &[SignedRoomScopedOperation],
+        now_ms: u64,
+        bundles: bool,
+    ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
         let room_id = state.room_id();
         let account_id = author.account_id();
         let channel = authoring::channel_scope(room_id, channel_id);
@@ -505,7 +526,7 @@ impl ScopedRoomUseCases {
         };
         let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
         let epoch_key = ChannelEpochKey::generate(&mut entropy)?;
-        let action = ChannelKeyEpochAnnouncementAction {
+        let mut action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: epoch_body,
             reason,
@@ -513,19 +534,18 @@ impl ScopedRoomUseCases {
             key_commitment: derive_channel_epoch_key_commitment(epoch_id, &epoch_key),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::channel_key_epoch(&action)?;
-        let announcement = governance::sign(
-            &self.app, device, channel, author, &control, context, now_ms,
-        )?;
-
         let mut grants = Vec::new();
+        let mut missing_authority = None;
         for (member_account_id, _) in state.members() {
             let Some(membership) = state.channel_lane_basis(channel_id, member_account_id) else {
                 continue;
             };
             let member = match self.resolve_authority(room_id, member_account_id) {
                 Ok(member) => member,
-                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+                    missing_authority = Some(member_account_id);
+                    continue;
+                }
                 Err(other) => return Err(other),
             };
             grants.extend(seal_epoch_to_account(
@@ -533,6 +553,68 @@ impl ScopedRoomUseCases {
             )?);
         }
 
+        if bundles && let Some(account_id) = missing_authority {
+            return Err(ScopedRoomError::AuthorityUnavailable {
+                room_id,
+                account_id,
+            });
+        }
+        if bundles && grants.len() > 64 {
+            let bundle = hub_core::key_bundle::KeyBundle::assemble(
+                hub_core::key_bundle::KeyBundleIdentity {
+                    room_id,
+                    line_id: channel_id,
+                    epoch_id,
+                    sealer: KeyGrantor {
+                        account_id,
+                        device_id: device.device_id(),
+                        device_generation: device.generation(),
+                        manifest_id: author.current_manifest().manifest_id,
+                    },
+                },
+                grants.into_iter().map(|grant| grant.entry).collect(),
+            )
+            .map_err(|_| ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload))?;
+            action.ext.key_bundle = Some(bundle.commitment().map_err(|_| {
+                ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
+            })?);
+            let control = RoomScopedControlAction::channel_key_epoch(&action)?;
+            let announcement = governance::sign(
+                &self.app, device, channel, author, &control, context, now_ms,
+            )?;
+            // Derived HPKE ciphertext custody, never governance authority.
+            self.app.store().put_room_scoped_key_bundle(
+                room_id,
+                channel_id,
+                &bundle,
+                u64::from(epoch),
+            )?;
+            if let Some(index) = bundle.header.chunk_for(device.device_id()) {
+                let chunk = hub_core::codec::decode_canonical_body::<
+                    hub_core::key_bundle::KeyBundleChunk,
+                >(&bundle.chunks[index])?;
+                if let Some(part) = super::key_bundle::own_part(
+                    &bundle.header,
+                    &chunk,
+                    index,
+                    &bundle.chunks[index],
+                    device.device_id(),
+                ) {
+                    self.app
+                        .store()
+                        .put_room_scoped_key_part(room_id, channel_id, epoch_id, &part)?;
+                }
+            }
+            return Ok(AuthoredChannelEpoch {
+                operations: vec![announcement],
+                epoch_id,
+                epoch_key,
+            });
+        }
+        let control = RoomScopedControlAction::channel_key_epoch(&action)?;
+        let announcement = governance::sign(
+            &self.app, device, channel, author, &control, context, now_ms,
+        )?;
         let mut batch = context.to_vec();
         batch.push(announcement.clone());
         let sealed = authoring::author_keys_sealed_operations(
@@ -600,7 +682,7 @@ impl ScopedRoomUseCases {
         }
         let seal_generation = runtime.seal_generation(room_id);
         let mut fresh = true;
-        match epoch_refresh(self.app.store(), &state, channel_id)? {
+        match epoch_refresh_with_bundles(&self.app, &state, channel_id)? {
             EpochRefresh::Fresh => {}
             EpochRefresh::Rotate => {
                 fresh = false;
@@ -637,7 +719,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
         let recipients = history_readers(state, channel_id);
-        if !history_lacking(self.app.store(), state, channel_id, &recipients)? {
+        if !history_lacking_with_bundles(&self.app, state, channel_id, &recipients)? {
             return Ok(true);
         }
         let room_id = state.room_id();
@@ -795,12 +877,12 @@ impl ScopedRoomUseCases {
             BTreeMap::new();
         let mut grants = Vec::new();
         for epoch in state.channel_key_epochs(channel_id) {
-            let holders = epoch_holders(self.app.store(), state, epoch.epoch_id)?;
-            let missing: Vec<(AccountId, RoomOperationId)> = recipients
-                .iter()
-                .filter(|(account_id, _)| !holders.contains(account_id))
-                .copied()
-                .collect();
+            let mut missing = Vec::new();
+            for (account, membership) in recipients {
+                if reader_needs_epoch_key(&self.app, state, channel_id, epoch.epoch_id, *account)? {
+                    missing.push((*account, *membership));
+                }
+            }
             if missing.is_empty() {
                 continue;
             }
@@ -913,7 +995,9 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<AuthoredChannelEpoch>, ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
-        if deleted || epoch_refresh(self.app.store(), &state, channel_id)? != EpochRefresh::Rotate {
+        if deleted
+            || epoch_refresh_with_bundles(&self.app, &state, channel_id)? != EpochRefresh::Rotate
+        {
             return Ok(None);
         }
         self.author_channel_epoch(device, author, &state, channel_id, context, now_ms)
@@ -1015,4 +1099,111 @@ pub(super) fn seal_epoch_to_devices(
         });
     }
     Ok(keys)
+}
+
+pub(super) fn epoch_refresh_with_bundles(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    channel: RoomChannelId,
+) -> Result<EpochRefresh, ScopedRoomError> {
+    let Some(epoch) = state.channel_key_epoch(channel) else {
+        return Ok(EpochRefresh::Fresh);
+    };
+    if super::key_bundle::original(app, state, epoch)?.is_none() {
+        return epoch_refresh(app.store(), state, channel);
+    }
+    let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
+    else {
+        return Err(ScopedRoomError::Pending { missing: 1 });
+    };
+    if standing.exposed {
+        return Ok(EpochRefresh::Rotate);
+    }
+    let owed = standing
+        .owed
+        .into_iter()
+        .filter_map(|account| {
+            state
+                .channel_lane_basis(channel, account)
+                .map(|membership| (account, membership))
+        })
+        .collect::<Vec<_>>();
+    Ok(if owed.is_empty() {
+        EpochRefresh::Fresh
+    } else {
+        EpochRefresh::Reseal(owed)
+    })
+}
+
+pub(super) fn reader_needs_epoch_key(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    channel: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
+    account: AccountId,
+) -> Result<bool, ScopedRoomError> {
+    let Some(epoch) = state.channel_key_epoch_by_id(channel, epoch_id) else {
+        return Ok(false);
+    };
+    if super::key_bundle::original(app, state, epoch)?.is_some() {
+        return governance::bundle_reader_owed(app, state.room_id(), epoch_id, account)?
+            .ok_or(ScopedRoomError::Pending { missing: 1 });
+    }
+    let authority = app
+        .scoped_rooms()
+        .resolve_authority(state.room_id(), account)?;
+    for device in served_devices(&authority) {
+        if index::counted_key_grants(app.store(), state, epoch_id, Some(device.device_id))?
+            .iter()
+            .any(|grant| grant.target_account_id == account)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn unsealed_readers_with_bundles(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    channel: RoomChannelId,
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let Some(epoch) = state.channel_key_epoch(channel) else {
+        return Ok(Vec::new());
+    };
+    if super::key_bundle::original(app, state, epoch)?.is_none() {
+        return unsealed_readers(app.store(), state, channel);
+    }
+    let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
+    else {
+        return Err(ScopedRoomError::Pending { missing: 1 });
+    };
+    Ok(standing
+        .owed
+        .into_iter()
+        .filter_map(|account| {
+            state
+                .channel_lane_basis(channel, account)
+                .map(|membership| (account, membership))
+        })
+        .collect())
+}
+
+pub(super) fn history_lacking_with_bundles(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    channel: RoomChannelId,
+    recipients: &[(AccountId, RoomOperationId)],
+) -> Result<bool, ScopedRoomError> {
+    if recipients.is_empty() || state.channel_key_epochs(channel).nth(1).is_none() {
+        return Ok(false);
+    }
+    for epoch in state.channel_key_epochs(channel) {
+        for (account, _) in recipients {
+            if reader_needs_epoch_key(app, state, channel, epoch.epoch_id, *account)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

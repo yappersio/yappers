@@ -105,6 +105,38 @@ impl GovernanceEvaluator {
         })
     }
 
+    /// One affected reader only; the ORIGINAL announcement's frontier
+    /// is derived once and reused. Role operations need no member scan.
+    #[must_use]
+    pub fn bundle_reader_owed(
+        &self,
+        state: &GovernanceState,
+        epoch_id: ChannelKeyEpochId,
+        account: AccountId,
+    ) -> Option<bool> {
+        let epoch = state.epoch(&epoch_id)?;
+        let node = self.graph.get(epoch.operation_id)?;
+        if crate::governance::checkpoint::unresolved_stub(&self.graph, node).is_some() {
+            return None;
+        }
+        let frontier = self.graph.checkpoint_frontier(node);
+        let line = epoch.epoch_id_body.channel_id;
+        let space_line = line == state.space_line();
+        let ways = state.line_access(account, line, space_line);
+        if ways.is_empty() {
+            return Some(false);
+        }
+        let before = |id| {
+            self.graph.get(id).is_some_and(|other| {
+                self.graph.contains(frontier, other)
+                    || self.graph.nodes[node]
+                        .anchor_heads()
+                        .any(|head| self.graph.head_holds(head, id))
+            })
+        };
+        Some(!ways.iter().any(|way| way.iter().all(|id| before(*id))))
+    }
+
     /// The key line `channel` was on in the governance an anchor naming
     /// `heads` was written under (P-KEY-BUNDLE section 1, judged at the
     /// content's anchor): the Space's line while an effective access grant

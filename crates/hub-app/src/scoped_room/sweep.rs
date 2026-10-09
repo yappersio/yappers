@@ -1193,7 +1193,8 @@ impl ScopedRoomUseCases {
         }
         // A rotation always commits: at least its announcement.
         if manages_channels
-            && epoch_rotation::epoch_refresh(store, &state, channel_id)? == EpochRefresh::Rotate
+            && epoch_rotation::epoch_refresh_with_bundles(&self.app, &state, channel_id)?
+                == EpochRefresh::Rotate
             && gate.acts(RankedSteps::ROTATE, || {
                 eligible_devices(store, &state, channel_id, true)
             })?
@@ -1210,7 +1211,7 @@ impl ScopedRoomUseCases {
         let unsealed = if complete {
             Vec::new()
         } else {
-            epoch_rotation::unsealed_readers(store, &state, channel_id)?
+            epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
         };
         if !unsealed.is_empty()
             && gate.acts(RankedSteps::RESEAL, || {
@@ -1224,7 +1225,12 @@ impl ScopedRoomUseCases {
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
         if !complete
-            && epoch_rotation::history_lacking(store, &state, channel_id, &recipients)?
+            && epoch_rotation::history_lacking_with_bundles(
+                &self.app,
+                &state,
+                channel_id,
+                &recipients,
+            )?
             && gate.acts(RankedSteps::HISTORY, || {
                 eligible_devices(store, &state, channel_id, false)
             })?

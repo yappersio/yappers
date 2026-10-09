@@ -1254,6 +1254,11 @@ impl ScopedRoomUseCases {
         state: &Arc<GovernanceState>,
         epoch: &ScopedChannelKeyEpoch,
     ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
+        if let Some(key) =
+            super::key_bundle::open_saved_part(&self.app, local_device, state, epoch)?
+        {
+            return Ok(Some(key));
+        }
         let grants = index::counted_key_grants(
             self.app.store(),
             state,

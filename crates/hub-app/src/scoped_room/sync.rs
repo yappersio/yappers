@@ -2299,6 +2299,7 @@ async fn handle_inbound_frame(
                     delivery,
                     gossip,
                     repair,
+                    peer,
                 )
                 .await?;
             }
@@ -2336,6 +2337,7 @@ async fn handle_inbound_frame(
                 objects.into_inner(),
                 chase_budget,
                 authority_relay,
+                peer,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -2509,7 +2511,10 @@ async fn handle_inbound_frame(
         }
         // P-KEY-BUNDLE: this device asks for no part until a rotation seals
         // by bundle (after P-KEY-BUNDLE KB2), so an unasked part is dropped.
-        RoomScopedFrameKind::KeyBundlePart { .. } => Ok(LoopControl::Continue),
+        RoomScopedFrameKind::KeyBundlePart { hash,index,bytes } => {
+            receive_own_bundle_part(app,room_id,device,queue,peer,hash,index,bytes.as_slice())?;
+            Ok(LoopControl::Continue)
+        },
         // P-SPACE-CHECKPOINTS SC4: a peer's checkpoint attestations, each
         // kept once it holds (`super::checkpoint`).
         // SC4c carriers are known, but exact ORIGINAL ancestry is still
@@ -3129,6 +3134,7 @@ async fn readmit_after_authority(
     delivery: &delivery::SessionDelivery,
     gossip: &gossip::SessionGossip,
     repair: &RepairSession,
+    peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
     app.scoped_room_runtime.request_pending_sweep(room_id);
     let arrival = admission::ScopedArrival::Pulled {
@@ -3147,6 +3153,7 @@ async fn readmit_after_authority(
     .await?;
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
+    request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
     want_missing(app, gossip, repair, &outcome)?;
     for account_id in outcome.unknown_author_authorities {
         request_authority_if_needed(queue, account_id, authority_relay)?;
@@ -3429,6 +3436,7 @@ async fn send_opening(
     let space = authoring::space_scope(room_id);
     if governance.contains(&space) {
         send_attestations(app, room_id, space, queue)?;
+        request_current_bundle_headers(app, room_id, queue, peer)?;
     }
     send_heads_for_scopes(app.store(), &governance, queue).await
 }
@@ -6513,6 +6521,7 @@ async fn handle_ops_push(
     // pending or rejected here goes no further.
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
+    request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
     if answers_nudge {
         let asked: Vec<RoomOperationId> = outcome
             .missing
@@ -6600,6 +6609,7 @@ async fn handle_gossip_push(
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
     authority_relay: &mut AuthorityRelayState,
+    peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
     if !gossip.peer_may_read(&topic) {
         return Ok(());
@@ -6639,6 +6649,7 @@ async fn handle_gossip_push(
         marks.settle(result.as_ref().ok().map(|outcome| &outcome.report));
         let outcome = result?;
         send_ops_admitted(queue, delivery, &outcome.report)?;
+        request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
         want_missing(app, gossip, repair, &outcome)?;
         // As in `handle_ops_push`: the peer that pushed them is the one to
         // ask.
@@ -6877,6 +6888,7 @@ pub(super) struct AuthorityRelayState {
 struct PeerKnowledge {
     opening: Opening,
     history_served: BTreeMap<RoomScopeId, HistoryServe>,
+    bundle_headers: super::key_bundle::Headers,
     /// Operations the peer named in its heads or announcements or sent in
     /// its pushes -- all of them admitted there, so their ancestors too --
     /// at most [`SCOPED_SYNC_PEER_HELD_CAPACITY`], the oldest leaving first.
@@ -8526,4 +8538,235 @@ impl HistoryServeProbe {
     ) -> Result<(), ScopedSyncError> {
         serve_history_pull(app, room, peer, queue, &mut self.0, pull)
     }
+}
+
+fn ask_bundle_header(
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    epoch: hub_room::ScopedChannelKeyEpoch,
+    action: hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction,
+    grantor: hub_core::channel_epoch_key_grant::KeyGrantor,
+) -> Result<(), ScopedSyncError> {
+    let hash = action
+        .ext
+        .key_bundle
+        .ok_or(ScopedSyncError::Protocol(
+            "bundle request lacks ORIGINAL commitment",
+        ))?
+        .hash;
+    if peer.bundle_headers.contains_key(&hash) || peer.bundle_headers.len() >= 32 {
+        return Ok(());
+    }
+    let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![0])?;
+    if queue.enqueue_bulk(RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
+    })? {
+        peer.bundle_headers.insert(
+            hash,
+            super::key_bundle::Pending {
+                epoch,
+                action,
+                grantor,
+                header: None,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn request_current_bundle_headers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+) -> Result<(), ScopedSyncError> {
+    let state = governance::state(app, room)?;
+    for (channel, _) in state.channels() {
+        let Some(epoch) = state.channel_key_epoch(channel) else {
+            continue;
+        };
+        if app
+            .store()
+            .room_scoped_key_part(room, channel, epoch.epoch_id)
+            .map_err(ScopedRoomError::from)?
+            .is_some()
+        {
+            continue;
+        }
+        if let Some((action, grantor)) = super::key_bundle::original(app, &state, epoch)? {
+            ask_bundle_header(queue, peer, *epoch, action, grantor)?;
+        }
+    }
+    Ok(())
+}
+
+fn request_admitted_bundle_headers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    report: &admission::ScopedAdmissionReport,
+) -> Result<(), ScopedSyncError> {
+    if !report
+        .newly_admitted
+        .iter()
+        .any(|item| item.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
+    {
+        return Ok(());
+    }
+    let state = governance::state(app, room)?;
+    for admitted in &report.newly_admitted {
+        if admitted.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY {
+            continue;
+        }
+        let scope = derive_room_scope_id(&admitted.scope)?;
+        let Some(operation) = app
+            .store()
+            .room_scoped_durable_operation(scope, admitted.operation_id)
+            .map_err(ScopedRoomError::from)?
+        else {
+            continue;
+        };
+        if let Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelKeyEpoch(
+            action,
+        )) = hub_core::room_scoped_control::decode_room_scoped_control_action(&operation)
+            && action.ext.key_bundle.is_some()
+        {
+            let epoch_id = hub_core::channel_key_epoch::derive_channel_key_epoch_id(&action.epoch)?;
+            if let Some(epoch) = state.channel_key_epoch_by_id(action.epoch.channel_id, epoch_id)
+                && let Some((original, grantor)) = super::key_bundle::original(app, &state, epoch)?
+            {
+                ask_bundle_header(queue, peer, *epoch, original, grantor)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn receive_own_bundle_part(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    device: &DeviceKeyBundle,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    hash: [u8; 32],
+    index: u16,
+    bytes: &[u8],
+) -> Result<(), ScopedSyncError> {
+    let Some(pending) = peer.bundle_headers.get(&hash) else {
+        return Ok(());
+    };
+    let Some((epoch, action, grantor)) =
+        super::key_bundle::pending_epoch(app, room, hash, pending)?
+    else {
+        peer.bundle_headers.remove(&hash);
+        return Ok(());
+    };
+    if index == 0 {
+        let Ok(header) = decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(bytes)
+        else {
+            return Ok(());
+        };
+        if !super::key_bundle::verified_header(&header, bytes, &epoch, &action, grantor) {
+            return Ok(());
+        }
+        let Some(chunk) = header.chunk_for(device.device_id()) else {
+            peer.bundle_headers.remove(&hash);
+            return Ok(());
+        };
+        let part = u16::try_from(chunk + 1)
+            .map_err(|_| ScopedSyncError::Protocol("bundle part index overflow"))?;
+        let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![part])?;
+        if queue.enqueue_bulk(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
+        })? {
+            if let Some(pending) = peer.bundle_headers.get_mut(&hash) {
+                pending.header = Some(header);
+            }
+        }
+        return Ok(());
+    }
+    let Some(header) = peer
+        .bundle_headers
+        .get(&hash)
+        .and_then(|pending| pending.header.as_ref())
+    else {
+        return Ok(());
+    };
+    let chunk_index = usize::from(index - 1);
+    if header.chunk_for(device.device_id()) != Some(chunk_index) {
+        return Ok(());
+    }
+    let Ok(chunk) = decode_canonical_body::<hub_core::key_bundle::KeyBundleChunk>(bytes) else {
+        return Ok(());
+    };
+    let Some(part) =
+        super::key_bundle::own_part(header, &chunk, chunk_index, bytes, device.device_id())
+    else {
+        return Ok(());
+    };
+    let state = governance::state(app, room)?;
+    let Some(key) = super::key_bundle::open_part(app, device, &state, &epoch, &part)? else {
+        return Ok(());
+    };
+    app.store()
+        .put_room_scoped_key_part(room, header.line_id, epoch.epoch_id, &part)
+        .map_err(ScopedRoomError::from)?;
+    app.scoped_room_runtime.note_seal_written(room);
+    app.scoped_room_runtime
+        .cache_channel_epoch_key(epoch.epoch_id, key);
+    let account = app.scoped_rooms().local_account_id()?;
+    let _ = app.publish_state_invalidation(
+        account,
+        [crate::StateInvalidationScope::Channel {
+            room_id: room,
+            channel_id: header.line_id,
+        }],
+    );
+    // HPKE and key commitment were checked against the effective ORIGINAL,
+    // not merely a transport receipt. The resolver rechecks ORIGINAL before
+    // any cached key is used; stored ciphertext also survives restart.
+    peer.bundle_headers.remove(&hash);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) struct BundleReadProbe(PeerKnowledge);
+#[cfg(test)]
+impl BundleReadProbe {
+    pub(super) fn new() -> Self {
+        Self(PeerKnowledge::default())
+    }
+    pub(super) fn request(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        request_current_bundle_headers(app, room, queue, &mut self.0)
+    }
+    pub(super) fn receive(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        device: &DeviceKeyBundle,
+        queue: &WriterQueue,
+        hash: [u8; 32],
+        index: u16,
+        bytes: &[u8],
+    ) -> Result<(), ScopedSyncError> {
+        receive_own_bundle_part(app, room, device, queue, &mut self.0, hash, index, bytes)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn serve_bundle_parts_for_test(
+    app: &Arc<HubApp>,
+    queue: &WriterQueue,
+    hash: [u8; 32],
+    parts: &[u16],
+) -> Result<(), ScopedSyncError> {
+    serve_key_bundle_parts(app, queue, hash, parts)
 }
