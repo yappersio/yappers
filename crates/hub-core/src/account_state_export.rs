@@ -370,9 +370,14 @@ mod tests {
             snapshot
         );
         snapshot.ext.unknown.push(3, vec![1]);
+        // The canonical encoder preserves an extension region's original bytes;
+        // the older decoder/admission boundary refuses critical field3 exactly.
+        let critical = encode_canonical_body(&snapshot).unwrap();
         assert!(matches!(
-            encode_canonical_body(&snapshot),
-            Err(CanonicalWireError::Unknown(_))
+            decode_canonical_body::<AccountStateExport>(&critical),
+            Err(CanonicalWireError::Unknown(
+                crate::codec::UnknownPart::CriticalField(3)
+            ))
         ));
     }
     #[test]

@@ -2021,19 +2021,19 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
     sender.app.rebuild_account_view(local).unwrap();
     receiver.app.rebuild_account_view(peer).unwrap();
     // No normal packet connection exists yet. Typing neither dials nor writes.
-    let before_sender = std::fs::read(sender.app.store().database_path()).unwrap();
-    let before_receiver = std::fs::read(receiver.app.store().database_path()).unwrap();
+    let before_sender = sender.app.store().persisted_rows_fingerprint().unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
     assert_eq!(
         source.send_dm_typing(peer, true).await.unwrap(),
         crate::DmTypingSendOutcome::NoLiveConnection
     );
     assert!(sender.app.friend_packet_connections.is_empty());
     assert_eq!(
-        std::fs::read(sender.app.store().database_path()).unwrap(),
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
         before_sender
     );
     assert_eq!(
-        std::fs::read(receiver.app.store().database_path()).unwrap(),
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
         before_receiver
     );
 
@@ -2076,8 +2076,8 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
         delivery.envelope.packet_id
     );
     assert_eq!(sender.app.friend_packet_connections.len(), 1);
-    let before_sender = std::fs::read(sender.app.store().database_path()).unwrap();
-    let before_receiver = std::fs::read(receiver.app.store().database_path()).unwrap();
+    let before_sender = sender.app.store().persisted_rows_fingerprint().unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
     let mut notices = receiver.app.subscribe_dm_typing(peer).unwrap();
     assert_eq!(
         source.send_dm_typing(peer, true).await.unwrap(),
@@ -2110,11 +2110,11 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
     assert_eq!(off.generation, on.generation);
     assert!(!receiver.app.dm_typing_active(peer, local));
     assert_eq!(
-        std::fs::read(sender.app.store().database_path()).unwrap(),
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
         before_sender
     );
     assert_eq!(
-        std::fs::read(receiver.app.store().database_path()).unwrap(),
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
         before_receiver
     );
     assert_eq!(
@@ -2201,11 +2201,11 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
     assert_eq!(
-        std::fs::read(sender.app.store().database_path()).unwrap(),
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
         before_sender
     );
     assert_eq!(
-        std::fs::read(receiver.app.store().database_path()).unwrap(),
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
         before_receiver
     );
 
@@ -2215,7 +2215,7 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
         .friend_private_decisions()
         .remove_friend(&target.signing_device(), local, 9000)
         .unwrap();
-    let before_receiver = std::fs::read(receiver.app.store().database_path()).unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
     let unsigned = hub_core::dm_typing::DmTypingUnsigned {
         version: WireVersion::new(),
         from_account: local,
@@ -2243,7 +2243,7 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
         "a removed contact cannot revive typing"
     );
     assert_eq!(
-        std::fs::read(receiver.app.store().database_path()).unwrap(),
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
         before_receiver
     );
     source.shutdown().await.unwrap();

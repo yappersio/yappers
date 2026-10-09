@@ -45,6 +45,8 @@ mod mirror_source_changes;
 mod outbox;
 mod own_account_backup_versions;
 mod packet_persistence;
+mod persisted_rows_fingerprint;
+pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
 mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_destination;

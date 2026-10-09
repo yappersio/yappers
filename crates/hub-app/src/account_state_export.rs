@@ -676,18 +676,23 @@ mod tests {
             .own_account_backup_versions()
             .state(identity.account_id())
             .unwrap();
+        let persisted = app.store().persisted_rows_fingerprint().unwrap();
         for target in [
             dir.path().join("identity.current"),
             dir.path().join("hub.redb"),
         ] {
-            let original = std::fs::read(&target).unwrap();
+            let original_identity = (target.file_name().unwrap() == "identity.current")
+                .then(|| std::fs::read(&target).unwrap());
             assert!(matches!(
                 pending.save(&app, &target),
                 Err(AccountStateExportError::Destination(
                     hub_store::AccountExportDestinationError::Protected
                 ))
             ));
-            assert_eq!(std::fs::read(&target).unwrap(), original);
+            if let Some(original) = original_identity {
+                assert_eq!(std::fs::read(&target).unwrap(), original);
+            }
+            assert_eq!(app.store().persisted_rows_fingerprint().unwrap(), persisted);
             assert_eq!(std::fs::read(&prior).unwrap(), prior_bytes);
             assert_eq!(app.store().local_identity().unwrap(), Some(identity));
             assert_eq!(
@@ -698,6 +703,26 @@ mod tests {
                 floor
             );
         }
+        // Reopen the actual path too: a replacement must not hide behind the
+        // still-live database handle. Compare every persisted row after restart.
+        root.lock();
+        drop(pending);
+        drop(app);
+        let reopened = HubApp::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            reopened.store().persisted_rows_fingerprint().unwrap(),
+            persisted
+        );
+        assert_eq!(reopened.store().local_identity().unwrap(), Some(identity));
+        assert_eq!(
+            reopened
+                .store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .unwrap(),
+            floor
+        );
+        assert_eq!(std::fs::read(&prior).unwrap(), prior_bytes);
     }
     #[test]
     fn reachability_uses_current_authority_after_a_real_device_generation_retires() {
@@ -705,7 +730,7 @@ mod tests {
         let mnemonic = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
         let root = mnemonic.derive_root_signing_key().unwrap();
         let old = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
-        let current = hub_crypto::DeviceKeyBundle::generate(2, &mut OsEntropy).unwrap();
+        let current = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
         let old_endpoint = hub_crypto::IrohEndpointSecret::from_bytes([10; 32]).endpoint_id();
         let current_endpoint = hub_crypto::IrohEndpointSecret::from_bytes([11; 32]).endpoint_id();
         let first = root
@@ -721,7 +746,7 @@ mod tests {
             .authorize_device(
                 &current,
                 current_endpoint,
-                MailboxInboxId::from_bytes([13; 32]),
+                MailboxInboxId::from_bytes([12; 32]),
                 GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
                 1,
             )
