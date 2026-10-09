@@ -93,11 +93,11 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
     expect(html).toContain("Alt");
     expect(byRole(html, "button", "Change shortcut")).not.toBeNull();
     expect(html).toContain("Works in every app.");
-    expect(html).toContain("Set. Hub does not show it again.");
+    expect(html).toContain("Set. Yappers does not show it again.");
     expect(byRole(html, "button", "Change duress password")).not.toBeNull();
     // The period, the day it wipes, and the plain word that the clock can defeat it.
     expect(html).toContain("30 days");
-    expect(html).toContain("unless you unlock Hub before then");
+    expect(html).toContain("unless you unlock Yappers before then");
     expect(html).toContain("Moving this computer&#x27;s clock back can defeat it.");
     expect(byRole(html, "button", "Change period")).not.toBeNull();
   });
@@ -110,7 +110,7 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
 
   it("warns when the system would not give the shortcut, with a retry, and never says it works", () => {
     const html = render({ status: ALL_ON, shortcut: "unavailable" });
-    expect(html).toContain("Hub could not take this shortcut, so it does nothing right now.");
+    expect(html).toContain("Yappers could not take this shortcut, so it does nothing right now.");
     expect(html).toContain('data-tone="warning"');
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(html).not.toContain("Works in every app.");
@@ -150,7 +150,7 @@ describe("Settings > Privacy > Panic and deadhand, before it is known", () => {
 
   it("says the settings could not be read, with a retry, and turns nothing on", () => {
     const html = render({ status: null, unreadable: true });
-    expect(html).toContain("Hub could not read these settings");
+    expect(html).toContain("Yappers could not read these settings");
     expect(html).toContain("Nothing was changed.");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(byRole(html, "switch")).toBeNull();

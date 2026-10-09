@@ -19,8 +19,8 @@ export const mailboxMessages = {
   operator: "The operator's mailbox",
   recommended: "Recommended",
   operatorHint:
-    "The default, run by the people who publish this Hub app. Friends and Space members reach you even while this app is closed.",
-  operatorUnavailable: "This build of Hub doesn't include an operator's mailbox.",
+    "The default, run by the people who publish this Yappers app. Friends and Space members reach you even while this app is closed.",
+  operatorUnavailable: "This build of Yappers doesn't include an operator's mailbox.",
   thisDevice: "This device only",
   thisDeviceHint:
     "Friends and Space members reach you only while this app is running.",
@@ -48,11 +48,11 @@ export const mailboxMessages = {
   testFailed: (error: MailboxTestError): string => {
     switch (error) {
       case "invalid_route":
-        return "Hub can't use this route on this network. Check it with the mailbox's operator.";
+        return "Yappers can't use this route on this network. Check it with the mailbox's operator.";
       case "unreachable":
         return "The mailbox didn't answer. Check the route, and that this computer is online.";
       case "not_a_mailbox":
-        return "Something answered at this address, but it isn't a Hub mailbox. Check the route with the mailbox's operator.";
+        return "Something answered at this address, but it isn't a Yappers mailbox. Check the route with the mailbox's operator.";
       case "unavailable":
         return "The mailbox couldn't be tested right now. Try again.";
     }
@@ -98,11 +98,11 @@ export const mailboxMessages = {
           ? "Your mailbox changed recently. You can switch to another one once the previous mailbox is no longer checked; switching back to it works now."
           : `Your mailbox changed recently. You can switch to another one after ${graceEnds}; switching back to the previous mailbox works now.`;
       case "mailbox_route_invalid":
-        return "This route doesn't name a mailbox Hub can reach. Check it with the mailbox's operator.";
+        return "This route doesn't name a mailbox Yappers can reach. Check it with the mailbox's operator.";
       case "mailbox_unreachable":
         return "The mailbox didn't answer, so nothing changed. Check the route, and that this computer is online, then apply again.";
       case "mailbox_not_a_mailbox":
-        return "Something answered at this address, but it isn't a Hub mailbox, so nothing changed. Check the route with the mailbox's operator.";
+        return "Something answered at this address, but it isn't a Yappers mailbox, so nothing changed. Check the route with the mailbox's operator.";
       default:
         return "Mailbox settings couldn't be applied. Try again.";
     }

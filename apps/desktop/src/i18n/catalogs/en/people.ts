@@ -163,7 +163,7 @@ export const peopleMessages = {
       case "friend_limit_reached":
         return "Friend limit reached (3,000). Remove a friend to add another.";
       case "friend_invite_service_unreachable":
-        return "Your personal mailbox could not be reached. Keep Hub open and try again.";
+        return "Your personal mailbox could not be reached. Keep Yappers open and try again.";
       case "friend_invite_registration_rejected":
         return "Your personal mailbox rejected registration. Try again after it recovers.";
       case "friend_invite_preparation_failed":

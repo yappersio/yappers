@@ -47,7 +47,7 @@ try {
   browser = primary.browser;
   const page = primary.page;
 
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
   await assertLayout(page);
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(artifacts, "onboarding.png") });
@@ -60,7 +60,7 @@ try {
     )
     .waitFor();
   await page.getByRole("button", { name: "Back" }).click();
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
 
   await page.getByRole("button", { name: "Create new account" }).click();
   await page.getByRole("heading", { name: "Back up your seed words" }).waitFor();
@@ -85,7 +85,7 @@ try {
     "confirmed mnemonic must leave the DOM before optional profile",
   );
   await page.getByRole("button", { name: "Skip for now" }).click();
-  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);
   assert.equal(await page.locator(".backup-flow").count(), 0);
@@ -105,7 +105,7 @@ try {
   assert.equal(authoredProfile.account.profile.displayName, "Runtime profile");
 
   const restored = await startApp(restoredDataDir, "seed-restore");
-  await restored.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await restored.page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
   await restored.page.getByRole("button", { name: "Import with seed" }).click();
   const seedInputs = restored.page.locator('input[data-1p-ignore="true"]');
   assert.equal(
@@ -118,7 +118,7 @@ try {
   }
   await restored.page.getByRole("button", { name: "Import", exact: true }).click();
   await restored.page
-    .getByRole("button", { name: "Enter Hub", exact: true })
+    .getByRole("button", { name: "Enter Yappers", exact: true })
     .click();
   await restored.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   const restoredSnapshot = await restored.page.evaluate(() =>
@@ -344,7 +344,7 @@ async function proveColdStartSingleInstanceRace() {
 
   const winner = await attachApp(alive[0], "race-winner");
   try {
-    await winner.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+    await winner.page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
   } catch (error) {
     await winner.page.screenshot({
       path: path.join(artifacts, "cold-start-race-failure.png"),

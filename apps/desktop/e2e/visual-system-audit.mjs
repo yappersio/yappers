@@ -152,7 +152,7 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
   // Save the complete census even when the first invariant fails. Keep
   // every strict assertion: evidence must not hide the later failures.
   assert.deepEqual(rawStyleViolations, [], "feature-local visual constants remain");
-  assert.deepEqual(undefinedTokenUses, [], "undefined Hub visual tokens remain");
+  assert.deepEqual(undefinedTokenUses, [], "undefined Yappers visual tokens remain");
   assert.deepEqual(directSemanticIconImports, [], "repeated semantic Lucide roles bypass HubIcons");
   for (const [primitive, consumers] of Object.entries(realConsumers)) {
     assert.ok(consumers.length > 0, `${primitive} has no integrated route consumer`);

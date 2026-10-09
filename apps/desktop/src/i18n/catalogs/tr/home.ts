@@ -29,7 +29,7 @@ export const homeMessages: MessageCatalog["home"] = {
   },
   devicesTitle: "Cihazların",
   devicesCount: (count: number) => `${count} cihaz`,
-  pairDeviceHint: "Hub'ı başka bir bilgisayarda da kullan: onu bu cihazla eşleştir.",
+  pairDeviceHint: "Yappers'ı başka bir bilgisayarda da kullan: onu bu cihazla eşleştir.",
   allDevices: "Tüm cihazlar",
   voicePeople: "Odadakiler",
   voicePeopleMore: (count: number) => `+${count}`,

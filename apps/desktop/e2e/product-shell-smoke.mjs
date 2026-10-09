@@ -1123,7 +1123,7 @@ async function captureOnboardingCinematicEvidence({
       );
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await page
-      .getByRole("heading", { name: "Your Hub is ready", exact: true })
+      .getByRole("heading", { name: "Your Yappers is ready", exact: true })
       .waitFor();
     await assertNoTextClipping(page, `onboarding finalization ${requestedMode}`);
     await page.screenshot({
@@ -1132,7 +1132,7 @@ async function captureOnboardingCinematicEvidence({
         `onboarding-finalization-${requestedMode}.png`,
       ),
     });
-    await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
+    await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
     const handoff = page.locator(".onboarding-handoff");
     await handoff.waitFor();
     const shell = page.locator(".product-shell");
@@ -6930,7 +6930,7 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
   assert.equal(await query.getAttribute("aria-expanded"), "true");
 
   await query.fill("nothing-local-matches");
-  await page.getByText(/Nothing in your Hub matches/).waitFor();
+  await page.getByText(/Nothing in your Yappers matches/).waitFor();
   await page.screenshot({ path: path.join(artifacts, "command-empty.png") });
 
   await query.fill("Ada");
@@ -7205,7 +7205,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
   await coldContext.addInitScript(installTauriMock, coldState);
   const coldPage = await coldContext.newPage();
   await coldPage.goto(url);
-  await coldPage.getByText("Opening Hub", { exact: true }).waitFor();
+  await coldPage.getByText("Opening Yappers", { exact: true }).waitFor();
   assert.equal(
     await coldPage.evaluate(async () => {
       const { openIntentCoordinator } = await import(
@@ -7283,7 +7283,7 @@ async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
   await loadingContext.addInitScript(installTauriMock, loadingState);
   const loadingPage = await loadingContext.newPage();
   await loadingPage.goto(url);
-  await loadingPage.getByText("Opening Hub", { exact: true }).waitFor();
+  await loadingPage.getByText("Opening Yappers", { exact: true }).waitFor();
   await loadingPage.screenshot({ path: path.join(artifacts, "shell-loading.png") });
   await loadingContext.close();
 
@@ -7294,7 +7294,7 @@ async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
   await errorContext.addInitScript(installTauriMock, errorState);
   const errorPage = await errorContext.newPage();
   await errorPage.goto(url);
-  await errorPage.getByRole("heading", { name: "Hub could not be opened" }).waitFor({
+  await errorPage.getByRole("heading", { name: "Yappers could not be opened" }).waitFor({
     timeout: 5_000,
   }).catch(async () => {
     const diagnostic = await errorPage.evaluate(() => ({

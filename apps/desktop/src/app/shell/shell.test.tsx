@@ -486,7 +486,7 @@ describe("system navigation", () => {
 
   it("marks the current destination and ends with the Settings gear", () => {
     const html = render(<SystemNav accountId="account-a" />, "en", "/people");
-    expect(byRole(html, "navigation", "Hub")).not.toBeNull();
+    expect(byRole(html, "navigation", "Yappers")).not.toBeNull();
     expect(byRole(html, "link", "People")?.attrs["aria-current"]).toBe("page");
     expect(byRole(html, "link", "Home")?.attrs["aria-current"]).toBeUndefined();
     expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/appearance");

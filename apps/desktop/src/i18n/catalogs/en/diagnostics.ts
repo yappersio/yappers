@@ -114,9 +114,9 @@ export const diagnosticsMessages = {
   healthStoppedNone: "None",
   healthNoticeDamagedTitle: "Some local data is damaged",
   healthNoticeDamaged:
-    "Parts of Hub may not work. Restoring your account from its recovery words fixes it.",
+    "Parts of Yappers may not work. Restoring your account from its recovery words fixes it.",
   healthNoticeFullTitle: "Storage is full",
   healthNoticeFull: "Free some space so new files can be kept.",
   healthNoticeStoppedTitle: "A background service stopped",
-  healthNoticeStopped: "Messages may arrive late until Hub restarts.",
+  healthNoticeStopped: "Messages may arrive late until Yappers restarts.",
 } as const;

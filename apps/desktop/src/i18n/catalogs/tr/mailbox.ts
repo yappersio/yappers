@@ -17,8 +17,8 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   operator: "Operatörün posta kutusu",
   recommended: "Önerilen",
   operatorHint:
-    "Varsayılan seçenek: Bu Hub uygulamasını yayımlayanlar tarafından işletilir. Bu uygulama kapalıyken bile arkadaşların ve Space üyeleri sana ulaşır.",
-  operatorUnavailable: "Hub'ın bu sürümünde bir operatör posta kutusu yok.",
+    "Varsayılan seçenek: Bu Yappers uygulamasını yayımlayanlar tarafından işletilir. Bu uygulama kapalıyken bile arkadaşların ve Space üyeleri sana ulaşır.",
+  operatorUnavailable: "Yappers'ın bu sürümünde bir operatör posta kutusu yok.",
   thisDevice: "Yalnızca bu cihaz",
   thisDeviceHint:
     "Arkadaşların ve Space üyeleri sana yalnızca bu uygulama açıkken ulaşır.",
@@ -46,11 +46,11 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   testFailed: (error: MailboxTestError): string => {
     switch (error) {
       case "invalid_route":
-        return "Hub bu rotayı bu ağda kullanamıyor. Posta kutusunun operatörüyle kontrol et.";
+        return "Yappers bu rotayı bu ağda kullanamıyor. Posta kutusunun operatörüyle kontrol et.";
       case "unreachable":
         return "Posta kutusu yanıt vermedi. Rotayı ve bu bilgisayarın çevrimiçi olup olmadığını kontrol et.";
       case "not_a_mailbox":
-        return "Bu adreste bir şey yanıt verdi ama bu bir Hub posta kutusu değil. Rotayı posta kutusunun operatörüyle kontrol et.";
+        return "Bu adreste bir şey yanıt verdi ama bu bir Yappers posta kutusu değil. Rotayı posta kutusunun operatörüyle kontrol et.";
       case "unavailable":
         return "Posta kutusu şu an denenemiyor. Birazdan yeniden dene.";
     }
@@ -96,11 +96,11 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
           ? "Posta kutun yakın zamanda değişti. Önceki kutu artık denetlenmediğinde başka bir kutuya geçebilirsin; öncekine geri dönmek şimdi de mümkün."
           : `Posta kutun yakın zamanda değişti. ${graceEnds} sonrasında başka bir kutuya geçebilirsin; önceki posta kutuna geri dönmek şimdi de mümkün.`;
       case "mailbox_route_invalid":
-        return "Bu rota, Hub'ın ulaşabileceği bir posta kutusunu göstermiyor. Posta kutusunun operatörüyle kontrol et.";
+        return "Bu rota, Yappers'ın ulaşabileceği bir posta kutusunu göstermiyor. Posta kutusunun operatörüyle kontrol et.";
       case "mailbox_unreachable":
         return "Posta kutusu yanıt vermedi, bu yüzden hiçbir şey değişmedi. Rotayı ve bu bilgisayarın çevrimiçi olup olmadığını kontrol edip yeniden uygula.";
       case "mailbox_not_a_mailbox":
-        return "Bu adreste bir şey yanıt verdi ama bu bir Hub posta kutusu değil, bu yüzden hiçbir şey değişmedi. Rotayı posta kutusunun operatörüyle kontrol et.";
+        return "Bu adreste bir şey yanıt verdi ama bu bir Yappers posta kutusu değil, bu yüzden hiçbir şey değişmedi. Rotayı posta kutusunun operatörüyle kontrol et.";
       default:
         return "Posta kutusu ayarları uygulanamadı. Yeniden dene.";
     }

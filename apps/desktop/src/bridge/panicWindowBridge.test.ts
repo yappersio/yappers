@@ -19,7 +19,7 @@ function fakeWindow(overrides: Partial<PanicWindow> = {}) {
 afterEach(() => setPanicWindowForTest(null));
 
 describe("bringing the window back for the panic prompt", () => {
-  it("asks Hub's own command to restore, show and focus it, and says it sat hidden", async () => {
+  it("asks Yappers's own command to restore, show and focus it, and says it sat hidden", async () => {
     const window = fakeWindow({ isVisible: vi.fn(async () => false) });
     const summon = vi.fn(async () => undefined);
     setPanicWindowForTest(() => window, summon);

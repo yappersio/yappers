@@ -252,7 +252,7 @@ async function proveOfflineDeferredRestart() {
 }
 
 async function createReadyAccount(page, displayName) {
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
   await page
     .getByRole("button", { name: "Create new account", exact: true })
     .click();
@@ -278,7 +278,7 @@ async function createReadyAccount(page, displayName) {
     .getByRole("heading", { name: "Set up your profile", exact: true })
     .waitFor();
   await page.getByRole("button", { name: "Skip for now", exact: true }).click();
-  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await page.getByRole("link", { name: "People", exact: true }).waitFor();
   await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();

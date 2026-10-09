@@ -70,7 +70,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       ? "Ardından sistemin hangi pencerenin paylaşılacağını soracak."
       : "Ardından sistemin hangi ekranın paylaşılacağını soracak.",
   includeSound: "Sesi de paylaş",
-  includeSoundHint: "Bilgisayarının çaldığı her şey; Hub'ın kendi sesleri ve konuşmalar hariç",
+  includeSoundHint: "Bilgisayarının çaldığı her şey; Yappers'ın kendi sesleri ve konuşmalar hariç",
   soundLabel: "Bilgisayarının çaldığı sesi paylaş",
   goLive: "Yayına başla",
   goLiveWorking: "Seçimin bekleniyor…",
@@ -83,7 +83,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       return "Bu cihaz bu kalitede paylaşım yapamıyor. Daha düşük bir kalite seç.";
     }
     if (reason === "capture_failed") {
-      return "Ekranın yakalanamadı. Sistemin gizlilik ayarlarında Hub'ın ekranını kaydetmesine izin verildiğini kontrol et.";
+      return "Ekranın yakalanamadı. Sistemin gizlilik ayarlarında Yappers'ın ekranını kaydetmesine izin verildiğini kontrol et.";
     }
     switch (code) {
       case "screen_share_not_in_call":
@@ -97,16 +97,16 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       case "screen_share_capture_unavailable":
         return "Ekran paylaşımı için macOS 14 ya da üstü gerekir.";
       case "app_locked":
-        return "Hub kilitli. Önce kilidi aç.";
+        return "Yappers kilitli. Önce kilidi aç.";
       default:
         return "Yayına başlanamadı. Tekrar dene.";
     }
   },
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
-  captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Hub'a izin ver.",
+  captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.",
   openSettings: "Ayarları aç",
   soundBlocked:
-    "İzleyicilere ses gitmiyor. Sistem Ayarları'nda Hub'ın sistem sesini kaydetmesine izin ver.",
+    "İzleyicilere ses gitmiyor. Sistem Ayarları'nda Yappers'ın sistem sesini kaydetmesine izin ver.",
   qualityFailed: "Yayındayken bu kalite kullanılamıyor.",
   soundFailed: "Ses değiştirilemedi. Yayın olduğu gibi sürüyor.",
 
@@ -219,7 +219,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       case "screen_share_already_watching":
         return "Zaten bir yayın izliyorsun.";
       case "app_locked":
-        return "Hub kilitli. Önce kilidi aç.";
+        return "Yappers kilitli. Önce kilidi aç.";
       default:
         return "Yayın açılamadı. Tekrar dene.";
     }

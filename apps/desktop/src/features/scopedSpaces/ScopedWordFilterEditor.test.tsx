@@ -63,7 +63,7 @@ describe("the word filter editor, before and beside the filter", () => {
 
   it("says the read failed in words, with a retry", () => {
     const html = render(editorReducer(INITIAL_EDITOR, { type: "failed", errorCode: "scoped_storage_unavailable" }));
-    expect(html).toContain("Hub could not read the word filter");
+    expect(html).toContain("Yappers could not read the word filter");
     expect(html).toContain("Local storage is unavailable");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
   });
@@ -121,7 +121,7 @@ describe("the word filter editor with a filter", () => {
     const mask = render(stateOf([{ type: "chooseAction", action: "mask" }]));
     expect(mask).toContain("Shows *** instead of the word, in every message.");
     const block = render(stateOf([{ type: "chooseAction", action: "block" }]));
-    expect(block).toContain("the sender&#x27;s Hub refuses to send it, naming the word.");
+    expect(block).toContain("the sender&#x27;s Yappers refuses to send it, naming the word.");
     // The three actions are one choice.
     expect(byRole(html, "radio", "Mask")).not.toBeNull();
     expect(byRole(html, "radio", "Hold for review")).not.toBeNull();
@@ -187,7 +187,7 @@ describe("saving from the editor", () => {
     expect(render(stateOf([...edit, { type: "saved", changed: true }]))).toContain("Word filter saved.");
     expect(render(stateOf([...edit, { type: "saved", changed: false }]))).toContain("Nothing changed.");
     const failed = render(stateOf([...edit, { type: "saveFailed", errorCode: "scoped_rejected" }]));
-    expect(failed).toContain("Hub could not save the word filter.");
+    expect(failed).toContain("Yappers could not save the word filter.");
     expect(failed).toContain('role="alert"');
   });
 

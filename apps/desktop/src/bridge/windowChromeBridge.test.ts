@@ -55,7 +55,7 @@ describe("window chrome bridge", () => {
     expect(window.close).toHaveBeenCalledOnce();
   });
 
-  it("reveals and paints through Hub's own commands, in the look's colour", async () => {
+  it("reveals and paints through Yappers's own commands, in the look's colour", async () => {
     const command = vi.fn<ChromeCommand>(() => Promise.resolve());
     setChromeWindowForTest(() => null, command);
     const color = { red: 239, green: 238, blue: 234 };

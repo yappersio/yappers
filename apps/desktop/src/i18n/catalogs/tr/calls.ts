@@ -145,7 +145,7 @@ export const callsMessages: MessageCatalog["calls"] = {
 
   notificationTitle: (name: string) => `${name} kişisinden gelen arama`,
   notificationTitleHidden: "Gelen arama",
-  notificationBody: "Yanıtlamak veya reddetmek için Hub'ı aç.",
+  notificationBody: "Yanıtlamak veya reddetmek için Yappers'ı aç.",
 
   errorMessage: (code: string): string => {
     switch (code) {
@@ -155,7 +155,7 @@ export const callsMessages: MessageCatalog["calls"] = {
         return "Yalnızca arkadaş olduğun kişileri arayabilirsin.";
       case "dm_call_network_unavailable":
       case "friend_network_unavailable":
-        return "Görüşmeler için bağlantı gerekir; Hub şu anda bağlı değil.";
+        return "Görüşmeler için bağlantı gerekir; Yappers şu anda bağlı değil.";
       case "dm_call_unavailable":
         return "Görüşmeler şu anda kullanılamıyor. Biraz sonra yeniden dene.";
       case "dm_call_state_changed":

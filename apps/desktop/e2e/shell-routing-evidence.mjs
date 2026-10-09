@@ -80,7 +80,7 @@ async function captureHandoffEvidence(
   await context.addInitScript(installTauriMock, initialState);
   const page = await context.newPage();
   await page.goto(url);
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
   await page.evaluate(
     (snapshot) =>
       import("/src/state/canonical/canonicalStore.ts").then(
@@ -109,7 +109,7 @@ async function captureHandoffEvidence(
     `${label} handoff did not focus the product landmark`,
   );
   assert.equal(
-    await page.getByRole("heading", { name: "Your Hub account" }).count(),
+    await page.getByRole("heading", { name: "Your Yappers account" }).count(),
     0,
     `${label} handoff retained the onboarding surface`,
   );
@@ -426,7 +426,7 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
     "İpek",
     "keyboard Unicode input was not retained",
   );
-  await page.getByLabel("About").fill("Building Hub");
+  await page.getByLabel("About").fill("Building Yappers");
   const profileStatus = page.getByLabel("Profile status", { exact: true });
   await profileStatus.fill("1234567890123456");
   await page
@@ -474,7 +474,7 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
   await page.getByRole("button", { name: "Save profile" }).click();
   await page.getByText("Profile text is too long.", { exact: true }).waitFor();
   assert.equal(await displayName.inputValue(), "İpek");
-  assert.equal(await page.getByLabel("About").inputValue(), "Building Hub");
+  assert.equal(await page.getByLabel("About").inputValue(), "Building Yappers");
   assert.equal(await profileStatus.inputValue(), "Focusing");
   await page.screenshot({
     path: path.join(artifacts, "onboarding-profile-command-error.png"),
@@ -500,8 +500,8 @@ async function captureOnboardingGate(browser, url, artifacts) {
   await context.addInitScript(installTauriMock, state);
   const page = await context.newPage();
   await page.goto(url);
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
-  await assertGateCannotNavigate(page, "Your Hub account");
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
+  await assertGateCannotNavigate(page, "Your Yappers account");
   await page.screenshot({
     path: path.join(artifacts, "shell-onboarding-desktop.png"),
   });
@@ -759,7 +759,7 @@ async function assertOnboardingRevisionRace(browser, url) {
   await context.addInitScript(installTauriMock, state);
   const page = await context.newPage();
   await page.goto(url);
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
 
   const result = await page.evaluate(
     async ({ newer, stale }) => {
@@ -779,7 +779,7 @@ async function assertOnboardingRevisionRace(browser, url) {
   });
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(
-    await page.getByRole("heading", { name: "Your Hub account" }).count(),
+    await page.getByRole("heading", { name: "Your Yappers account" }).count(),
     0,
     "stale onboarding snapshot moved ready stage backward",
   );

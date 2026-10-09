@@ -178,7 +178,7 @@ describe("Space codes (design-system 11.3)", () => {
       [
         { id: "t", name: "Tokyo Crew" },
         { id: "i", name: "Istanbul" },
-        { id: "h", name: "Hub Dev" },
+        { id: "h", name: "Yappers Dev" },
       ],
       { ...NO_MEMORY, length: 2 },
     );

@@ -145,7 +145,7 @@ describe("MailboxSettingsView", () => {
     });
     const operator = option(html, "operator");
     expect(operator).toContain("disabled");
-    expect(operator).toContain("This build of Hub doesn&#x27;t include an operator&#x27;s mailbox.");
+    expect(operator).toContain("This build of Yappers doesn&#x27;t include an operator&#x27;s mailbox.");
     expect(html).toContain(`This device (${shortId(OPERATOR_ID)})`);
     expect(html).toContain("so this device&#x27;s own mailbox is used");
   });
@@ -236,7 +236,7 @@ describe("MailboxSettingsView", () => {
 
   it.each([
     ["mailbox_unreachable", "The mailbox didn't answer, so nothing changed."],
-    ["mailbox_not_a_mailbox", "but it isn't a Hub mailbox, so nothing changed."],
+    ["mailbox_not_a_mailbox", "but it isn't a Yappers mailbox, so nothing changed."],
   ])("explains the refusal %s", (code, sentence) => {
     render({
       draft: { choice: "custom", customText: "{}" },
@@ -272,9 +272,9 @@ describe("MailboxSettingsView", () => {
     expect(connected).toContain('data-tone="success"');
 
     for (const [error, sentence] of [
-      ["invalid_route", "Hub can&#x27;t use this route on this network."],
+      ["invalid_route", "Yappers can&#x27;t use this route on this network."],
       ["unreachable", "The mailbox didn&#x27;t answer. Check the route"],
-      ["not_a_mailbox", "Something answered at this address, but it isn&#x27;t a Hub mailbox."],
+      ["not_a_mailbox", "Something answered at this address, but it isn&#x27;t a Yappers mailbox."],
       ["unavailable", "The mailbox couldn&#x27;t be tested right now."],
     ] as const) {
       const failed = render({ draft, routeTest: { kind: "failed", text, error } });
@@ -332,6 +332,6 @@ describe("MailboxSettingsView", () => {
       routeTest: { kind: "failed", text, error: "not_a_mailbox" },
     });
     expect(tested).toContain(">Dene<");
-    expect(tested).toContain("bu bir Hub posta kutusu değil");
+    expect(tested).toContain("bu bir Yappers posta kutusu değil");
   });
 });

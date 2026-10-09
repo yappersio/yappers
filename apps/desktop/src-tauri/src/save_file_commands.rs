@@ -32,9 +32,9 @@ const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
 const MAX_HEADER_BYTES: usize = 2 * 1024;
 const MAX_WORDS_BYTES: usize = 1024;
 /// The header of a recovery words file whose caller sent none.
-const DEFAULT_HEADER: &str = "Hub recovery words. Keep this file safe and never share it: \
+const DEFAULT_HEADER: &str = "Yappers recovery words. Keep this file safe and never share it: \
                               anyone who has these words can take over your account.";
-const RECOVERY_FILE_NAME: &str = "hub-recovery-words.txt";
+const RECOVERY_FILE_NAME: &str = "yappers-recovery-words.txt";
 
 /// Why a file was not saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -182,7 +182,7 @@ fn unix_seconds() -> u64 {
 // -- What is written --
 
 fn logs_file_name(seconds: u64) -> String {
-    format!("hub-logs-{}.txt", Utc::of(seconds).file_stamp())
+    format!("yappers-logs-{}.txt", Utc::of(seconds).file_stamp())
 }
 
 /// The report `save_logs` was given is the webview's, so it is bounded before it is used.
@@ -204,7 +204,7 @@ fn compose_logs_file(diagnostics: &str, logs: &str, saved_at: u64) -> String {
     let _ = writeln!(file, "  saved at {}", Utc::of(saved_at).iso());
     let _ = writeln!(
         file,
-        "  kept: warnings from every part of Hub and notes from Hub's own code, newest last, at \
+        "  kept: warnings from every part of Yappers and notes from Yappers's own code, newest last, at \
          most {} MiB",
         LOG_CAPTURE_MAX_BYTES / (1024 * 1024)
     );

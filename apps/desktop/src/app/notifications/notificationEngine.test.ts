@@ -582,8 +582,8 @@ describe("a locked app (test round 1, T30)", () => {
     harness.world.open = { kind: "channel", spaceId: SPACE, channelId: GENERAL };
     await arrive(harness, [fresh({ text: "the launch code is 4471" })]);
     expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
-      title: "Hub",
-      body: "You have new activity. Unlock Hub to see it.",
+      title: "Yappers",
+      body: "You have new activity. Unlock Yappers to see it.",
     });
     expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("message");
   });
@@ -598,7 +598,7 @@ describe("a locked app (test round 1, T30)", () => {
     harness.world.locked = false;
     await arrive(harness, [fresh({ text: "second" }), first]);
     expect(harness.notifier.show.mock.calls).toEqual([
-      [{ title: "Hub", body: "You have new activity. Unlock Hub to see it." }],
+      [{ title: "Yappers", body: "You have new activity. Unlock Yappers to see it." }],
       [{ title: "Atlas \u{203a} #general", body: "Alice: second" }],
     ]);
   });

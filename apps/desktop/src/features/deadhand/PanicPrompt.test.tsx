@@ -47,7 +47,7 @@ describe("the panic prompt", () => {
     const html = prompt();
     expect(html).toContain("Wipe this device?");
     expect(html).toContain("erases your account keys, messages, files and settings");
-    expect(html).toContain("restarts Hub as if it were just installed");
+    expect(html).toContain("restarts Yappers as if it were just installed");
     // A call or transfer under way is one of the things a wipe ends.
     expect(html).toContain("A call or file transfer that is running ends.");
     expect(html).toContain("cannot be undone");
@@ -111,9 +111,9 @@ describe("the panic prompt", () => {
 
   it("shows Caps Lock when it is on, and reads the announcement out once", () => {
     expect(prompt({ capsLock: true })).toContain("Caps Lock is on");
-    const html = prompt({ announcement: { text: "Wiping this device. Hub restarts in a moment.", id: 3 } });
+    const html = prompt({ announcement: { text: "Wiping this device. Yappers restarts in a moment.", id: 3 } });
     expect(html).toContain('aria-live="polite"');
-    expect(html).toContain("Wiping this device. Hub restarts in a moment.");
+    expect(html).toContain("Wiping this device. Yappers restarts in a moment.");
   });
 
   it("speaks Turkish, with none of the English left", () => {
@@ -143,7 +143,7 @@ describe("the lock layer with the panic prompt", () => {
     for (const phase of ["locked", "sealed"] as const) {
       const html = render(<LockScreen phase={phase} />);
       expect(html).toContain("Wipe this device?");
-      expect(html).not.toContain("Hub is locked");
+      expect(html).not.toContain("Yappers is locked");
       expect(html).not.toContain("Welcome back");
       expect(html).toContain('data-role="lock"');
     }
@@ -161,7 +161,7 @@ describe("the lock layer with the panic prompt", () => {
   it("gives the lock screen back once the prompt is gone", () => {
     panicStore.getState().show();
     panicStore.getState().hide();
-    expect(render(<LockScreen phase="locked" />)).toContain("Hub is locked");
+    expect(render(<LockScreen phase="locked" />)).toContain("Yappers is locked");
     expect(render(<LockScreen phase="open" />)).toBe("");
   });
 });

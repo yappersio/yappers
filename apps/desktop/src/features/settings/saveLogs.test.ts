@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-const REPORT = "Hub diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
+const REPORT = "Yappers diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
 type Save = (report: string) => Promise<SavedFile | null>;
 const CODES = [
   "save_file_busy",

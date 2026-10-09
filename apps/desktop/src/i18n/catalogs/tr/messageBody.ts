@@ -13,7 +13,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // The question a link asks before it opens.
   link: {
     confirmTitle: "Bu bağlantı açılsın mı?",
-    confirmDescription: "Varsayılan tarayıcında açılır. Hub bağlantının nereye gittiğini denetleyemez. Yalnızca güvendiğin sitelerin bağlantılarını aç.",
+    confirmDescription: "Varsayılan tarayıcında açılır. Yappers bağlantının nereye gittiğini denetleyemez. Yalnızca güvendiğin sitelerin bağlantılarını aç.",
     confirmLabel: "Bağlantıyı aç",
     openFailed: "Bağlantı açılamadı.",
     asciiForm: (host) =>

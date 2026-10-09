@@ -76,7 +76,7 @@ export const screenShareMessages = {
       ? "Next, your system asks which window to share."
       : "Next, your system asks which screen to share.",
   includeSound: "Include sound",
-  includeSoundHint: "Everything your computer plays, except Hub's own sounds and voices",
+  includeSoundHint: "Everything your computer plays, except Yappers's own sounds and voices",
   soundLabel: "Share the sound your computer plays",
   goLive: "Go live",
   goLiveWorking: "Waiting for your choice…",
@@ -89,7 +89,7 @@ export const screenShareMessages = {
       return "This device can't share at this quality. Choose a lower one.";
     }
     if (reason === "capture_failed") {
-      return "Your screen couldn't be captured. Check that Hub may record your screen in your system's privacy settings.";
+      return "Your screen couldn't be captured. Check that Yappers may record your screen in your system's privacy settings.";
     }
     switch (code) {
       case "screen_share_not_in_call":
@@ -103,16 +103,16 @@ export const screenShareMessages = {
       case "screen_share_capture_unavailable":
         return "Screen sharing needs macOS 14 or later.";
       case "app_locked":
-        return "Hub is locked. Unlock it first.";
+        return "Yappers is locked. Unlock it first.";
       default:
         return "Going live didn't work. Try again.";
     }
   },
   changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
   // macOS refused the capture (SS8).
-  captureDenied: "Allow Hub in System Settings > Privacy > Screen Recording.",
+  captureDenied: "Allow Yappers in System Settings > Privacy > Screen Recording.",
   openSettings: "Open Settings",
-  soundBlocked: "No sound reaches your viewers. Allow Hub to record system audio in System Settings.",
+  soundBlocked: "No sound reaches your viewers. Allow Yappers to record system audio in System Settings.",
   qualityFailed: "That quality isn't available while you're live.",
   soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 
@@ -212,7 +212,7 @@ export const screenShareMessages = {
       case "screen_share_already_watching":
         return "You're already watching a stream.";
       case "app_locked":
-        return "Hub is locked. Unlock it first.";
+        return "Yappers is locked. Unlock it first.";
       default:
         return "The stream couldn't be opened. Try again.";
     }

@@ -39,7 +39,7 @@ export const commandMessages: MessageCatalog["command"] = {
     profile: ["Profil", "Adın, hakkında ve durumun", "görünen ad"],
     privacy: ["Gizlilik", "Kimlik ve gizlilik açıklamaları", "kimlik"],
     appearance: ["Görünüm", "Deneyim, şema ve hareket", "tema", "deneyim", "hareket"],
-    language: ["Dil", "Hub'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],
+    language: ["Dil", "Yappers'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],
     voice: ["Ses", "Cihazlar, bas-konuş ve seviyeler", "mikrofon", "ses"],
     notifications: [
       "Bildirimler",
@@ -67,7 +67,7 @@ export const commandMessages: MessageCatalog["command"] = {
       "arkadaş",
       "kod",
     ],
-    shortcuts: ["Klavye kısayolları", "Hub'ın yanıt verdiği her tuş", "tuşlar", "kısayol"],
+    shortcuts: ["Klavye kısayolları", "Yappers'ın yanıt verdiği her tuş", "tuşlar", "kısayol"],
   },
   personSubtitle: "Profil",
   conversationSubtitle: "Konuşma",

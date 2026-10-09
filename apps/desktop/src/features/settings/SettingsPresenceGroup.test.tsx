@@ -82,7 +82,7 @@ describe("the presence settings group", () => {
   it("tells a save that failed by what it left this device doing", () => {
     const applied = render({ saveFailure: "applied" });
     expect(applied).toContain("That change was not saved");
-    expect(applied).toContain("applies until Hub restarts");
+    expect(applied).toContain("applies until Yappers restarts");
     expect(applied).toContain('data-tone="warning"');
     const unchanged = render({ saveFailure: "unchanged" });
     expect(unchanged).toContain("Nothing was changed.");

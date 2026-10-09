@@ -154,7 +154,7 @@ export const peopleMessages: MessageCatalog["people"] = {
       case "friend_limit_reached":
         return "Arkadaş sınırına ulaştın (3.000). Yeni biri eklemek için bir arkadaşını çıkar.";
       case "friend_invite_service_unreachable":
-        return "Kişisel posta kutuna ulaşılamadı. Hub'ı açık tut ve tekrar dene.";
+        return "Kişisel posta kutuna ulaşılamadı. Yappers'ı açık tut ve tekrar dene.";
       case "friend_invite_registration_rejected":
         return "Kişisel posta kutun kaydı reddetti. Kendini toparladıktan sonra tekrar dene.";
       case "friend_invite_preparation_failed":

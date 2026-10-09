@@ -164,7 +164,7 @@ describe("ScopedVoicePanel", () => {
       state: voice({ mediaActive: false, mediaError: "permission_denied" }),
       locale: "tr",
     });
-    expect(html).toContain("Hub&#x27;\u0131n mikrofonunu kullanma izni yok.");
+    expect(html).toContain("Yappers&#x27;\u0131n mikrofonunu kullanma izni yok.");
     expect(byRole(html, "button", "Yeniden dene")).not.toBeNull();
     expect(html).toContain("Ses olmadan ba\u011fl\u0131");
     expect(byRole(html, "button", "Ayr\u0131l")).not.toBeNull();
@@ -189,8 +189,8 @@ describe("ScopedVoicePanel", () => {
       state: voice({ pushToTalk: true }),
       globalShortcutStatus: "failed",
     });
-    expect(fallback).toContain("push to talk works only while Hub is focused");
-    expect(render({ globalShortcutStatus: "failed" })).not.toContain("only while Hub is focused");
+    expect(fallback).toContain("push to talk works only while Yappers is focused");
+    expect(render({ globalShortcutStatus: "failed" })).not.toContain("only while Yappers is focused");
   });
 
   it("shows the relay chip only while a link is relayed, with its count in words", () => {

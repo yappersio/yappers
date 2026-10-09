@@ -48,7 +48,7 @@ export const appearanceMessages = {
 
   // The picker (design-system 10.12.3 and 10.13.1).
   pickerTitle: "Pick your experience",
-  pickerSubtitle: "Six ways to see the same Hub. You can change this any time in Settings.",
+  pickerSubtitle: "Six ways to see the same Yappers. You can change this any time in Settings.",
   experienceGroupLabel: "Experience",
   schemeTagBoth: "Light · Dark",
   schemeTagDarkOnly: "Always dark",
@@ -64,8 +64,8 @@ export const appearanceMessages = {
   schemeFollowsDevice: "Changes with your device's light and dark mode",
   pairingLine: (day: string, night: string) => `${day} by day, ${night} at night`,
   dayNightSwitch: "Use a different look at night",
-  dayNightDescription: "Hub follows Windows light and dark mode.",
-  dayNightDeviceDescription: "Hub follows your device's light and dark mode.",
+  dayNightDescription: "Yappers follows Windows light and dark mode.",
+  dayNightDeviceDescription: "Yappers follows your device's light and dark mode.",
   dayLookLabel: "By day",
   nightLookLabel: "At night",
   lookPlaceholder: "Choose a look",
@@ -74,7 +74,7 @@ export const appearanceMessages = {
 
   // The Appearance settings section (design-system 10.12.3).
   title: "Appearance",
-  description: "How Hub looks on this device.",
+  description: "How Yappers looks on this device.",
   onlyThisDevice: "Only on this device",
   autoTunedNote: "Chosen for this device's graphics",
   keepChanges: "Keep changes",
@@ -82,7 +82,7 @@ export const appearanceMessages = {
   previewPending: "You are previewing changes.",
   saveFailed: "Appearance could not be saved on this device.",
   loadFailed: "Appearance couldn't be loaded.",
-  loadFailedDetail: "Try again. If it still fails, reload Hub.",
+  loadFailedDetail: "Try again. If it still fails, reload Yappers.",
   reload: "Reload",
   homePlaceLabel: "Home place",
   homePlaceDescription: "The place behind Home, People, Activity, Devices and Settings.",
@@ -95,8 +95,8 @@ export const appearanceMessages = {
   materialTinted: "Tinted",
   materialSolid: "Solid",
   motionLabel: "Motion",
-  motionDescription: "How much Hub moves. System follows Windows animation settings.",
-  motionDeviceDescription: "How much Hub moves. System follows your device's reduced motion setting.",
+  motionDescription: "How much Yappers moves. System follows Windows animation settings.",
+  motionDeviceDescription: "How much Yappers moves. System follows your device's reduced motion setting.",
   motionSystem: "System",
   motionFull: "Full",
   motionReduced: "Reduced",

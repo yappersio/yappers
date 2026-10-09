@@ -334,7 +334,7 @@ describe("ScopedRoleSyncNotice", () => {
 });
 
 describe("ScopedRoleDialog", () => {
-  it("is a Hub dialog, and renders nothing while no role is chosen", () => {
+  it("is a Yappers dialog, and renders nothing while no role is chosen", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider initialPreference="en" systemLanguages={["en"]}>

@@ -234,7 +234,7 @@ fn eleven_words_a_capital_or_a_punctuation_mark_are_not_a_phrase() {
 #[test]
 fn a_report_that_carries_no_secret_is_left_as_it_is() {
     unchanged(concat!(
-        "Hub diagnostics\n",
+        "Yappers diagnostics\n",
         "Read at 2026-09-30T12:34:56.000Z\n",
         "\n",
         "App\n",

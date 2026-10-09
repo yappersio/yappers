@@ -40,7 +40,7 @@ describe("Settings > Privacy > App password, without a password", () => {
   it("sets one, twice, with a strength hint and a plain warning that there is no reset", () => {
     const html = render({ status: WITHOUT_PASSWORD });
     expect(html).toContain("App password");
-    expect(html).toContain("Ask for a password when Hub starts");
+    expect(html).toContain("Ask for a password when Yappers starts");
     expect(html).toContain("New password");
     expect(html).toContain("Repeat the password");
     expect(byRole(html, "meter", "Password strength")).not.toBeNull();
@@ -76,7 +76,7 @@ describe("Settings > Privacy > App password, with a password", () => {
     // The idle timeout is kept per device.
     expect(html).toContain("After 15 minutes");
     expect(html).toContain("Kept on this device.");
-    expect(html).toContain("keeps people at your computer out of Hub");
+    expect(html).toContain("keeps people at your computer out of Yappers");
     expect(html).toContain("does not stop someone who signs in to this computer");
     expect(html).toContain("This password protects this device only.");
   });
@@ -95,7 +95,7 @@ describe("Settings > Privacy > App password, with a password", () => {
     expect(html).toContain("New password");
     expect(html).toContain("Repeat the password");
     expect(byRole(html, "button", "Change password")).not.toBeNull();
-    expect(html).toContain("Hub stops asking for a password.");
+    expect(html).toContain("Yappers stops asking for a password.");
     expect(byRole(html, "button", "Remove password")?.attrs["data-variant"]).toBe("danger");
     // The current password is asked for by both forms.
     expect(html.match(/Current password/gu)).toHaveLength(2);

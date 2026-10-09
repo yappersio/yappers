@@ -25,7 +25,7 @@ export const presenceMessages: MessageCatalog["presence"] = {
     loadFailed: "Bu cihazın çevrimiçi durum ayarları okunamadı.",
     saveFailedTitle: "Bu değişiklik kaydedilemedi",
     saveFailedApplied:
-      "Hub yeniden başlayana kadar geçerli; sonra bu cihaz kayıtlı tercihe döner.",
+      "Yappers yeniden başlayana kadar geçerli; sonra bu cihaz kayıtlı tercihe döner.",
     saveFailedUnchanged: "Hiçbir şey değişmedi.",
     saveFailedUnknown:
       "Anahtarlar cihazın şu anki durumunu göstermiyor olabilir. Kontrol etmek için bu sayfayı yeniden aç.",

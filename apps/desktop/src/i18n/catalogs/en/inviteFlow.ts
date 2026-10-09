@@ -186,8 +186,8 @@ export const inviteFlowMessages = {
     copiedWithoutLink: "Copied without the full link, which couldn't be made just now.",
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
-        `Join ${spaceName} on Hub!`,
-        `Open Hub, choose “${joinLabel}” and type this code: ${code}`,
+        `Join ${spaceName} on Yappers!`,
+        `Open Yappers, choose “${joinLabel}” and type this code: ${code}`,
         ...(link === null ? [] : ["Prefer a link? Paste this in the same place:", link]),
       ].join("\n"),
     showLink: "Show full link",
@@ -251,8 +251,8 @@ export const inviteFlowMessages = {
     copyLabelSomeone: "Copy the code for one person",
     codeInvitation: (spaceName: string, code: string, joinLabel: string): string =>
       [
-        `Join ${spaceName} on Hub! This code is made just for you.`,
-        `Open Hub, choose “${joinLabel}” and type it: ${code}`,
+        `Join ${spaceName} on Yappers! This code is made just for you.`,
+        `Open Yappers, choose “${joinLabel}” and type it: ${code}`,
       ].join("\n"),
     revoke: "Revoke",
     revokeLabel: (name: string) => `Revoke the invite for ${name}`,

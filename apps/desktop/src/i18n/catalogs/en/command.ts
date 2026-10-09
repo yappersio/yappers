@@ -38,7 +38,7 @@ export const commandMessages = {
     profile: ["Profile", "Your name, about and status", "display name"] as const,
     privacy: ["Privacy", "Identity and privacy explanations", "identity"] as const,
     appearance: ["Appearance", "Experience, scheme and motion", "theme", "experience", "motion"] as const,
-    language: ["Language", "The language Hub speaks", "locale", "turkish", "english"] as const,
+    language: ["Language", "The language Yappers speaks", "locale", "turkish", "english"] as const,
     voice: ["Voice", "Devices, push to talk and levels", "microphone", "audio"] as const,
     notifications: [
       "Notifications",
@@ -62,7 +62,7 @@ export const commandMessages = {
       "friend",
       "code",
     ] as const,
-    shortcuts: ["Keyboard shortcuts", "Every key Hub answers", "keys", "hotkeys"] as const,
+    shortcuts: ["Keyboard shortcuts", "Every key Yappers answers", "keys", "hotkeys"] as const,
   },
   personSubtitle: "Profile",
   conversationSubtitle: "Conversation",

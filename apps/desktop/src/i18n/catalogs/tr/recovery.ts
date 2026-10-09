@@ -3,8 +3,8 @@ import type { MessageCatalog } from "../../types";
 export const recoveryMessages: MessageCatalog["recovery"] = {
   startupSchemaTitle: "Bu sürüm verilerini açamıyor",
   startupStoreTitle: "Yerel veriler okunamadı",
-  startupBackendTitle: "Hub'ın hizmeti yanıt vermiyor",
-  startupIoTitle: "Hub veri klasörüne ulaşamıyor",
+  startupBackendTitle: "Yappers'ın hizmeti yanıt vermiyor",
+  startupIoTitle: "Yappers veri klasörüne ulaşamıyor",
   startupIoDetail:
     "Diskte boş yer olduğunu ve klasörü antivirüs gibi başka bir programın engellemediğini kontrol et.",
   startupCorruptTitle: "Yerel verilerin bozuk",
@@ -13,13 +13,13 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupPairingTitle: "Cihaz eşleştirmesi sürdürülemedi",
   startupPairingDetail:
     "Yarım kalan bir cihaz eşleştirmesi okunamadı. Yeniden dene ya da günlükleri kaydet.",
-  startupOpenTitle: "Hub verilerini açamadı",
+  startupOpenTitle: "Yappers verilerini açamadı",
   startupOpenDetail:
     "Yeniden dene. Sorun sürerse sıfırdan başla ve hesabını kurtarma kelimelerinle geri yükle.",
   freshStart: "Verileri kenara taşı ve sıfırdan başla",
   freshStartTitle: "Veriler kenara taşınsın mı?",
   freshStartDetail:
-    "Hub veri klasörünü yeni bir adla saklar ve boş olarak yeniden başlar. Sonra hesabını kurtarma kelimelerinle geri yükle ya da bu cihazı yeniden eşleştir.",
+    "Yappers veri klasörünü yeni bir adla saklar ve boş olarak yeniden başlar. Sonra hesabını kurtarma kelimelerinle geri yükle ya da bu cihazı yeniden eşleştir.",
   freshStartConfirm: "Taşı ve yeniden başlat",
   freshStartWord: "sıfırdan başla",
   freshStartTypePrompt: (word: string) => `Devam etmek için ${word} yaz.`,
@@ -32,7 +32,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
     }
   },
   accountRequired: "Bu cihazın kurtarılması gerekiyor",
-  accountDetail: "Hub, bu cihazın geçerli durumundan normal hesap işlemlerini yetkilendiremiyor.",
+  accountDetail: "Yappers, bu cihazın geçerli durumundan normal hesap işlemlerini yetkilendiremiyor.",
   normalActionsBlocked:
     "Hesap hazır olduğunu bildirene kadar mesajlar, Space'ler ve cihaz değişiklikleri kullanılamaz.",
   refresh: "Yenile",
@@ -92,5 +92,5 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
     }
   },
   wordsFileHeader:
-    "Hub kurtarma kelimeleri. Bu dosyayı güvende tut ve kimseyle paylaşma: bu kelimelere sahip olan herkes hesabını ele geçirebilir.",
+    "Yappers kurtarma kelimeleri. Bu dosyayı güvende tut ve kimseyle paylaşma: bu kelimelere sahip olan herkes hesabını ele geçirebilir.",
 };

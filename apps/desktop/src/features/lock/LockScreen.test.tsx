@@ -49,7 +49,7 @@ function submitButton(html: string) {
 describe("the lock screen's card", () => {
   it("names the screen, shows the clock at its head, the account's name, and a password field", () => {
     const html = prompt();
-    expect(html).toContain("Hub is locked");
+    expect(html).toContain("Yappers is locked");
     expect(html).toContain("It keeps running in the background.");
     expect(html).toContain("Deniz");
     expect(hasPart(html, "avatar", "root")).toBe(true);
@@ -71,7 +71,7 @@ describe("the lock screen's card", () => {
     expect(hasPart(html, "lock", "mark")).toBe(true);
   });
 
-  it("is the startup prompt when Hub just started: nothing connects until the password", () => {
+  it("is the startup prompt when Yappers just started: nothing connects until the password", () => {
     const html = prompt({ kind: "sealed" });
     expect(html).toContain("Welcome back");
     expect(html).toContain("Nothing connects until you do.");
@@ -144,7 +144,7 @@ describe("the lock screen's card", () => {
 
   it("speaks Turkish, with none of the English left", () => {
     const html = prompt({}, "tr");
-    expect(html).toContain("Hub kilitli");
+    expect(html).toContain("Yappers kilitli");
     expect(html).toContain("Kilidi a\u00e7");
     expect(html).toContain("Parola");
     expect(html).not.toContain("Password");
@@ -259,7 +259,7 @@ describe("what the lock layer shows for each phase", () => {
 
   it("says the lock could not be read, and offers a retry, with nothing of the app", () => {
     const html = render(<LockScreen phase="failed" />);
-    expect(html).toContain("Hub could not check the app lock");
+    expect(html).toContain("Yappers could not check the app lock");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(html).not.toContain("Password");
   });
@@ -269,7 +269,7 @@ describe("what the lock layer shows for each phase", () => {
     expect(sealed).toContain("Welcome back");
     expect(sealed).toContain('data-kind="sealed"');
     const locked = render(<LockScreen phase="locked" />);
-    expect(locked).toContain("Hub is locked");
+    expect(locked).toContain("Yappers is locked");
     expect(locked).toContain('data-kind="locked"');
     // The pre-product frame: the strip with the window controls, and the pack's stage.
     expect(locked).toContain('data-scope="pre-product"');

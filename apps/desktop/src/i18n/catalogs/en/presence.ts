@@ -30,7 +30,7 @@ export const presenceMessages = {
     loadFailedTitle: "Presence settings unavailable",
     loadFailed: "This device's presence settings could not be read.",
     saveFailedTitle: "That change was not saved",
-    saveFailedApplied: "It applies until Hub restarts; then this device goes back to the saved choice.",
+    saveFailedApplied: "It applies until Yappers restarts; then this device goes back to the saved choice.",
     saveFailedUnchanged: "Nothing was changed.",
     saveFailedUnknown: "The switches may not show what this device does now. Reopen this page to check.",
   },

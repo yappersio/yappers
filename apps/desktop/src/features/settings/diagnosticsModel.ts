@@ -533,7 +533,7 @@ function healthLines(snapshot: DiagnosticsSnapshot): string[] {
  */
 export function diagnosticsReport(snapshot: DiagnosticsSnapshot): string {
   return [
-    "Hub diagnostics",
+    "Yappers diagnostics",
     `Read at ${isoTime(snapshot.readAtMs)}`,
     "",
     ...buildLines(snapshot),

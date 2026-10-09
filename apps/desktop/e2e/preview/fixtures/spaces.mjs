@@ -125,7 +125,7 @@ const ISTANBUL = {
 
 const HUB_DEV = {
   key: "hub-dev",
-  name: "Hub Dev",
+  name: "Yappers Dev",
   owner: "ada",
   admins: [],
   avatar: { from: "#4776e6", to: "#8e54e9", glyph: "&lt;/&gt;", available: true },

@@ -12,11 +12,11 @@ export const networkMessages: MessageCatalog["network"] = {
   description:
     "Cihazların başkalarına doğrudan bağlanamadığında bağlantıların aktarma sunucuları üzerinden geçer.",
   explanation:
-    "Başkaları hangi aktarma sunucusunu kullanırsa kullansın sana ulaşmaya devam eder. Sunucun yanıt vermezse Hub kendiliğinden varsayılan sunuculara geçer, sunucun yeniden yanıt verince de ona döner.",
+    "Başkaları hangi aktarma sunucusunu kullanırsa kullansın sana ulaşmaya devam eder. Sunucun yanıt vermezse Yappers kendiliğinden varsayılan sunuculara geçer, sunucun yeniden yanıt verince de ona döner.",
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
   defaultRelaysHint: (host: string) =>
-    `Önce Hub'ın sunucusu (${host}), yedek olarak n0'ın herkese açık sunucuları. ` +
+    `Önce Yappers'ın sunucusu (${host}), yedek olarak n0'ın herkese açık sunucuları. ` +
     "Kurman gereken bir şey yok.",
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
@@ -27,7 +27,7 @@ export const networkMessages: MessageCatalog["network"] = {
   statusFallbackConnecting: "Varsayılan aktarma sunucularına bağlanılıyor...",
   statusCustom: (host: string) => `Kendi sunucun kullanılıyor (${host}).`,
   statusFallenBack:
-    "Sunucun yanıt vermiyor, bu yüzden Hub şimdilik varsayılan sunucuları kullanıyor.",
+    "Sunucun yanıt vermiyor, bu yüzden Yappers şimdilik varsayılan sunucuları kullanıyor.",
   statusApplying: "Uygulanıyor...",
   urlLabel: (position: number) => `${position}. sunucu`,
   urlPlaceholder: "https://relay.example.org",
@@ -39,7 +39,7 @@ export const networkMessages: MessageCatalog["network"] = {
   testFailed: (error: RelayTestError): string => {
     switch (error) {
       case "invalid_url":
-        return "Bu, Hub'ın kullanabileceği bir sunucu adresi değil.";
+        return "Bu, Yappers'ın kullanabileceği bir sunucu adresi değil.";
       case "unreachable":
         return "Sunucu yanıt vermedi.";
       case "unavailable":
@@ -63,7 +63,7 @@ export const networkMessages: MessageCatalog["network"] = {
       case "empty":
         return "En az bir sunucu ekle.";
       case "too_many":
-        return "Hub en fazla üç sunucu kabul ediyor.";
+        return "Yappers en fazla üç sunucu kabul ediyor.";
     }
   },
   refusal: (code: string): string => {
@@ -82,7 +82,7 @@ export const networkMessages: MessageCatalog["network"] = {
   loadError: "Ağ ayarları yüklenemedi.",
   restartTitle: "Ağ bağlantısı yeniden başlatılsın mı?",
   restartDescription:
-    "Bunu uygulamak Hub'ın bağlantısını bir an için yeniden başlatır. Süren sesli aramalar ve dosya aktarımları yarıda kesilir.",
+    "Bunu uygulamak Yappers'ın bağlantısını bir an için yeniden başlatır. Süren sesli aramalar ve dosya aktarımları yarıda kesilir.",
   restartInCallDescription:
     "Şu an bir aramadasın; bunu uygulamak aramanın bağlantısını keser. Süren dosya aktarımları da yarıda kesilir.",
   restartConfirm: "Uygula ve yeniden başlat",
@@ -90,9 +90,9 @@ export const networkMessages: MessageCatalog["network"] = {
     "Sen karar verirken ayarlar değişti, bu yüzden hiçbir şey uygulanmadı. Ayarları kontrol edip yeniden uygula.",
   toastFellBack: (host: string | null): string =>
     host === null
-      ? "Aktarma sunucuların yanıt vermiyor. Hub varsayılan sunuculara geçti."
-      : `${host} sunucun yanıt vermiyor. Hub varsayılan sunuculara geçti.`,
+      ? "Aktarma sunucuların yanıt vermiyor. Yappers varsayılan sunuculara geçti."
+      : `${host} sunucun yanıt vermiyor. Yappers varsayılan sunuculara geçti.`,
   toastRecovered: (host: string) =>
-    `${host} sunucun yeniden yanıt veriyor. Hub artık onu kullanıyor.`,
+    `${host} sunucun yeniden yanıt veriyor. Yappers artık onu kullanıyor.`,
   toastDismiss: "Kapat",
 };

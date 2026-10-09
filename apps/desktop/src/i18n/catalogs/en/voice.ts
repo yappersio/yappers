@@ -199,7 +199,7 @@ export const voiceMessages = {
       case "device_unavailable":
         return "Your microphone or speaker isn't available. Choose another device.";
       case "permission_denied":
-        return "Hub isn't allowed to use your microphone. Allow microphone access in your system's privacy settings, then try again.";
+        return "Yappers isn't allowed to use your microphone. Allow microphone access in your system's privacy settings, then try again.";
       case "device_busy":
         return "Another app is using your audio device. Close it or choose another device.";
       case "audio_failed":
@@ -230,11 +230,11 @@ export const voiceMessages = {
   recordKey: "Choose a key",
   recordingKey: "Press a key\u2026 (Esc cancels)",
   clearKey: "Clear",
-  globalShortcut: "Also while Hub isn't focused",
+  globalShortcut: "Also while Yappers isn't focused",
   globalShortcutHint: "Other apps don't receive this key while it's in use.",
   globalShortcutActive: "Works in every app while you're in a voice channel.",
   globalShortcutFailed: (key: string) =>
-    `${key} couldn't be registered for every app; push to talk works only while Hub is focused. Choose another key to try again.`,
+    `${key} couldn't be registered for every app; push to talk works only while Yappers is focused. Choose another key to try again.`,
   modifierCtrl: "Ctrl",
   modifierAlt: "Alt",
   modifierShift: "Shift",

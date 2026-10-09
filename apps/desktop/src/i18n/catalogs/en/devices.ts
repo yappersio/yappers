@@ -47,7 +47,7 @@ export const deviceMessages = {
     "Your account hasn't loaded its device list yet. Try again.",
   onlyThisDeviceTitle: "Just this device so far",
   onlyThisDeviceDescription:
-    "Pair another device to sync Hub across more of your computers.",
+    "Pair another device to sync Yappers across more of your computers.",
   activeCount: (count: number) => `${count} signed in`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,

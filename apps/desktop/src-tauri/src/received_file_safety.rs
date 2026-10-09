@@ -271,7 +271,7 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
         io::Error::new(io::ErrorKind::InvalidInput, "missing received file name")
     })?)?;
     let source = wide(std::ffi::OsStr::new(RECEIVED_SOURCE))?;
-    let title = wide(std::ffi::OsStr::new("Hub"))?;
+    let title = wide(std::ffi::OsStr::new("Yappers"))?;
     let os_error = |error: windows::core::Error| io::Error::other(error.to_string());
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
@@ -326,7 +326,7 @@ fn protect_platform(staging: &Path, _destination: &Path) -> io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_secs();
-    let quarantine = format!("0083;{seconds:x};Hub;");
+    let quarantine = format!("0083;{seconds:x};Yappers;");
     // The path and attribute buffers remain alive for this synchronous call.
     // No follow-up open/execute is issued; Gatekeeper handles a later user open.
     let result = unsafe {
@@ -775,7 +775,7 @@ mod quarantine_tests {
         assert_eq!(fields.len(), 4);
         assert_eq!(fields[0], "0083");
         assert!(u64::from_str_radix(fields[1], 16).is_ok());
-        assert_eq!(fields[2], "Hub");
+        assert_eq!(fields[2], "Yappers");
         assert_eq!(std::fs::read(destination).unwrap(), contents);
     }
 }

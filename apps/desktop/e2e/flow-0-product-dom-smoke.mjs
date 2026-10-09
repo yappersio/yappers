@@ -467,7 +467,7 @@ function client(clientId) {
 }
 
 async function beginAccountCreation(page) {
-  await page.getByRole("heading", { name: "Your Hub account", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account", exact: true }).waitFor();
   await page.getByRole("button", { name: "Create new account", exact: true }).click();
   await page.getByRole("heading", { name: "Back up your seed words", exact: true }).waitFor();
   const words = await page.locator(".seed-grid li strong").allTextContents();
@@ -504,7 +504,7 @@ async function completeBackupAndProfile(page, words, displayName) {
   await page.getByRole("heading", { name: "Set up your profile", exact: true }).waitFor();
   await page.getByLabel("Display name", { exact: true }).fill(displayName);
   await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await waitForHome(page);
 }
 
@@ -565,7 +565,7 @@ async function waitForResumeConfirmation(page) {
             .isVisible()
             .catch(() => false);
           const finalizationVisible = await page
-            .getByRole("heading", { name: "Your Hub is ready", exact: true })
+            .getByRole("heading", { name: "Your Yappers is ready", exact: true })
             .isVisible()
             .catch(() => false);
           last = {
@@ -650,7 +650,7 @@ async function captureBackupCorrelation(page, allowSnapshot) {
     .isVisible()
     .catch(() => false);
   const finalizationVisible = await page
-    .getByRole("heading", { name: "Your Hub is ready", exact: true })
+    .getByRole("heading", { name: "Your Yappers is ready", exact: true })
     .isVisible()
     .catch(() => false);
   const recoveryVisible = await page
@@ -756,7 +756,7 @@ async function updateProfileVisible(page, displayName) {
 async function enterReadyShell(page) {
   const home = page.getByRole("heading", { name: "Home", exact: true });
   if (!(await home.isVisible().catch(() => false))) {
-    const enter = page.getByRole("button", { name: "Enter Hub", exact: true });
+    const enter = page.getByRole("button", { name: "Enter Yappers", exact: true });
     if (await enter.isVisible().catch(() => false)) await enter.click();
   }
   await waitForHome(page);
@@ -876,10 +876,10 @@ async function pairDeviceVisible(ownerPage, joinerPage) {
     .getByRole("button", { name: "Close", exact: true })
     .click();
   await clearClipboard(joinerPage);
-  await joinerPage.getByRole("button", { name: "Enter Hub", exact: true }).waitFor({
+  await joinerPage.getByRole("button", { name: "Enter Yappers", exact: true }).waitFor({
     timeout: receiptTimeoutMs,
   });
-  await joinerPage.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await joinerPage.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await waitForHome(joinerPage);
 }
 

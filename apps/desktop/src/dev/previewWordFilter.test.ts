@@ -43,7 +43,7 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 /** Tokyo Crew: the local account is an Admin there, so it holds `moderate_messages`. */
 const TOKYO = previewIds.space("tokyo");
 const TOKYO_GENERAL = previewIds.channel("tokyo", "general");
-/** Hub Dev: the local account is a plain member. */
+/** Yappers Dev: the local account is a plain member. */
 const HUB_DEV = previewIds.space("hub-dev");
 const HUB_DEV_CHAT = previewIds.channel("hub-dev", "dev");
 const AIKO = previewIds.account("aiko");

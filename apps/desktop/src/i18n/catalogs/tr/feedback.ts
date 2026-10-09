@@ -13,7 +13,7 @@ export function platformVaultErrorMessage(code: string): string | null {
 
 export const feedbackMessages: MessageCatalog["feedback"] = {
   close: "Bildirimi kapat",
-  startupStoreConflictTitle: "Hub verisi iki konumda bulundu.",
+  startupStoreConflictTitle: "Yappers verisi iki konumda bulundu.",
   startupStoreConflictDetail: (chosen: string, legacy: string) =>
     `${chosen} kullanılıyor. ${legacy} değiştirilmedi.`,
   diagnosticCode: (code: string) => `Tanı kodu: ${code}`,

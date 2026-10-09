@@ -18,13 +18,13 @@ describe("the lock button", () => {
     expect(render(false)).toBe("");
   });
 
-  it("is a button named Lock Hub with its key, once a password is set", () => {
-    const button = byRole(render(true), "button", "Lock Hub");
+  it("is a button named Lock Yappers with its key, once a password is set", () => {
+    const button = byRole(render(true), "button", "Lock Yappers");
     expect(button).not.toBeNull();
     expect(button?.attrs["aria-keyshortcuts"]).toBe("Control+L");
   });
 
   it("speaks Turkish", () => {
-    expect(byRole(render(true, "tr"), "button", "Hub'\u0131 kilitle")).not.toBeNull();
+    expect(byRole(render(true, "tr"), "button", "Yappers'\u0131 kilitle")).not.toBeNull();
   });
 });

@@ -24,47 +24,47 @@ export const deadhandMessages = {
   settings: {
     groupTitle: "Panic and deadhand",
     groupDescription:
-      "Wipe everything Hub keeps on this device without opening Hub: with a shortcut, with a second password, or when you stay away too long. Every trigger asks for your app password.",
-    unreadableTitle: "Hub could not read these settings",
+      "Wipe everything Yappers keeps on this device without opening Yappers: with a shortcut, with a second password, or when you stay away too long. Every trigger asks for your app password.",
+    unreadableTitle: "Yappers could not read these settings",
     unreadable: "Nothing was changed. Try again in a moment.",
     needsPasswordTitle: "Set an app password first",
     needsPassword:
       "These triggers need an app password (above). Removing the password turns all of them off.",
     wipeTitle: "A wipe cannot be undone",
-    wipe: "It deletes this device's account keys, messages, Space histories, files, caches, settings and logs, ends any call or transfer, and restarts Hub as if it were just installed. Other people keep their copies, and your other devices are not told: remove this device in Settings > Devices from one of them. Afterwards only your recovery words, or another device of your account, bring the account back.",
+    wipe: "It deletes this device's account keys, messages, Space histories, files, caches, settings and logs, ends any call or transfer, and restarts Yappers as if it were just installed. Other people keep their copies, and your other devices are not told: remove this device in Settings > Devices from one of them. Afterwards only your recovery words, or another device of your account, bring the account back.",
     diskNote:
-      "Hub's files are not encrypted on disk, so on a solid-state drive deleted data can stay readable to forensic tools until the drive reuses the space. These settings belong to this device; your other devices keep their own.",
+      "Yappers's files are not encrypted on disk, so on a solid-state drive deleted data can stay readable to forensic tools until the drive reuses the space. These settings belong to this device; your other devices keep their own.",
 
     panicTitle: "Panic shortcut",
     panicDescription:
-      "Press a key combination anywhere, even while Hub sits in the tray. Hub asks for your app password and, if it is right, wipes this device.",
+      "Press a key combination anywhere, even while Yappers sits in the tray. Yappers asks for your app password and, if it is right, wipes this device.",
     panicSwitch: "Wipe this device with a shortcut",
     shortcutLabel: "Shortcut",
     shortcutChange: "Change shortcut",
     shortcutWorks: "Works in every app.",
     shortcutUnavailable:
-      "Hub could not take this shortcut, so it does nothing right now. Another app may be using it: choose another.",
+      "Yappers could not take this shortcut, so it does nothing right now. Another app may be using it: choose another.",
     shortcutStarting: "Getting the shortcut ready…",
 
     duressTitle: "Duress password",
     duressDescription:
-      "A second password. Entered where Hub asks for your app password, when it starts or on the lock screen, it wipes this device without a word and Hub opens as a fresh install. Hub checks it exactly as it checks the real one, so nothing tells them apart.",
+      "A second password. Entered where Yappers asks for your app password, when it starts or on the lock screen, it wipes this device without a word and Yappers opens as a fresh install. Yappers checks it exactly as it checks the real one, so nothing tells them apart.",
     duressSwitch: "Wipe this device with a second password",
     duressLabel: "Duress password",
-    duressIsSet: "Set. Hub does not show it again.",
+    duressIsSet: "Set. Yappers does not show it again.",
     duressChange: "Change duress password",
 
     inactivityTitle: "Wipe after time away",
     inactivityDescription:
-      "If Hub is not unlocked for this long, it wipes this device: at its next start, before it asks for anything, or while it sits locked in the tray.",
+      "If Yappers is not unlocked for this long, it wipes this device: at its next start, before it asks for anything, or while it sits locked in the tray.",
     inactivitySwitch: "Wipe this device after time away",
     inactivityLabel: "Wipe after",
     inactivityChange: "Change period",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Wipes on ${when} unless you unlock Hub before then.`,
+      `Wipes on ${when} unless you unlock Yappers before then.`,
     inactivityClock:
-      "It counts from the last time Hub was unlocked. Moving this computer's clock back can defeat it.",
+      "It counts from the last time Yappers was unlocked. Moving this computer's clock back can defeat it.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
@@ -106,16 +106,16 @@ export const deadhandMessages = {
     lead: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Hub forgets the duress password. Typing it will then count as a wrong password."
-          : `Hub stops using ${TRIGGER_NAMES[trigger]}. Nothing on this device is deleted.`;
+          ? "Yappers forgets the duress password. Typing it will then count as a wrong password."
+          : `Yappers stops using ${TRIGGER_NAMES[trigger]}. Nothing on this device is deleted.`;
       }
       switch (trigger) {
         case "panic":
           return "Choose the keys that open the wipe prompt. Pressing them asks for your app password and, if it is right, wipes this device.";
         case "duress":
-          return "Choose a second password. Entering it where Hub asks for your app password wipes this device without a word.";
+          return "Choose a second password. Entering it where Yappers asks for your app password wipes this device without a word.";
         case "inactivity":
-          return "Choose how long Hub may go without being unlocked before it wipes this device.";
+          return "Choose how long Yappers may go without being unlocked before it wipes this device.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -147,9 +147,9 @@ export const deadhandMessages = {
     proofUseDevice: "Use another device instead",
     proofUseWords: "Enter recovery words instead",
     proofDeviceLead:
-      "Hub checks that another device of your account is set up. After a wipe you can bring the account back by pairing from it.",
+      "Yappers checks that another device of your account is set up. After a wipe you can bring the account back by pairing from it.",
     proofNoWordsLead:
-      "This device does not hold your recovery words, so Hub checks that another device of your account is set up. After a wipe you can bring the account back by pairing from it.",
+      "This device does not hold your recovery words, so Yappers checks that another device of your account is set up. After a wipe you can bring the account back by pairing from it.",
   },
 
   // The shared confirmation before a trigger is armed or cleared.
@@ -161,16 +161,16 @@ export const deadhandMessages = {
     description: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Hub forgets the duress password, and typing it will count as a wrong password. You can set a new one at any time."
-          : `Hub stops using ${TRIGGER_NAMES[trigger]}. Nothing on this device is deleted. You can turn it on again at any time.`;
+          ? "Yappers forgets the duress password, and typing it will count as a wrong password. You can set a new one at any time."
+          : `Yappers stops using ${TRIGGER_NAMES[trigger]}. Nothing on this device is deleted. You can turn it on again at any time.`;
       }
       switch (trigger) {
         case "panic":
           return "From now on, pressing the shortcut and entering your app password erases this device: your account keys, messages, files and settings. It cannot be undone, and it ends any call or transfer. Only your recovery words or another device bring the account back.";
         case "duress":
-          return "From now on, entering the duress password where Hub asks for your app password erases this device without a word: your account keys, messages, files and settings. It cannot be undone. Only your recovery words or another device bring the account back.";
+          return "From now on, entering the duress password where Yappers asks for your app password erases this device without a word: your account keys, messages, files and settings. It cannot be undone. Only your recovery words or another device bring the account back.";
         case "inactivity":
-          return "From now on, Hub erases this device if it is not unlocked for the chosen time: your account keys, messages, files and settings. It cannot be undone. Only your recovery words or another device bring the account back.";
+          return "From now on, Yappers erases this device if it is not unlocked for the chosen time: your account keys, messages, files and settings. It cannot be undone. Only your recovery words or another device bring the account back.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Turn on" : "Turn off"),
@@ -180,14 +180,14 @@ export const deadhandMessages = {
   // The panic prompt, in the look's own card.
   panic: {
     title: "Wipe this device?",
-    lead: "This erases your account keys, messages, files and settings from this computer and restarts Hub as if it were just installed. A call or file transfer that is running ends. It cannot be undone. Enter your app password to go on.",
+    lead: "This erases your account keys, messages, files and settings from this computer and restarts Yappers as if it were just installed. A call or file transfer that is running ends. It cannot be undone. Enter your app password to go on.",
     passwordLabel: "App password",
     wipe: "Wipe this device",
     cancel: "Cancel",
-    wiping: "Wiping this device. Hub restarts in a moment.",
+    wiping: "Wiping this device. Yappers restarts in a moment.",
     turnedOff: "The panic shortcut was turned off. Nothing was wiped.",
     shortcutFailed: (keys: string): string =>
-      `Hub could not take the panic shortcut ${keys}. Another app may be using it.`,
+      `Yappers could not take the panic shortcut ${keys}. Another app may be using it.`,
   },
 
   // What a form's own check says before anything is sent.
@@ -210,17 +210,17 @@ export const deadhandMessages = {
       case "shortcut_voice":
         return "Push-to-talk already uses this key combination. Choose another.";
       case "shortcut_unavailable":
-        return "Hub could not take that shortcut. Another app may be using it: choose another.";
+        return "Yappers could not take that shortcut. Another app may be using it: choose another.";
       case "period_unchanged":
         return "That is already the period.";
       case "proof_incomplete":
         return "Enter all three words.";
       case "locked":
-        return "Hub is locked. Unlock it, then try again.";
+        return "Yappers is locked. Unlock it, then try again.";
       case "stale":
         return "These settings changed in the meantime. Nothing was changed.";
       default:
-        return "Hub could not do that. Nothing was changed.";
+        return "Yappers could not do that. Nothing was changed.";
     }
   },
 
@@ -244,13 +244,13 @@ export const deadhandMessages = {
       case "deadhand_panic_off":
         return "The panic shortcut is off. Nothing was wiped.";
       case "deadhand_wiping":
-        return "A wipe is already running. Hub restarts in a moment.";
+        return "A wipe is already running. Yappers restarts in a moment.";
       case "deadhand_failed":
-        return "Hub could not do that. Nothing was changed.";
+        return "Yappers could not do that. Nothing was changed.";
       case "deadhand_wipe_unfinished":
-        return "Hub could not finish a wipe. Nothing opens until it does: restart Hub to try again.";
+        return "Yappers could not finish a wipe. Nothing opens until it does: restart Yappers to try again.";
       default:
-        return "Hub could not do that. Nothing was changed.";
+        return "Yappers could not do that. Nothing was changed.";
     }
   },
 } as const;
