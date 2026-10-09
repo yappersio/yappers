@@ -438,9 +438,14 @@ pub async fn export_account_backup(
     let path = picked.into_path().map_err(|_| E {
         code: "save_file_unavailable",
     })?;
-    let outcome = state
-        .save_desktop_account_export(prepared, &path, password)
-        .await?;
+    let Some(outcome) = state
+        .save_desktop_account_export(prepared, Some(&path), password)
+        .await?
+    else {
+        return Err(E {
+            code: "account_export_write_failed",
+        });
+    };
     Ok(Some(SavedAccountBackup {
         destination: path.to_string_lossy().into_owned(),
         durable: outcome == hub_app::AccountStateExportSaveOutcome::Saved,
@@ -451,4 +456,87 @@ pub async fn export_account_backup(
 pub struct SavedAccountBackup {
     destination: String,
     durable: bool,
+}
+
+/// Imports a backup file the native dialog picks (see `state/account_state_import.rs`). The
+/// webview sends no path; only bounded counts and its own preference documents come back.
+#[tauri::command]
+pub async fn import_account_backup(
+    account_id: String,
+    root_password: Option<String>,
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::DesktopState>,
+) -> Result<
+    Option<crate::state::account_state_import::BackupImportResponse>,
+    crate::state::account_state_export::AccountExportCommandError,
+> {
+    use crate::state::account_state_export::AccountExportCommandError as E;
+    use tauri_plugin_dialog::DialogExt;
+    let password = root_password.map(Zeroizing::new);
+    let prepared = state.prepare_account_backup_action(account_id).await?;
+    let dialog_app = app.clone();
+    let picked = {
+        let _dialog = DialogGuard::take().map_err(|_| E {
+            code: "save_file_busy",
+        })?;
+        tokio::task::spawn_blocking(move || {
+            dialog_app
+                .dialog()
+                .file()
+                .add_filter("Yappers account backup", &["yabk"])
+                .blocking_pick_file()
+        })
+        .await
+        .map_err(|_| E {
+            code: "save_file_unavailable",
+        })?
+    };
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|_| E {
+        code: "save_file_unavailable",
+    })?;
+    let result = state
+        .import_backup(
+            prepared,
+            crate::state::account_state_import::BackupImportSource::File(&path),
+            password,
+        )
+        .await;
+    crate::commands::emit_revision(&app, state.revision());
+    result.map(Some)
+}
+
+/// During a restore: picks a backup file to adopt once the restore finishes. Returns the
+/// file's version counter; nothing is decrypted yet.
+#[tauri::command]
+pub async fn stage_restore_account_backup(
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::DesktopState>,
+) -> Result<Option<String>, crate::state::account_state_export::AccountExportCommandError> {
+    use crate::state::account_state_export::AccountExportCommandError as E;
+    use tauri_plugin_dialog::DialogExt;
+    let picked = {
+        let _dialog = DialogGuard::take().map_err(|_| E {
+            code: "save_file_busy",
+        })?;
+        tokio::task::spawn_blocking(move || {
+            app.dialog()
+                .file()
+                .add_filter("Yappers account backup", &["yabk"])
+                .blocking_pick_file()
+        })
+        .await
+        .map_err(|_| E {
+            code: "save_file_unavailable",
+        })?
+    };
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|_| E {
+        code: "save_file_unavailable",
+    })?;
+    state.stage_restore_backup(&path).await.map(Some)
 }

@@ -2,8 +2,9 @@
 // card says what is blocked, shows a failed refresh with its diagnostic
 // code, and offers Refresh (busy while it runs, one request per account
 // generation). A restore that installed nothing also offers Start over, which
-// asks first. Entering the gate resets the utility and feedback stores, so
-// nothing from the account's normal session lingers.
+// asks first. During a restore a backup file can be added; it is imported once
+// the restore finishes (P-ACCOUNT-BACKUP). Entering the gate resets the utility
+// and feedback stores, so nothing from the account's normal session lingers.
 
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -20,6 +21,7 @@ import { utilityStore } from "../../state/utility/utilityStore";
 import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
+import { stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
 
 type RecoveryAccount = Extract<AccountSnapshot, { state: "recovery_required" }>;
 
@@ -43,6 +45,8 @@ export function AccountRecoveryGate({
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const requests = useRef(createTargetRequestCoordinator());
   const [refreshing, setRefreshing] = useState(false);
+  const [backupFile, setBackupFile] = useState<Exclude<RestoreBackupStageResult, { kind: "cancelled" }> | null>(null);
+  const [addingBackup, setAddingBackup] = useState(false);
   const restoreKey = restore === null ? "" : JSON.stringify(restore.binding);
   const target = {
     targetId: restoreKey || account.accountId || "unbound-account",
@@ -64,6 +68,14 @@ export function AccountRecoveryGate({
     } catch {
       setRefreshing(false);
     }
+  }
+
+  async function addBackupFile() {
+    setAddingBackup(true);
+    setBackupFile(null);
+    const result = await stageRestoreAccountBackup();
+    setAddingBackup(false);
+    if (result.kind !== "cancelled") setBackupFile(result);
   }
 
   function startOver() {
@@ -117,6 +129,11 @@ export function AccountRecoveryGate({
           >
             {copy.refresh}
           </HubButton>
+          {restore !== null ? (
+            <HubButton variant="secondary" size="lg" busy={addingBackup} onClick={() => void addBackupFile()}>
+              {copy.restoreAddBackup}
+            </HubButton>
+          ) : null}
           {canStartOver ? (
             <HubButton variant="secondary" size="lg" onClick={startOver}>
               {copy.startOver}
@@ -137,6 +154,19 @@ export function AccountRecoveryGate({
       >
         {copy.normalActionsBlocked}
       </p>
+      {restore !== null ? (
+        <p data-scope="onboarding" data-part="note" data-type="body"
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
+        >
+          {copy.restoreBackupWarning}
+        </p>
+      ) : null}
+      {backupFile !== null ? (
+        <HubCallout tone={backupFile.kind === "staged" ? "positive" : "danger"}
+          role={backupFile.kind === "staged" ? "status" : "alert"}
+          title={backupFile.kind === "staged" ? copy.restoreBackupAdded : copy.restoreBackupFailed(backupFile.code)}
+        />
+      ) : null}
     </OnboardingCard>
   );
 }

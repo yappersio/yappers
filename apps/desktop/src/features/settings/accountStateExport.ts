@@ -1,12 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
-import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { APPEARANCE_STORAGE_KEY, parseAppearance } from "../../state/appearance/appearanceSchema";
+import {
+  notificationPreferencesStore, NOTIFICATION_PREFERENCES_STORAGE_KEY, parseNotificationPreferences,
+} from "../../app/notifications/notificationPreferences";
 import { notificationLevelsStore, NOTIFICATION_LEVELS_STORAGE_KEY, parseNotificationLevels } from "../../app/notifications/notificationLevels";
-import { uiSoundPreferencesStore } from "../../app/sounds/uiSoundPreferences";
-import { lockPreferencesStore } from "../lock/lockPreferences";
-import { linkPolicyStore } from "../messageBody/linkPolicyStore";
+import {
+  uiSoundPreferencesStore, UI_SOUND_PREFERENCES_STORAGE_KEY, parseUISoundPreferences,
+} from "../../app/sounds/uiSoundPreferences";
+import { lockPreferencesStore, LOCK_PREFERENCES_STORAGE_KEY, parseLockPreferences } from "../lock/lockPreferences";
+import { linkPolicyStore, LINK_POLICY_STORAGE_KEY, parseLinkPolicy, readLinkPolicy } from "../messageBody/linkPolicyStore";
 import { storageKey } from "../../state/layout/storageAdapter";
-import type { LocalePreference } from "../../i18n/localePreference";
+import { isLocale } from "../../i18n/locale";
+import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
 import { commandErrorCode } from "../../bridge/backend";
 
 export interface CapturedAccountPreferences {
@@ -79,4 +85,212 @@ export async function exportAccountBackup(accountId: string, language: LocalePre
       || typeof result.destination !== "string" || result.destination.length === 0 || typeof result.durable !== "boolean") throw { code: "account_export_write_failed" };
     return { kind: "saved", destination: result.destination, durable: result.durable };
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+}
+
+export type AccountBackupImportResult =
+  | { kind: "cancelled" }
+  | {
+      kind: "imported";
+      contacts: number;
+      spaces: number;
+      blocks: number;
+      /** Signed records that could not be checked here yet; they stay out. */
+      left: number;
+      /** The file was older than the newest known backup: settings were kept. */
+      older: boolean;
+      /** Settings were written; they apply after a reload. */
+      reload: boolean;
+    }
+  | { kind: "failed"; code: string };
+
+interface ImportResponse {
+  ciphertextHash: string;
+  versionRelation: string;
+  contacts: number;
+  blocks: number;
+  spaces: number;
+  recordsLeft: number;
+  lanesLeft: number;
+  preferences: { language: string; theme: string; documents: { key: string; value: string }[] } | null;
+}
+
+const COUNT_LIMIT = 1_048_576;
+
+function readImportResponse(value: unknown): ImportResponse {
+  if (typeof value !== "object" || value === null) throw { code: "account_import_invalid" };
+  const response = value as Record<string, unknown>;
+  const counts = [response.contacts, response.blocks, response.spaces, response.recordsLeft, response.lanesLeft];
+  if (typeof response.ciphertextHash !== "string" || !/^[0-9a-f]{64}$/.test(response.ciphertextHash)
+    || typeof response.versionRelation !== "string"
+    || !counts.every(count => Number.isSafeInteger(count) && (count as number) >= 0 && (count as number) <= COUNT_LIMIT)) {
+    throw { code: "account_import_invalid" };
+  }
+  const preferences = response.preferences;
+  if (preferences !== null && (typeof preferences !== "object" || !Array.isArray((preferences as { documents?: unknown }).documents))) {
+    throw { code: "account_import_invalid" };
+  }
+  return value as ImportResponse;
+}
+
+/**
+ * Writes the imported settings documents where their owners read them at startup. Each is
+ * checked by its owner's own strict parser first; an unreadable one is skipped. Returns
+ * whether anything was written.
+ */
+function installImportedPreferences(accountId: string, preferences: NonNullable<ImportResponse["preferences"]>): boolean {
+  const storage = window.localStorage;
+  let written = false;
+  const write = (key: string, value: unknown) => {
+    storage.setItem(key, JSON.stringify(value));
+    written = true;
+  };
+  for (const { key, value } of preferences.documents) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      continue;
+    }
+    if (parsed === null) continue;
+    switch (key) {
+      case "appearance": { const document = parseAppearance(parsed); if (document !== null) write(APPEARANCE_STORAGE_KEY, document); break; }
+      case "notifications": { const document = parseNotificationPreferences(parsed); if (document !== null) write(NOTIFICATION_PREFERENCES_STORAGE_KEY, document); break; }
+      case "notification-levels": { const document = parseNotificationLevels(parsed); if (document !== null) write(NOTIFICATION_LEVELS_STORAGE_KEY, document); break; }
+      case "interface-sounds": { const document = parseUISoundPreferences(parsed); if (document !== null) write(UI_SOUND_PREFERENCES_STORAGE_KEY, document); break; }
+      case "idle-lock": { const document = parseLockPreferences(parsed); if (document !== null) write(LOCK_PREFERENCES_STORAGE_KEY, document); break; }
+      case "link-policy": {
+        // The backup carries the trusted hosts of this account only; the rest stay as they are.
+        const document = parseLinkPolicy(parsed);
+        if (document === null) break;
+        const current = readLinkPolicy(storage);
+        write(LINK_POLICY_STORAGE_KEY, {
+          ...current, previews: document.previews, trusted: { ...current.trusted, [accountId]: document.trusted[accountId] ?? [] },
+        });
+        break;
+      }
+      case "voice-shortcut": write("hub.voice.pushToTalkShortcut.v1", parsed); break;
+      case "go-live": write("hub.screenShare.goLive.v1", parsed); break;
+      case "ui-layout": write(storageKey(accountId), parsed); break;
+      default: break;
+    }
+  }
+  if (preferences.language === "system" || isLocale(preferences.language)) {
+    writeLocalePreference(preferences.language);
+    written = true;
+  }
+  return written;
+}
+
+/** Stores the imported settings, then ends the import so a restart no longer resumes it. */
+async function completeImport(accountId: string, value: unknown): Promise<AccountBackupImportResult> {
+  const response = readImportResponse(value);
+  const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences);
+  await invoke("finish_account_backup_import", { accountId, ciphertextHash: response.ciphertextHash });
+  return {
+    kind: "imported", contacts: response.contacts, spaces: response.spaces, blocks: response.blocks,
+    left: response.recordsLeft + response.lanesLeft, older: response.versionRelation === "older", reload,
+  };
+}
+
+function rootPasswordArgument(rootPassword: string): string | null {
+  return rootPassword.length === 0 ? null : rootPassword;
+}
+
+/** Picks a backup file and adopts it into this account; settings come back from the newest one. */
+export async function importAccountBackup(accountId: string, rootPassword: string): Promise<AccountBackupImportResult> {
+  try {
+    const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword) });
+    if (result === null) return { kind: "cancelled" };
+    return await completeImport(accountId, result);
+  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+}
+
+/** Finishes the import a restart interrupted, or the file chosen during a restore. */
+export async function resumeAccountBackupImport(accountId: string, rootPassword: string): Promise<AccountBackupImportResult> {
+  try {
+    const result = await invoke<unknown>("resume_account_backup_import", { accountId, rootPassword: rootPasswordArgument(rootPassword) });
+    return await completeImport(accountId, result);
+  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+}
+
+export type RestoreBackupStageResult = { kind: "cancelled" } | { kind: "staged" } | { kind: "failed"; code: string };
+
+/** During a restore: picks the backup file to import once the restore finishes. */
+export async function stageRestoreAccountBackup(): Promise<RestoreBackupStageResult> {
+  try {
+    const result = await invoke<unknown>("stage_restore_account_backup");
+    if (result === null) return { kind: "cancelled" };
+    if (typeof result !== "string" || !/^\d{1,20}$/.test(result)) throw { code: "account_import_invalid" };
+    return { kind: "staged" };
+  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+}
+
+export interface BackupBuddyStatus {
+  accountId: string;
+  trusted: boolean;
+  trustsBack: boolean;
+  /** When this friend last proved it holds the newest backup. */
+  verifiedAtMs: number | null;
+  /** The size of the copy kept here for this friend. */
+  holdingBytes: number | null;
+}
+
+export interface AccountBackupStatus {
+  importPending: boolean;
+  ownBackup: { versionCounter: string; createdAtMs: number; bytes: number } | null;
+  buddies: BackupBuddyStatus[];
+  /** "Protect my trusted friends: keep and send backups", on by default. */
+  enabled: boolean;
+  /** A due backup waits for the account key to be unlocked. */
+  waitingForUnlock: boolean;
+  /** The friends whose backup this device keeps, and the bytes they take. */
+  heldForOthers: number;
+  heldBytes: number;
+  /** No buddy proved it holds the newest backup lately. */
+  unverified: boolean;
+}
+
+function readStatus(value: unknown): AccountBackupStatus {
+  if (typeof value !== "object" || value === null) throw { code: "backup_status_unavailable" };
+  const status = value as Record<string, unknown>;
+  if (typeof status.importPending !== "boolean" || !Array.isArray(status.buddies) || typeof status.unverified !== "boolean"
+    || typeof status.enabled !== "boolean" || typeof status.waitingForUnlock !== "boolean"
+    || !Number.isSafeInteger(status.heldForOthers) || !Number.isSafeInteger(status.heldBytes) || status.buddies.length > 65_536) {
+    throw { code: "backup_status_unavailable" };
+  }
+  for (const buddy of status.buddies as unknown[]) {
+    if (typeof buddy !== "object" || buddy === null) throw { code: "backup_status_unavailable" };
+    const entry = buddy as Record<string, unknown>;
+    if (typeof entry.accountId !== "string" || typeof entry.trusted !== "boolean" || typeof entry.trustsBack !== "boolean") {
+      throw { code: "backup_status_unavailable" };
+    }
+  }
+  return value as AccountBackupStatus;
+}
+
+export async function loadAccountBackupStatus(): Promise<AccountBackupStatus> {
+  return readStatus(await invoke<unknown>("account_backup_status"));
+}
+
+/** Trusts or stops trusting friends with this account's backup; the root signs each change. */
+export async function setBackupBuddies(accountId: string, peerAccountIds: string[], trusted: boolean, rootPassword: string): Promise<AccountBackupStatus> {
+  return readStatus(await invoke<unknown>("set_backup_buddies", {
+    accountId, peerAccountIds, trusted, rootPassword: rootPasswordArgument(rootPassword),
+  }));
+}
+
+/** Turns backups to trusted friends on or off; turning off revokes nobody by itself. */
+export async function setBackupFriendsEnabled(enabled: boolean): Promise<AccountBackupStatus> {
+  return readStatus(await invoke<unknown>("set_backup_friends_enabled", { enabled }));
+}
+
+/** Keeps the current settings documents in the backend, for the backups it makes on its own. */
+export async function persistBackupPreferences(accountId: string, language: LocalePreference): Promise<void> {
+  await invoke("persist_backup_preferences", { input: captureAccountPreferences(accountId, language) });
+}
+
+/** Seals a fresh backup for the trusted friends, without a file. */
+export async function backUpToBuddies(accountId: string, language: LocalePreference, rootPassword: string): Promise<AccountBackupStatus> {
+  const input = captureAccountPreferences(accountId, language);
+  return readStatus(await invoke<unknown>("back_up_to_buddies", { input, rootPassword: rootPasswordArgument(rootPassword) }));
 }

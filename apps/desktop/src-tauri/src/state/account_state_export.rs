@@ -20,19 +20,20 @@ pub struct AccountExportCommandError {
 fn error(code: &'static str) -> AccountExportCommandError {
     AccountExportCommandError { code }
 }
-#[derive(Debug, Deserialize)]
+// Serialized too: the latest capture is kept for background backups (`backup_production.rs`).
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FrontendPreferenceDocument {
     key: String,
     value: String,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FrontendSpacePreference {
     space_id: String,
     notification: u8,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountExportInput {
     account_id: String,
@@ -40,6 +41,26 @@ pub struct AccountExportInput {
     theme: String,
     documents: Vec<FrontendPreferenceDocument>,
     spaces: Vec<FrontendSpacePreference>,
+}
+impl AccountExportInput {
+    pub(super) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+    /// The capture's own bounds; each document is checked again when a backup is sealed.
+    pub(super) fn validate_bounds(&self) -> Result<(), AccountExportCommandError> {
+        if self.documents.len() > 16
+            || self.spaces.len() > 4096
+            || self.language.len() > 32
+            || self.theme.len() > 32
+            || self
+                .documents
+                .iter()
+                .any(|document| document.key.len() > 64 || document.value.len() > 512 * 1024)
+        {
+            return Err(error("account_export_preferences_invalid"));
+        }
+        Ok(())
+    }
 }
 pub(crate) struct PreparedDesktopAccountExport {
     binding: DeviceUnlockBinding,
@@ -54,13 +75,7 @@ impl DesktopState {
         &self,
         input: AccountExportInput,
     ) -> Result<PreparedDesktopAccountExport, AccountExportCommandError> {
-        if input.documents.len() > 16
-            || input.spaces.len() > 4096
-            || input.language.len() > 32
-            || input.theme.len() > 32
-        {
-            return Err(error("account_export_preferences_invalid"));
-        }
+        input.validate_bounds()?;
         let binding = self
             .capture_device_unlock_binding(DesktopStateError::BackupUnavailable)
             .await
@@ -88,12 +103,14 @@ impl DesktopState {
             spaces: input.spaces,
         })
     }
+    /// Seals the account backup under the unlocked root and keeps it as the newest copy handed
+    /// to backup buddies; with a destination it is also saved there. `None` means no file.
     pub(crate) async fn save_desktop_account_export(
         &self,
         prepared: PreparedDesktopAccountExport,
-        destination: &Path,
+        destination: Option<&Path>,
         password: Option<zeroize::Zeroizing<String>>,
-    ) -> Result<hub_app::AccountStateExportSaveOutcome, AccountExportCommandError> {
+    ) -> Result<Option<hub_app::AccountStateExportSaveOutcome>, AccountExportCommandError> {
         // Revalidate the captured account/session after the dialog and before any
         // root unlock. Platform prompt/password KDF runs with operations released.
         let identity = {
@@ -114,41 +131,16 @@ impl DesktopState {
             }
             identity
         };
-        let admitted_destination =
-            hub_store::admit_account_export_destination(self.app.store().data_dir(), destination)
-                .map_err(|error| {
-                map_export_error(hub_app::AccountStateExportError::Destination(error))
-            })?;
-        let destination = admitted_destination.path();
-        let root = match password {
-            Some(password) => {
-                if password.is_empty() || password.len() > 1024 {
-                    return Err(error("account_export_waiting_unlock"));
-                }
-                let password = VaultPassword::new(password.as_str());
-                let now = now_ms().map_err(|_| error("account_export_waiting_unlock"))?;
-                hub_app::run_store_work(|| {
-                    self.app.store().vault().unlock_root_password(
-                        VaultKey::new(identity.account_id(), VaultRecordKind::Root),
-                        &password,
-                        now,
-                    )
-                })
-                .map_err(map_vault_unlock_error)?
-            }
-            None => self
-                .app
-                .unlock_local_root_platform_user()
-                .await
-                .map_err(|err| match err {
-                    hub_app::LocalRootUnlockError::Vault(err) => map_vault_unlock_error(err),
-                    hub_app::LocalRootUnlockError::RootIdentityMismatch => {
-                        error("account_export_stale")
-                    }
-                    _ => error("account_export_root_unavailable"),
-                })?,
-        };
+        let admitted_destination = destination
+            .map(|destination| {
+                hub_store::admit_account_export_destination(self.app.store().data_dir(), destination)
+            })
+            .transpose()
+            .map_err(|error| map_export_error(hub_app::AccountStateExportError::Destination(error)))?;
+        let destination = admitted_destination.as_ref().map(|admitted| admitted.path());
+        let root = self.unlock_backup_root(identity, password).await?;
         let result = async {
+            let preferences = {
             let _operation = self.operations.lock().await;
             self.require_app_unlocked().map_err(|_| error("account_export_waiting_unlock"))?;
             if !self.device_unlock_binding_is_current(&prepared.binding) || self.app.store().local_identity().map_err(|_| error("account_export_stale"))? != Some(identity) {
@@ -205,20 +197,83 @@ impl DesktopState {
                 "batteryCondition": condition(policy.battery_condition), "retentionMs": policy.retention_ms }).to_string());
             let preferences = ExportPreferences { language: BoundedString::new(prepared.language).map_err(|_| error("account_export_preferences_invalid"))?,
                 theme: BoundedString::new(prepared.theme).map_err(|_| error("account_export_preferences_invalid"))?,
-                requests_with_code: None, requests_from_spaces: None, protect_trusted_friends: None,
+                requests_with_code: None, requests_from_spaces: None, protect_trusted_friends: Some(self.backup_friends_enabled()),
                 // No persistent nickname feature exists in this source baseline.
                 nicknames: BoundedVec::new(Vec::new()).unwrap(), spaces: BoundedVec::new(spaces.into_values().collect()).map_err(|_| error("account_export_preferences_invalid"))?,
                 desktop_documents: BoundedVec::new(documents.into_iter().map(|(key, value)| Ok(ExportPreferenceDocument {
                     key: BoundedString::new(key).map_err(|_| error("account_export_preferences_invalid"))?,
                     value: BoundedString::new(value).map_err(|_| error("account_export_preferences_invalid"))?,
                 })).collect::<Result<Vec<_>, AccountExportCommandError>>()?).map_err(|_| error("account_export_preferences_invalid"))?, ext: OpaqueExtensions::default() };
-            hub_app::run_store_work(|| {
+            preferences
+            };
+            #[cfg(test)]
+            super::enter_network_operation_gate(&self.account_export_gates, |gates| gates.before_network.clone()).await;
+            // Source rebuild, encryption, staging and sync run without operations.
+            let staged = hub_app::run_store_work(|| {
                 let pending = self.app.export_account_state(Some(&root), preferences, &mut OsEntropy).map_err(map_export_error)?;
-                pending.save(&self.app, destination).map_err(map_export_error)
-            })
+                // Every sealed backup is also the newest copy handed to backup buddies. A file
+                // export still saves when that copy cannot be kept.
+                let now = now_ms().map_err(|_| error("account_export_write_failed"))?;
+                let kept = self.app.keep_own_backup_for_buddies(pending.bytes(), now);
+                match destination {
+                    Some(destination) => pending.stage(&self.app, destination).map(Some).map_err(map_export_error),
+                    None => kept.map(|_| None).map_err(|_| error("account_export_write_failed")),
+                }
+            })?;
+            let Some(staged) = staged else {
+                return Ok(None);
+            };
+            #[cfg(test)]
+            super::enter_network_operation_gate(&self.account_export_gates, |gates| gates.before_commit.clone()).await;
+            let _operation = self.operations.lock().await;
+            self.require_app_unlocked().map_err(|_| error("account_export_waiting_unlock"))?;
+            if !self.device_unlock_binding_is_current(&prepared.binding) {
+                return Err(error("account_export_stale"));
+            }
+            // Native session/app lock is held only across the final short Store
+            // identity/frontier/evidence/floor guard and filesystem promotion.
+            hub_app::run_store_work(|| staged.promote(&self.app).map_err(map_export_error)).map(Some)
         }.await;
         root.lock();
         result
+    }
+}
+impl DesktopState {
+    /// Unlocks `identity`'s root with `password`, or through the platform user without one.
+    /// The password KDF and the platform prompt run with operations released.
+    pub(super) async fn unlock_backup_root(
+        &self,
+        identity: hub_store::LocalIdentity,
+        password: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<hub_crypto::RootVaultSession, AccountExportCommandError> {
+        match password {
+            Some(password) => {
+                if password.is_empty() || password.len() > 1024 {
+                    return Err(error("account_export_waiting_unlock"));
+                }
+                let password = VaultPassword::new(password.as_str());
+                let now = now_ms().map_err(|_| error("account_export_waiting_unlock"))?;
+                hub_app::run_store_work(|| {
+                    self.app.store().vault().unlock_root_password(
+                        VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                        &password,
+                        now,
+                    )
+                })
+                .map_err(map_vault_unlock_error)
+            }
+            None => self
+                .app
+                .unlock_local_root_platform_user()
+                .await
+                .map_err(|err| match err {
+                    hub_app::LocalRootUnlockError::Vault(err) => map_vault_unlock_error(err),
+                    hub_app::LocalRootUnlockError::RootIdentityMismatch => {
+                        error("account_export_stale")
+                    }
+                    _ => error("account_export_root_unavailable"),
+                }),
+        }
     }
 }
 fn map_vault_unlock_error(err: hub_store::VaultAccessError) -> AccountExportCommandError {
@@ -284,7 +339,7 @@ mod tests {
         std::fs::write(&destination, b"prior-valid-copy").unwrap();
         state.shutting_down.store(true, Ordering::Release);
         let error_value = state
-            .save_desktop_account_export(prepared, &destination, None)
+            .save_desktop_account_export(prepared, Some(&destination), None)
             .await
             .unwrap_err();
         assert_eq!(error_value.code, "account_export_stale");
@@ -320,7 +375,7 @@ mod tests {
         std::fs::write(&destination, b"prior-valid-copy").unwrap();
         assert_eq!(
             state
-                .save_desktop_account_export(prepared, &destination, None)
+                .save_desktop_account_export(prepared, Some(&destination), None)
                 .await
                 .unwrap_err()
                 .code,
@@ -336,5 +391,110 @@ mod tests {
                 .unwrap(),
             before
         );
+    }
+
+    fn captured_input(account_id: String) -> AccountExportInput {
+        let documents = [
+            "appearance",
+            "notifications",
+            "notification-levels",
+            "interface-sounds",
+            "idle-lock",
+            "link-policy",
+        ]
+        .into_iter()
+        .map(|key| FrontendPreferenceDocument {
+            key: key.to_owned(),
+            value: "{}".to_owned(),
+        })
+        .collect();
+        AccountExportInput {
+            account_id,
+            language: "tr".to_owned(),
+            theme: "system".to_owned(),
+            documents,
+            spaces: Vec::new(),
+        }
+    }
+    #[tokio::test]
+    async fn account_queries_progress_while_export_preparation_is_off_operations() {
+        use std::{sync::Arc, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(dir.path())).unwrap());
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let prepared = state
+            .prepare_desktop_account_export(captured_input(encode_id(
+                identity.account_id().as_bytes(),
+            )))
+            .await
+            .unwrap();
+        let gate = super::super::NetworkOperationTestGate::default();
+        state.account_export_gates.lock().await.before_network = Some(gate.clone());
+        let worker = Arc::clone(&state);
+        let destination = export_dir.path().join("backup.hubabk");
+        let export = tokio::spawn(async move {
+            worker
+                .save_desktop_account_export(prepared, Some(&destination), None)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), gate.wait_until_entered())
+            .await
+            .unwrap();
+        let query = tokio::time::timeout(Duration::from_secs(2), state.operations.lock())
+            .await
+            .expect("queries must not wait behind preparation/staging");
+        assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
+        drop(query);
+        assert!(!export.is_finished());
+        gate.release();
+        tokio::time::timeout(Duration::from_secs(10), export)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn native_scope_invalidated_after_full_file_staging_never_promotes() {
+        use std::{sync::Arc, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(dir.path())).unwrap());
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let prepared = state
+            .prepare_desktop_account_export(captured_input(encode_id(
+                identity.account_id().as_bytes(),
+            )))
+            .await
+            .unwrap();
+        let gate = super::super::NetworkOperationTestGate::default();
+        state.account_export_gates.lock().await.before_commit = Some(gate.clone());
+        let destination = export_dir.path().join("backup.hubabk");
+        std::fs::write(&destination, b"previous-valid-copy").unwrap();
+        let worker = Arc::clone(&state);
+        let target = destination.clone();
+        let export = tokio::spawn(async move {
+            worker
+                .save_desktop_account_export(prepared, Some(&target), None)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), gate.wait_until_entered())
+            .await
+            .unwrap();
+        let operation = tokio::time::timeout(Duration::from_secs(2), state.operations.lock())
+            .await
+            .unwrap();
+        state.shutting_down.store(true, Ordering::Release);
+        drop(operation);
+        gate.release();
+        let result = tokio::time::timeout(Duration::from_secs(10), export)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().code, "account_export_stale");
+        assert_eq!(std::fs::read(destination).unwrap(), b"previous-valid-copy");
+        assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
     }
 }
