@@ -5,7 +5,7 @@
 export function shortCodeErrorMessage(code: string): string | null {
   switch (code) {
     case "code_malformed":
-      return "That isn't a code. A code has 8 or 10 letters and digits, like 7K2P-9QXM.";
+      return "That isn't a code. A code has 10 letters and digits, like 4XH2K-9MQ7R.";
     case "code_not_found":
       return "No one shares this code. Check it and try again.";
     case "code_expired":
@@ -14,6 +14,10 @@ export function shortCodeErrorMessage(code: string): string | null {
       return "The code registry can't be reached right now. Try again.";
     case "code_wrong_kind":
       return "This code is for something else: friend codes go in Add person, Space codes in Join.";
+    case "own_friend_code":
+      return "That's your own code.";
+    case "code_target_changed":
+      return "This code now leads somewhere else. Look it up again.";
     case "space_codes_full":
       return "You share too many invite codes. Revoke one you no longer need.";
     case "member_friend_code_unavailable":
@@ -36,12 +40,17 @@ export const shortCodesMessages = {
   scanUnavailable: "The camera couldn't scan. Try again or paste the code.",
   scanUnsupported: "This QR code doesn't belong in this field. Scan the matching friend, Space or device code.",
   friendCodeTitle: "Your friend code",
-  friendCodeDetail: "Anyone with this code can send you a friend request.",
+  friendCodeDetail: "Anyone with this code can send you a friend request. It changes every day.",
   friendCodePreparing: "Preparing your friend code…",
   friendCodeRetry: "Try again",
   connecting: "Connecting…",
   friendCodeQrTitle: "Friend code QR",
-  friendCodeQrDetail: "Share this QR only with people you want to hear from.",
+  friendCodeQrDetail: "This QR doesn't expire. Share it only with people you want to hear from.",
+  friendLinkLabel: "Friend link",
+  changeLink: "Change link",
+  changeLinkTitle: "Change your friend link?",
+  changeLinkDetail:
+    "Your current link and QR stop working within a few minutes, so anyone who has them needs the new ones. Your friends stay.",
   copyCode: "Copy code",
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",
@@ -53,11 +62,14 @@ export const shortCodesMessages = {
     "Your current code stops working within a few minutes, so anyone who has it needs the new one. Your friends stay.",
   changeCodeConfirm: "Change code",
   friendFieldLabel: "Friend code or invite",
-  friendFieldHint: "A friend code looks like 4XH2K-9MQ7R. A long friend invite works too.",
+  friendFieldHint: "A friend code looks like 4XH2K-9MQ7R. A friend link or long invite works too.",
+  findPerson: "Find",
+  previewQuestion: "Is this who you expect?",
+  previewUnnamed: "No name shared",
   friendFieldRequired: "Enter a friend code or paste an invite.",
   wrongKindInFriendField: "That's a Space code. Use it in Join with a code or link.",
   spaceFieldLabel: "Invite code or link",
-  spaceFieldHint: "A code looks like 7K2P-9QXM. A long invite or join link works too.",
+  spaceFieldHint: "A code looks like 7K2P9-QXMAB. A long invite or join link works too.",
   wrongKindInSpaceField: "That's a friend code. Use it in Add person.",
   memberRequestSent: (name: string) => `Friend request sent to ${name}.`,
   memberRequestFailed: (name: string) => `Couldn't send a friend request to ${name}`,

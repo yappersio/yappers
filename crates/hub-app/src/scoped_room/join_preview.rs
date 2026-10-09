@@ -366,7 +366,7 @@ async fn resolve_code(
     let resolved = match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, resolving).await {
         Ok(Ok(ResolvedShortCode::SpaceInvite { link_text }))
         | Ok(Ok(ResolvedShortCode::SpaceJoin { link_text })) => Ok(link_text),
-        Ok(Ok(ResolvedShortCode::FriendInvite(_))) => Err(ScopedJoinPreviewStatus::Invalid),
+        Ok(Ok(ResolvedShortCode::FriendInvite { .. })) => Err(ScopedJoinPreviewStatus::Invalid),
         Ok(Err(error)) => Err(code_error_status(error)),
         Err(_elapsed) => Err(ScopedJoinPreviewStatus::Unreachable),
     };
@@ -379,13 +379,15 @@ fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
         ShortCodeUseError::Malformed
         | ShortCodeUseError::NotFound
         | ShortCodeUseError::Unreadable
+        | ShortCodeUseError::Unbound
         | ShortCodeUseError::TicketMalformed
         | ShortCodeUseError::TooLarge => ScopedJoinPreviewStatus::Invalid,
         ShortCodeUseError::Expired => ScopedJoinPreviewStatus::Expired,
         ShortCodeUseError::Unreachable
         | ShortCodeUseError::TooManyCodes
         | ShortCodeUseError::Storage
-        | ShortCodeUseError::EntropyUnavailable => ScopedJoinPreviewStatus::Unreachable,
+        | ShortCodeUseError::EntropyUnavailable
+        | ShortCodeUseError::BindingUnavailable => ScopedJoinPreviewStatus::Unreachable,
     }
 }
 

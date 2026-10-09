@@ -7,7 +7,7 @@ import type { MessageCatalog } from "../../types";
 export function shortCodeErrorMessage(code: string): string | null {
   switch (code) {
     case "code_malformed":
-      return "Bu bir kod değil. Kod 8 ya da 10 harf ve rakamdan oluşur, örneğin 7K2P-9QXM.";
+      return "Bu bir kod değil. Kod 10 harf ve rakamdan oluşur, örneğin 4XH2K-9MQ7R.";
     case "code_not_found":
       return "Bu kodu paylaşan kimse yok. Kodu kontrol edip yeniden dene.";
     case "code_expired":
@@ -16,6 +16,10 @@ export function shortCodeErrorMessage(code: string): string | null {
       return "Kod kaydına şu an ulaşılamıyor. Yeniden dene.";
     case "code_wrong_kind":
       return "Bu kod başka bir şey için: arkadaş kodu Kişi ekle'ye, Space kodu Katıl'a girilir.";
+    case "own_friend_code":
+      return "Bu senin kendi kodun.";
+    case "code_target_changed":
+      return "Bu kod artık başka bir yeri gösteriyor. Yeniden bak.";
     case "space_codes_full":
       return "Çok fazla davet kodu paylaşıyorsun. Artık gerekmeyen birini iptal et.";
     case "member_friend_code_unavailable":
@@ -38,12 +42,17 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   scanUnavailable: "Kamera tarama yapamadı. Yeniden dene veya kodu yapıştır.",
   scanUnsupported: "Bu QR kodu bu alana ait değil. Uygun arkadaş, Space veya cihaz kodunu tara.",
   friendCodeTitle: "Arkadaş kodun",
-  friendCodeDetail: "Bu koda sahip herkes sana arkadaşlık isteği gönderebilir.",
+  friendCodeDetail: "Bu koda sahip herkes sana arkadaşlık isteği gönderebilir. Kod her gün değişir.",
   friendCodePreparing: "Arkadaş kodun hazırlanıyor…",
   friendCodeRetry: "Yeniden dene",
   connecting: "Bağlanıyor…",
   friendCodeQrTitle: "Arkadaş kodu QR",
-  friendCodeQrDetail: "Bu QR'ı yalnızca haber almak istediğin kişilerle paylaş.",
+  friendCodeQrDetail: "Bu QR'ın süresi dolmaz. Yalnızca haber almak istediğin kişilerle paylaş.",
+  friendLinkLabel: "Arkadaş bağlantısı",
+  changeLink: "Bağlantıyı değiştir",
+  changeLinkTitle: "Arkadaş bağlantın değişsin mi?",
+  changeLinkDetail:
+    "Şu anki bağlantın ve QR'ın birkaç dakika içinde çalışmaz olur; onlara sahip olanların yenilerine ihtiyacı olur. Arkadaşların kalır.",
   copyCode: "Kodu kopyala",
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
@@ -55,11 +64,14 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
     "Şu anki kodun birkaç dakika içinde çalışmaz olur; ona sahip olanların yeni koda ihtiyacı olur. Arkadaşların kalır.",
   changeCodeConfirm: "Kodu değiştir",
   friendFieldLabel: "Arkadaş kodu veya daveti",
-  friendFieldHint: "Arkadaş kodu 4XH2K-9MQ7R gibi görünür. Uzun arkadaş daveti de olur.",
+  friendFieldHint: "Arkadaş kodu 4XH2K-9MQ7R gibi görünür. Arkadaş bağlantısı ya da uzun davet de olur.",
+  findPerson: "Bul",
+  previewQuestion: "Beklediğin kişi bu mu?",
+  previewUnnamed: "Ad paylaşılmamış",
   friendFieldRequired: "Bir arkadaş kodu gir ya da bir davet yapıştır.",
   wrongKindInFriendField: "Bu bir Space kodu. Kod ya da bağlantıyla katıl'da kullan.",
   spaceFieldLabel: "Davet kodu veya bağlantısı",
-  spaceFieldHint: "Kod 7K2P-9QXM gibi görünür. Uzun davet ya da katılma bağlantısı da olur.",
+  spaceFieldHint: "Kod 7K2P9-QXMAB gibi görünür. Uzun davet ya da katılma bağlantısı da olur.",
   wrongKindInSpaceField: "Bu bir arkadaş kodu. Kişi ekle'de kullan.",
   memberRequestSent: (name: string) => `Arkadaşlık isteği gönderildi: ${name}.`,
   memberRequestFailed: (name: string) => `Arkadaşlık isteği gönderilemedi: ${name}`,

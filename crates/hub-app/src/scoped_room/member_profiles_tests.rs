@@ -1019,7 +1019,7 @@ fn friend_invite_of(account: &TestAccount) -> FriendInvite {
     .expect("a well-formed invite")
 }
 
-/// Plan slice FF1: a member's personal friend code reaches its peers in its
+/// Plan slice FF1: a member's short friend code reaches its peers in its
 /// member card without a rename -- the same profile revision with another
 /// code, issued later, supersedes the stored card -- so any member can send
 /// it a friend request.
@@ -1053,7 +1053,11 @@ async fn a_member_s_friend_code_reaches_its_peers_without_a_rename() {
     let code = joiner
         .app
         .short_codes()
-        .friend_code(&registry, &friend_invite_of(&joiner))
+        .friend_code(
+            &registry,
+            &friend_invite_of(&joiner),
+            voice_presence::presence_now_ms().expect("the presence clock"),
+        )
         .await
         .expect("publish the friend code");
     joiner

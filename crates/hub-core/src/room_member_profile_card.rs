@@ -116,14 +116,16 @@ pub struct RoomMemberProfileCardUnsigned {
     pub display_name: ProfileDisplayName,
     /// The signing device's clock when it made this card.
     pub issued_at_ms: u64,
-    /// Plan slice FF1: the member's personal short friend code, when it has
-    /// one: the code other members resolve to send it a friend request.
+    /// Plan slice FF1: the member's current short friend code, when it has
+    /// a live one: the code other members resolve to send it a friend
+    /// request. Since R-FRIEND-1 it lives a day and is bound to its owner's
+    /// publisher key; a card never carries the permanent friend code.
     pub friend_code: Option<MemberFriendCode>,
     pub ext: MemberCardExt,
 }
 
-/// Plan slice FF1: a personal short friend code as a member card carries
-/// it: ten characters of Crockford base32, normalized (`0-9`, `A-Z` without
+/// Plan slice FF1: a short friend code as a member card carries it: ten
+/// characters of Crockford base32, normalized (`0-9`, `A-Z` without
 /// `I`, `L`, `O` and `U`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberFriendCode([u8; MEMBER_FRIEND_CODE_CHARS]);

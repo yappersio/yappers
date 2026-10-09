@@ -24,8 +24,9 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    RootSigningKey, SHORT_CODE_CHUNK_BYTES, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeKind,
-    ShortTicketKind, VaultPassword, VaultRecord, seal_short_ticket, verify_hub_card,
+    PermanentCode, RootSigningKey, SHORT_CODE_CHUNK_BYTES, SHORT_CODE_MAX_CHUNKS, ShortCode,
+    ShortCodePublisher, ShortTicket, ShortTicketKind, VaultPassword, VaultRecord,
+    generate_code_secret, seal_short_ticket, verify_hub_card,
 };
 use hub_net::{
     FriendControlBody, IrohEndpointAddr,
@@ -286,13 +287,13 @@ async fn a_failed_republish_retries_only_the_failed_code() {
 async fn failed_friend_card_updates_do_not_age_or_starve_a_space_retry() {
     let alice = local_account(ALICE_WORDS, "retry-friend-card", 83).await;
     let registry = retry_registry(0, false);
+    let now = super::republish_now_ms().unwrap();
     let friend = alice
         .app
         .short_codes()
-        .friend_code(&registry.inner, &alice.invite())
+        .friend_code(&registry.inner, &alice.invite(), now)
         .await
         .unwrap();
-    let now = super::republish_now_ms().unwrap();
     let space = alice
         .app
         .short_codes()
@@ -435,16 +436,18 @@ fn join_link_text(room: u8) -> String {
     .expect("the join link encodes")
 }
 
-/// Plan slice FF1: the personal friend code stands for the account's friend
-/// invite. Another account resolves it -- through the pkarr packets, the
-/// seal and the chunking -- to the very invite, and sends an ordinary friend
-/// request with it, which the code's owner receives as pending. A friend
-/// invite fits in at most four records.
+/// Plan slice FF1: the short friend code stands for the account's friend
+/// invite and the owner's display name. Another account resolves it --
+/// through the pkarr packets, the seal, the publisher binding and the
+/// chunking -- to the very invite, and sends an ordinary friend request with
+/// it, which the code's owner receives as pending. A friend invite fits in
+/// at most four records.
 #[tokio::test]
 async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     let alice = local_account(ALICE_WORDS, "ff1-alice", 11).await;
     let bob = local_account(BOB_WORDS, "ff1-bob", 41).await;
     let registry = MemoryShortCodeRegistry::default();
+    name_profile(&alice, "Alice");
 
     let invite = alice.invite();
     let text = invite.encode().unwrap();
@@ -452,10 +455,9 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     let code = alice
         .app
         .short_codes()
-        .friend_code(&registry, &invite)
+        .friend_code(&registry, &invite, NOW_MS)
         .await
         .unwrap();
-    assert_eq!(code.kind(), ShortCodeKind::Friend);
     let records = registry.record_count();
     println!(
         "FF1 friend invite: {} text characters, {} binary bytes, {records} records of at most \
@@ -468,7 +470,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
         alice
             .app
             .short_codes()
-            .friend_code(&registry, &invite)
+            .friend_code(&registry, &invite, NOW_MS + 1_000)
             .await,
         Ok(code),
         "the kept code is the one handed out again"
@@ -480,10 +482,15 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
         .resolve(&registry, &code.display().to_lowercase(), NOW_MS)
         .await
         .unwrap();
-    let ResolvedShortCode::FriendInvite(resolved) = resolved else {
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved,
+        display_name,
+    } = resolved
+    else {
         panic!("a friend code stands for a friend invite");
     };
     assert_eq!(resolved, invite);
+    assert_eq!(display_name.as_deref(), Some("Alice"));
 
     request_through_mailbox(&bob, &alice, resolved.card(), 90);
     assert_eq!(
@@ -492,10 +499,212 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     );
 }
 
+/// R-FRIEND-1: whoever knows a short code can write records under it, but
+/// a ticket signed by any key but its owner's publisher key is refused --
+/// before the owner published (a squatter), and after (an overwrite) -- and
+/// the owner's next republish puts the code back.
+#[tokio::test]
+async fn another_account_cannot_publish_for_someone_elses_code() {
+    let alice = local_account(ALICE_WORDS, "rf1-alice", 47).await;
+    let bob = local_account(BOB_WORDS, "rf1-bob", 71).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let invite = alice.invite();
+    let code = alice
+        .app
+        .short_codes()
+        .friend_code(&registry, &invite, NOW_MS)
+        .await
+        .unwrap();
+
+    // Bob's own invite, sealed under Alice's code with Bob's own key, as
+    // anyone holding the code can.
+    let attacker = ShortCodePublisher::generate(&mut PatternEntropy(0x61)).unwrap();
+    let bob_text = bob.invite().encode().unwrap();
+    let bob_ticket = ticket_binary(ShortTicketKind::FriendInvite, &bob_text).unwrap();
+    let forge = |secret| {
+        seal_short_ticket(
+            &code,
+            &secret,
+            &attacker,
+            &ShortTicket {
+                kind: ShortTicketKind::FriendInvite,
+                ticket: &bob_ticket,
+                label: Some("Alice"),
+                expires_at_ms: Some(NOW_MS + DAY_MS / 2),
+            },
+            &mut PatternEntropy(0x62),
+        )
+        .unwrap()
+    };
+    let guessed = generate_code_secret(&mut PatternEntropy(0x64)).unwrap();
+    for secret in [[0x63; 16], guessed] {
+        let squatter = MemoryShortCodeRegistry::default();
+        for (index, chunk) in forge(secret).iter().enumerate() {
+            let seed = code.record_seed(u8::try_from(index).unwrap());
+            squatter.publish(&seed, chunk).await.unwrap();
+            registry.publish(&seed, chunk).await.unwrap();
+        }
+        assert_eq!(
+            bob.app
+                .short_codes()
+                .resolve(&squatter, &code.display(), NOW_MS)
+                .await,
+            Err(ShortCodeUseError::Unbound),
+            "a squatted code"
+        );
+        assert_eq!(
+            bob.app
+                .short_codes()
+                .resolve(&registry, &code.display(), NOW_MS)
+                .await,
+            Err(ShortCodeUseError::Unbound),
+            "an overwritten code"
+        );
+    }
+
+    alice
+        .app
+        .short_codes()
+        .republish(&registry, NOW_MS)
+        .await
+        .unwrap();
+    let Ok(ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    }) = bob
+        .app
+        .short_codes()
+        .resolve(&registry, &code.display(), NOW_MS)
+        .await
+    else {
+        panic!("the owner's republish puts the code back");
+    };
+    assert_eq!(resolved, invite);
+}
+
+/// R-FRIEND-1: a short friend code lives a day. Resolved after that, it is
+/// refused `Expired`; republishing makes it anew once less than an hour of
+/// it is left.
+#[tokio::test]
+async fn a_short_friend_code_expires_after_a_day_and_is_made_anew() {
+    let alice = local_account(ALICE_WORDS, "rf1-expire-alice", 53).await;
+    let bob = local_account(BOB_WORDS, "rf1-expire-bob", 73).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let codes = alice.app.short_codes();
+    let code = codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
+    let ends = NOW_MS + crate::FRIEND_CODE_LIFETIME_MS;
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &code.display(), ends)
+            .await,
+        Err(ShortCodeUseError::Expired)
+    );
+    assert!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &code.display(), ends - 1)
+            .await
+            .is_ok()
+    );
+    assert_eq!(codes.current_friend_code(ends - 1), Ok(Some(code)));
+    assert_eq!(codes.current_friend_code(ends), Ok(None));
+
+    let due = ends - crate::FRIEND_CODE_RENEW_BEFORE_MS;
+    let report = codes.republish(&registry, due - 1).await.unwrap();
+    assert!(!report.renewed_friend_code);
+    assert_eq!(codes.current_friend_code(due - 1), Ok(Some(code)));
+    let report = codes.republish(&registry, due).await.unwrap();
+    assert!(report.renewed_friend_code);
+    let renewed = codes.current_friend_code(due).unwrap().unwrap();
+    assert_ne!(renewed, code);
+    assert!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &renewed.display(), ends + DAY_MS / 2)
+            .await
+            .is_ok()
+    );
+}
+
+/// R-FRIEND-1: the permanent friend code -- the publisher key and a secret,
+/// never typed -- round trips through its text, resolves to the account's
+/// invite, survives a restart, and is not the short code; rotating it
+/// leaves the old one to lapse.
+#[tokio::test]
+async fn the_permanent_friend_code_round_trips_and_rotates() {
+    let alice = local_account(ALICE_WORDS, "rf1-permanent-alice", 57).await;
+    let bob = local_account(BOB_WORDS, "rf1-permanent-bob", 77).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let invite = alice.invite();
+    let permanent = alice
+        .app
+        .short_codes()
+        .permanent_friend_code(&registry, &invite, NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.app.short_codes().current_friend_code(NOW_MS),
+        Ok(None),
+        "a permanent code makes no short code"
+    );
+    let text = permanent.encode();
+    assert_eq!(PermanentCode::parse(&text), Ok(permanent));
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    } = bob
+        .app
+        .short_codes()
+        .resolve(&registry, &format!(" {text} "), u64::MAX)
+        .await
+        .unwrap()
+    else {
+        panic!("a permanent friend code stands for a friend invite");
+    };
+    assert_eq!(resolved, invite);
+
+    let LocalAccount { directory, app, .. } = alice;
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let codes = reopened.short_codes();
+    assert_eq!(codes.current_permanent_friend_code(), Ok(Some(permanent)));
+    assert_eq!(
+        codes
+            .permanent_friend_code(&registry, &invite, NOW_MS)
+            .await,
+        Ok(permanent),
+        "the kept code is the one handed out again"
+    );
+    let rotated = codes
+        .rotate_permanent_friend_code(&registry, &invite, NOW_MS)
+        .await
+        .unwrap();
+    assert_ne!(rotated, permanent);
+    assert_eq!(rotated.publisher(), permanent.publisher());
+    registry.clear();
+    codes.republish(&registry, NOW_MS).await.unwrap();
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &text, NOW_MS)
+            .await,
+        Err(ShortCodeUseError::NotFound)
+    );
+    assert!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &rotated.encode(), NOW_MS)
+            .await
+            .is_ok()
+    );
+}
+
 /// Plan slice FF1: a Space code stands for its join link until it expires:
 /// another app resolves it to the very link text, and after the expiry to
 /// `Expired`. Revoking it stops its republishing, so once the relay lets the
-/// records lapse, it is gone.
+/// records lapse, it is gone. A Space code lives a week at most.
 #[tokio::test]
 async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     let alice = local_account(ALICE_WORDS, "ff1-space-alice", 13).await;
@@ -509,9 +718,9 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
         .create_space_code(&registry, &link, NOW_MS + DAY_MS, NOW_MS)
         .await
         .unwrap();
-    assert_eq!(shared.code.kind(), ShortCodeKind::Space);
     assert_eq!(shared.room_id, RoomId::from_bytes([0x11; 32]));
     assert_eq!(shared.invite_operation_id, None);
+    assert_eq!(shared.expires_at_ms, NOW_MS + DAY_MS);
     assert_eq!(
         alice
             .app
@@ -559,11 +768,24 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             .await,
         Err(ShortCodeUseError::NotFound)
     );
+
+    let longest = alice
+        .app
+        .short_codes()
+        .create_space_code(
+            &registry,
+            &join_link_text(0x15),
+            NOW_MS + 30 * DAY_MS,
+            NOW_MS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(longest.expires_at_ms, NOW_MS + 7 * DAY_MS);
 }
 
 /// Plan slice FF1: the kept codes outlive the app, and republishing brings
 /// them back after the relay let them lapse; an expired Space code is
-/// forgotten instead.
+/// forgotten instead, and a short friend code past its day is made anew.
 #[tokio::test]
 async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     let alice = local_account(ALICE_WORDS, "ff1-restart-alice", 17).await;
@@ -571,7 +793,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     let friend = alice
         .app
         .short_codes()
-        .friend_code(&registry, &alice.invite())
+        .friend_code(&registry, &alice.invite(), NOW_MS)
         .await
         .unwrap();
     let lasting = alice
@@ -596,7 +818,11 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     let codes = reopened.short_codes();
-    assert_eq!(codes.current_friend_code(), Ok(Some(friend)));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(friend)));
+    assert_eq!(
+        codes.space_codes(lasting.room_id, NOW_MS).unwrap(),
+        vec![lasting]
+    );
     assert!(codes.has_codes().unwrap());
 
     registry.clear();
@@ -605,14 +831,17 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     assert_eq!(report.expired, 1);
     assert_eq!(report.published, 2);
     assert_eq!(report.failed, 0);
+    assert!(report.renewed_friend_code);
     assert_eq!(
         codes.space_codes(lasting.room_id, later).unwrap(),
         vec![lasting]
     );
     assert!(codes.space_codes(brief.room_id, later).unwrap().is_empty());
+    let renewed = codes.current_friend_code(later).unwrap().unwrap();
+    assert_ne!(renewed, friend);
     assert!(matches!(
-        codes.resolve(&registry, &friend.display(), later).await,
-        Ok(ResolvedShortCode::FriendInvite(_))
+        codes.resolve(&registry, &renewed.display(), later).await,
+        Ok(ResolvedShortCode::FriendInvite { .. })
     ));
     assert!(matches!(
         codes
@@ -622,6 +851,26 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     ));
 }
 
+/// R-FRIEND-1: the unbound codes of the old `short-codes.v1` file are not
+/// read, so an app that kept some starts with none and makes bound ones,
+/// leaving the old file as it was.
+#[tokio::test]
+async fn an_old_short_codes_file_is_left_unread() {
+    let alice = local_account(ALICE_WORDS, "rf1-v1-alice", 79).await;
+    let old = alice.directory.path().join("short-codes.v1");
+    let old_bytes = b"hubsc1 is not a v2 book".to_vec();
+    std::fs::write(&old, &old_bytes).unwrap();
+    let codes = alice.app.short_codes();
+    assert!(!codes.has_codes().unwrap());
+    let registry = MemoryShortCodeRegistry::default();
+    codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
+    assert!(codes.has_codes().unwrap());
+    assert_eq!(std::fs::read(&old).unwrap(), old_bytes);
+}
+
 /// Plan slice FF1: rotating the friend code keeps only the new one: once the
 /// relay lets the old records lapse, only the new code resolves.
 #[tokio::test]
@@ -629,13 +878,16 @@ async fn a_rotated_friend_code_replaces_the_old_one() {
     let alice = local_account(ALICE_WORDS, "ff1-rotate-alice", 19).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let old = codes.friend_code(&registry, &alice.invite()).await.unwrap();
+    let old = codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
     let new = codes
-        .rotate_friend_code(&registry, &alice.invite())
+        .rotate_friend_code(&registry, &alice.invite(), NOW_MS)
         .await
         .unwrap();
     assert_ne!(old, new);
-    assert_eq!(codes.current_friend_code(), Ok(Some(new)));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(new)));
 
     registry.clear();
     codes.republish(&registry, NOW_MS).await.unwrap();
@@ -661,8 +913,13 @@ async fn a_request_by_an_invite_resolved_before_a_rotation_still_arrives() {
     let bob = local_account(BOB_WORDS, "t33-rotate-bob", 67).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let old = codes.friend_code(&registry, &alice.invite()).await.unwrap();
-    let ResolvedShortCode::FriendInvite(resolved) = bob
+    let old = codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    } = bob
         .app
         .short_codes()
         .resolve(&registry, &old.display(), NOW_MS)
@@ -673,7 +930,7 @@ async fn a_request_by_an_invite_resolved_before_a_rotation_still_arrives() {
     };
 
     codes
-        .rotate_friend_code(&registry, &alice.invite())
+        .rotate_friend_code(&registry, &alice.invite(), NOW_MS)
         .await
         .unwrap();
     registry.clear();
@@ -704,7 +961,10 @@ async fn the_friend_code_follows_the_card_to_a_new_mailbox() {
     let bob = local_account(BOB_WORDS, "t33-follow-bob", 59).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let code = codes.friend_code(&registry, &alice.invite()).await.unwrap();
+    let code = codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
     assert!(
         !codes.follow_current_card(&alice.device, NOW_MS).unwrap(),
         "the kept code already stands for the current card"
@@ -730,7 +990,10 @@ async fn the_friend_code_follows_the_card_to_a_new_mailbox() {
         .resolve(&registry, &code.display(), NOW_MS)
         .await
         .unwrap();
-    let ResolvedShortCode::FriendInvite(resolved) = resolved else {
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    } = resolved
+    else {
         panic!("a friend code stands for a friend invite");
     };
     assert_eq!(resolved.card(), &moved);
@@ -752,7 +1015,10 @@ async fn a_card_past_two_kilobytes_is_shared_without_its_proof_and_still_befrien
     let bob = local_account(BOB_WORDS, "t33-large-bob", 61).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let code = codes.friend_code(&registry, &alice.invite()).await.unwrap();
+    let code = codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
 
     let large = rotated_card(&alice, 2, 0x5d, padding_relay_urls(&alice));
     assert!(encode_canonical_body(&large).unwrap().len() > QR_HUB_CARD_PAYLOAD_BYTES);
@@ -766,7 +1032,10 @@ async fn a_card_past_two_kilobytes_is_shared_without_its_proof_and_still_befrien
         .resolve(&registry, &code.display(), NOW_MS)
         .await
         .unwrap();
-    let ResolvedShortCode::FriendInvite(resolved) = resolved else {
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    } = resolved
+    else {
         panic!("a friend code stands for a friend invite");
     };
     let shared = resolved.card();
@@ -812,7 +1081,14 @@ async fn codes_fail_as_they_should() {
     let alice = local_account(ALICE_WORDS, "ff1-fail-alice", 23).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    for malformed in ["", "7K2P-9QX", "7K2P-9QXU", "hubjoin1:AAAA"] {
+    for malformed in [
+        "",
+        "7K2P-9QXM",
+        "4XH2K-9MQ7",
+        "4XH2K-9MQ7U",
+        "hubjoin1:AAAA",
+        "hubcode1:AAAA",
+    ] {
         assert_eq!(
             codes.resolve(&registry, malformed, NOW_MS).await,
             Err(ShortCodeUseError::Malformed),
@@ -820,18 +1096,24 @@ async fn codes_fail_as_they_should() {
         );
     }
     assert_eq!(
-        codes.resolve(&registry, "7K2P-9QXM", NOW_MS).await,
+        codes.resolve(&registry, "4XH2K-9MQ7R", NOW_MS).await,
         Err(ShortCodeUseError::NotFound)
     );
 
     // Records sealed under one code, published under another's keys.
-    let sealed_under = ShortCode::parse("7K2P-9QXM").unwrap();
-    let published_under = ShortCode::parse("7K2P-9QXN").unwrap();
+    let publisher = ShortCodePublisher::generate(&mut PatternEntropy(1)).unwrap();
+    let sealed_under = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    let published_under = ShortCode::parse("4XH2K-9MQ7S").unwrap();
     let chunks = seal_short_ticket(
         &sealed_under,
-        ShortTicketKind::SpaceJoin,
-        b"ticket",
-        None,
+        &[0x11; 16],
+        &publisher,
+        &ShortTicket {
+            kind: ShortTicketKind::SpaceJoin,
+            ticket: b"ticket",
+            label: None,
+            expires_at_ms: Some(NOW_MS + DAY_MS),
+        },
         &mut PatternEntropy(1),
     )
     .unwrap();
@@ -841,13 +1123,13 @@ async fn codes_fail_as_they_should() {
         .await
         .unwrap();
     assert_eq!(
-        codes.resolve(&registry, "7K2P-9QXN", NOW_MS).await,
+        codes.resolve(&registry, "4XH2K-9MQ7S", NOW_MS).await,
         Err(ShortCodeUseError::Unreadable)
     );
 
     registry.set_unreachable(true);
     assert_eq!(
-        codes.resolve(&registry, "7K2P-9QXM", NOW_MS).await,
+        codes.resolve(&registry, "4XH2K-9MQ7R", NOW_MS).await,
         Err(ShortCodeUseError::Unreachable)
     );
     assert_eq!(
@@ -873,6 +1155,26 @@ async fn codes_fail_as_they_should() {
             .await,
         Err(ShortCodeUseError::Expired)
     );
+}
+
+/// Names `local`'s profile `name`, as the account view a friend code's
+/// label comes from shows it.
+fn name_profile(local: &LocalAccount, name: &str) {
+    local
+        .app
+        .profile_authoring()
+        .set(
+            &local.device,
+            crate::ProfileUpdate {
+                display_name: BoundedString::new(name.to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            NOW_MS - 1_000,
+        )
+        .unwrap();
 }
 
 /// `from` sends `to` a friend request by `card`, `to`'s card as `from` holds

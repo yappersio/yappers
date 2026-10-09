@@ -10,13 +10,17 @@ import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { ShortCodeCard } from "../shortCodes/ShortCodeCard";
 
 import { useFriendCodeMasked } from "./friendCodeMask";
-import { loadFriendCode, rotateFriendCode, useFriendCode } from "./friendCodeStore";
-
-const QR_DIALOG_SIZE = 240;
+import {
+  FRIEND_CODE_REFRESH_MS,
+  loadFriendCode,
+  refreshFriendCode,
+  rotateFriendCode,
+  useFriendCode,
+} from "./friendCodeStore";
+import { PermanentFriendCodeQr } from "./PermanentFriendCodeQr";
 
 /**
  * Change code's confirmation (pure): the old code stops working, so anyone
@@ -40,11 +44,13 @@ export function changeFriendCodeRequest(
 }
 
 /**
- * "Your friend code" (plan slice FF1): the personal code (`XXXXX-XXXXX`)
- * others type into Add person, with Copy code, Show QR (a dialog) and Change
- * code behind its confirmation. Opening People or Home reads it once per
- * account (which also lets Space member cards carry it) once the network
- * runs. While the network starts, and while the code is made, the look's
+ * "Your friend code" (plan slice FF1, R-FRIEND-1): the day's short code
+ * (`XXXXX-XXXXX`) others type into Add person, with Copy code, Show QR (a
+ * dialog with the permanent friend code, `PermanentFriendCodeQr`, which is
+ * never typed) and Change code behind its confirmation. Opening People or
+ * Home reads it once per account (which also lets Space member cards carry
+ * it) once the network runs, and again quietly as its day runs out. While
+ * the network starts, and while the code is made, the look's
  * `NetworkLoader` stands in (C27); only a real failure says why, with Try
  * again. `showTitle` false leaves the title to a surrounding panel
  * (Home); `compact` (People's narrow nav) keeps every action on one line,
@@ -78,6 +84,10 @@ export function FriendCodeCard({
   useEffect(() => {
     if (network !== "connecting") void loadFriendCode(accountId);
   }, [accountId, network]);
+  useEffect(() => {
+    const timer = setInterval(() => void refreshFriendCode(accountId), FRIEND_CODE_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [accountId]);
 
   // A share closes the QR dialog for good: it does not come back by itself when the share ends.
   useEffect(() => {
@@ -180,21 +190,7 @@ export function FriendCodeCard({
           title={text.friendCodeQrTitle}
           closeLabel={messages.common.close}
         >
-          <div data-scope="short-code" data-part="qr-dialog"
-            className="hub-has-scope hub-scope-short-code hub-has-part hub-part-qr-dialog"
-          >
-            <HubQrFrame value={code} label={text.codeQr(code)} size={QR_DIALOG_SIZE} />
-            <p data-scope="short-code" data-part="code" translate="no"
-              className="hub-has-scope hub-scope-short-code hub-has-part hub-part-code"
-            >
-              {code}
-            </p>
-            <p data-scope="short-code" data-part="caption" data-type="caption"
-              className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
-            >
-              {text.friendCodeQrDetail}
-            </p>
-          </div>
+          <PermanentFriendCodeQr accountId={accountId} />
         </HubDialog>
       </>
     );

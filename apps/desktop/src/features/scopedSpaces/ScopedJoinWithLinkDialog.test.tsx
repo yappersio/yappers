@@ -25,7 +25,7 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 vi.mock("./scopedMemberActions", () => ({ redeemScopedLinkAction: vi.fn() }));
 
 const SPACE_ID = "a".repeat(64);
-const CODE = "7K2P-9QXM";
+const CODE = "7K2P9-QXMAB";
 const TEXT = enCatalog.scopedSpaces;
 const redeem = vi.mocked(redeemScopedLinkAction);
 
@@ -71,18 +71,18 @@ beforeEach(() => {
 
 describe("the join dialog's steps", () => {
   it("starts each opening from the prefill, grouped, and forgets what a request left", () => {
-    expect(stateAfter([{ kind: "open", prefill: "7k2p9qxm" }])).toEqual({
+    expect(stateAfter([{ kind: "open", prefill: "7k2p9qxmab" }])).toEqual({
       ...JOIN_DIALOG_START,
       link: CODE,
     });
-    const left = waiting(typed("7k2p9qxm", "Ada"), 2);
+    const left = waiting(typed("7k2p9qxmab", "Ada"), 2);
     expect(left).toMatchObject({ pending: true, stillWaiting: true });
     expect(stateAfter([{ kind: "open", prefill: "" }], left)).toEqual(JOIN_DIALOG_START);
   });
 
   it("shows a typed code grouped, its dash included, and a long link as pasted", () => {
-    expect(typed("7k2p-").link).toBe("7K2P-");
-    expect(typed("7k2p-9").link).toBe("7K2P-9");
+    expect(typed("7k2p9-").link).toBe("7K2P9-");
+    expect(typed("7k2p9-q").link).toBe("7K2P9-Q");
     expect(typed("hubjoin1:AbC-d_e").link).toBe("hubjoin1:AbC-d_e");
   });
 
@@ -93,7 +93,7 @@ describe("the join dialog's steps", () => {
   });
 
   it("goes pending on the first request, and is still waiting once a check finds it so", () => {
-    const sent = waiting(typed("7k2p9qxm"));
+    const sent = waiting(typed("7k2p9qxmab"));
     expect(sent).toMatchObject({ pending: true, stillWaiting: false, link: CODE });
     const checked = waiting(sent);
     expect(checked).toMatchObject({ pending: true, stillWaiting: true, link: CODE });
@@ -101,7 +101,7 @@ describe("the join dialog's steps", () => {
   });
 
   it("takes no typing while a request waits, for its fields are not on screen", () => {
-    const sent = waiting(typed("7k2p9qxm", "Ada"));
+    const sent = waiting(typed("7k2p9qxmab", "Ada"));
     const typing: JoinDialogAction[] = [
       { kind: "link", value: "other" },
       { kind: "name", value: "Bo" },
@@ -112,7 +112,7 @@ describe("the join dialog's steps", () => {
 
 describe("the join form", () => {
   it("asks for the code or link and a display name under Join", () => {
-    const html = render(typed("7k2p9qxm"));
+    const html = render(typed("7k2p9qxmab"));
     expect(html).toContain("Invite code or link");
     expect(html).toContain("Name for the owner");
     expect(html).toContain(CODE);
@@ -128,7 +128,7 @@ describe("a pending request", () => {
       .mockResolvedValueOnce({ outcome: "joined", spaceId: SPACE_ID });
 
     // Join sends the request, and it waits for approval.
-    const form = typed("7k2p9qxm", " Ada ");
+    const form = typed("7k2p9qxmab", " Ada ");
     await expect(attemptScopedJoin(form, enCatalog)).resolves.toEqual({ kind: "pending" });
     const state = waiting(form);
 
@@ -158,7 +158,7 @@ describe("a pending request", () => {
 
   it("stays pending and says it is still waiting when a check finds no approval yet", async () => {
     redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
-    const sent = waiting(typed("7k2p9qxm"));
+    const sent = waiting(typed("7k2p9qxmab"));
     await expect(attemptScopedJoin(sent, enCatalog)).resolves.toEqual({ kind: "pending" });
     const html = render(waiting(sent));
     expect(html).toContain("Still waiting for approval.");
@@ -178,7 +178,7 @@ describe("a pending request", () => {
 
   it("shows a failed check in the dialog and stays pending: no field is there for it", async () => {
     redeem.mockResolvedValue({ outcome: "error", errorCode: "code_expired" });
-    const sent = waiting(typed("7k2p9qxm"));
+    const sent = waiting(typed("7k2p9qxmab"));
     await expect(attemptScopedJoin(sent, enCatalog)).resolves.toEqual({
       kind: "failed",
       message: TEXT.errorMessage("code_expired"),
@@ -188,19 +188,19 @@ describe("a pending request", () => {
   });
 
   it("offers Onayı kontrol et in Turkish, and its note names the button", () => {
-    const html = render(waiting(typed("7k2p9qxm")), "tr");
+    const html = render(waiting(typed("7k2p9qxmab")), "tr");
     expect(byRole(html, "button", "Onayı kontrol et")).not.toBeNull();
     expect(textContent(parseMarkup(html))).toContain(trCatalog.scopedSpaces.joinRequestPending);
     expect(trCatalog.scopedSpaces.joinRequestPending).toContain("Onayı kontrol et");
     expect(html).not.toContain("Check approval");
-    expect(render(waiting(typed("7k2p9qxm"), 2), "tr")).toContain("Hâlâ onay bekleniyor.");
+    expect(render(waiting(typed("7k2p9qxmab"), 2), "tr")).toContain("Hâlâ onay bekleniyor.");
   });
 });
 
 describe("attemptScopedJoin", () => {
   it("sends the note cleaned and trimmed, and a blank one as none", async () => {
     redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
-    const form = stateAfter([{ kind: "note", value: "  Hi\r\nAda\tsent me  " }], typed("7k2p9qxm"));
+    const form = stateAfter([{ kind: "note", value: "  Hi\r\nAda\tsent me  " }], typed("7k2p9qxmab"));
     await attemptScopedJoin(form, enCatalog);
     expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, "Hi\nAda sent me");
     await attemptScopedJoin(stateAfter([{ kind: "note", value: " \n " }], form), enCatalog);
@@ -232,14 +232,14 @@ describe("attemptScopedJoin", () => {
 
   it("redeems the trimmed text and sends the name only when there is one", async () => {
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
-    await attemptScopedJoin(typed(" 7k2p9qxm ", "  "), enCatalog);
+    await attemptScopedJoin(typed(" 7k2p9qxmab ", "  "), enCatalog);
     expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
     await attemptScopedJoin(typed("hubinvite1:x", " Ada "), enCatalog);
     expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "hubinvite1:x", "Ada", null);
   });
 
   it("puts a code's own failures in the code field while it is on screen", async () => {
-    const form = typed("7k2p9qxm");
+    const form = typed("7k2p9qxmab");
     const own = ["code_malformed", "code_not_found", "code_expired", "code_unreachable"];
     for (const errorCode of own) {
       redeem.mockResolvedValueOnce({ outcome: "error", errorCode });
@@ -258,7 +258,7 @@ describe("attemptScopedJoin", () => {
 
   it("puts every other failure in the dialog", async () => {
     redeem.mockResolvedValue({ outcome: "error", errorCode: "scoped_network_unavailable" });
-    await expect(attemptScopedJoin(typed("7k2p9qxm"), enCatalog)).resolves.toEqual({
+    await expect(attemptScopedJoin(typed("7k2p9qxmab"), enCatalog)).resolves.toEqual({
       kind: "failed",
       message: TEXT.errorMessage("scoped_network_unavailable"),
     });

@@ -68,12 +68,14 @@
 //!
 //! ## The friend code
 //!
-//! Plan slice FF1: this device's card carries its personal short friend
-//! code when it keeps one (`crate::short_codes`), so any member can send it
-//! a friend request in one click, as on Discord
+//! Plan slice FF1: this device's card carries its current short friend
+//! code when it keeps a live one (`crate::short_codes`), so any member can
+//! send it a friend request in one click, as on Discord
 //! ([`ScopedRoomUseCases::member_friend_code`]). Anyone in a shared Space
 //! can therefore ask to be its friend; the code opens only the friend
-//! invite it already hands out, and rotating it stops the old one.
+//! invite it already hands out, is bound to this device's publisher key
+//! (R-FRIEND-1), and lives a day: the republisher makes it anew and sends
+//! the card again. The permanent friend code is never on a card.
 //!
 //! ## Removal
 //!
@@ -1055,7 +1057,7 @@ fn local_card(
         profile_revision: profile.revision,
         display_name: profile.display_name,
         issued_at_ms: now_ms,
-        friend_code: local_friend_code(app),
+        friend_code: local_friend_code(app, now_ms),
         ext: MemberCardExt {
             photo,
             ..MemberCardExt::default()
@@ -1081,10 +1083,10 @@ fn local_photo(app: &HubApp, account_id: AccountId) -> Option<(ProfileSmallAvata
     Some((avatar, photo))
 }
 
-/// Plan slice FF1: the personal friend code this device keeps, as a card
-/// carries it.
-fn local_friend_code(app: &HubApp) -> Option<MemberFriendCode> {
-    let code = app.short_codes().current_friend_code().ok().flatten()?;
+/// Plan slice FF1: the short friend code this device keeps, live at
+/// `now_ms`, as a card carries it.
+fn local_friend_code(app: &HubApp, now_ms: u64) -> Option<MemberFriendCode> {
+    let code = app.short_codes().current_friend_code(now_ms).ok().flatten()?;
     MemberFriendCode::new(code.as_str().as_bytes().try_into().ok()?)
 }
 

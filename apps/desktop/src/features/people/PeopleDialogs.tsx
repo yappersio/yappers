@@ -6,7 +6,7 @@ import {
   type AppSnapshot,
   type FriendControlResponse,
 } from "../../bridge/backend";
-import { requestFriendByCode } from "../../bridge/shortCodesBridge";
+import { requestFriendByCode, resolveShortCode } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import type { MessageCatalog } from "../../i18n/types";
@@ -17,6 +17,7 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
@@ -25,6 +26,13 @@ import {
   isInlineCodeError,
   parseInviteInput,
 } from "../shortCodes/shortCode";
+import {
+  accountFingerprint,
+  friendCodeLookup,
+  friendCodeToLookUp,
+  previewStillShown,
+  type FriendCodePreview,
+} from "./friendCodePreview";
 import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
 
 interface DialogStateProps {
@@ -105,6 +113,7 @@ export function FriendRequestModal({
 
   return (
     <AddFriendDialog
+      ownAccountId={accountId}
       scanTargetKey={`${accountId}:${sessionId}`}
       busy={request.phase === "pending"}
       errorCode={request.phase === "failed" ? request.errorCode : null}
@@ -163,27 +172,34 @@ export function FriendInviteQrDialog({
 }
 
 /**
- * Add person (design-system 10.11, plan slice FF1): a `HubFormDialog` md
- * with one field for a friend code or a long friend invite. A code shows
- * uppercased and grouped as it is typed (`formatShortCodeInput`) and goes
- * out through `request_friend_by_code`; anything else is a long invite
+ * Add person (design-system 10.11, plan slice FF1, R-FRIEND-1): a
+ * `HubFormDialog` md with one field for a friend code, a friend link or a
+ * long friend invite. A code shows uppercased and grouped as it is typed
+ * (`formatShortCodeInput`). A short code or a friend link is looked up first
+ * (Find, `resolve_short_code`): the dialog shows who it stands for -- avatar,
+ * signed name and account -- and Send request then goes out through
+ * `request_friend_by_code`, naming that account (`friendCodePreview`); any
+ * edit of the field drops the preview. A long invite goes out at once
  * (`request_friend`). A code's own failures (malformed, not found, expired,
- * the registry unreachable, a Space code) sit in the field's message line,
- * every other failure in the dialog's feedback; Send request shows busy.
- * The text stays after a failure, so a typo can be fixed. While the network
- * starts, the feedback is the look's `NetworkLoader` and Send request waits
- * for it (C27); a refusal that only said so is not shown as an error.
+ * the registry unreachable, a Space code, one's own code, a code that now
+ * leads elsewhere) sit in the field's message line, every other failure in
+ * the dialog's feedback; Find and Send request show busy. The text stays
+ * after a failure, so a typo can be fixed. While the network starts, the
+ * feedback is the look's `NetworkLoader` and the action waits for it (C27);
+ * a refusal that only said so is not shown as an error.
  */
 export function AddFriendDialog({
   busy,
   errorCode,
   onClose,
   onSubmit,
+  ownAccountId,
   initialCode = "",
   origin,
   scanTargetKey = "",
 }: DialogStateProps & {
   onSubmit(request: (displayName: string) => Promise<FriendControlResponse>): Promise<void>;
+  ownAccountId: string;
   initialCode?: string;
   origin?: string;
   scanTargetKey?: string;
@@ -191,11 +207,19 @@ export function AddFriendDialog({
   const { messages } = useI18n();
   const text = messages.people;
   const codes = messages.shortCodes;
-  const [code, setCode] = useState(() => formatShortCodeInput(initialCode, "friend"));
+  const [code, setCode] = useState(() => formatShortCodeInput(initialCode));
+  const [preview, setPreview] = useState<FriendCodePreview | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  // A look-up answers only the text it was asked for; each edit starts a new one.
+  const lookupGeneration = useRef(0);
   const [localError, setLocalError] = useState<string | null>(null);
   // A failure belongs to the text it was sent with; editing clears it.
   const [shownErrorCode, setShownErrorCode] = useState<string | null>(null);
-  useEffect(() => setShownErrorCode(errorCode), [errorCode]);
+  useEffect(() => {
+    setShownErrorCode(errorCode);
+    // A code that now leads elsewhere is looked up again before anything goes out.
+    if (errorCode === "code_target_changed") setPreview(null);
+  }, [errorCode]);
   const fieldError =
     localError ??
     (shownErrorCode !== null && isInlineCodeError(shownErrorCode)
@@ -209,22 +233,56 @@ export function AddFriendDialog({
       ? shownErrorCode
       : null;
 
-  async function submit(): Promise<FormSubmitResult> {
-    const input = parseInviteInput(code);
-    switch (input.kind) {
-      case "empty":
-        setLocalError(codes.friendFieldRequired);
-        return undefined;
-      case "malformed":
-        setLocalError(text.error("code_malformed"));
-        return undefined;
-      case "code":
-        await onSubmit((displayName) => requestFriendByCode(input.code, displayName));
-        return undefined;
-      case "long":
-        await onSubmit((displayName) => requestFriend(input.text, displayName));
-        return undefined;
+  function edited(value: string) {
+    setCode(formatShortCodeInput(value));
+    setPreview(null);
+    lookupGeneration.current += 1;
+    setLookingUp(false);
+    setLocalError(null);
+    setShownErrorCode(null);
+  }
+
+  async function lookUp(lookupCode: string) {
+    lookupGeneration.current += 1;
+    const generation = lookupGeneration.current;
+    setLookingUp(true);
+    try {
+      const looked = friendCodeLookup(lookupCode, await resolveShortCode(lookupCode), ownAccountId);
+      if (generation !== lookupGeneration.current) return;
+      if (looked.kind === "preview") setPreview(looked.preview);
+      else setShownErrorCode(looked.errorCode);
+    } catch (error) {
+      if (generation === lookupGeneration.current) setShownErrorCode(commandErrorCode(error));
+    } finally {
+      if (generation === lookupGeneration.current) setLookingUp(false);
     }
+  }
+
+  const input = parseInviteInput(code);
+  const lookupCode = friendCodeToLookUp(input);
+  const shown = previewStillShown(preview, input) ? preview : null;
+
+  async function submit(): Promise<FormSubmitResult> {
+    if (input.kind === "empty") {
+      setLocalError(codes.friendFieldRequired);
+      return undefined;
+    }
+    if (input.kind === "malformed") {
+      setLocalError(text.error("code_malformed"));
+      return undefined;
+    }
+    if (input.kind === "long" && lookupCode === null) {
+      const invite = input.text;
+      await onSubmit((displayName) => requestFriend(invite, displayName));
+      return undefined;
+    }
+    if (lookupCode === null) return undefined;
+    if (shown === null) {
+      await lookUp(lookupCode);
+      return undefined;
+    }
+    await onSubmit((displayName) => requestFriendByCode(shown.code, displayName, shown.accountId));
+    return undefined;
   }
 
   return (
@@ -234,8 +292,8 @@ export function AddFriendDialog({
       title={text.addFriend}
       size="md"
       dirty={code.trim() !== ""}
-      busy={busy}
-      submitLabel={text.sendRequest}
+      busy={busy || lookingUp}
+      submitLabel={lookupCode !== null && shown === null ? codes.findPerson : text.sendRequest}
       submitDisabled={code.trim() === "" || connecting}
       feedback={
         connecting ? (
@@ -257,9 +315,7 @@ export function AddFriendDialog({
           data-short-code-input=""
           value={code}
           onChange={(event) => {
-            setCode(formatShortCodeInput(event.target.value, "friend"));
-            setLocalError(null);
-            setShownErrorCode(null);
+            edited(event.target.value);
             // The reformatted text would put the caret at the end of the code.
             keepShortCodeCaret(event.target);
           }}
@@ -269,9 +325,35 @@ export function AddFriendDialog({
           maxLength={2_749}
         />
       </HubField>
-      <MobileQrScanButton kind="friend" targetKey={scanTargetKey} disabled={busy} onValue={(value) => {
-        setCode(formatShortCodeInput(value, "friend")); setLocalError(null); setShownErrorCode(null);
-      }} />
+      {shown !== null && (
+        <div data-scope="people-code-preview" data-part="root"
+          className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-root"
+        >
+          <HubAvatar seed={shown.accountId} name={shown.displayName ?? ""} size="2xl" standalone={false} />
+          <div data-scope="people-code-preview" data-part="who"
+            className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-who"
+          >
+            <p data-scope="people-code-preview" data-part="name"
+              data-empty={shown.displayName === null ? "" : undefined}
+              className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-name"
+            >
+              {shown.displayName ?? codes.previewUnnamed}
+            </p>
+            <p data-scope="people-code-preview" data-part="account" translate="no" data-type="caption"
+              className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-account"
+            >
+              {accountFingerprint(shown.accountId)}
+            </p>
+          </div>
+          <p data-scope="people-code-preview" data-part="question" data-type="caption"
+            className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-question"
+          >
+            {codes.previewQuestion}
+          </p>
+        </div>
+      )}
+      <MobileQrScanButton kind="friend" targetKey={scanTargetKey} disabled={busy || lookingUp}
+        onValue={edited} />
     </HubFormDialog>
   );
 }

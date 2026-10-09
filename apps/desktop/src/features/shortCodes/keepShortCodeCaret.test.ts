@@ -32,8 +32,8 @@ function fakeField(typed: string, caret: number) {
   return {
     field,
     setSelectionRange,
-    reformat(kind: "friend" | "space") {
-      field.value = formatShortCodeInput(field.value, kind);
+    reformat() {
+      field.value = formatShortCodeInput(field.value);
       field.selectionStart = field.value.length;
       field.selectionEnd = field.value.length;
     },
@@ -50,7 +50,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
     // ABCDE-FGH with an X typed after C: the field shows ABCXD-EFGH and the caret sits at the end.
     const { field, reformat, setSelectionRange } = fakeField("ABCXDE-FGH", 4);
     keepShortCodeCaret(field, () => field);
-    reformat("friend");
+    reformat();
     expect(field.selectionStart).toBe(10);
     await afterTheFramework();
     expect(setSelectionRange).toHaveBeenCalledWith(4, 4);
@@ -60,7 +60,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
   it("puts the caret back where a character was deleted from the middle", async () => {
     const { field, reformat, setSelectionRange } = fakeField("ABDE-FGHJK", 2);
     keepShortCodeCaret(field, () => field);
-    reformat("friend");
+    reformat();
     await afterTheFramework();
     expect(setSelectionRange).toHaveBeenCalledWith(2, 2);
   });
@@ -69,7 +69,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
     // A space typed inside a group shows as nothing: the text is what it was, the caret is at the end.
     const { field, reformat, setSelectionRange } = fakeField("AB CD", 3);
     keepShortCodeCaret(field, () => field);
-    reformat("friend");
+    reformat();
     expect(field.value).toBe("ABCD");
     await afterTheFramework();
     expect(setSelectionRange).toHaveBeenCalledWith(2, 2);
@@ -78,7 +78,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
   it("leaves a caret that is right alone: typing at the end sets nothing", async () => {
     const { field, reformat, setSelectionRange } = fakeField("ABCDEF", 6);
     keepShortCodeCaret(field, () => field);
-    reformat("friend");
+    reformat();
     expect(field.value).toBe("ABCDE-F");
     await afterTheFramework();
     // The caret is at the end of the reformatted text, after the F: where it belongs.
@@ -88,7 +88,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
   it("does not move the caret of a field the person has left", async () => {
     const { field, reformat, setSelectionRange } = fakeField("ABCXDE-FGH", 4);
     keepShortCodeCaret(field, () => null);
-    reformat("friend");
+    reformat();
     await afterTheFramework();
     expect(setSelectionRange).not.toHaveBeenCalled();
   });
@@ -96,7 +96,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
   it("does not touch a field that left the page meanwhile", async () => {
     const { field, reformat, setSelectionRange } = fakeField("ABCXDE-FGH", 4);
     keepShortCodeCaret(field, () => field);
-    reformat("friend");
+    reformat();
     field.isConnected = false;
     await afterTheFramework();
     expect(setSelectionRange).not.toHaveBeenCalled();
@@ -115,7 +115,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
     const { field, setSelectionRange } = fakeField(invite, 4);
     keepShortCodeCaret(field, () => field);
     // The formatting leaves a long invite as typed; the framework sets nothing, the caret stays.
-    field.value = formatShortCodeInput(field.value, "space");
+    field.value = formatShortCodeInput(field.value);
     await afterTheFramework();
     expect(field.value).toBe(invite);
     expect(setSelectionRange).not.toHaveBeenCalled();
@@ -124,7 +124,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
   it("moves the caret once, however long the framework takes to settle", async () => {
     const { field, reformat, setSelectionRange } = fakeField("ABCXDE-FGH", 4);
     keepShortCodeCaret(field, () => field);
-    reformat("friend");
+    reformat();
     await afterTheFramework();
     await afterTheFramework();
     expect(setSelectionRange).toHaveBeenCalledTimes(1);

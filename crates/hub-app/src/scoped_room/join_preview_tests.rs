@@ -275,7 +275,7 @@ async fn the_local_state_settles_members_foreign_and_expired_links() {
             "{input:?}"
         );
     }
-    let code = invitee.offline("ABCD-EFGH", now).await;
+    let code = invitee.offline("ABCDE-FGHJK", now).await;
     assert_eq!(code.status, ScopedJoinPreviewStatus::Unreachable);
 }
 

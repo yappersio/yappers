@@ -6,7 +6,7 @@ const answer = (name: string): ScopedJoinPreview => ({ status: "open", spaceId: 
   linkKind: "join", linkText: "hubjoin1:AAAA", hintedName: null,
   details: { spaceName: name, memberCount: 7, onlineCount: null, inviterName: "Ada",
     admission: "approval", expiresAtMs: null } });
-function setup(input = "7K2P-9QXM") {
+function setup(input = "7K2P9-QXMAB") {
   vi.useFakeTimers(); let owned = true;
   const pending: Array<{ resolve(value: ScopedJoinPreview): void; reject(error: unknown): void }> = [];
   const load = vi.fn(() => new Promise<ScopedJoinPreview>((resolve, reject) => pending.push({ resolve, reject })));
@@ -19,7 +19,7 @@ afterEach(() => vi.useRealTimers());
 describe("join dialog preview ownership", () => {
   it("does not fetch incomplete or empty codes; groups a complete code", () => {
     for (const text of ["", "7K2P", "abc"]) expect(joinPreviewInput(text)).toBeNull();
-    expect(joinPreviewInput("7k2p9qxm")).toBe("7K2P-9QXM");
+    expect(joinPreviewInput("7k2p9qxmab")).toBe("7K2P9-QXMAB");
     expect(joinPreviewInput("hubjoin1:AAAA")).toBe("hubjoin1:AAAA");
     const link = `hubjoin1:${"A".repeat(40)}`;
     expect(joinPreviewInput(`iroh-hub://spaces/join?link=${encodeURIComponent(link)}`)).toBe(link);
@@ -29,15 +29,15 @@ describe("join dialog preview ownership", () => {
     const { controller, load } = setup("");
     controller.setInput("7K2P"); await vi.advanceTimersByTimeAsync(500);
     expect(load).not.toHaveBeenCalled();
-    controller.setInput("7k2p9qxm"); await vi.advanceTimersByTimeAsync(299);
+    controller.setInput("7k2p9qxmab"); await vi.advanceTimersByTimeAsync(299);
     expect(load).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P-9QXM", true);
+    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P9-QXMAB", true);
     controller.stop();
   });
   it.each(["success", "failure"])("clears input immediately and ignores the old %s", async (result) => {
     const { controller, pending } = setup(); await vi.advanceTimersByTimeAsync(300);
-    controller.setInput("ABCD-EFGH"); expect(controller.getSnapshot().answer).toBeNull();
+    controller.setInput("ABCDE-FGHJK"); expect(controller.getSnapshot().answer).toBeNull();
     await vi.advanceTimersByTimeAsync(300);
     pending[1]!.resolve(answer("New Space")); await Promise.resolve();
     if (result === "success") pending[0]!.resolve(answer("Old Space"));
