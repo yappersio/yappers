@@ -1023,12 +1023,8 @@ impl Run<'_> {
                 .lab("put the first Space on screen")?;
         }
         let started = Instant::now();
-        let mut warm_operation = None;
         for space in self.spaces {
-            let (operation, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
-            if space.room_id == on_screen.room_id {
-                warm_operation = Some(operation);
-            }
+            let (_, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
             if deliveries.iter().any(Option::is_none) {
                 return Err(LabError::new(format!(
                     "the session graph did not reach every device within {SETTLE_BOUND:?}"
@@ -1087,12 +1083,23 @@ impl Run<'_> {
             .collect();
         let mut probe_records = Vec::new();
         if graft_probe {
-            let operation =
-                warm_operation.ok_or_else(|| LabError::new("missing probe operation"))?;
+            // The warm-up predates presence/idle/measurement and can leave the
+            // 90-second duplicate-verdict window. Such an already-held push is
+            // intentionally silent. Probe the newest measured signed operation
+            // so the fixture requires a real nonempty answer and verdict.
+            let (author_index, operation) = sent
+                .last()
+                .copied()
+                .ok_or_else(|| LabError::new("missing measured probe operation"))?;
             // Ask the actual author, which necessarily holds the signed body and its object.
-            let peer = self.nodes[0].account_id();
+            let peer = self.nodes[author_index].account_id();
             let mut selected = None;
-            for (index, node) in self.nodes.iter().enumerate().skip(1) {
+            for (index, node) in self
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != author_index)
+            {
                 let app = node.app()?;
                 let scope = scope_of(app, on_screen.room_id, operation)?;
                 let signed = app
@@ -1122,7 +1129,7 @@ impl Run<'_> {
                     break;
                 }
             }
-            let (asker_index, topic) =
+            let (asker_index, _topic) =
                 selected.ok_or_else(|| LabError::new("no readable session to probe author"))?;
             // The selected candidate already queued one real control frame.
             // A rotating/closed writer is tried on another node before this
