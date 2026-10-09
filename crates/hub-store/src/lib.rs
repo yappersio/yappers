@@ -298,7 +298,8 @@ pub use outbox::{
 pub use own_account_backup_versions::{
     OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome,
     OwnAccountBackupPreparedPromotion, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
-    OwnAccountBackupVersionRepository, OwnAccountBackupVersionState, durable_account_export_replace,
+    OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
+    durable_account_export_replace,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{

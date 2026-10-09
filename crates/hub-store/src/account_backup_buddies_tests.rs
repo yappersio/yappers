@@ -61,12 +61,7 @@ fn copies_are_held_only_under_mutual_trust_and_a_revocation_drops_them() {
     buddies
         .record_trust(local.account_id(), &statement(&local, owner(), 1, true))
         .unwrap();
-    assert!(
-        !buddies
-            .trust(local.account_id(), owner())
-            .unwrap()
-            .mutual()
-    );
+    assert!(!buddies.trust(local.account_id(), owner()).unwrap().mutual());
     assert!(matches!(
         buddies.hold(local.account_id(), owner(), &base, 10),
         Err(BackupBuddyStoreError::NotTrusted)
@@ -77,14 +72,11 @@ fn copies_are_held_only_under_mutual_trust_and_a_revocation_drops_them() {
             &statement(&owner_root(), local.account_id(), 1, true),
         )
         .unwrap();
-    assert!(
-        buddies
-            .trust(local.account_id(), owner())
-            .unwrap()
-            .mutual()
-    );
+    assert!(buddies.trust(local.account_id(), owner()).unwrap().mutual());
     assert_eq!(
-        buddies.hold(local.account_id(), owner(), &base, 10).unwrap(),
+        buddies
+            .hold(local.account_id(), owner(), &base, 10)
+            .unwrap(),
         HoldOutcome::Installed
     );
     // A statement signed by anyone but its grantor is refused, as is one about strangers.
@@ -124,12 +116,7 @@ fn copies_are_held_only_under_mutual_trust_and_a_revocation_drops_them() {
             &statement(&owner_root(), local.account_id(), 2, false),
         )
         .unwrap();
-    assert!(
-        !buddies
-            .trust(local.account_id(), owner())
-            .unwrap()
-            .mutual()
-    );
+    assert!(!buddies.trust(local.account_id(), owner()).unwrap().mutual());
     assert_eq!(buddies.held(owner()).unwrap(), None);
     assert_eq!(buddies.held_file(owner()).unwrap(), None);
 }
@@ -143,13 +130,17 @@ fn held_copies_only_move_forward_and_conflicts_keep_the_last_valid_copy() {
     let buddies = store.backup_buddies();
     let base = hex_blob(BASE);
     let next = hex_blob(NEXT);
-    buddies.hold(local.account_id(), owner(), &next, 10).unwrap();
+    buddies
+        .hold(local.account_id(), owner(), &next, 10)
+        .unwrap();
     assert!(matches!(
         buddies.hold(local.account_id(), owner(), &base, 11),
         Err(BackupBuddyStoreError::Rollback)
     ));
     assert_eq!(
-        buddies.hold(local.account_id(), owner(), &next, 12).unwrap(),
+        buddies
+            .hold(local.account_id(), owner(), &next, 12)
+            .unwrap(),
         HoldOutcome::AlreadyHeld
     );
     assert_eq!(buddies.held_file(owner()).unwrap().unwrap().1, next);
@@ -185,7 +176,12 @@ fn held_copies_only_move_forward_and_conflicts_keep_the_last_valid_copy() {
         Err(BackupBuddyStoreError::TooLarge)
     ));
     assert_eq!(
-        fresh.backup_buddies().held_file(owner()).unwrap().unwrap().1,
+        fresh
+            .backup_buddies()
+            .held_file(owner())
+            .unwrap()
+            .unwrap()
+            .1,
         base
     );
 }

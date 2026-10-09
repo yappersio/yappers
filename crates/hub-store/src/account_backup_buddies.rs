@@ -120,8 +120,8 @@ impl BackupBuddyRepository<'_> {
         } else {
             return Err(BackupBuddyStoreError::NotInvolved);
         };
-        let encoded = encode_canonical_body(trust)
-            .map_err(|_| BackupBuddyStoreError::Unverified)?;
+        let encoded =
+            encode_canonical_body(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
         let mut write = self
             .store
             .database()
@@ -229,8 +229,8 @@ impl BackupBuddyRepository<'_> {
         if file.len() > MAX_ACCOUNT_BACKUP_BYTES {
             return Err(BackupBuddyStoreError::TooLarge);
         }
-        let verified = verify_account_backup(file, owner)
-            .map_err(|_| BackupBuddyStoreError::Unverified)?;
+        let verified =
+            verify_account_backup(file, owner).map_err(|_| BackupBuddyStoreError::Unverified)?;
         let unsigned = &verified.envelope().unsigned;
         let incoming = HeldBackupMeta {
             owner,
@@ -274,8 +274,11 @@ impl BackupBuddyRepository<'_> {
                 }
                 Some(_) | None => {}
             }
-            meta.insert(owner.as_bytes().as_slice(), encode_meta(&incoming).as_slice())
-                .map_err(StoreError::from)?;
+            meta.insert(
+                owner.as_bytes().as_slice(),
+                encode_meta(&incoming).as_slice(),
+            )
+            .map_err(StoreError::from)?;
         }
         write
             .open_table(schema::BACKUP_HELD_COPIES)
