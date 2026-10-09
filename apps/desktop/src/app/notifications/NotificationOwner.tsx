@@ -29,7 +29,7 @@ import { deviceRevocationState } from "../../features/devices/deviceRevocationSt
 import { createNotificationPriorityOwner } from "./notificationPriorityOwner";
 import { notificationLevelsStore } from "./notificationLevels";
 import { notificationPreferencesStore } from "./notificationPreferences";
-import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { startAndroidNotifications, syncAndroidNotifications } from "../../mobile/androidNotifications";
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
@@ -88,7 +88,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     () =>
       followAppLock((status) => {
         locked.current = status.locked;
-        if (isAndroidRuntime()) syncAndroidNotifications();
+        if (isMobileRuntime()) syncAndroidNotifications();
       }),
     [],
   );
@@ -111,14 +111,14 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   useEffect(() => installAudioPriming(document, () => soundPlayer.prime()), []);
 
   useEffect(() => {
-    if (!isAndroidRuntime()) return;
+    if (!isMobileRuntime()) return;
     return startAndroidNotifications(accountId, () => locked.current, () => ({
       genericTitle: mobileCopy.current.toast.lockedTitle, genericBody: mobileCopy.current.toast.lockedBody,
       hiddenBody: mobileCopy.current.mobileHiddenBody,
       channelName: mobileCopy.current.mobileChannelName, silentChannelName: mobileCopy.current.mobileSilentChannelName,
     }), target => openTargetRef.current(target));
   }, [accountId]);
-  useEffect(() => { if (isAndroidRuntime()) syncAndroidNotifications(); }, [messages.notifications]);
+  useEffect(() => { if (isMobileRuntime()) syncAndroidNotifications(); }, [messages.notifications]);
 
   return null;
 }

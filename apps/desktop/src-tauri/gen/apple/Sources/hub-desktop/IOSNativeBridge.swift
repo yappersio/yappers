@@ -78,8 +78,10 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     let origin = message.frameInfo.securityOrigin
+    let currentURL = webView?.url
     let bundled = origin.protocol == "tauri" && origin.host == "localhost"
-    let dev = origin.protocol == "http" && origin.host == "localhost" && origin.port == 1420
+    let dev = origin.protocol == "http" && origin.port == 1420 &&
+      currentURL?.scheme == origin.protocol && currentURL?.host == origin.host && currentURL?.port == origin.port
     guard message.frameInfo.isMainFrame, bundled || dev,
       let source = message.body as? String, source.utf8.count <= 16_384,
       let data = source.data(using: .utf8),
@@ -115,8 +117,9 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   func acceptOpenURL(_ raw: String) {
     guard raw.utf8.count <= 9_000, let url = URL(string: raw),
       let scheme = url.scheme?.lowercased(), scheme == "iroh-hub" || scheme == "hubjoin1" else { return }
+    let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
     let normalized = scheme == "hubjoin1"
-      ? "iroh-hub://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+      ? "iroh-hub://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: queryValue) ?? "")
       : raw
     if openURLs.count >= 8 { openOverflow = true } else { openURLs.append(normalized) }
     webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:open-url'))")
