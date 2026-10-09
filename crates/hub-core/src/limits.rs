@@ -786,6 +786,13 @@ pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize = ROOM_SCOPED_SESSION_OPS_
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
+/// Minimum framed legacy stub entry is 4 + 77 bytes. A v2 page fits fewer.
+pub const CHECKPOINT_STUB_DETAILS_PER_PAGE: usize = 64 * 1024 / 81;
+const _: () = assert!(
+    64 * 1024 + 32 * 32 + CHECKPOINT_STUB_DETAILS_PER_PAGE * 256 + 128
+        <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
+    "checkpoint pages and their bounded stub details must fit a scoped frame"
+);
 /// P-KEY-BUNDLE: the most bytes one `KeyBundlePart` carries: a whole header, the largest part,
 /// with its extension region.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES: usize =

@@ -2512,6 +2512,17 @@ async fn handle_inbound_frame(
         RoomScopedFrameKind::KeyBundlePart { .. } => Ok(LoopControl::Continue),
         // P-SPACE-CHECKPOINTS SC4: a peer's checkpoint attestations, each
         // kept once it holds (`super::checkpoint`).
+        // SC4c carriers are known, but exact ORIGINAL ancestry is still
+        // required before import/serving from a pruned snapshot is enabled.
+        // Explicit Unsupported preserves the existing full-history fallback.
+        RoomScopedFrameKind::CheckpointPagesRequest(_) => {
+            let _queued = queue.enqueue_required(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unsupported { kind: 52 },
+            })?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::CheckpointPages(_) => Ok(LoopControl::Continue),
         RoomScopedFrameKind::CheckpointAttestations { attestations, .. } => {
             let rooms = app.scoped_rooms();
             for attestation in attestations.as_slice() {
