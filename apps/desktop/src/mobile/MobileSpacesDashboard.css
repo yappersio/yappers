@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-root {
     flex: 0 0 auto; align-self: start; inline-size: 100%; min-inline-size: 0; min-block-size: 0;
     block-size: auto; overflow: visible; padding: var(--mobile-inset, 16px);

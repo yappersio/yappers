@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:has(> [data-mobile-viewer]) { padding: 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-viewer] {
     --_width: 100%; inline-size: 100%; max-inline-size: none;

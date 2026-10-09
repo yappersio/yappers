@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .mobile-settings-page { min-inline-size: 0; inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-settings-page-groups { display: grid; gap: 8px; min-inline-size: 0; }
   :root[data-mobile-runtime] :is(.mobile-settings-page-description,.mobile-settings-group-description) { font: var(--mobile-body); color: var(--hub-text-secondary); margin: 0 0 8px; }

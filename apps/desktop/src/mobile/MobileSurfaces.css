@@ -1,8 +1,8 @@
-@layer hub.a11y {
-  /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
-  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }
-  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { inset-block-start: var(--hub-space-2); inset-inline-end: calc(48px + 2 * var(--hub-space-2)); }
-  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav :is(.hub-scope-space-header.hub-part-top, .hub-scope-space-nav.hub-part-actions) .hub-scope-icon-button.hub-part-root { inline-size: 48px; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; }
+/*
+ * Shared components fitted to the phone (hub.mobile); the drawer's Space header per look
+ * (hub.mobile-skins); the 48 px touch-target minimum (hub.a11y), which outranks every look.
+ */
+@layer hub.mobile {
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-root { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 0 var(--hub-space-1); padding: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-profile { grid-column: 1; grid-row: 1; gap: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; margin: 0; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar { flex: none; inline-size: 32px; block-size: 32px; }
@@ -22,20 +22,9 @@
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-you-tag { display: inline; margin-inline-start: var(--hub-space-2); font: var(--hub-type-caption); }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-tools { position: static; inset: auto; flex: none; opacity: 1; pointer-events: auto; }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-alone { margin-block: var(--hub-space-3); padding-inline: var(--hub-space-3); }
-  :root[data-mobile-runtime] {
-    overscroll-behavior-x: none;
-    --hub-hit-min: 48px;
-    --hub-control-sm: 48px;
-    --hub-control-md: 48px;
-    --hub-control-compact: 48px;
-    --hub-control-default: 48px;
-  }
+  :root[data-mobile-runtime] { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] body { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] :is(button, a, label, input, textarea, [role="button"], [role="radio"]) { -webkit-tap-highlight-color: transparent; }
-  :root[data-mobile-runtime] :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]) {
-    min-block-size: 48px;
-    min-inline-size: 48px;
-  }
   :root[data-mobile-runtime] :is(.hub-scope-button, .hub-scope-icon-button, .hub-scope-nav-item):active {
     background: var(--hub-surface-pressed);
   }
@@ -54,6 +43,15 @@
     padding: var(--hub-mobile-safe-top) var(--hub-mobile-safe-right, 0px) var(--hub-mobile-safe-bottom) var(--hub-mobile-safe-left, 0px);
   }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-toolbar { display: none; }
+  /* The look picker on a phone: two phone-shaped miniatures per row, each over its name. */
+  :root[data-mobile-runtime] .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--hub-space-2); }
+  :root[data-mobile-runtime] .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-preview { aspect-ratio: 5 / 6; }
+  /* The inline tick follows the text, never a skin's corner position (Sky's sat on the last line). */
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-meta[data-placement="inline"] { position: static; inset: auto; }
+  /* A category's plus owns a full 48 px box at the header's end; the fold chevron stands before it. */
+  :root[data-mobile-runtime] .mobile-nav .hub-scope-channel-list.hub-part-category-tool { inset-block-start: 0; inset-inline-end: 0; block-size: 48px; }
+  :root[data-mobile-runtime] .mobile-nav .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger { padding-inline-end: 52px; }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; min-block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header {
     align-items: center;
@@ -236,9 +234,11 @@
   }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
   :root[data-mobile-runtime] :is(.hub-scope-space-composer, .hub-scope-messages-composer) .hub-scope-chat-security.hub-part-root { display: none; }
+  /* One 12 px inset to the screen's edge, also where a skin floats the composer (Horizon's). */
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root {
     flex-shrink: 0;
-    padding-inline: 16px;
+    inset-inline: 0;
+    padding-inline: 12px;
     padding-block-end: 8px;
   }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-root {
@@ -304,5 +304,34 @@
   }
   @media (prefers-reduced-motion: reduce) {
     :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings] { animation: none; }
+  }
+}
+
+@layer hub.mobile-skins {
+  /* The Space header's action plates stand left of its 48 px Space menu, never under it. */
+  :root:is(.hub-exp-horizon, .hub-exp-night, .hub-exp-relay)[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
+    inset-inline-end: calc(48px + 2 * var(--hub-space-2));
+  }
+  /* The E2EE pill gives way to those plates and the menu instead of running under them. */
+  :root:is(.hub-exp-horizon, .hub-exp-night)[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-e2ee {
+    min-inline-size: 0; max-inline-size: calc(100% - 2 * 48px - 3 * var(--hub-space-2)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { inset-block-start: var(--hub-space-2); }
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav :is(.hub-scope-space-header.hub-part-top, .hub-scope-space-nav.hub-part-actions) .hub-scope-icon-button.hub-part-root { inline-size: 48px; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; }
+}
+
+@layer hub.a11y {
+  :root[data-mobile-runtime] {
+    --hub-hit-min: 48px;
+    --hub-control-sm: 48px;
+    --hub-control-md: 48px;
+    --hub-control-compact: 48px;
+    --hub-control-default: 48px;
+  }
+  :root[data-mobile-runtime] :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]) {
+    min-block-size: 48px;
+    min-inline-size: 48px;
   }
 }

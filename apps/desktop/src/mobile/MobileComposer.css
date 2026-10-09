@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root { flex: 0 0 auto; min-block-size: 0; max-block-size: none; }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-root { flex: 0 0 auto; block-size: auto; min-block-size: 0; }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-bar { block-size: auto; min-block-size: 60px; max-block-size: none; align-items: end; }

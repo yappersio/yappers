@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(.mobile-friends-toolbar) { --hub-layout-person-h: 80px; --hub-gap-rows: 8px; }
   :root[data-mobile-runtime] .hub-scope-person-row.hub-part-root { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-block-size: 80px; padding: 8px; box-sizing: border-box; }
   .mobile-contact-copy { display: grid; gap: 4px; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: var(--hub-text-body); text-align: start; }

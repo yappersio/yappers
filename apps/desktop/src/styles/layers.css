@@ -3,5 +3,11 @@
  * win regardless of selector specificity. Unlayered CSS and !important are
  * banned in src. hub.legacy holds every pre-existing stylesheet during the
  * rebuild (styles/imports/legacy.css); P1A-z removes it once it is empty.
+ * The phone's platform skin sits between the look skins and accessibility:
+ * hub.mobile holds the generic mobile shell (src/mobile, gated to the mobile
+ * runtime), hub.mobile-skins each look's mobile rules, so a look's own mobile
+ * styling always wins over the generic one, and hub.a11y keeps only real
+ * accessibility (hit-target minimums, the user's font scale, forced colours).
  */
-@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins, hub.a11y;
+@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins,
+  hub.mobile, hub.mobile-skins, hub.a11y;

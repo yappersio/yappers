@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings] { display: flex; flex-direction: column; overflow: hidden; }
   :root[data-mobile-runtime] [data-space-settings] > .hub-scope-sheet.hub-part-header { flex: none; }
   :root[data-mobile-runtime] [data-space-settings] > .hub-scope-sheet.hub-part-body { flex: 1; min-block-size: 0; overflow-y: auto; }

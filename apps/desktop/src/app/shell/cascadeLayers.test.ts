@@ -16,7 +16,7 @@ describe("the initial CSS cascade", () => {
   });
 
   it("keeps the early stylesheet and the source manifest in the design system order", () => {
-    const expected = ["hub.legacy", "hub.reset", "hub.tokens", "hub.base", "hub.components", "hub.features", "hub.skins", "hub.a11y"];
+    const expected = ["hub.legacy", "hub.reset", "hub.tokens", "hub.base", "hub.components", "hub.features", "hub.skins", "hub.mobile", "hub.mobile-skins", "hub.a11y"];
     expect(layerNames(bootstrap)).toEqual(expected);
     expect(layerNames(source)).toEqual(expected);
     // The public file only establishes order; it never introduces a competing style rule.

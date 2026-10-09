@@ -1,5 +1,5 @@
 /* Mobile presentation of the existing gated onboarding/recovery owners. */
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root {
     --hub-layout-chrome-h: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + var(--hub-control-sm));
     --onb-margin: var(--hub-space-4);

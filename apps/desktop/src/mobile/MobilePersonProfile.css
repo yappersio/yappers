@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .mobile-drawer-right:has(.hub-scope-messages-profile.hub-part-root) {
     inline-size: 100%; max-inline-size: 100%; inset-inline: 0;
     padding-block-start: max(var(--hub-mobile-safe-top, 0px), env(safe-area-inset-top));

@@ -1,4 +1,17 @@
-@layer hub.a11y {
+/*
+ * Titles on the phone (hub.mobile). The app bar's titles take the look's own type roles at phone
+ * size: a route's page title, and a channel's, a person's or a voice room's channel title, each
+ * with the role's face, stretch, tracking and case (Relay's poster caps, Night's condensed sign).
+ */
+@layer hub.mobile {
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-title-fallback {
+    font: var(--hub-type-page-title); font-size: 20px; line-height: 24px; font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking); text-transform: var(--hub-type-page-title-case);
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] :is(.mobile-channel-identity strong, .mobile-message-person-name, .mobile-voice-header strong) {
+    font: var(--hub-type-channel-title); font-size: 18px; line-height: 24px; font-stretch: var(--hub-type-channel-title-stretch);
+    letter-spacing: var(--hub-type-channel-title-tracking); text-transform: var(--hub-type-channel-title-case);
+  }
   :root[data-mobile-runtime] .mobile-stage-content :is(.hub-scope-home-hero.hub-part-identity, .mobile-profile-name, .mobile-profile-status) { min-inline-size: 0; }
   :root[data-mobile-runtime] :is(.mobile-header-title, .mobile-drawer-heading, .hub-scope-space-search.hub-part-header) { min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-space-search.hub-part-header > .hub-part-title { flex: 1; min-inline-size: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

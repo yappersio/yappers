@@ -1,7 +1,7 @@
-@layer hub.a11y {
+@layer hub.mobile {
 :root[data-mobile-runtime] .mobile-menu-overlay { position: fixed; inset: 0; z-index: 1; pointer-events: auto; }
 :root[data-mobile-runtime] .mobile-menu-scrim { position: absolute; inset: 0; border: 0; background: var(--hub-surface-scrim); }
-:root[data-mobile-runtime] .mobile-menu-sheet { --sheet-drag: 0px; position: absolute; inset: auto 0 0; max-height: min(86dvh, calc(var(--hub-mobile-viewport-height, 100dvh) - 48px)); display: flex; flex-direction: column; padding-bottom: max(12px, var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom))); border-radius: var(--hub-radius-floating) var(--hub-radius-floating) 0 0; background: var(--hub-surface-overlay-solid); color: var(--hub-text-primary); border: 1px solid var(--hub-border-quiet); transform: translate3d(0, var(--sheet-drag), 0); transition: transform var(--hub-motion-control) var(--hub-ease-standard); box-shadow: var(--hub-shadow-dialog); overflow: hidden; outline: none; }
+:root[data-mobile-runtime] .mobile-menu-sheet { --sheet-drag: 0px; position: absolute; inset: auto 0 0; max-height: min(86dvh, calc(var(--hub-mobile-viewport-height, 100dvh) - 48px)); display: flex; flex-direction: column; padding-bottom: max(12px, var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom))); border-radius: var(--hub-radius-xl) var(--hub-radius-xl) 0 0; background: var(--hub-surface-overlay-solid); color: var(--hub-text-primary); border: 1px solid var(--hub-line-default); transform: translate3d(0, var(--sheet-drag), 0); transition: transform var(--hub-motion-control) var(--hub-ease-standard); box-shadow: var(--hub-shadow-dialog); overflow: hidden; outline: none; }
 :root[data-mobile-runtime] .mobile-menu-sheet[data-dragging] { transition: none; will-change: transform; }
 :root[data-mobile-runtime] .mobile-menu-handle { display: grid; place-items: center; flex: 0 0 48px; width: 100%; padding: 0; border: 0; color: inherit; background: transparent; touch-action: none; }
 :root[data-mobile-runtime] .mobile-menu-handle span { width: 36px; height: 4px; border-radius: 4px; background: currentColor; opacity: .35; }
@@ -11,14 +11,14 @@
 :root[data-mobile-runtime] .mobile-menu-viewport { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding: 0 8px; }
 :root[data-mobile-runtime] .mobile-menu-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 12px; border: 0; border-radius: var(--hub-radius-control); background: transparent; color: inherit; text-align: start; font: inherit; touch-action: pan-y; }
 :root[data-mobile-runtime] .mobile-menu-row:active { background: var(--hub-surface-hover); }
-:root[data-mobile-runtime] .mobile-menu-row:focus-visible { outline: 2px solid var(--hub-accent-primary); outline-offset: -2px; }
+:root[data-mobile-runtime] .mobile-menu-row:focus-visible { outline: 2px solid var(--hub-focus-ring); outline-offset: -2px; }
 :root[data-mobile-runtime] .mobile-menu-row[aria-disabled="true"] { opacity: .45; }
-:root[data-mobile-runtime] .mobile-menu-row[data-tone="danger"] { color: var(--hub-state-danger-text); }
+:root[data-mobile-runtime] .mobile-menu-row[data-tone="danger"] { color: var(--hub-danger-ink); }
 :root[data-mobile-runtime] .mobile-menu-icon { width: 24px; flex: 0 0 24px; display: inline-flex; justify-content: center; }
 :root[data-mobile-runtime] .mobile-menu-text { flex: 1; min-width: 0; }
 :root[data-mobile-runtime] .mobile-menu-text small, :root[data-mobile-runtime] .mobile-menu-slider small { display: block; opacity: .7; font-size: .85em; margin-top: 4px; }
 :root[data-mobile-runtime] .mobile-menu-group { margin: 12px; opacity: .7; font-size: .85em; }
-:root[data-mobile-runtime] .mobile-menu-separator { margin: 8px 12px; border: 0; border-top: 1px solid var(--hub-border-quiet); }
+:root[data-mobile-runtime] .mobile-menu-separator { margin: 8px 12px; border: 0; border-top: 1px solid var(--hub-line-default); }
 :root[data-mobile-runtime] .mobile-menu-slider { padding: 12px; min-height: 64px; }
 :root[data-mobile-runtime] .mobile-menu-slider [role="slider"] { min-width: 48px; min-height: 48px; }
 @media (prefers-reduced-motion: reduce) { :root[data-mobile-runtime] .mobile-menu-sheet { transition: none; } }

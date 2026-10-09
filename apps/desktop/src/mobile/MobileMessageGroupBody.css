@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   .mobile-message-body { inline-size: 100%; min-inline-size: 0; overflow-anchor: none; contain: layout style; }
   .mobile-shell .hub-scope-timeline.hub-part-viewport { contain: layout style paint; }
   .mobile-message-measure { display: flow-root; min-inline-size: 0; }

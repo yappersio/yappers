@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   .mobile-members-panel { display: flex; flex-direction: column; flex: 1; block-size: auto; min-block-size: 0; min-inline-size: 0; padding: 8px 12px; color: var(--hub-text-body); }
   .mobile-context-body:has(.mobile-members-panel),
   .mobile-context-body [data-mobile-host="context"]:has(.mobile-members-panel),
@@ -6,7 +6,9 @@
   .mobile-members-tools { flex: none; display: flex; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
   .mobile-members-tools > .hub-scope-search-field.hub-part-root { flex: 1; min-inline-size: 0; }
   .mobile-members-scroll { flex: 1; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
-  .mobile-members-heading { display: flex; align-items: center; gap: 8px; min-block-size: 40px; margin: 0; font: 600 12px/16px var(--hub-font-ui); color: var(--hub-text-secondary); text-transform: none; letter-spacing: normal; overflow-wrap: anywhere; }
+  .mobile-members-heading { display: flex; align-items: center; gap: 8px; min-block-size: 40px; margin: 0; font: var(--hub-type-section-label); font-size: 12px; line-height: 16px;
+    font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);
+    color: var(--hub-text-secondary); overflow-wrap: anywhere; }
   .mobile-members-heading > span { font: var(--mobile-caption); color: var(--hub-text-tertiary); }
   .mobile-member-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; min-block-size: 80px; block-size: auto; min-inline-size: 0; padding: 8px 0; }
   .mobile-member-avatar { display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }

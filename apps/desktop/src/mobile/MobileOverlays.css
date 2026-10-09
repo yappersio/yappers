@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]) {
     inset: 0 0 auto; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box;
     padding: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + 8px) 12px calc(var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) + 8px);
@@ -31,7 +31,7 @@
   }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.mobile-person-card) > .hub-part-body { padding: 0; }
   :root[data-mobile-runtime] .mobile-menu-overlay { inset: 0 0 auto; block-size: var(--hub-mobile-viewport-height, 100dvh); }
-  :root[data-mobile-runtime] .mobile-settings-group { padding-block: 16px; border-block-end: 1px solid var(--hub-border-quiet); }
+  :root[data-mobile-runtime] .mobile-settings-group { padding-block: 16px; border-block-end: 1px solid var(--hub-line-default); }
   :root[data-mobile-runtime] .mobile-settings-group h3 { font: var(--mobile-section); margin: 0 0 8px; }
   :root[data-mobile-runtime] .mobile-settings-group-rows { display: grid; gap: 16px; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-stage-content > .mobile-route-deck { display: contents; }

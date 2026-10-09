@@ -1,13 +1,12 @@
-@layer hub.a11y {
+/* A channel's identity in the app bar and its tools in the context drawer (hub.mobile). */
+@layer hub.mobile {
   .mobile-channel-identity { display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; min-block-size: 48px; padding: 0 var(--hub-space-1); border: 0; color: var(--hub-text-body); background: transparent; text-align: start; }
   .mobile-channel-identity > svg { flex: none; }
   .mobile-channel-identity > span { flex: 1; min-inline-size: 0; overflow: hidden; }
-  .mobile-channel-identity strong { display: block; font: 600 18px/24px var(--hub-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-channel-identity strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-channel-identity small { display: block; font: 400 12px/16px var(--hub-font-ui); color: var(--hub-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-channel-identity:active { background: var(--hub-surface-pressed); }
   .mobile-channel-topic { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .hub-exp-relay .mobile-channel-identity strong { font-family: var(--hub-font-display); text-transform: uppercase; letter-spacing: .04em; }
-  :root.hub-exp-relay[data-mobile-runtime] .mobile-channel-identity strong { font: var(--mobile-title); text-transform: none; letter-spacing: 0; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: var(--hub-space-1); }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool { position: static; inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-context-tools .hub-scope-channel-header.hub-part-tool::before { content: none; }

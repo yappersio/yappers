@@ -1,4 +1,4 @@
-@layer hub.a11y {
+@layer hub.mobile {
   .mobile-shell[data-platform="mobile"] { --mobile-home-text: var(--hub-text-primary); --mobile-home-secondary: var(--hub-text-secondary); }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-panel[data-panel="attention"]:not([data-busy]) .hub-scope-home-panel.hub-part-body { min-block-size: 0; padding: 0; }
   .mobile-shell .hub-scope-home.hub-part-root { flex: none; }
@@ -16,11 +16,14 @@
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-status { min-inline-size: 0; margin: 2px 0 0; color: var(--mobile-home-secondary); font: var(--mobile-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-actions { inline-size: 48px; }
   .mobile-shell .hub-scope-home-attention.hub-part-item a { display: inline-flex; align-items: center; min-inline-size: 48px; min-block-size: 48px; }
-  .mobile-friends-toolbar { display: flex; flex-direction: column; flex: none; gap: var(--hub-space-2); padding: var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
+  .mobile-friends-toolbar { display: flex; flex-direction: column; flex: none; gap: var(--hub-space-2); padding: var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
   .mobile-friends-collections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--hub-space-1); }
   .mobile-friends-collections button { min-inline-size: 0; min-block-size: 48px; padding: var(--hub-space-2); border: 0; border-radius: var(--hub-radius-control); color: var(--hub-text-secondary); background: var(--hub-surface-nav-solid); font: inherit; white-space: normal; overflow-wrap: anywhere; }
-  .mobile-friends-collections button[aria-pressed="true"] { color: var(--hub-accent-primary); background: var(--hub-surface-selected); }
+  .mobile-friends-collections button[aria-pressed="true"] { color: var(--hub-accent-ink); background: var(--hub-surface-selected); }
   .mobile-friends-collections button:active { background: var(--hub-surface-pressed); }
-  .hub-exp-pixel .mobile-friends-collections button { border: 2px solid var(--hub-border-strong); }
+}
+
+@layer hub.mobile-skins {
+  .hub-exp-pixel .mobile-friends-collections button { border: 2px solid var(--hub-line-strong); }
   .hub-exp-relay .mobile-friends-collections button { font-family: var(--hub-font-display); text-transform: uppercase; }
 }

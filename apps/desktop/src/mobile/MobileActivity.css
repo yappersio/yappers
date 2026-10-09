@@ -1,7 +1,7 @@
-@layer hub.a11y {
+@layer hub.mobile {
   .mobile-shell:has(.mobile-activity-filters) .mobile-stage-content { flex-direction: column; }
-  .mobile-activity-summary { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--hub-space-2); padding: var(--hub-space-3) var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
-  .mobile-activity-filters { flex: none; padding: var(--hub-space-2) var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
+  .mobile-activity-summary { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--hub-space-2); padding: var(--hub-space-3) var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
+  .mobile-activity-filters { flex: none; padding: var(--hub-space-2) var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
   .mobile-activity-filters .hub-scope-disclosure.hub-part-trigger { min-block-size: 48px; inline-size: 100%; }
   .mobile-activity-filters .hub-scope-activity-filters.hub-part-root { padding: var(--hub-space-2) 0; }
   .mobile-activity-filters .hub-scope-activity-filters.hub-part-fields { display: grid; gap: var(--hub-space-3); }
@@ -10,5 +10,8 @@
   .mobile-shell .activity-route-pagination { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); }
   .mobile-shell .activity-route-pager { display: flex; flex: 1; gap: var(--hub-space-2); }
   .mobile-shell .activity-route-pager > button { flex: 1; min-block-size: 48px; }
+}
+
+@layer hub.mobile-skins {
   .hub-exp-relay .mobile-activity-filters .hub-scope-disclosure.hub-part-trigger { font-family: var(--hub-font-display); text-transform: uppercase; }
 }

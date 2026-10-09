@@ -1,4 +1,5 @@
-@layer hub.a11y {
+/* A conversation's person in the app bar and the timeline's touch states (hub.mobile). */
+@layer hub.mobile {
   :root[data-mobile-runtime] .mobile-message-person {
     display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%;
     min-inline-size: 0; min-block-size: 48px; padding: 0; border: 0;
@@ -6,7 +7,7 @@
   }
   :root[data-mobile-runtime] .mobile-message-person:active { background: var(--hub-surface-pressed); }
   :root[data-mobile-runtime] .mobile-message-person-copy { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; overflow: hidden; }
-  :root[data-mobile-runtime] .mobile-message-person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 18px/24px var(--hub-font-ui); }
+  :root[data-mobile-runtime] .mobile-message-person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :root[data-mobile-runtime] .mobile-message-person-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--hub-type-caption); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row:is([data-mobile-pressed], [data-actions-open]) { background: var(--hub-surface-pressed); }
   :root[data-mobile-runtime] .hub-scope-messages-timeline.hub-part-editor-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); }
