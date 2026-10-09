@@ -11,15 +11,17 @@ import { RegionHostsContext } from "../app/shell/RegionSlots";
 export function MobileHeaderPrimary({ children }: { children: ReactNode }) {
   const hosts = useContext(RegionHostsContext);
   const host = hosts?.mobilePrimary ?? null;
+  // No document while rendering to a string (tests, prerender): nothing to portal into then.
   const [slot] = useState(() => {
+    if (typeof document === "undefined") return null;
     const element = document.createElement("div");
     element.className = "mobile-header-primary-slot";
     return element;
   });
   useLayoutEffect(() => {
-    if (host === null) return undefined;
+    if (host === null || slot === null) return undefined;
     host.append(slot);
     return () => slot.remove();
   }, [host, slot]);
-  return host === null ? null : createPortal(children, slot);
+  return host === null || slot === null ? null : createPortal(children, slot);
 }
