@@ -65,7 +65,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// migration step to the current one is refused, never reset.
 /// Schema115: additive measured governance-stub local codec; existing rows are
 /// read tolerantly and no source/history scan or pruning runs during migration.
-pub const CURRENT_SCHEMA_VERSION: u64 = 115;
+pub const CURRENT_SCHEMA_VERSION: u64 = 116;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -84,7 +84,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 40] = [
+static MIGRATIONS: [Migration; 41] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -516,6 +516,13 @@ static MIGRATIONS: [Migration; 40] = [
         removed_tables: &[],
         apply: |_| Ok(()),
     },
+    //116: absent-only local V2 interest provenance marker. No existing row scan.
+    Migration {
+        from: 115,
+        added_tables: &[],
+        removed_tables: &[],
+        apply: crate::mirror_bookkeeping::initialize_interest_provenance_in_write,
+    },
 ];
 
 #[cfg(test)]
@@ -592,6 +599,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
         crate::mirror_bookkeeping::initialize_in_write(&write)?;
+        crate::mirror_bookkeeping::initialize_interest_provenance_in_write(&write)?;
         crate::physical_blobs::owner_locator_index::initialize_in_write(&write)?;
     }
     if fresh {

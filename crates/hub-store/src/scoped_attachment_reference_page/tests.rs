@@ -261,3 +261,68 @@ fn exhausted_valid_cursor_still_reports_a_later_overlong_max_key() {
         Err(ScopedAttachmentReferencePageError::InvalidRecord)
     ));
 }
+
+#[test]
+fn exact_origin_pages_are_bounded_and_reject_another_origin_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let pairs: Vec<_> = (1..=70).map(|n| (4, n)).collect();
+    seed(&store, topic(7), &pairs);
+    seed(&store, topic(7), &[(5, 1)]);
+    seed(&store, topic(8), &[(4, 1)]);
+    let first = store
+        .scoped_attachment_origin_reference_page(topic(7), op(4), None, usize::MAX)
+        .unwrap();
+    assert_eq!(first.candidates.len(), 64);
+    assert!(first.has_more);
+    assert!(
+        first
+            .candidates
+            .iter()
+            .all(|candidate| candidate.origin_operation_id == op(4))
+    );
+    let second = store
+        .scoped_attachment_origin_reference_page(topic(7), op(4), first.resume_after, usize::MAX)
+        .unwrap();
+    assert_eq!(second.candidates.len(), 6);
+    assert!(!second.has_more);
+    let foreign = store
+        .scoped_attachment_origin_reference_page(topic(7), op(5), None, 64)
+        .unwrap();
+    assert!(matches!(
+        store.scoped_attachment_origin_reference_page(topic(7), op(4), foreign.resume_after, 64),
+        Err(ScopedAttachmentReferencePageError::InvalidCursor)
+    ));
+}
+#[test]
+fn exact_origin_prefix_includes_malformed_short_and_all_ff_overlong_rows() {
+    for long in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let mut key = vec![255; 64];
+        if long {
+            key.extend_from_slice(&[255; 33]);
+        }
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
+            .unwrap()
+            .insert(key.as_slice(), &[][..])
+            .unwrap();
+        write.commit().unwrap();
+        assert!(matches!(
+            store.scoped_attachment_origin_reference_page(topic(255), op(255), None, 64),
+            Err(ScopedAttachmentReferencePageError::InvalidRecord)
+        ));
+        let read = store.database().begin_read().unwrap();
+        assert_eq!(
+            read.open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
+                .unwrap()
+                .get(key.as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+            &[][..]
+        );
+    }
+}

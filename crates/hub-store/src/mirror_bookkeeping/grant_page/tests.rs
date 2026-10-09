@@ -237,3 +237,47 @@ fn malformed_short_and_overlong_max_suffix_exact_prefix_preserve_original_before
         }
     }
 }
+
+#[test]
+fn completed_epoch_allows_exact_read_only_source_proof_but_keeps_writers_closed() {
+    let (_dir, store, source, setting, epoch, device) = fixture();
+    store
+        .finish_mirror_reconcile_guarded(source.target().room_id, setting, None, &source)
+        .unwrap();
+    let complete = store.mirror_room_progress(source.target().room_id).unwrap();
+    assert!(complete.enabled && complete.complete);
+    let page = store
+        .mirror_key_grant_page(&source, setting, epoch, device, None, CAP)
+        .unwrap();
+    assert!(page.rows.is_empty());
+    store
+        .mirror_grant_source_is_current(&source, setting)
+        .unwrap();
+    assert_eq!(
+        store.mirror_room_progress(source.target().room_id).unwrap(),
+        complete
+    );
+    assert!(matches!(
+        store.put_mirror_interest(source.target().room_id, setting, None, source.binding()),
+        Err(MirrorBookkeepingError::Closed)
+    ));
+    assert_eq!(
+        store.mirror_room_progress(source.target().room_id).unwrap(),
+        complete
+    );
+    let off = store
+        .begin_mirror_epoch(source.target().room_id, setting, false)
+        .unwrap();
+    assert!(matches!(
+        store.mirror_key_grant_page(&source, setting, epoch, device, None, CAP),
+        Err(MirrorBookkeepingError::SourceChanged)
+    ));
+    assert!(matches!(
+        store.mirror_key_grant_page(&source, off.epoch, epoch, device, None, CAP),
+        Err(MirrorBookkeepingError::SourceChanged)
+    ));
+    assert_eq!(
+        store.mirror_room_progress(source.target().room_id).unwrap(),
+        off
+    );
+}

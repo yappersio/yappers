@@ -504,7 +504,7 @@ fn old_108_epochs_interests_and_last_good_custody_survive_109_upgrade_and_restar
         crate::schema_init::fail_next_migration();
         assert!(Store::open(Some(dir.path())).is_err());
         let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 115);
+        assert_eq!(store.schema_version().unwrap(), 116);
         assert_eq!(
             store.mirror_room_progress(target().room_id).unwrap(),
             before_state
@@ -565,7 +565,7 @@ fn malformed_existing_108_fence_is_poisoned_without_reset_or_startup_failure() {
     }
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 115);
+    assert_eq!(store.schema_version().unwrap(), 116);
     assert!(
         store
             .capture_mirror_custody_source(target(), binding(), &[])
@@ -862,7 +862,7 @@ fn corrupt_room_counter_never_resets_and_does_not_block_ordinary_index() {
     write.commit().unwrap();
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 115);
+    assert_eq!(store.schema_version().unwrap(), 116);
     assert!(
         store
             .capture_mirror_custody_source(target(), binding(), &[])
@@ -909,7 +909,7 @@ fn old111_upgrade_preserves_epoch_interest_custody_and_requires_explicit_bootstr
     write.commit().unwrap();
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 115);
+    assert_eq!(store.schema_version().unwrap(), 116);
     assert_eq!(
         store.mirror_room_progress(target().room_id).unwrap(),
         progress
@@ -1159,5 +1159,254 @@ fn cached_page_checkpoint_rejects_same_room_insertion_without_advancing_old_curs
             .unwrap()
             .cursor
             .is_none()
+    );
+}
+
+#[test]
+fn reproved_cleanup_rechecks_actual_peer_frontier_in_the_retirement_writer() {
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, MailboxInboxId},
+    };
+    use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+    struct Entropy(u8);
+    impl EntropySource for Entropy {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+            out.fill(self.0);
+            self.0 += 1;
+            Ok(())
+        }
+    }
+    let (_dir, store, epoch) = fixture();
+    let root = AccountMnemonic::import(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    )
+    .unwrap()
+    .derive_root_signing_key()
+    .unwrap();
+    let first_device = DeviceKeyBundle::generate(1, &mut Entropy(31)).unwrap();
+    let first = root
+        .authorize_device(
+            &first_device,
+            IrohEndpointId::from_bytes([34; 32]),
+            MailboxInboxId::from_bytes([35; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            target().local_account_id,
+            root.account_id(),
+            std::slice::from_ref(&first),
+        )
+        .unwrap();
+    let primary = snapshot(&store);
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &primary,
+            revision(&store),
+            11,
+        )
+        .unwrap();
+    let input = store
+        .mirror_interest_reproof_input(target().room_id, binding().content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(input.target(), Some(target()));
+    let next = store
+        .begin_mirror_epoch(target().room_id, epoch, true)
+        .unwrap()
+        .epoch;
+    let baseline = snapshot(&store);
+    store
+        .finish_mirror_reconcile_guarded(target().room_id, next, None, &baseline)
+        .unwrap();
+    let negative_source = store
+        .capture_mirror_custody_source(target(), binding(), &[root.account_id()])
+        .unwrap();
+    let interest = store
+        .mirror_interest_observation(target().room_id, binding().content_id)
+        .unwrap();
+    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
+
+    // This is an actual verified Root-signed peer frontier update, with no
+    // room content/governance change. A room-only baseline still compares equal.
+    let second_device = DeviceKeyBundle::generate(2, &mut Entropy(41)).unwrap();
+    let second = root
+        .authorize_device(
+            &second_device,
+            IrohEndpointId::from_bytes([44; 32]),
+            MailboxInboxId::from_bytes([45; 32]),
+            GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            target().local_account_id,
+            root.account_id(),
+            &[first, second],
+        )
+        .unwrap();
+    store
+        .mirror_grant_source_is_current(&baseline, next)
+        .unwrap();
+    assert!(matches!(
+        store.retire_reproved_cached_mirror_interest(
+            target().room_id,
+            next,
+            &input,
+            &[negative_source],
+            revision(&store),
+            12
+        ),
+        Err(MirrorBookkeepingError::SourceChanged)
+    ));
+    assert_eq!(
+        store
+            .mirror_interest_observation(target().room_id, binding().content_id)
+            .unwrap(),
+        interest
+    );
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+
+    // A newly captured exact frontier remains usable; the stale one cannot be
+    // blessed with the room-only baseline. Store CAS is not an ACL proof factory.
+    let fresh = store
+        .capture_mirror_custody_source(target(), binding(), &[root.account_id()])
+        .unwrap();
+    store
+        .retire_reproved_cached_mirror_interest(
+            target().room_id,
+            next,
+            &input,
+            &[fresh],
+            revision(&store),
+            13,
+        )
+        .unwrap();
+    assert!(
+        store
+            .mirror_interest_observation(target().room_id, binding().content_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .physical_blobs()
+            .owners(binding().blob, 10)
+            .unwrap()
+            .iter()
+            .any(|owner| owner.kind
+                == PhysicalBlobOwnerKind::ScopedAttachmentMirror(binding().content_id))
+    );
+}
+
+#[test]
+fn v2_same_epoch_provenance_renewal_is_not_removed_by_a_partial_old_observation() {
+    let (_dir, store, epoch) = fixture();
+    let source = snapshot(&store);
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &source,
+            revision(&store),
+            11,
+        )
+        .unwrap();
+    let input = store
+        .mirror_interest_reproof_input(target().room_id, binding().content_id)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        store.remove_mirror_interest(target().room_id, epoch, input.observation()),
+        Err(MirrorBookkeepingError::Retained)
+    ));
+    assert_eq!(
+        store
+            .mirror_interest_reproof_input(target().room_id, binding().content_id)
+            .unwrap()
+            .unwrap()
+            .target(),
+        input.target()
+    );
+    let next = store
+        .begin_mirror_epoch(target().room_id, epoch, true)
+        .unwrap()
+        .epoch;
+    let source = snapshot(&store);
+    store
+        .finish_mirror_reconcile_guarded(target().room_id, next, None, &source)
+        .unwrap();
+    // A repaired data hint keeps epoch+binding identical but changes provenance.
+    // It is not authority; even this exact local row renewal must fail old CAS.
+    let write = store.database().begin_write().unwrap();
+    let mut renewed = input.row.clone();
+    renewed.provenance.as_mut().unwrap().create_operation_id =
+        RoomOperationId::from_bytes([99; 32]);
+    for (table, key) in [
+        (
+            schema::MIRROR_ROOM_INTERESTS,
+            super::super::pair(target().room_id.as_bytes(), binding().content_id.as_bytes()),
+        ),
+        (
+            schema::MIRROR_CONTENT_INTERESTS,
+            super::super::pair(binding().content_id.as_bytes(), target().room_id.as_bytes()),
+        ),
+    ] {
+        write
+            .open_table(table)
+            .unwrap()
+            .insert(
+                key.as_slice(),
+                super::super::encode(&key, &renewed).unwrap().as_slice(),
+            )
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
+    assert!(
+        matches!(
+            store.retire_old_cached_mirror_interest_guarded(
+                target().room_id,
+                next,
+                input.observation(),
+                &source,
+                revision(&store),
+                12,
+            ),
+            Err(MirrorBookkeepingError::Retained)
+        ),
+        "the legacy cleanup token omits renewed provenance and cannot bypass full-row CAS"
+    );
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+    assert!(matches!(
+        store.retire_reproved_cached_mirror_interest(
+            target().room_id,
+            next,
+            &input,
+            &[source],
+            revision(&store),
+            12
+        ),
+        Err(MirrorBookkeepingError::Conflict)
+    ));
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
     );
 }

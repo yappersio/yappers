@@ -374,7 +374,19 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         durable(&mut write)?;
         source.check_in_write(&write)?;
-        self.put_mirror_interest_in_write(&write, room, epoch, expected, binding)?;
+        self.put_mirror_interest_with_provenance_in_write(
+            &write,
+            room,
+            epoch,
+            expected,
+            binding,
+            Some(MirrorInterestProvenance {
+                account_id: source.target.local_account_id,
+                channel_id: source.target.channel_id,
+                create_operation_id: source.target.create_operation_id,
+                origin_operation_id: source.target.origin_operation_id,
+            }),
+        )?;
         require_existing_custody(&write, binding, physical_revision, now_ms)?;
         let own = PhysicalBlobOwner {
             kind: PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id),

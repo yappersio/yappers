@@ -44,6 +44,30 @@ impl Store {
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
+    pub fn mirror_interest_reproof_input(
+        &self,
+        room: RoomId,
+        content: ContentId,
+    ) -> Result<Option<MirrorInterestReproofInput>, MirrorBookkeepingError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let rooms = read
+            .open_table(schema::MIRROR_ROOM_INTERESTS)
+            .map_err(StoreError::from)?;
+        let key = pair(room.as_bytes(), content.as_bytes());
+        let Some(row) = get::<InterestRow>(&rooms, &key)? else {
+            return Ok(None);
+        };
+        validate_interest(&row)?;
+        let reverse = read
+            .open_table(schema::MIRROR_CONTENT_INTERESTS)
+            .map_err(StoreError::from)?;
+        if get::<InterestRow>(&reverse, &pair(content.as_bytes(), room.as_bytes()))?
+            != Some(row.clone())
+        {
+            return Err(MirrorBookkeepingError::Corrupt);
+        }
+        Ok(Some(MirrorInterestReproofInput { room, row }))
+    }
     /// Only stale observations from a completed/disabled CURRENT epoch can retire.
     /// Exact source and observed row are checked in the same writer as deletion.
     /// Keep the last old interest when another room remains incomplete, so a later
@@ -57,6 +81,59 @@ impl Store {
         physical_revision: u64,
         now_ms: u64,
     ) -> Result<(), MirrorBookkeepingError> {
+        self.retire_cached_interest_in_write_checked(
+            room,
+            epoch,
+            expected,
+            source,
+            physical_revision,
+            now_ms,
+            None,
+            &[],
+        )
+    }
+    /// The App's exact negative sources are compared in the SAME deletion writer.
+    /// Reproof input is a sealed observed full row; provenance itself is data only.
+    pub fn retire_reproved_cached_mirror_interest(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        input: &MirrorInterestReproofInput,
+        sources: &[MirrorCustodySourceSnapshot],
+        physical_revision: u64,
+        now_ms: u64,
+    ) -> Result<(), MirrorBookkeepingError> {
+        let Some(target) = input.target() else {
+            return Err(MirrorBookkeepingError::Retained);
+        };
+        let Some(primary) = sources.first() else {
+            return Err(MirrorBookkeepingError::Retained);
+        };
+        if primary.target() != target {
+            return Err(MirrorBookkeepingError::SourceChanged);
+        }
+        self.retire_cached_interest_in_write_checked(
+            room,
+            epoch,
+            input.observation(),
+            primary,
+            physical_revision,
+            now_ms,
+            Some(input),
+            sources,
+        )
+    }
+    fn retire_cached_interest_in_write_checked(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        expected: MirrorInterestObservation,
+        source: &MirrorCustodySourceSnapshot,
+        physical_revision: u64,
+        now_ms: u64,
+        reproof: Option<&MirrorInterestReproofInput>,
+        sources: &[MirrorCustodySourceSnapshot],
+    ) -> Result<(), MirrorBookkeepingError> {
         if source.target().room_id != room
             || source.binding() != expected.binding
             || expected.epoch >= epoch
@@ -66,6 +143,30 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         durable(&mut write)?;
         source.check_in_write(&write)?;
+        let total = sources
+            .iter()
+            .try_fold(0usize, |sum, source| {
+                sum.checked_add(source.evidence_bytes())
+            })
+            .filter(|bytes| {
+                *bytes
+                    <= hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+            })
+            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+        let _ = total;
+        for exact in sources {
+            let target = exact.target();
+            let main = source.target();
+            if target.room_id != room
+                || target.local_account_id != main.local_account_id
+                || target.channel_id != main.channel_id
+                || target.origin_operation_id != main.origin_operation_id
+                || exact.binding() != expected.binding
+            {
+                return Err(MirrorBookkeepingError::SourceChanged);
+            }
+            exact.check_in_write(&write)?;
+        }
         let states = write
             .open_table(schema::MIRROR_ROOM_PROGRESS)
             .map_err(StoreError::from)?;
@@ -85,8 +186,15 @@ impl Store {
         let reverse = pair(expected.binding.content_id.as_bytes(), room.as_bytes());
         let row: InterestRow = get(&rooms, &key)?.ok_or(MirrorBookkeepingError::Conflict)?;
         validate_interest(&row)?;
-        if row.observation() != expected {
+        if row.observation() != expected
+            || reproof.is_some_and(|input| input.room != room || input.row != row)
+        {
             return Err(MirrorBookkeepingError::Conflict);
+        }
+        if current.enabled && row.version == 2 && reproof.is_none() {
+            // Legacy epoch/binding observations omit the V2 reference identity.
+            // They cannot retire a repaired/renewed enabled provenance row.
+            return Err(MirrorBookkeepingError::Retained);
         }
         if get::<InterestRow>(&contents, &reverse)? != Some(row) {
             return Err(MirrorBookkeepingError::Corrupt);
@@ -151,6 +259,29 @@ impl Store {
         }
         write.commit().map_err(StoreError::from)?;
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct MirrorInterestReproofInput {
+    pub(super) room: RoomId,
+    pub(super) row: InterestRow,
+}
+impl MirrorInterestReproofInput {
+    pub fn observation(&self) -> MirrorInterestObservation {
+        self.row.observation()
+    }
+    pub fn target(&self) -> Option<crate::MirrorSourceTarget> {
+        self.row
+            .provenance
+            .as_ref()
+            .map(|p| crate::MirrorSourceTarget {
+                room_id: self.room,
+                channel_id: p.channel_id,
+                local_account_id: p.account_id,
+                create_operation_id: p.create_operation_id,
+                origin_operation_id: p.origin_operation_id,
+            })
     }
 }
 

@@ -63,7 +63,7 @@ pub(crate) fn check(
         .open_table(schema::MIRROR_ROOM_PROGRESS)
         .map_err(StoreError::from)?;
     let progress = state(&table, source.target().room_id)?;
-    if progress.epoch != setting_epoch || !progress.enabled || progress.complete {
+    if progress.epoch != setting_epoch || !progress.enabled {
         return Err(MirrorBookkeepingError::SourceChanged);
     }
     Ok(())

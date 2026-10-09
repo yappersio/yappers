@@ -89,11 +89,34 @@ impl Store {
         after: Option<ScopedAttachmentReferenceCursor>,
         limit: usize,
     ) -> Result<ScopedAttachmentReferencePage, ScopedAttachmentReferencePageError> {
+        self.attachment_reference_page(topic, None, after, limit)
+    }
+    /// Exact origin prefix; position token remains scoped to topic+origin.
+    pub fn scoped_attachment_origin_reference_page(
+        &self,
+        topic: RoomScopeId,
+        origin: RoomOperationId,
+        after: Option<ScopedAttachmentReferenceCursor>,
+        limit: usize,
+    ) -> Result<ScopedAttachmentReferencePage, ScopedAttachmentReferencePageError> {
+        self.attachment_reference_page(topic, Some(origin), after, limit)
+    }
+    fn attachment_reference_page(
+        &self,
+        topic: RoomScopeId,
+        origin: Option<RoomOperationId>,
+        after: Option<ScopedAttachmentReferenceCursor>,
+        limit: usize,
+    ) -> Result<ScopedAttachmentReferencePage, ScopedAttachmentReferencePageError> {
         let limit = limit.clamp(1, MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE);
         let mut start = [0; KEY_BYTES];
         start[..32].copy_from_slice(topic.as_bytes());
+        let mut prefix = topic.as_bytes().to_vec();
+        if let Some(origin) = origin {
+            prefix.extend_from_slice(origin.as_bytes());
+        }
         if let Some(cursor) = after {
-            if &cursor.key[..32] != topic.as_bytes() {
+            if !cursor.key.starts_with(&prefix) {
                 return Err(ScopedAttachmentReferencePageError::InvalidCursor);
             }
             start = cursor.key;
@@ -112,11 +135,11 @@ impl Store {
         let lower = if after.is_some() {
             Bound::Excluded(start.as_slice())
         } else {
-            Bound::Included(topic.as_bytes().as_slice())
+            Bound::Included(prefix.as_slice())
         };
-        let mut upper = *topic.as_bytes();
+        let mut upper = prefix.clone();
         let mut incremented = false;
-        for index in (0..32).rev() {
+        for index in (0..upper.len()).rev() {
             if upper[index] != u8::MAX {
                 upper[index] += 1;
                 upper[index + 1..].fill(0);
@@ -143,7 +166,7 @@ impl Store {
                 .map_err(crate::StoreError::from)
                 .map_err(RoomScopedAdmissionError::from)?;
             if key.value().len() != KEY_BYTES
-                || !key.value().starts_with(topic.as_bytes())
+                || !key.value().starts_with(&prefix)
                 || !value.value().is_empty()
             {
                 return Err(ScopedAttachmentReferencePageError::InvalidRecord);
