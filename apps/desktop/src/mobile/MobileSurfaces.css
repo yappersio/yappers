@@ -52,6 +52,9 @@
   :root[data-mobile-runtime] .mobile-nav .hub-scope-channel-list.hub-part-category-tool { inset-block-start: 0; inset-inline-end: 0; block-size: 48px; }
   :root[data-mobile-runtime] .mobile-nav .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
     > .hub-scope-disclosure > .hub-part-trigger { padding-inline-end: 52px; }
+  :root[data-mobile-runtime] .mobile-stage-content .hub-scope-space-channel.hub-part-root[data-phase="empty"] {
+    inline-size: 100%;
+  }
   /* The empty channel uses one centred column within its own viewport width. */
   :root[data-mobile-runtime] .hub-empty-region.hub-scope-space-channel.hub-part-empty
     > .hub-scope-space-channel.hub-part-start {
