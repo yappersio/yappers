@@ -137,6 +137,65 @@ impl GovernanceEvaluator {
         Some(!ways.iter().any(|way| way.iter().all(|id| before(*id))))
     }
 
+    /// One explicit ORIGINAL incarnation in this announcement's exact past.
+    /// Fork sequence numbers or current membership are never a substitute.
+    #[must_use]
+    pub fn bundle_membership_before(
+        &self,
+        state: &GovernanceState,
+        epoch_id: ChannelKeyEpochId,
+        account: AccountId,
+        membership: RoomOperationId,
+    ) -> Option<bool> {
+        let epoch = state.epoch(&epoch_id)?;
+        let node = self.graph.get(epoch.operation_id)?;
+        let member = self.graph.get(membership)?;
+        let record = &self.graph.nodes[member];
+        let matches = match &record.action {
+            Action::SpaceCreated(action) => action.genesis.creator_account_id == account,
+            Action::TargetInviteAccepted(action) => action.target_account_id == account,
+            _ => false,
+        };
+        if !matches || !record.verdict.is_effective() {
+            return Some(false);
+        }
+        // Positive evidence follows only explicit ORIGINAL parent/named
+        // links and the signed cross-scope anchor heads. No clock prefix,
+        // stub sequence comparison, or prepared whole-checkpoint frontier.
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![node];
+        let mut missing = false;
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            let record = &self.graph.nodes[current];
+            if !record.is_present() {
+                missing = true;
+                continue;
+            }
+            if current == member {
+                return Some(true);
+            }
+            let anchors: BTreeSet<_> = record.anchor_heads().collect();
+            let mut ids = record.parents();
+            ids.extend(record.named());
+            for id in ids {
+                match self.graph.get(id) {
+                    Some(other)
+                        if self.graph.nodes[other].body().scope == record.body().scope
+                            || anchors.contains(&id) =>
+                    {
+                        stack.push(other)
+                    }
+                    Some(_) => {}
+                    None => missing = true,
+                }
+            }
+        }
+        if missing { None } else { Some(false) }
+    }
+
     /// The key line `channel` was on in the governance an anchor naming
     /// `heads` was written under (P-KEY-BUNDLE section 1, judged at the
     /// content's anchor): the Space's line while an effective access grant

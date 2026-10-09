@@ -1109,8 +1109,14 @@ pub(super) fn epoch_refresh_with_bundles(
     let Some(epoch) = state.channel_key_epoch(channel) else {
         return Ok(EpochRefresh::Fresh);
     };
-    if super::key_bundle::original(app, state, epoch)?.is_none() {
+    let Some((action, _)) = super::key_bundle::epoch_original(app, state, epoch)? else {
+        return Err(ScopedRoomError::Pending { missing: 1 });
+    };
+    if action.ext.key_bundle.is_none() {
         return epoch_refresh(app.store(), state, channel);
+    }
+    if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
+        return Ok(EpochRefresh::Rotate);
     }
     let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
     else {

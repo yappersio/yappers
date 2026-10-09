@@ -6473,3 +6473,90 @@ fn assert_pruned_current_rows_and_kept_evidence(
     }
     assert!(missing > 0, "fixture must really omit ORIGINAL bodies");
 }
+
+#[test]
+fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 913, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let first = story.accept(2, invite, vec![invite]);
+    let first_body = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == first)
+        .unwrap()
+        .unsigned
+        .id_body
+        .clone();
+    story.tick();
+    let requester = &cast[2];
+    let request = requester
+        .key
+        .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            version: WireVersion::new(),
+            room_id: story.room(),
+            invite_operation_id: invite,
+            requester_account_id: requester.account,
+            requester_device_id: requester.key.device_id(),
+            requester_device_generation: requester.key.generation(),
+            requester_manifest_id: requester.manifest,
+            request_nonce: story.builder.nonce(),
+            requested_at_ms: story.builder.clock(),
+        })
+        .unwrap();
+    let action = RoomTargetInviteAcceptanceAction {
+        version: WireVersion::new(),
+        invite_operation_id: invite,
+        target_account_id: MEMBER,
+        request,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let alternate = story.sign(
+        2,
+        draft,
+        vec![invite],
+        Some((first_body.author_seq, first_body.previous_operation_id)),
+    );
+    let (announcement, epoch) = space_line_epoch(&mut story, 0, vec![first]);
+    let inputs = story.inputs();
+    let evaluator = evaluate(&inputs);
+    let state = evaluator.state();
+    assert_eq!(
+        evaluator.verdict(first),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert_eq!(
+        evaluator.verdict(alternate),
+        Some(&GovernanceVerdict::Effective)
+    );
+    let alt = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == alternate)
+        .unwrap();
+    assert_eq!(alt.unsigned.id_body.author_seq, first_body.author_seq);
+    assert_eq!(
+        alt.unsigned.id_body.previous_operation_id,
+        first_body.previous_operation_id
+    );
+    assert_ne!(alternate, first);
+    assert_eq!(
+        state
+            .channel_key_epoch(state.space_line())
+            .unwrap()
+            .operation_id,
+        announcement
+    );
+    assert_eq!(
+        evaluator.bundle_membership_before(&state, epoch, MEMBER, first),
+        Some(true)
+    );
+    assert_eq!(
+        evaluator.bundle_membership_before(&state, epoch, MEMBER, alternate),
+        Some(false),
+        "same chain/sequence and a current membership row cannot replace the exact signed parent path"
+    );
+}

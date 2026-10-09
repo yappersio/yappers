@@ -1291,13 +1291,16 @@ impl ScopedRoomUseCases {
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let mut holders =
             epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
-        let revoked = accounts.iter().any(|account| {
-            let devices = epoch_rotation::AccountDevices::of(account);
-            let account_id = account.account_id();
-            epoch_rotation::reached_revoked_device(
-                &state, channel_id, account_id, &devices, &holders,
-            )
-        });
+        let bundle_exposed =
+            super::key_bundle::current_device_exposure(&self.app, &state, channel_id)?.is_some();
+        let revoked = bundle_exposed
+            || accounts.iter().any(|account| {
+                let devices = epoch_rotation::AccountDevices::of(account);
+                let account_id = account.account_id();
+                epoch_rotation::reached_revoked_device(
+                    &state, channel_id, account_id, &devices, &holders,
+                )
+            });
         let store = self.app.store();
         if manages_channels
             && revoked

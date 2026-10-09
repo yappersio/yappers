@@ -8796,6 +8796,16 @@ fn request_admitted_bundle_headers(
     peer: &mut PeerKnowledge,
     report: &admission::ScopedAdmissionReport,
 ) -> Result<(), ScopedSyncError> {
+    // A successfully committed source Original can resolve a previously
+    // missing loss body without changing its cached semantic state.
+    if report.newly_admitted.iter().any(|item| {
+        matches!(
+            item.scope.kind,
+            RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+        )
+    }) {
+        governance::forget_unavailable_device_exposure(app, room)?;
+    }
     if !report
         .newly_admitted
         .iter()
@@ -8913,6 +8923,7 @@ fn receive_own_bundle_part(
     let Some(key) = super::key_bundle::open_part(app, device, &state, &epoch, &part)? else {
         return Ok(());
     };
+    super::key_bundle::note_verified_own_chunk(app, &state, &epoch, header, &chunk, bytes)?;
     app.store()
         .put_room_scoped_key_part(room, header.line_id, epoch.epoch_id, &part)
         .map_err(ScopedRoomError::from)?;

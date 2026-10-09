@@ -39,6 +39,7 @@ pub(super) fn epoch_original(
         return Ok(None);
     };
     if operation.validate_integrity().is_err()
+        || !governance::exact_effective_original(app, state.room_id(), &operation)?
         || operation.unsigned.operation_id != epoch.operation_id
         || operation.unsigned.id_body.scope != scope
     {
@@ -222,3 +223,285 @@ pub(super) struct Pending {
     pub header: Option<KeyBundleHeader>,
 }
 pub(super) type Headers = BTreeMap<[u8; 32], Pending>;
+
+#[derive(Clone, Copy)]
+pub(super) enum DeviceExposureMemo {
+    Clear,
+    Reached(hub_core::ids::RoomOperationId),
+    Unavailable(u64),
+}
+
+fn unavailable<T>() -> Result<T, ScopedRoomError> {
+    Err(ScopedRoomError::Pending { missing: 1 })
+}
+
+/// A present effective loss must still have its exact signed ORIGINAL.
+fn loss_original(
+    app: &HubApp,
+    state: &GovernanceState,
+    id: hub_core::ids::RoomOperationId,
+) -> Result<Option<hub_room::GovernanceDeviceLoss>, ScopedRoomError> {
+    let Some(loss) = state.device_loss(id) else {
+        return Ok(None);
+    };
+    let scope = authoring::space_scope(state.room_id());
+    let Some(operation) = app
+        .store()
+        .room_scoped_durable_operation(hub_core::room_scope::derive_room_scope_id(&scope)?, id)?
+    else {
+        return Ok(None);
+    };
+    if operation.validate_integrity().is_err()
+        || !governance::exact_effective_original(app, state.room_id(), &operation)?
+        || operation.unsigned.operation_id != id
+        || operation.unsigned.id_body.scope != scope
+    {
+        return Ok(None);
+    }
+    let Ok(DecodedRoomScopedControlAction::DeviceRevoked(action)) =
+        decode_room_scoped_control_action(&operation)
+    else {
+        return Ok(None);
+    };
+    if action.subject_account_id != loss.subject_account_id
+        || action.device_id != loss.device_id
+        || action.device_generation != loss.device_generation
+        || action.revoking_manifest_id != loss.revoking_manifest_id
+    {
+        return Ok(None);
+    }
+    // The operation id commits the entire canonical action/cutoffs. The
+    // reducer may additionally derive the Space-chain cutoffs, so its map
+    // is intentionally not reconstructed from current lane rows.
+    Ok(Some(loss.clone()))
+}
+
+/// Signed Original plus its exact account incarnation, not current rows.
+fn membership_original(
+    app: &HubApp,
+    room: RoomId,
+    account: hub_core::ids::AccountId,
+    membership: hub_core::ids::RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    let scope = authoring::space_scope(room);
+    let Some(operation) = app.store().room_scoped_durable_operation(
+        hub_core::room_scope::derive_room_scope_id(&scope)?,
+        membership,
+    )?
+    else {
+        return Ok(false);
+    };
+    if operation.validate_integrity().is_err()
+        || !governance::exact_effective_original(app, room, &operation)?
+        || operation.unsigned.operation_id != membership
+        || operation.unsigned.id_body.scope != scope
+    {
+        return Ok(false);
+    }
+    Ok(match decode_room_scoped_control_action(&operation) {
+        Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) => {
+            action.genesis.creator_account_id == account
+        }
+        Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+            action.target_account_id == account
+        }
+        _ => false,
+    })
+}
+
+/// `None` means absent exact local evidence, never "not held". Only one
+/// target chunk is point-read. A freshly verified own chunk may supply the
+/// same evidence without retaining another reader's ciphertext on disk.
+fn device_in_bundle(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+    action: &ChannelKeyEpochAnnouncementAction,
+    grantor: KeyGrantor,
+    loss: &hub_room::GovernanceDeviceLoss,
+    supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
+) -> Result<Option<bool>, ScopedRoomError> {
+    let Some(commitment) = action.ext.key_bundle else {
+        return Ok(None);
+    };
+    let header_bytes = app
+        .store()
+        .room_scoped_key_bundle_part(&commitment.hash, 0)?;
+    let decoded_header = header_bytes
+        .as_ref()
+        .and_then(|bytes| hub_core::codec::decode_canonical_body::<KeyBundleHeader>(bytes).ok());
+    let (header, encoded) = if let Some((header, _, _)) = supplied {
+        (header, encode_canonical_body(header)?)
+    } else if let (Some(header), Some(bytes)) = (decoded_header.as_ref(), header_bytes.as_ref()) {
+        (header, bytes.clone())
+    } else {
+        return Ok(None);
+    };
+    if !verified_header(header, &encoded, epoch, action, grantor) {
+        return Ok(None);
+    }
+    let Some(index) = header.chunk_for(loss.device_id) else {
+        return Ok(Some(false));
+    };
+    let stored_bytes = if supplied.is_some_and(|(own_header, chunk, bytes)| {
+        own_header == header && chunk.matches(header, index, bytes)
+    }) {
+        None
+    } else {
+        let part = u16::try_from(index + 1)
+            .map_err(|_| ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload))?;
+        app.store()
+            .room_scoped_key_bundle_part(&commitment.hash, part)?
+    };
+    let decoded_chunk = stored_bytes
+        .as_ref()
+        .and_then(|bytes| hub_core::codec::decode_canonical_body::<KeyBundleChunk>(bytes).ok());
+    let (chunk, bytes) = if let Some((_, chunk, bytes)) =
+        supplied.filter(|(_, chunk, bytes)| chunk.matches(header, index, bytes))
+    {
+        (chunk, bytes)
+    } else if let (Some(chunk), Some(bytes)) = (decoded_chunk.as_ref(), stored_bytes.as_ref()) {
+        (chunk, bytes.as_slice())
+    } else {
+        return Ok(None);
+    };
+    if !chunk.matches(header, index, bytes) {
+        return Ok(None);
+    }
+    // Inspect every bounded group: a first-entry lookup must not turn an
+    // ambiguous same device id in another account's group into false absence.
+    let Some(group) = chunk.groups.as_slice().iter().find(|group| {
+        group.target_account_id == loss.subject_account_id
+            && group.devices.as_slice().iter().any(|device| {
+                device.device_id == loss.device_id
+                    && device.device_generation == loss.device_generation
+            })
+    }) else {
+        return Ok(Some(false));
+    };
+    let incarnation = group.recipient_membership_operation_id;
+    if !membership_original(app, state.room_id(), group.target_account_id, incarnation)?
+        || governance::bundle_membership_before(
+            app,
+            state.room_id(),
+            epoch.epoch_id,
+            group.target_account_id,
+            incarnation,
+        )? != Some(true)
+    {
+        return Ok(None);
+    }
+    Ok(Some(true))
+}
+
+/// Before any device-exposure positive, refresh the current epoch and its
+/// signed Root. Only checked negatives are memoized across sends; a positive
+/// also rechecks the exact current loss ORIGINAL before it may rotate.
+pub(super) fn current_device_exposure(
+    app: &HubApp,
+    state: &GovernanceState,
+    channel: hub_core::ids::RoomChannelId,
+) -> Result<Option<hub_core::ids::RoomOperationId>, ScopedRoomError> {
+    let Some(expected) = state
+        .line_key_epoch(channel)
+        .or_else(|| state.channel_key_epoch(channel))
+    else {
+        return Ok(None);
+    };
+    let fresh = governance::state(app, state.room_id())?;
+    let Some(epoch) = fresh
+        .line_key_epoch(channel)
+        .or_else(|| fresh.channel_key_epoch(channel))
+    else {
+        return unavailable();
+    };
+    if epoch.epoch_id != expected.epoch_id || epoch.operation_id != expected.operation_id {
+        return unavailable();
+    }
+    let Some((action, grantor)) = epoch_original(app, &fresh, epoch)? else {
+        return unavailable();
+    };
+    if action.ext.key_bundle.is_none() {
+        return Ok(None);
+    }
+    if let Some(cached) = governance::bundle_device_exposure_memo(app, &fresh, epoch.epoch_id)? {
+        match cached {
+            DeviceExposureMemo::Clear => return Ok(None),
+            DeviceExposureMemo::Reached(id) => {
+                if loss_original(app, &fresh, id)?.is_none() {
+                    return unavailable();
+                }
+                return Ok(Some(id));
+            }
+            DeviceExposureMemo::Unavailable(generation)
+                if generation == app.scoped_room_runtime.seal_generation(state.room_id()) =>
+            {
+                return unavailable();
+            }
+            DeviceExposureMemo::Unavailable(_) => {}
+        }
+    }
+    let result = derive_device_exposure(app, &fresh, epoch, &action, grantor, None);
+    if matches!(&result, Err(ScopedRoomError::Pending { .. })) {
+        governance::remember_unavailable_device_exposure(app, &fresh, epoch.epoch_id)?;
+    }
+    result
+}
+fn derive_device_exposure(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+    action: &ChannelKeyEpochAnnouncementAction,
+    grantor: KeyGrantor,
+    supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
+) -> Result<Option<hub_core::ids::RoomOperationId>, ScopedRoomError> {
+    for id in governance::bundle_loss_ids(app, state.room_id())?.iter() {
+        let Some(loss) = loss_original(app, state, *id)? else {
+            return unavailable();
+        };
+        match device_in_bundle(app, state, epoch, action, grantor, &loss, supplied)? {
+            Some(true) => {
+                if !governance::remember_bundle_device_exposure(
+                    app,
+                    state,
+                    epoch.epoch_id,
+                    Some(*id),
+                )? {
+                    return unavailable();
+                }
+                return Ok(Some(*id));
+            }
+            Some(false) => {}
+            None => return unavailable(),
+        }
+    }
+    if !governance::remember_bundle_device_exposure(app, state, epoch.epoch_id, None)? {
+        return unavailable();
+    }
+    Ok(None)
+}
+
+/// The caller already validated ORIGINAL/HPKE/key commitment. We check
+/// exact source/hash and current loss again, retaining only the result;
+/// no other reader's grant or chunk is persisted with an own part.
+pub(super) fn note_verified_own_chunk(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+    header: &KeyBundleHeader,
+    chunk: &KeyBundleChunk,
+    bytes: &[u8],
+) -> Result<(), ScopedRoomError> {
+    let Some((action, grantor)) = original(app, state, epoch)? else {
+        return unavailable();
+    };
+    let _ = derive_device_exposure(
+        app,
+        state,
+        epoch,
+        &action,
+        grantor,
+        Some((header, chunk, bytes)),
+    );
+    Ok(())
+}

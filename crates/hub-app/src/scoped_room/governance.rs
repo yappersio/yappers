@@ -121,6 +121,11 @@ pub(super) struct RoomGovernance {
     /// Derived from ORIGINAL governance; invalidated on every verdict flip.
     line_cache: BTreeMap<(RoomChannelId, RoomChannelId, Vec<RoomOperationId>), RoomChannelId>,
     bundle_cache: BTreeMap<hub_core::ids::ChannelKeyEpochId, Option<hub_room::BundleEpochStanding>>,
+    // One shared loss-id snapshot per ORIGINAL revision, not per reader/send.
+    bundle_loss_ids: Option<Arc<Vec<RoomOperationId>>>,
+    // Only checked ciphertext-derived absence/reach proofs; never an unknown.
+    bundle_device_exposure:
+        BTreeMap<hub_core::ids::ChannelKeyEpochId, super::key_bundle::DeviceExposureMemo>,
     #[cfg(test)]
     line_walks: usize,
 }
@@ -142,6 +147,8 @@ impl RoomGovernance {
         if !report.changed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
+            self.bundle_loss_ids = None;
+            self.bundle_device_exposure.clear();
         }
         report
     }
@@ -151,6 +158,8 @@ impl RoomGovernance {
         if !report.changed.is_empty() || !report.removed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
+            self.bundle_loss_ids = None;
+            self.bundle_device_exposure.clear();
         }
         report
     }
@@ -226,6 +235,8 @@ impl RoomGovernance {
         if !changed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
+            self.bundle_loss_ids = None;
+            self.bundle_device_exposure.clear();
         }
         changed
     }
@@ -942,6 +953,8 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         authored_changed: BTreeSet::new(),
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
+        bundle_loss_ids: None,
+        bundle_device_exposure: BTreeMap::new(),
         #[cfg(test)]
         line_walks: 0,
     })
@@ -1446,6 +1459,16 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
     let Some(governance) = guard.as_mut() else {
         return;
     };
+    if operations.iter().any(|operation| {
+        matches!(
+            operation.unsigned.id_body.scope.kind,
+            RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+        )
+    }) {
+        governance.bundle_device_exposure.retain(|_, memo| {
+            !matches!(memo, super::key_bundle::DeviceExposureMemo::Unavailable(_))
+        });
+    }
     for operation in operations {
         governance.authored.remove(&operation.unsigned.operation_id);
     }
@@ -2240,5 +2263,121 @@ pub(super) fn bundle_reader_owed(
         Ok(governance
             .evaluator
             .bundle_reader_owed(&state, epoch, account))
+    })
+}
+
+pub(super) fn bundle_loss_ids(
+    app: &HubApp,
+    room: RoomId,
+) -> Result<Arc<Vec<RoomOperationId>>, ScopedRoomError> {
+    with(app, room, |governance| {
+        if let Some(ids) = &governance.bundle_loss_ids {
+            return Ok(Arc::clone(ids));
+        }
+        let ids = Arc::new(
+            governance
+                .state()
+                .device_losses()
+                .map(|(id, _)| id)
+                .collect(),
+        );
+        governance.bundle_loss_ids = Some(Arc::clone(&ids));
+        Ok(ids)
+    })
+}
+pub(super) fn bundle_device_exposure_memo(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: hub_core::ids::ChannelKeyEpochId,
+) -> Result<Option<super::key_bundle::DeviceExposureMemo>, ScopedRoomError> {
+    with(app, state.room_id(), |governance| {
+        Ok(std::ptr::eq(governance.state().as_ref(), state)
+            .then(|| governance.bundle_device_exposure.get(&epoch).copied())
+            .flatten())
+    })
+}
+pub(super) fn remember_bundle_device_exposure(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: hub_core::ids::ChannelKeyEpochId,
+    loss: Option<RoomOperationId>,
+) -> Result<bool, ScopedRoomError> {
+    with(app, state.room_id(), |governance| {
+        if !std::ptr::eq(governance.state().as_ref(), state) {
+            return Ok(false);
+        }
+        if governance.bundle_device_exposure.len() >= 4096 {
+            governance.bundle_device_exposure.clear();
+        }
+        governance.bundle_device_exposure.insert(
+            epoch,
+            match loss {
+                Some(id) => super::key_bundle::DeviceExposureMemo::Reached(id),
+                None => super::key_bundle::DeviceExposureMemo::Clear,
+            },
+        );
+        Ok(true)
+    })
+}
+pub(super) fn remember_unavailable_device_exposure(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: hub_core::ids::ChannelKeyEpochId,
+) -> Result<(), ScopedRoomError> {
+    let generation = app.scoped_room_runtime.seal_generation(state.room_id());
+    with(app, state.room_id(), |governance| {
+        if std::ptr::eq(governance.state().as_ref(), state) {
+            if governance.bundle_device_exposure.len() >= 4096 {
+                governance.bundle_device_exposure.clear();
+            }
+            governance.bundle_device_exposure.insert(
+                epoch,
+                super::key_bundle::DeviceExposureMemo::Unavailable(generation),
+            );
+        }
+        Ok(())
+    })
+}
+pub(super) fn forget_unavailable_device_exposure(
+    app: &HubApp,
+    room: RoomId,
+) -> Result<(), ScopedRoomError> {
+    with(app, room, |governance| {
+        governance.bundle_device_exposure.retain(|_, memo| {
+            !matches!(memo, super::key_bundle::DeviceExposureMemo::Unavailable(_))
+        });
+        Ok(())
+    })
+}
+pub(super) fn bundle_membership_before(
+    app: &HubApp,
+    room: RoomId,
+    epoch: hub_core::ids::ChannelKeyEpochId,
+    account: AccountId,
+    membership: RoomOperationId,
+) -> Result<Option<bool>, ScopedRoomError> {
+    with(app, room, |governance| {
+        Ok(governance.evaluator.bundle_membership_before(
+            &governance.state(),
+            epoch,
+            account,
+            membership,
+        ))
+    })
+}
+pub(super) fn exact_effective_original(
+    app: &HubApp,
+    room: RoomId,
+    operation: &SignedRoomScopedOperation,
+) -> Result<bool, ScopedRoomError> {
+    with(app, room, |governance| {
+        Ok(governance
+            .evaluator
+            .verdict(operation.unsigned.operation_id)
+            == Some(&GovernanceVerdict::Effective)
+            && governance
+                .evaluator
+                .stored(operation.unsigned.operation_id)
+                .is_some_and(|input| input.operation.as_ref() == operation))
     })
 }
