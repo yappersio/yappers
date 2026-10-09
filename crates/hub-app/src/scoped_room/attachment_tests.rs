@@ -3094,6 +3094,120 @@ async fn cached_runtime_missing_derived_reference_preserves_enabled_prior_good()
                 == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(reference.content_id))
     );
 }
+fn spawn_cached_runtime(owner: &TestAccount) -> super::CachedMirrorRuntime {
+    super::CachedMirrorRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        owner.blobs.clone(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn cached_runtime_completes_under_steady_activity_without_decrypting_promoted_again() {
+    const FILES: usize = 3;
+    let owner = TestAccount::create("cached-runtime-steady-activity").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    for index in 0..FILES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_with_attachments(
+                owner.device(),
+                &owner.blobs,
+                room,
+                channel,
+                "steady",
+                vec![outgoing_attachment(
+                    owner.staging_dir(),
+                    &format!("steady-{index}.txt"),
+                    "text/plain",
+                    &[index as u8; 32],
+                )],
+                owner.staging_dir(),
+                1100 + index as u64,
+            )
+            .await
+            .unwrap();
+    }
+    while !owner
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(owner.device(), room)
+        .unwrap()
+        .emptied
+    {}
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room]));
+    let book = owner.app.scoped_room_runtime.cached_mirrors();
+    let runtime = spawn_cached_runtime(&owner);
+    wait_cached_progress(&owner, room, |progress| {
+        progress.enabled && progress.complete
+    })
+    .await;
+    assert_eq!(
+        book.stream_decrypts_for_test(),
+        FILES,
+        "each attachment is stream-decrypted once"
+    );
+    let first = owner.app.store().mirror_room_progress(room).unwrap();
+    // A steady activity stream: each event used to cancel the running pass.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let publisher = {
+        let app = Arc::clone(&owner.app);
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            while !stop.is_cancelled() {
+                app.scoped_room_runtime
+                    .runtime_events()
+                    .publish(super::registry::ScopedRuntimeEvent::Activity(room));
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    wait_cached_progress(&owner, room, |progress| {
+        progress.enabled && progress.complete && progress.epoch > first.epoch
+    })
+    .await;
+    stop.cancel();
+    publisher.await.unwrap();
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        book.stream_decrypts_for_test(),
+        FILES,
+        "a promoted candidate this session is not decrypted again"
+    );
+    // A new session knows nothing; the store's exact interest still skips it.
+    let second = owner.app.store().mirror_room_progress(room).unwrap();
+    let runtime = spawn_cached_runtime(&owner);
+    wait_cached_progress(&owner, room, |progress| {
+        progress.enabled && progress.complete && progress.epoch > second.epoch
+    })
+    .await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        book.stream_decrypts_for_test(),
+        FILES,
+        "an interest already held at its exact binding is not decrypted again"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap()
+            .interests
+            .len(),
+        FILES
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_retry() {
     let owner = TestAccount::create("stage-failure-retry-custody").await;

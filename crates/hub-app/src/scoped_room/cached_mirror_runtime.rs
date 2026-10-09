@@ -1,19 +1,23 @@
 //! Account-owned, event-driven LOCAL cached custody. No remote GET.
 //! One actual job at a time; cancellation joins nonabortable blocking work.
+//! Activity only marks a Space dirty: a running pass is never cancelled by it,
+//! and a Space passed recently waits out a cooldown, so a steady event stream
+//! coalesces into bounded passes. Only a settings change cancels a job.
 //! Q4 non-mirror latency and Bloom global-fallback availability remain open.
 use super::{
     authoring, governance, index,
-    mirror_custody_proof::{CachedMirrorProofError, CachedMirrorRepository},
+    mirror_custody_proof::{CachedMirrorProofError, CachedMirrorRepository, ReadableCachedMirror},
 };
 use crate::HubApp;
 use hub_core::{
-    ids::{ContentId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, ContentId, RoomChannelId, RoomId, RoomOperationId},
     room_scope::derive_room_scope_id,
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_store::{
-    MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot, MirrorRoomProgress,
-    MirrorSourceTarget, ScopedAttachmentReferenceCursor,
+    MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
+    MirrorInterestObservation, MirrorRoomProgress, MirrorSourceTarget,
+    ScopedAttachmentReferenceCursor,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,10 +26,18 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::{
+    sync::{Notify, broadcast::error::RecvError},
+    task::JoinHandle,
+    time::{Duration, Instant},
+};
 use tokio_util::sync::CancellationToken;
 const PAGE: usize = 64;
 const DIRTY_BOUND: usize = 512; // two bounded preference sets; overflow uses paged durable audit
+/// How long a Space just passed waits before activity alone passes it again.
+const COOLDOWN: Duration = Duration::from_secs(2);
+/// Session memory of promoted candidates; beyond it the store check still skips.
+const PROVEN_BOUND: usize = 16_384;
 pub(super) struct MirrorJobControl {
     pub(super) cancelled: Arc<AtomicBool>,
     gate: Mutex<()>,
@@ -91,6 +103,8 @@ struct Book {
     owner: Option<(hub_core::ids::AccountId, hub_core::ids::DeviceId, u32)>,
     configured: BTreeSet<RoomId>,
     dirty: BTreeSet<RoomId>,
+    // Dirty by a settings change: passed at once, never held by a cooldown.
+    urgent: BTreeSet<RoomId>,
     controls: BTreeMap<RoomId, Weak<MirrorJobControl>>,
     audit: bool,
     #[cfg(test)]
@@ -100,6 +114,16 @@ struct Book {
 pub(super) struct CachedMirrorBook {
     state: Mutex<Book>,
     wake: Notify,
+    /// Test-only count of whole-attachment stream decrypts the runtime started.
+    #[cfg(test)]
+    stream_decrypts: std::sync::atomic::AtomicUsize,
+}
+/// What the runtime does next.
+enum Due {
+    Room(RoomId),
+    /// Every dirty Space is cooling down until this instant.
+    At(Instant),
+    Idle,
 }
 impl CachedMirrorBook {
     pub(super) fn configure(
@@ -147,9 +171,12 @@ impl CachedMirrorBook {
         self.cancel_all();
         self.wake.notify_one();
     }
+    /// Marks `room` (every Space for `None`) dirty. Never cancels a running pass.
     pub(super) fn changed(&self, room: Option<RoomId>) {
         self.enqueue(room, false);
     }
+    /// A settings change (`force`) cancels the Space's running job and skips its
+    /// cooldown; anything else only marks it dirty for the next pass.
     fn enqueue(&self, room: Option<RoomId>, force: bool) {
         let controls = {
             let mut book = self
@@ -176,11 +203,14 @@ impl CachedMirrorBook {
                 {
                     continue;
                 }
-                if let Some(control) = book.controls.get(&room).and_then(Weak::upgrade) {
+                if force && let Some(control) = book.controls.get(&room).and_then(Weak::upgrade) {
                     controls.push(control);
                 }
                 if book.dirty.len() < DIRTY_BOUND || book.dirty.contains(&room) {
                     book.dirty.insert(room);
+                    if force {
+                        book.urgent.insert(room);
+                    }
                 } else {
                     book.audit = true;
                 }
@@ -196,6 +226,11 @@ impl CachedMirrorBook {
         self.wake.notify_one();
     }
     fn changed_except(&self, except: RoomId) {
+        self.changed_where(|room| room != except);
+    }
+    /// Marks only the configured Spaces `affected` selects. The registry lock is
+    /// released before `affected` runs.
+    fn changed_where(&self, mut affected: impl FnMut(RoomId) -> bool) {
         let rooms: Vec<_> = self
             .state
             .lock()
@@ -203,10 +238,11 @@ impl CachedMirrorBook {
             .configured
             .iter()
             .copied()
-            .filter(|room| *room != except)
             .collect();
         for room in rooms {
-            self.changed(Some(room));
+            if affected(room) {
+                self.changed(Some(room));
+            }
         }
     }
     fn install(&self, room: RoomId, control: &Arc<MirrorJobControl>) {
@@ -234,12 +270,38 @@ impl CachedMirrorBook {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ready
     }
-    fn next(&self) -> Option<RoomId> {
-        self.state
+    #[cfg(test)]
+    pub(super) fn stream_decrypts_for_test(&self) -> usize {
+        self.stream_decrypts.load(Ordering::Relaxed)
+    }
+    /// The first dirty Space that is urgent or not cooling down. Visits at most
+    /// `DIRTY_BOUND` rows.
+    fn next(&self, now: Instant, cooling: &BTreeMap<RoomId, Instant>) -> Due {
+        let mut book = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .dirty
-            .pop_first()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut wait: Option<Instant> = None;
+        let mut chosen = None;
+        for room in &book.dirty {
+            match cooling.get(room) {
+                Some(until) if *until > now && !book.urgent.contains(room) => {
+                    wait = Some(wait.map_or(*until, |wait| wait.min(*until)));
+                }
+                _ => {
+                    chosen = Some(*room);
+                    break;
+                }
+            }
+        }
+        match chosen {
+            Some(room) => {
+                book.dirty.remove(&room);
+                book.urgent.remove(&room);
+                Due::Room(room)
+            }
+            None => wait.map_or(Due::Idle, Due::At),
+        }
     }
     fn audit(&self) -> bool {
         let mut book = self
@@ -310,8 +372,9 @@ impl CachedMirrorRuntime {
         }
         let cancel = CancellationToken::new();
         let mut events = app.scoped_room_runtime.runtime_events().subscribe();
+        // A local membership change commits in its Space, which already wakes
+        // that Space through `events` and the source observer.
         let mut authorities = app.scoped_room_runtime.authority_changes().subscribe();
-        let mut membership = app.scoped_room_runtime.membership_changes().subscribe();
         let repository = Arc::new(CachedMirrorRepository::for_account_runtime(&app, blobs));
         let task_cancel = cancel.clone();
         let task_book = Arc::clone(&book);
@@ -321,6 +384,8 @@ impl CachedMirrorRuntime {
             // sole-job registration until this actual task/job has finished.
             let _observer_owner = observer_owner;
             let mut completed: BTreeMap<RoomId, CompletedPass> = BTreeMap::new();
+            let mut cooling: BTreeMap<RoomId, Instant> = BTreeMap::new();
+            let mut proven = Proven::default();
             // Background pages recover old OFF work; Store open stays O(1).
             if task_book.ready() {
                 audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
@@ -340,55 +405,81 @@ impl CachedMirrorRuntime {
                     audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
                     task_book.changed(None);
                 }
-                if let Some(room) = task_book.next() {
-                    completed.remove(&room);
-                    let enabled = app.scoped_rooms().is_mirrored(room);
-                    let control = Arc::new(MirrorJobControl::new(enabled, runtime_identity));
-                    task_book.install(room, &control);
-                    let job = run_pass(
-                        Arc::clone(&app),
-                        Arc::clone(&repository),
-                        Arc::clone(&device),
-                        room,
-                        Arc::clone(&control),
-                    );
-                    tokio::pin!(job);
-                    let outcome = loop {
-                        tokio::select! {
-                            result=&mut job=>break result,
-                            _=task_cancel.cancelled()=>{ control.cancel();break job.await; },
-                            event=events.recv()=>{ handle_event(&task_book,event); },
-                            event=authorities.recv()=>{ if event.is_ok()||matches!(event,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) {task_book.changed(None);} },
-                            event=membership.changed()=>{ if event.is_ok(){task_book.changed(None);} },
-                            _=task_book.wake.notified()=>{},
+                let now = Instant::now();
+                cooling.retain(|_, until| *until > now);
+                let wait = match task_book.next(now, &cooling) {
+                    Due::Room(room) => {
+                        completed.remove(&room);
+                        let enabled = app.scoped_rooms().is_mirrored(room);
+                        let control = Arc::new(MirrorJobControl::new(enabled, runtime_identity));
+                        task_book.install(room, &control);
+                        let outcome = {
+                            let job = run_pass(
+                                Arc::clone(&app),
+                                Arc::clone(&repository),
+                                Arc::clone(&device),
+                                room,
+                                Arc::clone(&control),
+                                &mut proven,
+                            );
+                            tokio::pin!(job);
+                            // Activity during the pass only marks Spaces dirty.
+                            loop {
+                                tokio::select! {
+                                    result = &mut job => break result,
+                                    _ = task_cancel.cancelled() => {
+                                        control.cancel();
+                                        break job.await;
+                                    }
+                                    event = events.recv() => handle_event(&task_book, event),
+                                    event = authorities.recv() => {
+                                        handle_authority(&app, &task_book, event)
+                                    }
+                                    _ = task_book.wake.notified() => {}
+                                }
+                            }
+                        };
+                        cooling.insert(room, Instant::now() + COOLDOWN);
+                        if !enabled {
+                            proven.forget(room);
                         }
-                    };
-                    if let Ok(Some(pass)) = outcome {
-                        if enabled {
-                            completed.insert(room, pass);
-                        } else {
-                            cleanup_pass(&app, &pass).await;
+                        if let Ok(Some(pass)) = outcome {
+                            if enabled {
+                                completed.insert(room, pass);
+                            } else {
+                                cleanup_pass(&app, &pass).await;
+                            }
+                            // Each completion is a coalesced retry for last interests
+                            // conservatively retained while another room was pending.
+                            completed.retain(|room, _| app.scoped_rooms().is_mirrored(*room));
+                            for pass in completed.values() {
+                                cleanup_pass(&app, pass).await;
+                            }
+                            audit_disabled(&app, &task_book, &task_cancel, runtime_identity)
+                                .await;
                         }
-                        // Each completion is a coalesced retry for last interests
-                        // conservatively retained while another room was pending.
-                        completed.retain(|room, _| app.scoped_rooms().is_mirrored(*room));
-                        for pass in completed.values() {
-                            cleanup_pass(&app, pass).await;
+                        if task_book.audit() {
+                            audit_disabled(&app, &task_book, &task_cancel, runtime_identity)
+                                .await;
+                            task_book.changed(None);
                         }
-                        audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
+                        continue;
                     }
-                    if task_book.audit() {
-                        audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
-                        task_book.changed(None);
+                    Due::At(until) => Some(until),
+                    Due::Idle => None,
+                };
+                let cooled = async move {
+                    match wait {
+                        Some(until) => tokio::time::sleep_until(until).await,
+                        None => std::future::pending().await,
                     }
-                    continue;
-                }
+                };
                 tokio::select! {
-                    _=task_cancel.cancelled()=>break,
-                    event=events.recv()=>handle_event(&task_book,event),
-                    event=authorities.recv()=>{if event.is_ok()||matches!(event,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))){task_book.changed(None);}},
-                    event=membership.changed()=>{if event.is_ok(){task_book.changed(None);}},
-                    _=task_book.wake.notified()=>{},
+                    _ = task_cancel.cancelled() => break,
+                    event = events.recv() => handle_event(&task_book, event),
+                    event = authorities.recv() => handle_authority(&app, &task_book, event),
+                    _ = task_book.wake.notified() => {}
+                    _ = cooled => {}
                 }
             }
             task_book.cancel_all();
@@ -419,14 +510,63 @@ impl Drop for CachedMirrorRuntime {
 
 fn handle_event(
     book: &CachedMirrorBook,
-    event: Result<super::registry::ScopedRuntimeEvent, tokio::sync::broadcast::error::RecvError>,
+    event: Result<super::registry::ScopedRuntimeEvent, RecvError>,
 ) {
     use super::registry::ScopedRuntimeEvent as E;
     match event {
         Ok(E::Room(room) | E::Activity(room)) => book.changed(Some(room)),
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => book.changed(None),
+        Err(RecvError::Lagged(_)) => book.changed(None),
         _ => {}
     }
+}
+
+/// An account's authority matters only to the mirrored Spaces it ever joined.
+/// A Space whose governance cannot be read is conservatively marked.
+fn handle_authority(app: &HubApp, book: &CachedMirrorBook, event: Result<AccountId, RecvError>) {
+    match event {
+        Ok(account) => book.changed_where(|room| {
+            governance::state(app, room).map_or(true, |state| state.has_joined(account))
+        }),
+        Err(RecvError::Lagged(_)) => book.changed(None),
+        Err(RecvError::Closed) => {}
+    }
+}
+
+type ProvenKey = (RoomId, RoomOperationId, RoomOperationId);
+
+/// Candidates (room, origin, create) this session already promoted, by exact
+/// binding. An entry only skips work while the store still holds that exact
+/// interest; it never proves anything.
+#[derive(Default)]
+struct Proven(BTreeMap<ProvenKey, MirrorContentBinding>);
+impl Proven {
+    fn get(&self, key: &ProvenKey) -> Option<MirrorContentBinding> {
+        self.0.get(key).copied()
+    }
+    fn insert(&mut self, key: ProvenKey, binding: MirrorContentBinding) {
+        if self.0.len() < PROVEN_BOUND || self.0.contains_key(&key) {
+            self.0.insert(key, binding);
+        }
+    }
+    fn remove(&mut self, key: &ProvenKey) {
+        self.0.remove(key);
+    }
+    fn forget(&mut self, room: RoomId) {
+        self.0.retain(|(held, _, _), _| *held != room);
+    }
+}
+
+/// One candidate's off-owner outcome.
+enum Candidate {
+    /// Not readable here now, or a proven history denial: nothing to keep.
+    Skip,
+    /// The store already holds this exact interest: nothing to decrypt again.
+    Held(MirrorContentBinding),
+    Readable {
+        readable: ReadableCachedMirror,
+        observed: Option<MirrorInterestObservation>,
+        binding: MirrorContentBinding,
+    },
 }
 
 struct CompletedPass {
@@ -522,6 +662,7 @@ async fn run_pass(
     device: Arc<DeviceKeyBundle>,
     room: RoomId,
     control: Arc<MirrorJobControl>,
+    proven: &mut Proven,
 ) -> Result<Option<CompletedPass>, PassError> {
     let app_begin = Arc::clone(&app);
     let ctl = Arc::clone(&control);
@@ -603,6 +744,23 @@ async fn run_pass(
                 if pass.control.cancelled.load(Ordering::Acquire) {
                     return Ok(None);
                 }
+                let proven_key = (
+                    room,
+                    candidate.origin_operation_id,
+                    candidate.create_operation_id,
+                );
+                // Promoted earlier this session at this exact binding and still
+                // held: no proof, decrypt or owner lock is needed again.
+                if let Some(binding) = proven.get(&proven_key) {
+                    if app
+                        .store()
+                        .mirror_interest_observation(room, binding.content_id)?
+                        .is_some_and(|held| held.binding == binding)
+                    {
+                        continue;
+                    }
+                    proven.remove(&proven_key);
+                }
                 let target = MirrorSourceTarget {
                     channel_id: channel,
                     create_operation_id: candidate.create_operation_id,
@@ -627,7 +785,7 @@ async fn run_pass(
                             .channel_history(target.local_account_id, channel)
                             .is_none()
                     {
-                        return Ok(None);
+                        return Ok(Candidate::Skip);
                     }
                     let source = app_proof.store().capture_mirror_custody_source(
                         target,
@@ -653,7 +811,7 @@ async fn run_pass(
                         .shows(selected.created_at_ms)
                     {
                         prove_history_denial(&app_proof, &actor, &source, epoch, &selected, &used)?;
-                        return Ok(None);
+                        return Ok(Candidate::Skip);
                     }
                     let Some(origin) =
                         index::mirror_indexed_attachment(&app_proof, actor, &source, epoch, &used)?
@@ -704,9 +862,19 @@ async fn run_pass(
                     drop(original);
                     drop(publication);
                     drop(source);
-                    let observed = app_proof
+                    // An interest this device already promoted (it carries its
+                    // reference provenance) at this exact binding keeps the bytes:
+                    // proving and stream-decrypting it again would change nothing.
+                    let held = app_proof
                         .store()
-                        .mirror_interest_observation(room, binding.content_id)?;
+                        .mirror_interest_reproof_input(room, binding.content_id)?;
+                    if let Some(held) = &held
+                        && held.target().is_some()
+                        && held.observation().binding == binding
+                    {
+                        return Ok(Candidate::Held(binding));
+                    }
+                    let observed = held.map(|held| held.observation());
                     let readable = rooms.prove_readable_cached_mirror_with_budget(
                         &repo,
                         &key,
@@ -718,14 +886,32 @@ async fn run_pass(
                         budget,
                     )?;
                     match readable {
-                        Some(readable) => Ok(Some((readable, observed))),
+                        Some(readable) => Ok(Candidate::Readable {
+                            readable,
+                            observed,
+                            binding,
+                        }),
                         None => Err(PassError::Unavailable),
                     }
                 })
                 .await?;
-                let Some((readable, observed)) = readable else {
-                    continue;
+                let (readable, observed, binding) = match readable {
+                    Candidate::Skip => continue,
+                    Candidate::Held(binding) => {
+                        proven.insert(proven_key, binding);
+                        continue;
+                    }
+                    Candidate::Readable {
+                        readable,
+                        observed,
+                        binding,
+                    } => (readable, observed, binding),
                 };
+                #[cfg(test)]
+                app.scoped_room_runtime
+                    .cached_mirrors()
+                    .stream_decrypts
+                    .fetch_add(1, Ordering::Relaxed);
                 let pinned = readable
                     .pin_local(Arc::clone(&pass.control.cancelled))
                     .await?;
@@ -752,6 +938,7 @@ async fn run_pass(
                 {
                     return Ok(None);
                 }
+                proven.insert(proven_key, binding);
             }
             app.store()
                 .mirror_grant_source_is_current(&pass.source, pass.epoch)?;
