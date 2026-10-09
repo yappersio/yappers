@@ -427,6 +427,18 @@ fn grantee_entry(entry: CheckpointEntry, grantee: RoomChannelAccessGrantee) -> C
 }
 
 impl GovernanceState {
+    /// Narrow test oracle available to the reused fold test module.
+    #[cfg(test)]
+    pub(crate) fn canonical_checkpoint_state_entries(
+        &self,
+        channel: Option<RoomChannelId>,
+    ) -> Vec<Vec<u8>> {
+        match channel {
+            Some(channel) => self.channel_checkpoint_entries(channel),
+            None => self.space_checkpoint_entries(),
+        }
+    }
+
     /// The Space's current-state rows a Space checkpoint commits to
     /// (P-SPACE-CHECKPOINTS section 2): one per subject -- the genesis,
     /// owner and settings, each member, each account's incarnations and

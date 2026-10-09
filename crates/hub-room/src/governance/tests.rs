@@ -2129,7 +2129,7 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
             full.checkpoint_due(Some(channel))
         );
         assert_eq!(pruned.checkpoint_due(None), full.checkpoint_due(None));
-        assert!(pruned.state().first_difference(&full.state()).is_none());
+        assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
         assert_eq!(pruned.verdict(creation), full.verdict(creation));
         for input in kept {
             let id = input.operation.unsigned.operation_id;
@@ -2193,7 +2193,7 @@ fn stub_totals_do_not_follow_effective_to_held_verdict_changes() {
         pruned.cadence_totals_snapshot(),
         full.cadence_totals_snapshot()
     );
-    assert!(pruned.state().first_difference(&full.state()).is_none());
+    assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
     assert!(!pruned.checkpoint_authoring_ready(Some(channel)));
 }
 
@@ -2243,7 +2243,7 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
             .filter(|input| input.operation.unsigned.operation_id != renamed)
             .collect(),
     );
-    assert!(pruned.state().first_difference(&full.state()).is_none());
+    assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
     assert_eq!(
         pruned.checkpoint_due(Some(channel)),
         Some(None),
@@ -6193,7 +6193,8 @@ fn checkpoint_recomputation_through_a_stub_keeps_original_evidence_and_excludes_
     let renamed = story.rename_channel(0, channel, vec![creation]);
     let crown = RoomIconId::new("crown".to_string()).unwrap();
     let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
-    let head = story.set_channel_icon(0, channel, None, vec![crowned]);
+    let renamed_again = story.rename_channel(0, channel, vec![crowned]);
+    let head = story.set_channel_icon(0, channel, None, vec![renamed_again]);
     let inputs = story.inputs();
     let full = evaluate(&inputs);
     let expected = full.checkpoint_digest_at(story.space(), &[head]).unwrap();
@@ -6217,7 +6218,7 @@ fn checkpoint_recomputation_through_a_stub_keeps_original_evidence_and_excludes_
             None,
             "stub depth/size do not prove exact ancestry; reverse={reverse}"
         );
-        assert_eq!(pruned.state().first_difference(&full.state()), None);
+        assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
         for id in [creation, crowned, head, member, third] {
             assert_eq!(pruned.verdict(id), full.verdict(id), "{id:?}");
             assert_eq!(pruned.newest_losses(id), full.newest_losses(id), "{id:?}");
@@ -6299,8 +6300,9 @@ fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
     let (channel, creation) = story.create_channel_with_icon(0, None);
     let renamed = story.rename_channel(0, channel, vec![creation]);
     let crown = RoomIconId::new("crown".to_string()).unwrap();
-    story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
-    let mut head = renamed;
+    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let renamed_again = story.rename_channel(0, channel, vec![crowned]);
+    let mut head = renamed_again;
     for index in 1..=u8::MAX {
         let mut target = [index; 32];
         target[0] = 0xa1;
@@ -6386,4 +6388,77 @@ fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
         verdict(&evaluator, invalid),
         no_effect(ScopedRejectReason::CheckpointMismatch)
     );
+}
+
+/// Stubs retain structural/cadence evidence, not a fabricated ORIGINAL
+/// created_at/verdict history. Compare every committed current-state byte
+/// and every kept verdict/loss, while requiring removed metadata absent.
+fn assert_pruned_current_rows_and_kept_evidence(
+    full: &GovernanceEvaluator,
+    pruned: &GovernanceEvaluator,
+    channels: &[Option<RoomChannelId>],
+) {
+    use hub_core::governance_checkpoint::{CheckpointList, checkpoint_pages, checkpoint_root};
+    let full_state = full.state();
+    let pruned_state = pruned.state();
+    for channel in std::iter::once(None).chain(channels.iter().copied()) {
+        let expected = full_state.canonical_checkpoint_state_entries(channel);
+        let actual = pruned_state.canonical_checkpoint_state_entries(channel);
+        assert_eq!(
+            actual, expected,
+            "exact current-state entry bytes, channel={channel:?}"
+        );
+        assert_eq!(
+            checkpoint_root(CheckpointList::State, &checkpoint_pages(actual)),
+            checkpoint_root(CheckpointList::State, &checkpoint_pages(expected)),
+            "exact current-state root, channel={channel:?}"
+        );
+    }
+    let mut missing = 0;
+    for (id, verdict) in full.verdicts() {
+        if pruned.verdict(id).is_some() {
+            assert_eq!(pruned.verdict(id), Some(verdict), "kept verdict {id:?}");
+            assert_eq!(
+                pruned.newest_losses(id),
+                full.newest_losses(id),
+                "kept losses {id:?}"
+            );
+            assert_eq!(
+                pruned_state.created_at(id),
+                full_state.created_at(id),
+                "kept ORIGINAL time {id:?}"
+            );
+            assert_eq!(
+                pruned_state.is_admitted(id),
+                full_state.is_admitted(id),
+                "kept standing {id:?}"
+            );
+            assert_eq!(
+                pruned_state.ineffective_reason(id),
+                full_state.ineffective_reason(id),
+                "kept reason {id:?}"
+            );
+        } else {
+            missing += 1;
+            assert!(
+                full_state.created_at(id).is_some(),
+                "removed item really had an ORIGINAL time"
+            );
+            assert_eq!(
+                pruned_state.created_at(id),
+                None,
+                "no fabricated stub timestamp"
+            );
+            assert!(
+                !pruned_state.is_admitted(id),
+                "no fabricated ORIGINAL history standing"
+            );
+            assert_eq!(
+                pruned_state.ineffective_reason(id),
+                None,
+                "no fabricated ORIGINAL reason"
+            );
+        }
+    }
+    assert!(missing > 0, "fixture must really omit ORIGINAL bodies");
 }
