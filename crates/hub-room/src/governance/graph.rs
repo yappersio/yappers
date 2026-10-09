@@ -97,6 +97,9 @@ pub(super) struct Node {
     /// A checkpoint's covered causal frontier. Kept separate from loss frontiers so
     /// existing standing/ownership rules never treat a checkpoint as a loss.
     pub(super) checkpoint_frontier: OnceLock<Derived>,
+    /// Explicit locally verified frontier restoration through seed(), not
+    /// merely a frontier lazily inferred from an incomplete graph.
+    pub(super) restored_checkpoint_frontier: bool,
     /// The newest losses seen (P-SPACE-CHECKPOINTS section 1): the losses of
     /// its scope in its causal past, itself included if it is one, that no
     /// other of them has in its own past. Fixed once present, from its
@@ -345,6 +348,7 @@ impl Graph {
             depth: 0,
             frontier: None,
             checkpoint_frontier: OnceLock::new(),
+            restored_checkpoint_frontier: false,
             newest_losses: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
@@ -466,6 +470,7 @@ impl Graph {
         record.up = Vec::new();
         record.frontier = None;
         record.checkpoint_frontier = OnceLock::new();
+        record.restored_checkpoint_frontier = false;
         record.newest_losses = Vec::new();
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
         record.member_summary = None;
@@ -751,6 +756,7 @@ impl Graph {
                 self.nodes[node].frontier = Some(frontier);
             } else if let Some(frontier) = seeded {
                 let _ = self.nodes[node].checkpoint_frontier.set(frontier);
+                self.nodes[node].restored_checkpoint_frontier = true;
             }
         }
         self.nodes[node].newest_losses = self.derive_newest_losses(node);

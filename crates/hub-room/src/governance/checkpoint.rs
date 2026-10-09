@@ -218,6 +218,25 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
     })
 }
 
+/// seed() restores evidence this device previously derived/verified, as
+/// SC2 requires. An ORIGINAL-matching digest plus its explicit, resolving,
+/// covered-root-matching frontier preserves that EXISTING boundary. A
+/// digest alone, current-state rows or a lazily inferred frontier cannot.
+/// This never treats the whole checkpoint frontier as a stub's own past.
+pub(super) fn restored_boundary_matches(
+    graph: &Graph,
+    node: NodeId,
+    action: &RoomGovernanceCheckpointAction,
+) -> bool {
+    let record = &graph.nodes[node];
+    record.restored_checkpoint_frontier
+        && record
+            .digest
+            .get()
+            .is_some_and(|digest| digest.matches(action))
+        && covered_frontier_matches(graph, node)
+}
+
 pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
     let (nodes, ids) = covered_with_stubs(graph, &[node], false);
     let (_, judged_ids) = judged_from(graph, &nodes, &ids);
