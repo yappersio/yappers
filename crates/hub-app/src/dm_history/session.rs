@@ -267,9 +267,9 @@ pub(super) async fn run(
                             {
                                 return Err(DmHistoryError::InvalidPage);
                             }
-                            // Known but not yet supported by the archive. Reject
-                            // the full page before effects/cursor advancement.
-                            return Err(DmHistoryError::ReactionArchiveUnavailable);
+                            // Archive admission authenticates and seals outside
+                            // the writer; its atomic pending/group settlement
+                            // must succeed before this page's cursor can advance.
                         }
                         Ok(_) | Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {}
                         Err(error) => return Err(error.into()),

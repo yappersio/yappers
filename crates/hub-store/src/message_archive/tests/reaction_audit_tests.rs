@@ -231,6 +231,20 @@ fn reaction_structural_audit_is_not_a_crypto_or_emoji_index_authority_claim() {
     let checksum = super::super::codec::checksum("hub.message-archive-reaction.v1", &value[..end]);
     value[end..].copy_from_slice(checksum.as_bytes());
     replace_raw(&store, &old, &key, &value);
+    // Keep the independently derived log metadata consistent with this raw
+    // fixture mutation; the assertion still proves locked audit is not crypto authority.
+    let write = store.database().begin_write().unwrap();
+    super::super::history::remove_log_subject_in_write(
+        &write,
+        super::super::reactions::log_subject(&old).unwrap(),
+    )
+    .unwrap();
+    super::super::history::append_log_in_write(
+        &write,
+        super::super::reactions::log_subject(&key).unwrap(),
+    )
+    .unwrap();
+    write.commit().unwrap();
     assert!(audit(store.database()).is_ok());
     let body = DirectMessageReaction {
         version: WireVersion::new(),

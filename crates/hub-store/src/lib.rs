@@ -251,10 +251,10 @@ pub use manifest_adoption::{
 };
 pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
-    ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    ArchivedMessageBody, ArchivedReaction, AttachmentIndexBackfill, CopiedArchiveMessage,
+    MAX_MESSAGE_ARCHIVE_PAGE, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
+    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,

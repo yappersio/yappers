@@ -1126,3 +1126,191 @@ pub(super) fn insert_pending_reaction_in_write(
     let target = row.target;
     insert_pending_in_write(write, account, target, &PendingChange::Reaction(row))
 }
+
+pub(super) struct PendingReactionSnapshot {
+    pub(super) target_key: Vec<u8>,
+    pub(super) target_value: Vec<u8>,
+    pub(super) order_key: Vec<u8>,
+    pub(super) reaction: super::reactions::PendingReaction,
+}
+
+/// Scan only this conversation's bounded shared order space. Wrong-conversation
+/// ciphertext is never opened, and lengths are admitted before copying.
+pub(super) fn pending_reactions_for_target(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Vec<PendingReactionSnapshot>, MessageArchiveStoreError> {
+    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
+    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
+    let mut selected = Vec::new();
+    for (count, item) in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .enumerate()
+    {
+        let (order, marker) = item.map_err(StoreError::from)?;
+        if count == MAX_PENDING_CHANGES_PER_CONVERSATION
+            || order.value().len() != PENDING_ORDER_KEY_BYTES
+            || marker.value().len() != DELIVERY_BYTES
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        if marker.value() != target.as_bytes() {
+            continue;
+        }
+        let source = DeliveryId::from_bytes(
+            order.value()[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        );
+        let key = pending_target_key(account, target, source);
+        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        };
+        if value.value().len() > MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        let pending = decode_pending(account, target, value.value())?;
+        if pending.peer_account_id() != peer
+            || pending.source() != source
+            || pending_order_key(account, peer, pending.admitted_at_ms(), source).as_slice()
+                != order.value()
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        if let PendingChange::Reaction(reaction) = pending {
+            selected.push(PendingReactionSnapshot {
+                target_key: key.to_vec(),
+                target_value: value.value().to_vec(),
+                order_key: order.value().to_vec(),
+                reaction,
+            });
+        }
+    }
+    Ok(selected)
+}
+
+pub(super) fn consume_pending_reaction_snapshots(
+    write: &redb::WriteTransaction,
+    rows: &[PendingReactionSnapshot],
+) -> Result<(), MessageArchiveStoreError> {
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    for row in rows {
+        if table
+            .get(row.target_key.as_slice())
+            .map_err(StoreError::from)?
+            .is_none_or(|value| value.value() != row.target_value.as_slice())
+            || table
+                .get(row.order_key.as_slice())
+                .map_err(StoreError::from)?
+                .is_none_or(|value| value.value() != row.reaction.target.as_bytes())
+        {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+    }
+    for row in rows {
+        table
+            .remove(row.target_key.as_slice())
+            .map_err(StoreError::from)?;
+        table
+            .remove(row.order_key.as_slice())
+            .map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
+pub(super) fn pending_source_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    target: DeliveryId,
+    source: DeliveryId,
+) -> Result<bool, MessageArchiveStoreError> {
+    Ok(write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?
+        .get(pending_target_key(account, target, source).as_slice())
+        .map_err(StoreError::from)?
+        .is_some())
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct PendingAuthorDeleteSnapshot {
+    pub(super) target_key: Vec<u8>,
+    pub(super) target_value: Vec<u8>,
+    pub(super) order_key: Vec<u8>,
+    pub(super) change: DeleteChange,
+}
+/// Inspect only delete metadata in this conversation. A valid author deletion
+/// suppresses the target before reaction ciphertext is opened.
+pub(super) fn pending_author_delete_snapshot(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    author: AccountId,
+) -> Result<Option<PendingAuthorDeleteSnapshot>, MessageArchiveStoreError> {
+    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
+    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
+    let mut selected: Option<PendingAuthorDeleteSnapshot> = None;
+    for (count, item) in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .enumerate()
+    {
+        let (order, marker) = item.map_err(StoreError::from)?;
+        if count == MAX_PENDING_CHANGES_PER_CONVERSATION
+            || order.value().len() != PENDING_ORDER_KEY_BYTES
+            || marker.value().len() != DELIVERY_BYTES
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        if marker.value() != target.as_bytes() {
+            continue;
+        }
+        let source = DeliveryId::from_bytes(
+            order.value()[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        );
+        let key = pending_target_key(account, target, source);
+        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        };
+        if value.value().get(2) != Some(&PENDING_DELETE_KIND) {
+            continue;
+        }
+        // Exact fixed delete encoding, checked before copying the proof.
+        if value.value().len() != 3 + ACCOUNT_BYTES * 2 + DELIVERY_BYTES + 16 + CHECKSUM_BYTES {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        let PendingChange::Delete(change) = decode_pending(account, target, value.value())? else {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        };
+        if change.peer_account_id != peer
+            || change.delete_delivery_id != source
+            || pending_order_key(account, peer, change.admitted_at_ms, source).as_slice()
+                != order.value()
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        if change.author_account_id != author {
+            continue;
+        }
+        if selected
+            .as_ref()
+            .is_none_or(|old| source < old.change.delete_delivery_id)
+        {
+            selected = Some(PendingAuthorDeleteSnapshot {
+                target_key: key.to_vec(),
+                target_value: value.value().to_vec(),
+                order_key: order.value().to_vec(),
+                change,
+            });
+        }
+    }
+    Ok(selected)
+}

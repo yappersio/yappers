@@ -84,7 +84,8 @@ fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
                 history_seq,
                 message,
             } => Some((history_seq, message.archive_seq())),
-            MessageArchiveHistoryEntry::Edit { .. }
+            MessageArchiveHistoryEntry::Reaction { .. }
+            | MessageArchiveHistoryEntry::Edit { .. }
             | MessageArchiveHistoryEntry::Delete { .. }
             | MessageArchiveHistoryEntry::Read { .. }
             | MessageArchiveHistoryEntry::Clear { .. } => None,

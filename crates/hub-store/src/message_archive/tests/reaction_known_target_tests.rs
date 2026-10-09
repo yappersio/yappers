@@ -1,3 +1,4 @@
+use super::super::{CopiedArchiveMessage, MessageArchiveHistoryEntry};
 use super::super::{
     changes::{DeleteChange, apply_delete_in_write},
     reactions::{
@@ -1108,5 +1109,1116 @@ fn oversized_pending_repair_preserves_source_without_copying_or_clipping() {
             .len()
             .unwrap(),
         0
+    );
+}
+
+fn prepare_target(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    packet: &PacketEnvelope,
+    body: &[u8],
+) -> super::super::model::PreparedMessageArchiveInsert {
+    super::super::admission::prepare_insert(
+        store,
+        device,
+        account,
+        LocalMessageDirection::Outgoing,
+        packet,
+        body,
+        20_000,
+        &mut TestEntropy(101),
+    )
+    .unwrap()
+}
+fn commit_target(
+    store: &Store,
+    plan: &super::super::model::PreparedMessageArchiveInsert,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    let write = store.database().begin_write().unwrap();
+    let result = super::super::admission::apply_prepared_in_write_default(&write, plan)?;
+    write.commit().unwrap();
+    Ok(result)
+}
+#[test]
+fn prepared_target_settles_matching_pending_lww_and_publishes_only_sealed_winner() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    for (present, time, source) in [(true, 100, 9), (false, 102, 10), (true, 101, 11)] {
+        queue(
+            &store,
+            &prepared(
+                &store,
+                &device,
+                account,
+                peer,
+                packet.delivery_id,
+                peer,
+                "👍",
+                present,
+                time,
+                source,
+            ),
+        );
+    }
+    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    commit_target(&store, &plan).unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    let kept = read(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        peer,
+        "👍",
+    )
+    .unwrap();
+    assert!(!open_reaction(&device, &kept).unwrap().present);
+    assert_eq!(kept.rank(), (102, DeliveryId::from_bytes([10; 16])));
+    let entries = store
+        .message_archive()
+        .history_page(account, 0, 64, usize::MAX)
+        .unwrap()
+        .entries;
+    let reactions = entries
+        .iter()
+        .filter_map(|entry| {
+            if let MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].target(), packet.delivery_id);
+    assert!(!reactions[0].open(&device).unwrap().present);
+    assert!(super::super::audit::audit(store.database()).is_ok());
+}
+#[test]
+fn settlement_never_opens_wrong_conversation_ciphertext_and_discards_its_twins() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let foreign_device = test_device(2);
+    let foreign_peer = test_account(3);
+    let wrong = prepared(
+        &store,
+        &foreign_device,
+        account,
+        foreign_peer,
+        packet.delivery_id,
+        foreign_peer,
+        "👍",
+        true,
+        100,
+        9,
+    );
+    queue(&store, &wrong);
+    let right = prepared(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        peer,
+        "👍",
+        true,
+        101,
+        10,
+    );
+    queue(&store, &right);
+    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    commit_target(&store, &plan).unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        read(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍"
+        )
+        .is_some()
+    );
+    assert!(
+        read(
+            &store,
+            &device,
+            account,
+            foreign_peer,
+            packet.delivery_id,
+            foreign_peer,
+            "👍"
+        )
+        .is_none()
+    );
+}
+#[test]
+fn matching_pending_change_after_prepare_rejects_without_partial_target_or_consumption() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            false,
+            101,
+            10,
+        ),
+    );
+    let before = pending_bytes(&store);
+    assert!(matches!(
+        commit_target(&store, &plan),
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    ));
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+    commit_target(
+        &store,
+        &prepare_target(&store, &device, account, &packet, b"late"),
+    )
+    .unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        !open_reaction(
+            &device,
+            &read(
+                &store,
+                &device,
+                account,
+                peer,
+                packet.delivery_id,
+                peer,
+                "👍"
+            )
+            .unwrap()
+        )
+        .unwrap()
+        .present
+    );
+}
+#[test]
+fn existing_target_group_change_rejects_pending_plan_without_consuming_originals() {
+    let (_dir, store, device, account, peer, target) = fixture();
+    let pending = prepared(
+        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+    );
+    let write = store.database().begin_write().unwrap();
+    super::super::changes::insert_pending_reaction_in_write(
+        &write,
+        super::super::reactions::PendingReaction::from_prepared(&pending).unwrap(),
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
+    let plan = prepare_target(&store, &device, account, &packet, b"target");
+    let newer = prepared(
+        &store, &device, account, peer, target, peer, "👍", false, 101, 10,
+    );
+    assert_eq!(apply(&store, &newer), ReactionOutcome::Applied);
+    let before = pending_bytes(&store);
+    assert!(matches!(
+        commit_target(&store, &plan),
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    ));
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        !open_reaction(
+            &device,
+            &read(&store, &device, account, peer, target, peer, "👍").unwrap()
+        )
+        .unwrap()
+        .present
+    );
+}
+#[test]
+fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair() {
+    let (dir, store, device, account, peer, _) = fixture();
+    let target = DeliveryId::from_bytes([77; 16]);
+    queue(
+        &store,
+        &prepared(
+            &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+        ),
+    );
+    store
+        .message_archive()
+        .admit_copied(
+            &device,
+            account,
+            CopiedArchiveMessage {
+                sibling_device_id: DeviceId::from_bytes([92; 32]),
+                sibling_device_generation: 1,
+                peer_account_id: peer,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id: target,
+                packet_id: PacketId::from_bytes([77; 32]),
+                created_at_ms: 1000,
+                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                body: b"copied",
+            },
+            20_000,
+            &mut TestEntropy(102),
+        )
+        .unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    let log_id = store.message_archive().history_log().unwrap().0;
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_LOG).unwrap();
+        let keys = table
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .filter(|(key, value)| {
+                if key[0] == 1 {
+                    value.first() == Some(&6)
+                } else {
+                    key.get(1) == Some(&6)
+                }
+            })
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for key in keys {
+            table.remove(key.as_slice()).unwrap();
+        }
+    }
+    write.commit().unwrap();
+    assert!(super::super::audit::audit(store.database()).is_err());
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    super::super::repair::repair(&store).unwrap();
+    assert_eq!(store.message_archive().history_log().unwrap().0, log_id);
+    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(
+        store
+            .message_archive()
+            .history_page(account, 0, 64, usize::MAX)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
+    );
+}
+
+#[test]
+fn pending_settlement_twenty_cap_folds_removal_and_keeps_other_reactor_independent() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let emoji = [
+        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
+        "😘", "😗", "😚", "😙", "🥲", "😋",
+    ];
+    for (i, emoji) in emoji[..20].iter().enumerate() {
+        queue(
+            &store,
+            &prepared(
+                &store,
+                &device,
+                account,
+                peer,
+                packet.delivery_id,
+                account,
+                emoji,
+                true,
+                100 + i as u64,
+                10 + i as u8,
+            ),
+        );
+    }
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            account,
+            emoji[20],
+            true,
+            200,
+            40,
+        ),
+    );
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            account,
+            emoji[0],
+            false,
+            201,
+            41,
+        ),
+    );
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            account,
+            emoji[20],
+            true,
+            202,
+            42,
+        ),
+    );
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            emoji[20],
+            true,
+            200,
+            43,
+        ),
+    );
+    commit_target(
+        &store,
+        &prepare_target(&store, &device, account, &packet, b"late"),
+    )
+    .unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        read(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            account,
+            emoji[0]
+        )
+        .is_none()
+    );
+    assert_eq!(
+        read(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            account,
+            emoji[20]
+        )
+        .unwrap()
+        .rank(),
+        (202, DeliveryId::from_bytes([42; 16]))
+    );
+    assert!(
+        read(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            emoji[20]
+        )
+        .is_some()
+    );
+    let entries = store
+        .message_archive()
+        .history_page(account, 0, 64, usize::MAX)
+        .unwrap()
+        .entries;
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
+            .count(),
+        21
+    );
+    assert!(super::super::audit::audit(store.database()).is_ok());
+}
+#[test]
+fn reaction_history_subjects_are_removed_with_target_delete_in_one_writer() {
+    let (_dir, store, device, account, peer, target) = fixture();
+    let row = prepared(
+        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+    );
+    apply(&store, &row);
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: account,
+            target,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(
+        !store
+            .message_archive()
+            .history_page(account, 0, 64, usize::MAX)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
+    );
+}
+
+#[test]
+fn author_delete_added_after_reaction_prepare_wins_atomic_settlement() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: account,
+            target: packet.delivery_id,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        commit_target(&store, &plan).unwrap(),
+        MessageArchiveInsertOutcome::Deleted
+    ));
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .message_archive()
+            .history_page(account, 0, 64, usize::MAX)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
+    );
+    assert!(super::super::audit::audit(store.database()).is_ok());
+}
+
+fn corrupt_pending_reaction_aead(store: &Store) {
+    let mut rows = pending_bytes(store);
+    let (key, value) = rows
+        .iter_mut()
+        .find(|(key, value)| key[0] == 1 && value.get(2) == Some(&3))
+        .unwrap();
+    let checksum_bytes = super::super::codec::CHECKSUM_BYTES;
+    let wrapper_start = 3 + 32 + 32;
+    let wrapper_end = value.len() - checksum_bytes * 2;
+    value[wrapper_end - 1] ^= 1;
+    let checksum = super::super::codec::checksum(
+        "hub.message-archive-reaction.v1",
+        &value[wrapper_start..wrapper_end],
+    );
+    value[wrapper_end..wrapper_end + checksum_bytes].copy_from_slice(checksum.as_bytes());
+    let end = value.len() - checksum_bytes;
+    let checksum = super::super::codec::checksum("hub.message-archive-pending.v1", &value[..end]);
+    value[end..].copy_from_slice(checksum.as_bytes());
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .unwrap()
+        .insert(key.as_slice(), value.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+}
+#[test]
+fn valid_pending_author_delete_suppresses_before_bad_reaction_aead_is_opened() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    corrupt_pending_reaction_aead(&store);
+    assert!(
+        super::super::admission::prepare_insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            b"late",
+            20_000,
+            &mut TestEntropy(101)
+        )
+        .is_err()
+    );
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: account,
+            target: packet.delivery_id,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    assert!(matches!(
+        commit_target(&store, &plan).unwrap(),
+        MessageArchiveInsertOutcome::Deleted
+    ));
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .message_archive()
+            .history_page(account, 0, 64, usize::MAX)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
+    );
+    assert!(super::super::audit::audit(store.database()).is_ok());
+}
+#[test]
+fn removed_pending_author_delete_proof_retries_without_opening_or_exposing_target() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    corrupt_pending_reaction_aead(&store);
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: account,
+            target: packet.delivery_id,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let plan = prepare_target(&store, &device, account, &packet, b"late");
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING).unwrap();
+        let keys = table
+            .iter()
+            .unwrap()
+            .filter_map(|row| {
+                let (key, _) = row.unwrap();
+                (key.value().ends_with(&[91; 16])).then(|| key.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(keys.len(), 2);
+        for key in keys {
+            table.remove(key.as_slice()).unwrap();
+        }
+    }
+    write.commit().unwrap();
+    let before = pending_bytes(&store);
+    assert!(matches!(
+        commit_target(&store, &plan),
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    ));
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+}
+#[test]
+fn wrong_pending_author_does_not_skip_bad_reaction_crypto() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    corrupt_pending_reaction_aead(&store);
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: peer,
+            target: packet.delivery_id,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let before = pending_bytes(&store);
+    assert!(
+        super::super::admission::prepare_insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            b"late",
+            20_000,
+            &mut TestEntropy(101)
+        )
+        .is_err()
+    );
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_exact_proof() {
+    for copied in [false, true] {
+        let (_dir, store, device, account, peer, _) = fixture();
+        let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+        queue(
+            &store,
+            &prepared(
+                &store,
+                &device,
+                account,
+                peer,
+                packet.delivery_id,
+                peer,
+                "👍",
+                true,
+                100,
+                9,
+            ),
+        );
+        corrupt_pending_reaction_aead(&store);
+        let original = pending_bytes(&store);
+        if copied {
+            store
+                .message_archive()
+                .admit_copied_delete(
+                    account,
+                    peer,
+                    &hub_core::dm_history::DmHistoryDelete {
+                        target: packet.delivery_id,
+                        deleted_at_ms: 200,
+                        ext: Default::default(),
+                    },
+                    20_000,
+                )
+                .unwrap();
+            let write = store.database().begin_write().unwrap();
+            for (key, value) in &original {
+                write
+                    .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+                    .unwrap()
+                    .insert(key.as_slice(), value.as_slice())
+                    .unwrap();
+            }
+            write.commit().unwrap();
+        } else {
+            let write = store.database().begin_write().unwrap();
+            super::super::changes::write_tombstone_in_write(
+                &write,
+                account,
+                packet.delivery_id,
+                super::super::changes::Tombstone {
+                    peer_account_id: peer,
+                    author_account_id: account,
+                    deleted_at_ms: 200,
+                },
+            )
+            .unwrap();
+            write.commit().unwrap();
+        }
+        let plan = prepare_target(&store, &device, account, &packet, b"late");
+        let key = super::super::keys::delivery_index_key(account, packet.delivery_id);
+        let original_proof = {
+            let read = store.database().begin_read().unwrap();
+            let table = read
+                .open_table(if copied {
+                    schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES
+                } else {
+                    schema::MESSAGE_ARCHIVE_TOMBSTONES
+                })
+                .unwrap();
+            let bytes = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
+            bytes
+        };
+        let write = store.database().begin_write().unwrap();
+        if copied {
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+                .unwrap()
+                .remove(key.as_slice())
+                .unwrap();
+        } else {
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+                .unwrap()
+                .remove(key.as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            commit_target(&store, &plan),
+            Err(MessageArchiveStoreError::PreparedStateChanged)
+        ));
+        assert_eq!(pending_bytes(&store), original);
+        assert!(
+            store
+                .message_archive()
+                .message(account, packet.delivery_id)
+                .unwrap()
+                .is_none()
+        );
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(if copied {
+                schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES
+            } else {
+                schema::MESSAGE_ARCHIVE_TOMBSTONES
+            })
+            .unwrap()
+            .insert(key.as_slice(), original_proof.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        let fresh = prepare_target(&store, &device, account, &packet, b"late");
+        assert!(matches!(
+            commit_target(&store, &fresh).unwrap(),
+            MessageArchiveInsertOutcome::Deleted
+        ));
+        assert!(pending_bytes(&store).is_empty());
+        assert!(
+            store
+                .message_archive()
+                .message(account, packet.delivery_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(super::super::audit::audit(store.database()).is_ok());
+    }
+}
+#[test]
+fn copied_tombstone_drops_late_reaction_before_shared_pending_insertion() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let target = DeliveryId::from_bytes([77; 16]);
+    store
+        .message_archive()
+        .admit_copied_delete(
+            account,
+            peer,
+            &hub_core::dm_history::DmHistoryDelete {
+                target,
+                deleted_at_ms: 200,
+                ext: Default::default(),
+            },
+            20_000,
+        )
+        .unwrap();
+    let row = prepared(
+        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+    );
+    assert_eq!(apply(&store, &row), ReactionOutcome::Tombstoned);
+    assert_eq!(queue(&store, &row), ReactionOutcome::Tombstoned);
+    assert!(pending_bytes(&store).is_empty());
+}
+#[test]
+fn corrupted_native_marker_cannot_grant_suppression_authority() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    corrupt_pending_reaction_aead(&store);
+    let before = pending_bytes(&store);
+    let write = store.database().begin_write().unwrap();
+    super::super::changes::write_tombstone_in_write(
+        &write,
+        account,
+        packet.delivery_id,
+        super::super::changes::Tombstone {
+            peer_account_id: peer,
+            author_account_id: account,
+            deleted_at_ms: 200,
+        },
+    )
+    .unwrap();
+    {
+        let key = super::super::keys::delivery_index_key(account, packet.delivery_id);
+        let mut table = write
+            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+            .unwrap();
+        let mut value = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
+        *value.last_mut().unwrap() ^= 1;
+        table.insert(key.as_slice(), value.as_slice()).unwrap();
+    }
+    write.commit().unwrap();
+    assert!(
+        super::super::admission::prepare_insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            b"late",
+            20_000,
+            &mut TestEntropy(101)
+        )
+        .is_err()
+    );
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn clear_suppression_skips_bad_reaction_only_for_incoming_below_cutoff() {
+    for (incoming, cutoff, deleted) in [
+        (true, 20_000, true),
+        (true, 50, false),
+        (false, 20_000, false),
+    ] {
+        let (_dir, store, device, account, peer, _) = fixture();
+        let direction = if incoming {
+            LocalMessageDirection::Incoming
+        } else {
+            LocalMessageDirection::Outgoing
+        };
+        let packet = envelope(&device, account, peer, direction, 77);
+        queue(
+            &store,
+            &prepared(
+                &store,
+                &device,
+                account,
+                peer,
+                packet.delivery_id,
+                peer,
+                "👍",
+                true,
+                100,
+                9,
+            ),
+        );
+        corrupt_pending_reaction_aead(&store);
+        store
+            .message_archive()
+            .apply_copied_clear_at(account, peer, cutoff, 20_000)
+            .unwrap();
+        let before = pending_bytes(&store);
+        let plan = super::super::admission::prepare_insert(
+            &store,
+            &device,
+            account,
+            direction,
+            &packet,
+            b"late",
+            20_000,
+            &mut TestEntropy(101),
+        );
+        if deleted {
+            assert!(matches!(
+                commit_target(&store, &plan.unwrap()).unwrap(),
+                MessageArchiveInsertOutcome::Deleted
+            ));
+            assert!(pending_bytes(&store).is_empty());
+        } else {
+            assert!(plan.is_err());
+            assert_eq!(pending_bytes(&store), before);
+        }
+        assert!(
+            store
+                .message_archive()
+                .message(account, packet.delivery_id)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+#[test]
+fn copied_outgoing_below_clear_cutoff_suppresses_before_bad_reaction_crypto() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let target = DeliveryId::from_bytes([77; 16]);
+    queue(
+        &store,
+        &prepared(
+            &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+        ),
+    );
+    corrupt_pending_reaction_aead(&store);
+    store
+        .message_archive()
+        .apply_copied_clear_at(account, peer, 20_000, 20_000)
+        .unwrap();
+    let outcome = store
+        .message_archive()
+        .admit_copied(
+            &device,
+            account,
+            CopiedArchiveMessage {
+                sibling_device_id: DeviceId::from_bytes([92; 32]),
+                sibling_device_generation: 1,
+                peer_account_id: peer,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id: target,
+                packet_id: PacketId::from_bytes([77; 32]),
+                created_at_ms: 10_000,
+                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                body: b"copied",
+            },
+            20_000,
+            &mut TestEntropy(102),
+        )
+        .unwrap();
+    assert!(matches!(outcome, MessageArchiveInsertOutcome::Deleted));
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        store
+            .message_archive()
+            .message(account, target)
+            .unwrap()
+            .is_none()
     );
 }

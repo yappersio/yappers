@@ -214,7 +214,23 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     }
     let changes = audit_changes(&read, &records, &deliveries, &log, meta.next_seq)?;
     let sibling_subjects = audit_sibling_subjects(&read, &deliveries, &log, meta.next_seq)?;
-    audit_log_counts(&log, messages + changes + sibling_subjects, meta.next_seq)?;
+    let reactions = read
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    for row in reactions.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        super::reactions::structural_subject(key.value(), value.value())?;
+        audit_subject(
+            &log,
+            super::reactions::log_subject(key.value())?,
+            meta.next_seq,
+        )?;
+    }
+    audit_log_counts(
+        &log,
+        messages + changes + sibling_subjects + reactions.len().map_err(StoreError::from)?,
+        meta.next_seq,
+    )?;
     audit_attachments(&read)?;
     audit_history_cursors(&read)?;
     audit_read_cursors(&read, &records)?;

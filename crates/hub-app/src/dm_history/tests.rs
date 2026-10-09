@@ -450,8 +450,8 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             .unwrap()
             .is_none()
     );
-    // R1 knows the reaction wire but cannot yet archive it. The authenticated
-    // sibling path must fail explicitly and retain its current durable cursor.
+    // Known reactions now enter the archive atomically. Direct admission does
+    // not advance a page cursor, and replay does not replace the same winner.
     let context = fixture.apps[0]
         .authorize_sync_peer(
             fixture.account,
@@ -497,8 +497,20 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             None
         )
         .await,
-        Err(DmHistoryError::ReactionArchiveUnavailable)
+        Ok(true)
     ));
+    assert!(
+        !admission::apply(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &context,
+            &reaction,
+            None
+        )
+        .await
+        .unwrap()
+    );
     assert_eq!(
         fixture.apps[0]
             .store()
@@ -1347,4 +1359,267 @@ async fn send_delete_from_authenticated_sibling(
     stream.finish_request().unwrap();
     stream.recv_mut().read_to_end(0).await.unwrap();
     router.shutdown().await.unwrap();
+}
+
+fn copied_reaction(
+    target: DeliveryId,
+    reactor: AccountId,
+    source: u8,
+    time: u64,
+    present: bool,
+) -> hub_core::dm_history::DmHistoryReaction {
+    hub_core::dm_history::DmHistoryReaction {
+        target,
+        reactor,
+        reaction_delivery_id: DeliveryId::from_bytes([source; 16]),
+        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present,
+        reacted_at_ms: time,
+        ext: Default::default(),
+    }
+}
+#[tokio::test]
+async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cursor() {
+    let fixture = Fixture::new().await;
+    let target = fixture.message(1, 117, LocalMessageDirection::Outgoing);
+    let added = copied_reaction(target, fixture.peer, 118, 4000, true);
+    assert!(
+        fixture.apps[1]
+            .store()
+            .message_archive()
+            .admit_copied_reaction(
+                &fixture.devices[1],
+                fixture.account,
+                fixture.peer,
+                &added,
+                5000,
+                &mut Entropy(121)
+            )
+            .unwrap()
+    );
+    let remote_log = fixture.apps[1]
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .0;
+    assert!(fixture.sync().await.converged);
+    let cursor = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    assert!(cursor > 0);
+    let page = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_page(fixture.account, 0, 64, usize::MAX)
+        .unwrap();
+    let reaction = page
+        .entries
+        .iter()
+        .find_map(|entry| {
+            if let hub_store::MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(reaction.open(&fixture.devices[0]).unwrap().present);
+    assert!(reaction.open(&fixture.devices[1]).is_err());
+    assert!(fixture.sync().await.converged);
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        cursor
+    );
+    let removed = copied_reaction(target, fixture.peer, 119, 4001, false);
+    assert!(
+        fixture.apps[1]
+            .store()
+            .message_archive()
+            .admit_copied_reaction(
+                &fixture.devices[1],
+                fixture.account,
+                fixture.peer,
+                &removed,
+                5001,
+                &mut Entropy(122)
+            )
+            .unwrap()
+    );
+    assert!(fixture.sync().await.converged);
+    let next = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    assert!(next > cursor);
+    let page = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_page(fixture.account, 0, 64, usize::MAX)
+        .unwrap();
+    let reactions = page
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if let hub_store::MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reactions.len(), 1);
+    assert!(!reactions[0].open(&fixture.devices[0]).unwrap().present);
+    let context = fixture.apps[0]
+        .authorize_sync_peer(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        )
+        .unwrap();
+    let invalid = hub_core::dm_history::DmHistoryEntry::encode(
+        next + 1,
+        fixture.peer,
+        &hub_core::dm_history::DecodedDmHistoryEntry::Reaction(copied_reaction(
+            target,
+            AccountId::from_bytes([99; 32]),
+            120,
+            4002,
+            true,
+        )),
+    )
+    .unwrap();
+    assert!(matches!(
+        admission::apply(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &context,
+            &invalid,
+            None
+        )
+        .await,
+        Err(DmHistoryError::InvalidPage)
+    ));
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        next
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn reaction_ciphertext_failure_during_real_sync_preserves_cursor_and_committed_original() {
+    let fixture = Fixture::new().await;
+    let target = fixture.message(1, 117, LocalMessageDirection::Outgoing);
+    assert!(fixture.sync().await.converged);
+    let remote_log = fixture.apps[1]
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .0;
+    let cursor = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    let old = copied_reaction(target, fixture.peer, 118, 4000, true);
+    // Deliberately seed this repository with another device's sealed row. The
+    // receiver's current authorized device must refuse it before consuming a page.
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .admit_copied_reaction(
+            &fixture.devices[1],
+            fixture.account,
+            fixture.peer,
+            &old,
+            5000,
+            &mut Entropy(121),
+        )
+        .unwrap();
+    let newer = copied_reaction(target, fixture.peer, 119, 4001, false);
+    fixture.apps[1]
+        .store()
+        .message_archive()
+        .admit_copied_reaction(
+            &fixture.devices[1],
+            fixture.account,
+            fixture.peer,
+            &newer,
+            5001,
+            &mut Entropy(122),
+        )
+        .unwrap();
+    assert!(fixture.try_sync().await.is_err());
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        cursor
+    );
+    let page = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_page(fixture.account, 0, 64, usize::MAX)
+        .unwrap();
+    let reaction = page
+        .entries
+        .iter()
+        .find_map(|entry| {
+            if let hub_store::MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(reaction.delivery_id(), old.reaction_delivery_id);
+    assert!(reaction.open(&fixture.devices[0]).is_err());
+    assert!(reaction.open(&fixture.devices[1]).unwrap().present);
+    fixture.router.shutdown().await.unwrap();
 }

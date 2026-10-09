@@ -19,6 +19,8 @@ mod repository;
 mod sibling_changes;
 mod usage;
 
+pub use reactions::ArchivedReaction;
+
 pub use model::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
     ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,

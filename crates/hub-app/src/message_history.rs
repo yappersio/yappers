@@ -12,7 +12,7 @@ use hub_core::{
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryClear, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt,
-        DmHistoryEntry, DmHistoryMessage, DmHistoryRead,
+        DmHistoryEntry, DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
     },
     ids::{AccountId, ContentId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -591,6 +591,25 @@ impl<'app> MessageHistoryUseCases<'app> {
         entry: &MessageArchiveHistoryEntry,
     ) -> Result<DmHistoryEntry, MessageHistoryError> {
         match entry {
+            MessageArchiveHistoryEntry::Reaction {
+                history_seq,
+                reaction,
+            } => {
+                let body = reaction.open(device)?;
+                Ok(DmHistoryEntry::encode(
+                    *history_seq,
+                    reaction.peer_account_id(),
+                    &DecodedDmHistoryEntry::Reaction(DmHistoryReaction {
+                        target: reaction.target(),
+                        reaction_delivery_id: reaction.delivery_id(),
+                        reactor: reaction.reactor(),
+                        emoji: body.emoji,
+                        present: body.present,
+                        reacted_at_ms: reaction.reacted_at_ms(),
+                        ext: body.ext,
+                    }),
+                )?)
+            }
             MessageArchiveHistoryEntry::Message {
                 history_seq,
                 message,
