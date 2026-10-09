@@ -196,7 +196,10 @@ impl ScopedRoomUseCases {
                 state_root: [0; 32],
                 stub_count: 0,
                 stub_root: [0; 32],
-                ext: Default::default(),
+                ext: hub_core::room_scoped_control::RoomGovernanceCheckpointExtensions {
+                    stub_entry_version: Some(2),
+                    ..Default::default()
+                },
             };
             let control = RoomScopedControlAction::governance_checkpoint(&placeholder)?;
             let signed =

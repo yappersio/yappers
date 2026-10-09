@@ -6276,3 +6276,101 @@ fn a_signed_same_sequence_fork_cannot_fill_a_stub_checkpoint_past() {
         assert_eq!(pruned.checkpoint_digest_at(story.space(), &[head]), None);
     }
 }
+
+/// Approved Q-6a-2(a): the ORIGINAL action selects the commitment codec;
+/// a v2 checkpoint cannot authenticate a legacy stub root by relabeling it.
+#[test]
+fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 188, member_bits());
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let mut head = renamed;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        head = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let evaluator = evaluate(&story.inputs());
+    let legacy = evaluator
+        .checkpoint_digest_at(story.space(), &[head])
+        .unwrap();
+    let v2 = evaluator
+        .checkpoint_digest_at_version(story.space(), &[head], 2)
+        .unwrap();
+    assert_eq!(v2.covered_root, legacy.covered_root);
+    assert_eq!(v2.state_root, legacy.state_root);
+    assert_eq!(v2.stub_count, legacy.stub_count);
+    assert!(v2.stub_count > 0);
+    assert_ne!(v2.stub_root, legacy.stub_root);
+    assert!(
+        evaluator
+            .checkpoint_digest_at_version(story.space(), &[head], 3)
+            .is_none()
+    );
+    let original = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        previous: None,
+        covered_chains: v2.covered_chains,
+        covered_root: v2.covered_root,
+        state_rows: v2.state_rows,
+        state_root: v2.state_root,
+        stub_count: v2.stub_count,
+        stub_root: v2.stub_root,
+        ext: hub_core::room_scoped_control::RoomGovernanceCheckpointExtensions {
+            stub_entry_version: Some(2),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::governance_checkpoint(&original).unwrap();
+    let checkpoint = story.space_record(0, &control, vec![head]);
+    let evaluator = assert_order_independent(&story, 188);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(evaluator.checkpoint_digest(checkpoint), Some(&v2));
+    // A cached verified digest is no substitute for missing ORIGINAL links.
+    // The v2 stub binds depth/bytes, but does not bind those causal links.
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, v2.clone())]));
+    pruned.seed_stubs(BTreeMap::from([(
+        renamed,
+        evaluator.stub(renamed).unwrap(),
+    )]));
+    pruned.insert(
+        story
+            .inputs()
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != renamed)
+            .collect(),
+    );
+    assert_eq!(
+        verdict(&pruned, checkpoint),
+        GovernanceVerdict::Pending(GovernanceWait::Missing(vec![renamed]))
+    );
+    // A second, separately signed action relabels the legacy commitment.
+    // Its actual causal past contains the good checkpoint; recompute that
+    // exact legacy frontier first, so only the codec selection is forged.
+    let digest = evaluator
+        .checkpoint_digest_at(story.space(), &[checkpoint])
+        .unwrap();
+    let relabeled = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        covered_chains: digest.covered_chains,
+        covered_root: digest.covered_root,
+        state_rows: digest.state_rows,
+        state_root: digest.state_root,
+        stub_count: digest.stub_count,
+        stub_root: digest.stub_root,
+        ..original
+    };
+    let control = RoomScopedControlAction::governance_checkpoint(&relabeled).unwrap();
+    let invalid = story.space_record(0, &control, vec![checkpoint]);
+    let evaluator = assert_order_independent(&story, 189);
+    assert_eq!(
+        verdict(&evaluator, invalid),
+        no_effect(ScopedRejectReason::CheckpointMismatch)
+    );
+}

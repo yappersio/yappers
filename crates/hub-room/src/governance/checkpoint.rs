@@ -25,7 +25,10 @@ use std::{
 };
 
 use hub_core::{
-    governance_checkpoint::{CheckpointEntry, CheckpointList, checkpoint_pages, checkpoint_root},
+    governance_checkpoint::{
+        CheckpointEntry, CheckpointList, CheckpointStubCommitment, checkpoint_pages,
+        checkpoint_root,
+    },
     ids::{RoomChannelId, RoomOperationId},
     limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
     room_scope::RoomScopeIdBody,
@@ -44,7 +47,6 @@ use super::{
 
 /// The tags of the covered and stub entries.
 const COVERED_CHAIN: u8 = 1;
-const STUB: u8 = 1;
 
 /// What a checkpoint at one position commits to, recomputed, and how much
 /// it covers.
@@ -228,20 +230,34 @@ pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
         let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
-        digest(graph, record.body().scope, &covered, &stub_ids)
+        let Action::GovernanceCheckpoint(checkpoint) = &record.action else {
+            unreachable!();
+        };
+        digest(
+            graph,
+            record.body().scope,
+            &covered,
+            &stub_ids,
+            checkpoint.stub_entry_version(),
+        )
     })
 }
 
 /// The digest of a checkpoint written in `scope` with `heads`, the stored
 /// records it would name as parents: what an author commits to.
-fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> CheckpointDigest {
+fn at_heads(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    heads: &[NodeId],
+    version: u8,
+) -> CheckpointDigest {
     let roots: Vec<NodeId> = heads
         .iter()
         .copied()
         .filter(|head| graph.nodes[*head].body().scope == scope)
         .collect();
     let (covered, stub_ids) = covered_with_stubs(graph, &roots, true);
-    digest(graph, scope, &covered, &stub_ids)
+    digest(graph, scope, &covered, &stub_ids, version)
 }
 
 /// `covered` and every record they rest on in any scope, however
@@ -282,6 +298,7 @@ fn digest(
     scope: RoomScopeIdBody,
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
+    version: u8,
 ) -> CheckpointDigest {
     let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
     let mut covered_bytes = 0_u64;
@@ -349,7 +366,7 @@ fn digest(
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
     };
-    let stub_entries = stubs(&evaluator.graph, &evaluator, scope);
+    let stub_entries = stubs(&evaluator.graph, &evaluator, scope, version);
 
     let (covered_chains, covered_root) = commit(CheckpointList::Covered, covered_entries);
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
@@ -420,21 +437,29 @@ fn replaceable(action: &Action) -> bool {
 /// it rests on, that a device may prune: replaceable and, in every subject
 /// it writes, seen by another record of that subject. Each keeps its id,
 /// chain, sequence and the newest losses in its causal past.
-fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
+fn stubs(
+    graph: &Graph,
+    evaluator: &GovernanceEvaluator,
+    scope: RoomScopeIdBody,
+    version: u8,
+) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
     let mut entries = Vec::new();
     // A subsequent v1 checkpoint commits the same eligible stub entries
     // whether their ORIGINAL signed bodies are still held or already absent.
     for (id, stub) in &graph.stubs {
         if graph.chains[stub.chain].scope == scope {
-            entries.push(
-                CheckpointEntry::new(STUB)
-                    .id(id.as_bytes())
-                    .id(graph.chains[stub.chain].chain_ref.as_bytes())
-                    .u64(stub.seq)
-                    .ids(stub.newest_losses.iter())
-                    .into_bytes(),
-            );
+            let committed = CheckpointStubCommitment {
+                operation: *id,
+                chain: *graph.chains[stub.chain].chain_ref.as_bytes(),
+                seq: stub.seq,
+                newest_losses: stub.newest_losses.clone(),
+                depth: Some(stub.depth),
+                body_bytes: stub.body_bytes,
+            };
+            if let Some(entry) = committed.to_entry(version) {
+                entries.push(entry);
+            }
         }
     }
     for (node, record) in graph.nodes.iter().enumerate() {
@@ -451,14 +476,17 @@ fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody)
             continue;
         }
         let newest = graph.newest_loss_ids(node);
-        entries.push(
-            CheckpointEntry::new(STUB)
-                .id(record.id().as_bytes())
-                .id(graph.chains[record.chain].chain_ref.as_bytes())
-                .u64(record.seq())
-                .ids(newest.iter())
-                .into_bytes(),
-        );
+        let committed = CheckpointStubCommitment {
+            operation: record.id(),
+            chain: *graph.chains[record.chain].chain_ref.as_bytes(),
+            seq: record.seq(),
+            newest_losses: newest,
+            depth: Some(record.depth),
+            body_bytes: u32::try_from(record.body().operation_body.as_slice().len()).ok(),
+        };
+        if let Some(entry) = committed.to_entry(version) {
+            entries.push(entry);
+        }
     }
     entries
 }
@@ -473,6 +501,21 @@ impl GovernanceEvaluator {
         scope: RoomScopeIdBody,
         heads: &[RoomOperationId],
     ) -> Option<CheckpointDigest> {
+        self.checkpoint_digest_at_version(scope, heads, 1)
+    }
+
+    /// Explicit commitment version; unknown formats and missing exact
+    /// ORIGINAL ancestry fail closed before a checkpoint can be authored.
+    #[must_use]
+    pub fn checkpoint_digest_at_version(
+        &self,
+        scope: RoomScopeIdBody,
+        heads: &[RoomOperationId],
+        version: u8,
+    ) -> Option<CheckpointDigest> {
+        if !matches!(version, 1 | 2) {
+            return None;
+        }
         let nodes: Vec<NodeId> = heads
             .iter()
             .map(|head| self.graph.get(*head))
@@ -482,7 +525,7 @@ impl GovernanceEvaluator {
         if !judged_ids.is_empty() {
             return None;
         }
-        Some(at_heads(&self.graph, scope, &nodes))
+        Some(at_heads(&self.graph, scope, &nodes, version))
     }
 
     /// Temporary implementation readiness, not a trust decision: cadence can

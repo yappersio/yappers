@@ -1315,7 +1315,7 @@ fn committed_checkpoint(
     }
     let digest = governance
         .evaluator
-        .checkpoint_digest_at(scope, &roots)
+        .checkpoint_digest_at_version(scope, &roots, placeholder.stub_entry_version())
         .ok_or(ScopedRoomError::Pending { missing: 0 })?;
     Ok(RoomScopedControlAction::governance_checkpoint(
         &RoomGovernanceCheckpointAction {
@@ -1327,7 +1327,7 @@ fn committed_checkpoint(
             state_root: digest.state_root,
             stub_count: digest.stub_count,
             stub_root: digest.stub_root,
-            ext: Default::default(),
+            ext: placeholder.ext.clone(),
         },
     )?)
 }
