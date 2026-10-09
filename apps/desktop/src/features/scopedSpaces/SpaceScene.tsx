@@ -18,7 +18,9 @@
 import { FolderPlus, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
 import {
   Activity,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -74,7 +76,6 @@ import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
-import { MobileVoiceView } from "../../mobile/MobileVoiceView";
 import { StreamStage } from "../screenShare/StreamStage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
@@ -171,6 +172,11 @@ export function resolveScenePanel(
       return panel.kind;
   }
 }
+
+/** The phone's voice view: desktop never fetches it or the decor it draws. */
+const LazyMobileVoiceView = lazy(() => import("../../mobile/MobileVoiceView").then((module) => ({
+  default: module.MobileVoiceView,
+})));
 
 /** Spaces whose last channel this session remembers, oldest first (bounded). */
 const REMEMBERED_SPACES = 64;
@@ -760,8 +766,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channel !== null && channel.channelType === "voice") {
-    stage = active ? (isMobileRuntime() ? <MobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
-      channelName={channel.name} onInvite={canInvite ? openInvite : null} renderStream={streamName => <StreamStage name={streamName}/>}/> : (
+    stage = active ? (isMobileRuntime() ? (
+      <Suspense fallback={null}>
+        <LazyMobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
+          channelName={channel.name} onInvite={canInvite ? openInvite : null}
+          renderStream={streamName => <StreamStage name={streamName}/>}/>
+      </Suspense>
+    ) : (
       <ScopedVoiceStage
         accountId={accountId}
         spaceId={spaceId}
