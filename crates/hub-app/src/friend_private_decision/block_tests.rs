@@ -488,3 +488,201 @@ fn install_initial_account(
         .unwrap();
     app.rebuild_account_view(account.root.account_id()).unwrap();
 }
+
+#[tokio::test]
+async fn failed_live_accept_and_remove_publish_projection_immediately_without_recovery_or_grant() {
+    use crate::StateInvalidationScope;
+    let alice = local_account(ALICE_WORDS, "8a-alice", 12).await;
+    let bob = local_account(BOB_WORDS, "8a-bob", 42).await;
+    let requested = alice
+        .app
+        .friend_authoring()
+        .request(
+            &alice.device,
+            alice.authority.clone(),
+            &alice.card,
+            &bob.card,
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            None,
+            1200,
+            &mut PatternEntropy(91),
+        )
+        .unwrap();
+    let request_authority =
+        finalized_authority(&requested.request.authority, &requested.authority_plan);
+    FriendRequestIngress::new_with_authority(
+        Arc::clone(&bob.app),
+        Arc::clone(&bob.device),
+        bob.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(
+        FriendControlBody::Request(requested.request),
+        &request_authority,
+    )
+    .unwrap();
+    trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            &bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            requested.request_id,
+            1500,
+            &mut PatternEntropy(111),
+        )
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let ingress = FriendRequestIngress::new_with_authority(
+        Arc::clone(&alice.app),
+        Arc::clone(&alice.device),
+        alice.authority.clone(),
+    )
+    .unwrap();
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_some()
+    );
+    let mut notices = alice.app.subscribe_state_invalidations();
+    let decision = FriendControlBody::Decision(accepted.decision);
+    let packet = match &decision {
+        FriendControlBody::Decision(body) => body.packet.packet_id,
+        _ => unreachable!(),
+    };
+    let authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    crate::friend_ingress::fail_next_live_publication(packet);
+    let receipt = ingress
+        .receive_from_mailbox_with_finalized_authority(decision, &authority)
+        .unwrap();
+    assert_eq!(receipt.body.receipt.unsigned.packet_id, packet);
+    assert!(
+        alice
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(alice.account_id, packet)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_none(),
+        "durable evidence invalidation fails closed; the nudge never publishes a permission checkpoint"
+    );
+    let mut projection_events = 0;
+    while let Ok(notice) = notices.try_recv() {
+        assert_eq!(notice.account_id, alice.account_id);
+        if notice.scopes.as_ref() == &[StateInvalidationScope::AccountProjection] {
+            projection_events += 1;
+        }
+        assert!(
+            !notice
+                .scopes
+                .contains(&StateInvalidationScope::NetworkRoutes),
+            "the failed publication emits no permission or route grant"
+        );
+    }
+    assert_eq!(
+        projection_events, 1,
+        "durable acceptance wakes People/DM immediately with no recovery runtime"
+    );
+
+    // Recover only after proving the live-failure event. The existing ordinary
+    // publication then establishes the accepted friendship needed for removal.
+    alice.app.activate_local_account().unwrap().unwrap();
+    assert!(
+        alice
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(alice.account_id, packet)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3000)
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+    let ended = ended.remove(0);
+    let packet = ended.decision.packet.packet_id;
+    let decision = FriendControlBody::Decision(ended.decision);
+    let authority = finalized_authority(decision.authority(), &ended.authority_plan);
+    let checkpoint = alice
+        .app
+        .store()
+        .account_views()
+        .load_current_checkpoint(alice.account_id)
+        .unwrap();
+    let mut notices = alice.app.subscribe_state_invalidations();
+    crate::friend_ingress::fail_next_live_publication(packet);
+    let receipt = ingress
+        .receive_from_mailbox_with_finalized_authority(decision, &authority)
+        .unwrap();
+    assert_eq!(receipt.body.receipt.unsigned.packet_id, packet);
+    assert!(
+        alice
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(alice.account_id, packet)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_none()
+    );
+    let mut projection_events = 0;
+    while let Ok(notice) = notices.try_recv() {
+        assert_eq!(notice.account_id, alice.account_id);
+        if notice.scopes.as_ref() == &[StateInvalidationScope::AccountProjection] {
+            projection_events += 1;
+        }
+        assert!(
+            !notice
+                .scopes
+                .contains(&StateInvalidationScope::NetworkRoutes)
+        );
+    }
+    assert_eq!(
+        projection_events, 1,
+        "durable removal wakes People/DM before recovery runs"
+    );
+    alice.app.activate_local_account().unwrap().unwrap();
+    assert!(
+        alice
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(alice.account_id, packet)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+}
