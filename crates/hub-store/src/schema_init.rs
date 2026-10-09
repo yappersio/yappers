@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
@@ -503,7 +503,10 @@ static MIGRATIONS: [Migration; 39] = [
         from: 113,
         added_tables: &["message_archive_pending_cleanup"],
         removed_tables: &[],
-        apply: |_| Ok(()),
+        apply: |write| {
+            write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
+            Ok(())
+        },
     },
 ];
 
@@ -549,6 +552,7 @@ pub(crate) fn rewind_in_write(write: &redb::WriteTransaction, version: u64) {
 }
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
+    repair_missing_schema_114_cleanup(database)?;
     migrate(database)?;
     let fresh = require_current_table_set(database)?;
     if !fresh {
@@ -770,6 +774,73 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     Ok(())
 }
 
+/// The original 113 -> 114 step could commit version 114 without creating its
+/// sole empty derived table. Repair only that exact published shape, before
+/// migration so a future schema can also upgrade it. No source row is inspected,
+/// rewritten, or reset. Every other table-name/metadata mismatch remains strict.
+fn repair_missing_schema_114_cleanup(database: &redb::Database) -> StoreResult<()> {
+    let index = MIGRATIONS
+        .iter()
+        .position(|step| step.from == 113)
+        .ok_or(StoreError::Corrupt("schema 114 migration is missing"))?;
+    let expected = tables_before(index);
+    {
+        let read = database.begin_read()?;
+        let found = read
+            .list_tables()?
+            .take(expected.len() + 1)
+            .map(|table| table.name().to_owned())
+            .collect::<BTreeSet<_>>();
+        if found != expected {
+            return Ok(());
+        }
+        let meta = read.open_table(schema::META)?;
+        if meta.len()? != 1 || meta.get(schema::SCHEMA_VERSION_KEY)?.map(|v| v.value()) != Some(114)
+        {
+            return Ok(());
+        }
+    }
+    let mut write = database.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+    let found = write
+        .list_tables()?
+        .take(expected.len() + 1)
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if found != expected {
+        return Err(StoreError::TableSetMismatch);
+    }
+    {
+        let meta = write.open_table(schema::META)?;
+        if meta.len()? != 1 || meta.get(schema::SCHEMA_VERSION_KEY)?.map(|v| v.value()) != Some(114)
+        {
+            return Err(StoreError::TableSetMismatch);
+        }
+    }
+    write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
+    let mut repaired_names = expected.clone();
+    repaired_names.insert(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP.name().to_owned());
+    let current_names = schema::TABLE_NAMES
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    if current_names == repaired_names {
+        // Metadata-only type checks of the other existing tables. At this
+        // exact table shape cleanup is the only table this call can create; any bad
+        // type rolls the entire repair back. Later schema tables must be
+        // created by their own migration, never by this historical repair.
+        open_current_tables(&write)?;
+    }
+    #[cfg(test)]
+    if FAIL_NEXT_MIGRATION.with(|fail| fail.replace(false)) {
+        return Err(StoreError::Corrupt("injected auxiliary table repair fault"));
+    }
+    write.commit()?;
+    Ok(())
+}
+
 /// Upgrades a store at a migratable version that holds exactly that version's table set, one
 /// committed step at a time. Any other store is left untouched for the table-set and version
 /// checks to judge.
@@ -908,4 +979,243 @@ pub(crate) fn read_version(database: &redb::Database) -> StoreResult<u64> {
     meta.get(schema::SCHEMA_VERSION_KEY)?
         .map(|version| version.value())
         .ok_or(StoreError::MissingSchema)
+}
+
+#[cfg(test)]
+mod schema_114_cleanup_repair_tests {
+    use super::*;
+    use redb::ReadableTable;
+
+    fn fixture() -> (tempfile::TempDir, redb::Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let database = redb::Database::create(dir.path().join("hub.redb")).unwrap();
+        initialize(&database).unwrap();
+        let mut key = [2_u8; 73];
+        key[0] = 1;
+        let original = b"\0\0\0\x01 exact original parked envelope bytes";
+        let write = database.begin_write().unwrap();
+        write
+            .open_table(schema::PARKED_UNKNOWN)
+            .unwrap()
+            .insert(key.as_slice(), original.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        (dir, database)
+    }
+    type Snapshot = (
+        BTreeSet<String>,
+        Vec<(String, u64)>,
+        Vec<(Vec<u8>, Vec<u8>)>,
+    );
+    fn snapshot(database: &redb::Database) -> Snapshot {
+        let read = database.begin_read().unwrap();
+        let names = read
+            .list_tables()
+            .unwrap()
+            .map(|table| table.name().to_owned())
+            .collect();
+        let metadata = read
+            .open_table(schema::META)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value().to_owned(), value.value())
+            })
+            .collect();
+        let original = read
+            .open_table(schema::PARKED_UNKNOWN)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect();
+        (names, metadata, original)
+    }
+    fn missing_cleanup(database: &redb::Database) {
+        let write = database.begin_write().unwrap();
+        assert!(
+            write
+                .delete_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
+                .unwrap()
+        );
+        write.commit().unwrap();
+    }
+    fn assert_cold_open_preserves(dir: &std::path::Path, original: Vec<(Vec<u8>, Vec<u8>)>) {
+        let store = crate::Store::open(Some(dir)).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 114);
+        let read = store.database().begin_read().unwrap();
+        let table = read.open_table(schema::PARKED_UNKNOWN).unwrap();
+        let held = table
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(held, original);
+        assert!(
+            read.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
+                .unwrap()
+                .is_empty()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn schema_113_upgrade_creates_empty_cleanup_atomically_and_preserves_original_on_fault() {
+        let (dir, database) = fixture();
+        let write = database.begin_write().unwrap();
+        rewind_in_write(&write, 113);
+        write.commit().unwrap();
+        let before = snapshot(&database);
+        assert_eq!(before.0.len(), 200);
+        assert_eq!(before.1, vec![(schema::SCHEMA_VERSION_KEY.to_owned(), 113)]);
+        fail_next_migration();
+        assert!(matches!(
+            initialize(&database),
+            Err(StoreError::Corrupt("injected migration fault"))
+        ));
+        assert_eq!(
+            snapshot(&database),
+            before,
+            "failed migration creates neither table nor version and preserves exact source"
+        );
+        initialize(&database).unwrap();
+        let after = snapshot(&database);
+        assert_eq!(after.0.len(), 201);
+        assert_eq!(after.1, vec![(schema::SCHEMA_VERSION_KEY.to_owned(), 114)]);
+        assert_eq!(after.2, before.2);
+        assert!(
+            database
+                .begin_read()
+                .unwrap()
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
+                .unwrap()
+                .is_empty()
+                .unwrap()
+        );
+        drop(database);
+        assert_cold_open_preserves(dir.path(), before.2);
+    }
+
+    #[test]
+    fn already_written_114_missing_only_cleanup_repairs_and_rolls_back_exactly_on_fault() {
+        let (dir, database) = fixture();
+        missing_cleanup(&database);
+        let before = snapshot(&database);
+        assert_eq!(before.0.len(), 200);
+        assert_eq!(before.1, vec![(schema::SCHEMA_VERSION_KEY.to_owned(), 114)]);
+        fail_next_migration();
+        assert!(matches!(
+            initialize(&database),
+            Err(StoreError::Corrupt("injected auxiliary table repair fault"))
+        ));
+        assert_eq!(snapshot(&database), before);
+        initialize(&database).unwrap();
+        let after = snapshot(&database);
+        assert_eq!(after.0.len(), 201);
+        assert_eq!(after.1, before.1);
+        assert_eq!(after.2, before.2);
+        drop(database);
+        assert_cold_open_preserves(dir.path(), before.2);
+    }
+
+    #[test]
+    fn missing_cleanup_never_relaxes_other_table_or_metadata_mismatches() {
+        for case in 0..5 {
+            let (_dir, database) = fixture();
+            missing_cleanup(&database);
+            let write = database.begin_write().unwrap();
+            match case {
+                0 => {
+                    write
+                        .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+                            "unexpected_schema_table",
+                        ))
+                        .unwrap();
+                }
+                1 => {
+                    assert!(
+                        write
+                            .delete_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+                            .unwrap()
+                    );
+                }
+                2 => {
+                    write
+                        .open_table(schema::META)
+                        .unwrap()
+                        .insert("extra_metadata", 114)
+                        .unwrap();
+                }
+                3 => {
+                    write
+                        .open_table(schema::META)
+                        .unwrap()
+                        .remove(schema::SCHEMA_VERSION_KEY)
+                        .unwrap();
+                }
+                4 => {
+                    write
+                        .open_table(schema::META)
+                        .unwrap()
+                        .insert(schema::SCHEMA_VERSION_KEY, 999)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            write.commit().unwrap();
+            let before = snapshot(&database);
+            assert!(
+                matches!(initialize(&database), Err(StoreError::TableSetMismatch)),
+                "case {case}"
+            );
+            assert_eq!(
+                snapshot(&database),
+                before,
+                "case {case} must not create any table or alter metadata/source"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_cleanup_with_wrong_existing_type_rolls_back_auxiliary_creation() {
+        let (_dir, database) = fixture();
+        missing_cleanup(&database);
+        let write = database.begin_write().unwrap();
+        assert!(
+            write
+                .delete_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+                .unwrap()
+        );
+        write
+            .open_table(redb::TableDefinition::<&str, u64>::new(
+                "message_archive_reactions",
+            ))
+            .unwrap()
+            .insert("retain_wrong_type_original", 71)
+            .unwrap();
+        write.commit().unwrap();
+        let before = snapshot(&database);
+        assert!(matches!(initialize(&database), Err(StoreError::Table(_))));
+        assert_eq!(snapshot(&database), before);
+        let read = database.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(redb::TableDefinition::<&str, u64>::new(
+                "message_archive_reactions"
+            ))
+            .unwrap()
+            .get("retain_wrong_type_original")
+            .unwrap()
+            .unwrap()
+            .value(),
+            71
+        );
+    }
 }
