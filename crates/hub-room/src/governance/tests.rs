@@ -2050,31 +2050,80 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
     let full = evaluate(&inputs);
     assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
     let removed: BTreeSet<_> = superseded.into_iter().take(200).collect();
-    let stubs: BTreeMap<_, _> = removed.iter().map(|id| (*id, full.stub(*id).unwrap())).collect();
+    let stubs: BTreeMap<_, _> = removed
+        .iter()
+        .map(|id| (*id, full.stub(*id).unwrap()))
+        .collect();
     for (id, stub) in &stubs {
-        let original = inputs.iter().find(|input| input.operation.unsigned.operation_id == *id).unwrap();
-        assert_eq!(stub.body_bytes, Some(original.operation.unsigned.id_body.operation_body.as_slice().len() as u32));
-        assert_eq!(crate::GovernanceStub::from_bytes(&stub.to_bytes()), Some(stub.clone()));
+        let original = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == *id)
+            .unwrap();
+        assert_eq!(
+            stub.body_bytes,
+            Some(
+                original
+                    .operation
+                    .unsigned
+                    .id_body
+                    .operation_body
+                    .as_slice()
+                    .len() as u32
+            )
+        );
+        assert_eq!(
+            crate::GovernanceStub::from_bytes(&stub.to_bytes()),
+            Some(stub.clone())
+        );
     }
     for reverse in [false, true] {
-        let mut kept: Vec<_> = inputs.iter().filter(|input| !removed.contains(&input.operation.unsigned.operation_id)).cloned().collect();
-        if reverse { kept.reverse(); }
+        let mut kept: Vec<_> = inputs
+            .iter()
+            .filter(|input| !removed.contains(&input.operation.unsigned.operation_id))
+            .cloned()
+            .collect();
+        if reverse {
+            kept.reverse();
+        }
         let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
         pruned.seed_stubs(stubs.clone());
         // The loader contract seeds before retained records. Duplicate load must not double count.
         pruned.seed_stubs(stubs.clone());
-        for chunk in kept.chunks(7) { pruned.insert(chunk.to_vec()); }
+        for chunk in kept.chunks(7) {
+            pruned.insert(chunk.to_vec());
+        }
         assert_eq!(pruned.graph.totals, full.graph.totals);
         assert!(full.checkpoint_authoring_ready(Some(channel)));
-        assert!(!pruned.checkpoint_authoring_ready(Some(channel)), "cadence is not digest-authoring readiness");
-        assert!(pruned.checkpoint_authoring_ready(None), "a channel stub does not block Space authoring");
-        let replay: Vec<_> = inputs.iter().filter(|input| removed.contains(&input.operation.unsigned.operation_id)).cloned().collect();
+        assert!(
+            !pruned.checkpoint_authoring_ready(Some(channel)),
+            "cadence is not digest-authoring readiness"
+        );
+        assert!(
+            pruned.checkpoint_authoring_ready(None),
+            "a channel stub does not block Space authoring"
+        );
+        let replay: Vec<_> = inputs
+            .iter()
+            .filter(|input| removed.contains(&input.operation.unsigned.operation_id))
+            .cloned()
+            .collect();
         let counted_before = pruned.graph.totals.clone();
         let report = pruned.insert(replay);
         assert_eq!(report.refused.len(), removed.len());
-        assert!(report.refused.iter().all(|(_, reason)| *reason == GovernanceRefusal::Settled));
-        assert_eq!(pruned.graph.totals, counted_before, "signed original after stub is settled before graph counting");
-        assert_eq!(pruned.checkpoint_due(Some(channel)), full.checkpoint_due(Some(channel)));
+        assert!(
+            report
+                .refused
+                .iter()
+                .all(|(_, reason)| *reason == GovernanceRefusal::Settled)
+        );
+        assert_eq!(
+            pruned.graph.totals, counted_before,
+            "signed original after stub is settled before graph counting"
+        );
+        assert_eq!(
+            pruned.checkpoint_due(Some(channel)),
+            full.checkpoint_due(Some(channel))
+        );
         assert_eq!(pruned.checkpoint_due(None), full.checkpoint_due(None));
         assert!(pruned.state().first_difference(&full.state()).is_none());
         assert_eq!(pruned.verdict(creation), full.verdict(creation));
@@ -2092,9 +2141,15 @@ fn stub_totals_do_not_follow_effective_to_held_verdict_changes() {
     let mut story = Story::new(&cast, 92, member_bits());
     let (member, _) = join_both(&mut story);
     let (channel, creation) = story.create_channel(0);
-    let grant = story.grant(0, channel, RoomChannelAccessGrantee::Member {
-        account_id: MEMBER, membership_operation_id: member,
-    }, vec![creation]);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member,
+        },
+        vec![creation],
+    );
     let old = story.rename_channel(0, channel, vec![grant]);
     story.rename_channel(0, channel, vec![old]);
     let renamed = story.rename_channel(2, channel, vec![grant]);
@@ -2102,16 +2157,32 @@ fn stub_totals_do_not_follow_effective_to_held_verdict_changes() {
     let mut full = evaluate(&inputs);
     let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
     pruned.seed_stubs(BTreeMap::from([(old, full.stub(old).unwrap())]));
-    pruned.insert(inputs.into_iter().filter(|input| input.operation.unsigned.operation_id != old).collect());
+    pruned.insert(
+        inputs
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != old)
+            .collect(),
+    );
     assert_eq!(verdict(&full, renamed), GovernanceVerdict::Effective);
     assert_eq!(verdict(&pruned, renamed), GovernanceVerdict::Effective);
-    let kick = story.deny(0, RoomScopedDenialKind::GRANT_REVOKED, MEMBER, Some(member), vec![member]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
     story.record(3, channel, kick, MEMBER, vec![renamed]);
-    let tail: Vec<_> = story.inputs().into_iter().filter(|input| {
-        let id = input.operation.unsigned.operation_id;
-        full.verdict(id).is_none()
-    }).collect();
-    full.insert(tail.clone()); pruned.insert(tail);
+    let tail: Vec<_> = story
+        .inputs()
+        .into_iter()
+        .filter(|input| {
+            let id = input.operation.unsigned.operation_id;
+            full.verdict(id).is_none()
+        })
+        .collect();
+    full.insert(tail.clone());
+    pruned.insert(tail);
     assert_eq!(verdict(&full, renamed), GovernanceVerdict::Held);
     assert_eq!(verdict(&pruned, renamed), GovernanceVerdict::Held);
     assert_eq!(pruned.graph.totals, full.graph.totals);
@@ -2126,7 +2197,9 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
     let (channel, creation) = story.create_channel(0);
     let renamed = story.rename_channel(0, channel, vec![creation]);
     story.rename_channel(0, channel, vec![renamed]);
-    for _ in 0..253 { story.rename_channel(0, channel, Vec::new()); }
+    for _ in 0..253 {
+        story.rename_channel(0, channel, Vec::new());
+    }
     let inputs = story.inputs();
     let full = evaluate(&inputs);
     assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
@@ -2135,7 +2208,10 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
     legacy.body_bytes = None;
     let bytes = legacy.to_bytes();
     assert_ne!(bytes.first(), Some(&0xFF));
-    assert_eq!(crate::GovernanceStub::from_bytes(&bytes), Some(legacy.clone()));
+    assert_eq!(
+        crate::GovernanceStub::from_bytes(&bytes),
+        Some(legacy.clone())
+    );
     assert!(crate::GovernanceStub::from_bytes(&[0xFF, 2]).is_none());
     assert!(crate::GovernanceStub::from_bytes(&[0xFF, 1]).is_none());
     let mut zero = measured.clone();
@@ -2145,23 +2221,37 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
     foreign.scope.room_id = RoomId::from_bytes([201; 32]);
     let mut foreign_seed = GovernanceEvaluator::new(story.room(), NOW_MS);
     foreign_seed.seed_stubs(BTreeMap::from([(renamed, foreign)]));
-    assert!(foreign_seed.graph.totals.is_empty(), "foreign-room metadata is not a local cadence proof");
+    assert!(
+        foreign_seed.graph.totals.is_empty(),
+        "foreign-room metadata is not a local cadence proof"
+    );
     let mut oversized = measured.clone();
     oversized.body_bytes = Some(u32::MAX);
     assert!(crate::GovernanceStub::from_bytes(&oversized.to_bytes()).is_none());
     let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
     pruned.seed_stubs(BTreeMap::from([(renamed, legacy)]));
-    pruned.insert(inputs.into_iter().filter(|input| input.operation.unsigned.operation_id != renamed).collect());
+    pruned.insert(
+        inputs
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != renamed)
+            .collect(),
+    );
     assert!(pruned.state().first_difference(&full.state()).is_none());
-    assert_eq!(pruned.checkpoint_due(Some(channel)), Some(None),
-        "known original record count is a cadence proof without inventing legacy bytes");
+    assert_eq!(
+        pruned.checkpoint_due(Some(channel)),
+        Some(None),
+        "known original record count is a cadence proof without inventing legacy bytes"
+    );
     assert!(pruned.graph.totals[&Some(channel)].1 < full.graph.totals[&Some(channel)].1);
     // Explicit metadata refinement adjusts its measurement, never its record count.
     let records = pruned.graph.totals[&Some(channel)].0;
     pruned.seed_stubs(BTreeMap::from([(renamed, measured)]));
     assert_eq!(pruned.graph.totals[&Some(channel)].0, records);
     assert_eq!(pruned.graph.totals, full.graph.totals);
-    assert_eq!(pruned.checkpoint_due(Some(channel)), full.checkpoint_due(Some(channel)));
+    assert_eq!(
+        pruned.checkpoint_due(Some(channel)),
+        full.checkpoint_due(Some(channel))
+    );
 }
 
 /// A role's look as a story's definition or update states it (test round 1,
@@ -6077,4 +6167,112 @@ fn no_checkpoint_outside_rival_updates_a_count_through_unchanged_verdicts() {
     let full = evaluate_with_member_cap(&inputs, 4);
     assert_eq!(full.causal_member_count(candidate).unwrap(), Some(2));
     assert_eq!(full.state(), evaluator.state());
+}
+
+/// SC4b: unavailable ORIGINAL ancestry cannot become checkpoint authority;
+/// keeping the ORIGINAL signed body yields the full-history commitment.
+#[test]
+fn checkpoint_recomputation_through_a_stub_keeps_original_evidence_and_excludes_future() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 187, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let head = story.set_channel_icon(0, channel, None, vec![crowned]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let expected = full.checkpoint_digest_at(story.space(), &[head]).unwrap();
+    let stub = full.stub(renamed).unwrap();
+    let kept: Vec<_> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != renamed)
+        .collect();
+    for reverse in [false, true] {
+        let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+        pruned.seed_stubs(BTreeMap::from([(renamed, stub.clone())]));
+        let mut arrival = kept.clone();
+        if reverse {
+            arrival.reverse();
+        }
+        for input in arrival {
+            pruned.insert(vec![input]);
+        }
+        assert_eq!(
+            pruned.checkpoint_digest_at(story.space(), &[head]),
+            None,
+            "stub depth/size do not prove exact ancestry; reverse={reverse}"
+        );
+        assert_eq!(pruned.state().first_difference(&full.state()), None);
+        for id in [creation, crowned, head, member, third] {
+            assert_eq!(pruned.verdict(id), full.verdict(id), "{id:?}");
+            assert_eq!(pruned.newest_losses(id), full.newest_losses(id), "{id:?}");
+        }
+    }
+    let mut original = evaluate(&story.inputs());
+    original.seed_stubs(BTreeMap::from([(renamed, stub)]));
+    assert_eq!(
+        original.checkpoint_digest_at(story.space(), &[head]),
+        Some(expected.clone())
+    );
+    let later = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![head],
+    );
+    let with_future = evaluate(&story.inputs());
+    assert_eq!(
+        with_future.checkpoint_digest_at(story.space(), &[head]),
+        Some(expected)
+    );
+    assert!(!with_future.anchor_holds(&[head], later));
+}
+
+/// A signed same-position sibling is not exact ancestry for a stub. The
+/// guarded checkpoint path cannot promote that sibling's unrelated parents.
+#[test]
+fn a_signed_same_sequence_fork_cannot_fill_a_stub_checkpoint_past() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 190, member_bits());
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let head = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let original = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == renamed)
+        .unwrap();
+    let mut rng = SplitMix64(190);
+    let mut sibling = forked_copy(original, &mut rng, false);
+    sibling.operation = Arc::new(
+        cast[0]
+            .key
+            .sign_room_scoped_operation(sibling.operation.unsigned.clone())
+            .unwrap(),
+    );
+    assert_ne!(sibling.operation.unsigned.operation_id, renamed);
+    assert_eq!(
+        sibling.operation.unsigned.id_body.author_seq,
+        original.operation.unsigned.id_body.author_seq
+    );
+    let mut kept: Vec<_> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != renamed)
+        .collect();
+    kept.push(sibling);
+    for reverse in [false, true] {
+        let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+        pruned.seed_stubs(BTreeMap::from([(renamed, full.stub(renamed).unwrap())]));
+        let mut arrival = kept.clone();
+        if reverse {
+            arrival.reverse();
+        }
+        pruned.insert(arrival);
+        assert_eq!(pruned.checkpoint_digest_at(story.space(), &[head]), None);
+    }
 }

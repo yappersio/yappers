@@ -3101,6 +3101,12 @@ impl<'a> Ctx<'a> {
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
         }
+        // A stub omits ORIGINAL parent/header links. It cannot prove exact
+        // checkpoint coverage, even when its depth/size are authenticated.
+        // Keep this record waiting; never expand authority by numerical seq.
+        if let Some(id) = checkpoint::unresolved_stub(self.graph, node) {
+            return Err(missing(id));
+        }
         let fresh_digest = self.record(node).digest.get().is_none();
         let digest = checkpoint::of_record(self.graph, node);
         let (base_records, base_bytes) = previous

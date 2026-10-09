@@ -38,6 +38,7 @@ use super::{
     GovernanceEvaluator, GovernanceInput,
     graph::{Frontier, Graph, NodeId, Watch},
     rules::Ctx,
+    stub::GovernanceStub,
     subject::{SubjectId, checkpoint_subject},
 };
 
@@ -142,8 +143,18 @@ impl CheckpointDigest {
 
 /// Every record of `scope` in the causal past of `roots`, `roots` included
 /// when `with_roots`.
+// Preserve the stored-record closure API used by state/lines.
 pub(super) fn covered(graph: &Graph, roots: &[NodeId], with_roots: bool) -> BTreeSet<NodeId> {
+    covered_with_stubs(graph, roots, with_roots).0
+}
+
+fn covered_with_stubs(
+    graph: &Graph,
+    roots: &[NodeId],
+    with_roots: bool,
+) -> (BTreeSet<NodeId>, BTreeSet<RoomOperationId>) {
     let mut covered = BTreeSet::new();
+    let mut stub_ids = BTreeSet::new();
     let mut stack: Vec<NodeId> = if with_roots {
         roots.to_vec()
     } else {
@@ -152,12 +163,63 @@ pub(super) fn covered(graph: &Graph, roots: &[NodeId], with_roots: bool) -> BTre
             .flat_map(|root| graph.walk_edges(*root))
             .collect()
     };
+    // A checkpoint's own direct stub parents also belong to its past.
+    for root in roots {
+        for (id, _) in graph.stub_edges_by_id(*root) {
+            retain_stub_evidence(graph, id, &mut stub_ids, &mut stack);
+        }
+    }
     while let Some(node) = stack.pop() {
         if covered.insert(node) {
             stack.extend(graph.walk_edges(node));
+            for (id, _) in graph.stub_edges_by_id(node) {
+                retain_stub_evidence(graph, id, &mut stub_ids, &mut stack);
+            }
         }
     }
-    covered
+    (covered, stub_ids)
+}
+
+/// Import only explicitly named evidence. Neither a numerical chain prefix
+/// nor another checkpoint's frontier proves this stub's exact causal past.
+fn retain_stub_evidence(
+    graph: &Graph,
+    id: RoomOperationId,
+    stub_ids: &mut BTreeSet<RoomOperationId>,
+    stack: &mut Vec<NodeId>,
+) {
+    let Some(stub) = graph.stubs.get(&id) else {
+        return;
+    };
+    if !stub_ids.insert(id) {
+        return;
+    }
+    stack.extend(
+        stub.newest_losses
+            .iter()
+            .filter_map(|loss| graph.get(*loss)),
+    );
+}
+
+fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
+    let stub = graph.stubs.get(&id)?;
+    let chain = &graph.chains[stub.chain];
+    Some(GovernanceStub {
+        scope: chain.scope,
+        account: chain.account,
+        device: chain.device,
+        generation: chain.generation,
+        seq: stub.seq,
+        depth: stub.depth,
+        body_bytes: stub.body_bytes,
+        newest_losses: stub.newest_losses.clone(),
+    })
+}
+
+pub(super) fn unresolved_stub(graph: &Graph, node: NodeId) -> Option<RoomOperationId> {
+    let (nodes, ids) = covered_with_stubs(graph, &[node], false);
+    let (_, judged_ids) = judged_from(graph, &nodes, &ids);
+    judged_ids.into_iter().next()
 }
 
 /// The checkpoint record `node`'s digest: its causal past in its scope.
@@ -165,8 +227,8 @@ pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
     graph.nodes[node].digest.get_or_init(|| {
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
-        let covered = covered(graph, &[node], false);
-        digest(graph, record.body().scope, &covered)
+        let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
+        digest(graph, record.body().scope, &covered, &stub_ids)
     })
 }
 
@@ -178,17 +240,25 @@ fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> Checkpoi
         .copied()
         .filter(|head| graph.nodes[*head].body().scope == scope)
         .collect();
-    let covered = covered(graph, &roots, true);
-    digest(graph, scope, &covered)
+    let (covered, stub_ids) = covered_with_stubs(graph, &roots, true);
+    digest(graph, scope, &covered, &stub_ids)
 }
 
 /// `covered` and every record they rest on in any scope, however
 /// indirectly: what the governance at a channel checkpoint's frontier is
 /// judged from, since a channel's records rest on the Space's (slice SC5).
 /// For a Space checkpoint, `covered` itself.
-fn judged_from(graph: &Graph, covered: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+fn judged_from(
+    graph: &Graph,
+    covered: &BTreeSet<NodeId>,
+    covered_stubs: &BTreeSet<RoomOperationId>,
+) -> (BTreeSet<NodeId>, BTreeSet<RoomOperationId>) {
     let mut judged = BTreeSet::new();
+    let mut stub_ids = BTreeSet::new();
     let mut stack: Vec<NodeId> = covered.iter().copied().collect();
+    for id in covered_stubs {
+        retain_stub_evidence(graph, *id, &mut stub_ids, &mut stack);
+    }
     while let Some(node) = stack.pop() {
         if !judged.insert(node) {
             continue;
@@ -196,12 +266,23 @@ fn judged_from(graph: &Graph, covered: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
         let record = &graph.nodes[node];
         let mut named = record.parents();
         named.extend(record.named());
-        stack.extend(named.into_iter().filter_map(|id| graph.get(id)));
+        for id in named {
+            if let Some(node) = graph.get(id) {
+                stack.push(node);
+            } else {
+                retain_stub_evidence(graph, id, &mut stub_ids, &mut stack);
+            }
+        }
     }
-    judged
+    (judged, stub_ids)
 }
 
-fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> CheckpointDigest {
+fn digest(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    covered: &BTreeSet<NodeId>,
+    covered_stubs: &BTreeSet<RoomOperationId>,
+) -> CheckpointDigest {
     let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
     let mut covered_bytes = 0_u64;
     for node in covered {
@@ -210,6 +291,12 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
         *top = (*top).max(record.seq());
         let length = record.body().operation_body.as_slice().len();
         covered_bytes = covered_bytes.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+    }
+    for id in covered_stubs {
+        let stub = &graph.stubs[id];
+        let top = tops.entry(stub.chain).or_default();
+        *top = (*top).max(stub.seq);
+        covered_bytes = covered_bytes.saturating_add(u64::from(stub.body_bytes.unwrap_or(0)));
     }
     let covered_entries: Vec<Vec<u8>> = tops
         .iter()
@@ -224,8 +311,31 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
     let mut evaluator =
         GovernanceEvaluator::new(scope.room_id, u64::MAX).with_member_cap(graph.member_cap);
     evaluator.graph.nested = true;
+    let (judged, judged_stubs) = judged_from(graph, covered, covered_stubs);
+    evaluator.seed_stubs(
+        judged_stubs
+            .iter()
+            .filter_map(|id| Some((*id, stored_stub(graph, *id)?)))
+            .collect(),
+    );
+    // Transfer the original evidence's matching loss/checkpoint frontiers,
+    // never a cached state row or an unrelated checkpoint's authority.
+    evaluator.seed(
+        judged
+            .iter()
+            .filter_map(|node| {
+                let record = &graph.nodes[*node];
+                let frontier = record
+                    .frontier
+                    .as_ref()
+                    .or_else(|| record.checkpoint_frontier.get())?;
+                Some((record.id(), frontier.public.clone()))
+            })
+            .collect(),
+        BTreeMap::new(),
+    );
     evaluator.insert(
-        judged_from(graph, covered)
+        judged
             .iter()
             .map(|node| GovernanceInput {
                 operation: Arc::clone(&graph.nodes[*node].operation),
@@ -245,7 +355,9 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
     CheckpointDigest {
-        covered_records: u64::try_from(covered.len()).unwrap_or(u64::MAX),
+        covered_records: u64::try_from(covered.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::try_from(covered_stubs.len()).unwrap_or(u64::MAX)),
         covered_bytes,
         covered_chains,
         covered_root,
@@ -311,6 +423,20 @@ fn replaceable(action: &Action) -> bool {
 fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
     let mut entries = Vec::new();
+    // A subsequent v1 checkpoint commits the same eligible stub entries
+    // whether their ORIGINAL signed bodies are still held or already absent.
+    for (id, stub) in &graph.stubs {
+        if graph.chains[stub.chain].scope == scope {
+            entries.push(
+                CheckpointEntry::new(STUB)
+                    .id(id.as_bytes())
+                    .id(graph.chains[stub.chain].chain_ref.as_bytes())
+                    .u64(stub.seq)
+                    .ids(stub.newest_losses.iter())
+                    .into_bytes(),
+            );
+        }
+    }
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed || record.body().scope != scope || !replaceable(&record.action) {
             continue;
@@ -351,6 +477,11 @@ impl GovernanceEvaluator {
             .iter()
             .map(|head| self.graph.get(*head))
             .collect::<Option<_>>()?;
+        let (covered, ids) = covered_with_stubs(&self.graph, &nodes, true);
+        let (_, judged_ids) = judged_from(&self.graph, &covered, &ids);
+        if !judged_ids.is_empty() {
+            return None;
+        }
         Some(at_heads(&self.graph, scope, &nodes))
     }
 
@@ -360,8 +491,15 @@ impl GovernanceEvaluator {
     /// do not block an unrelated scope. No scan of historical records is needed.
     #[must_use]
     pub fn checkpoint_authoring_ready(&self, channel: Option<RoomChannelId>) -> bool {
-        self.graph.stub_counts.get(&None).copied().unwrap_or(0) == 0 &&
-            channel.is_none_or(|channel| self.graph.stub_counts.get(&Some(channel)).copied().unwrap_or(0) == 0)
+        self.graph.stub_counts.get(&None).copied().unwrap_or(0) == 0
+            && channel.is_none_or(|channel| {
+                self.graph
+                    .stub_counts
+                    .get(&Some(channel))
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
+            })
     }
 
     /// The previous checkpoint a checkpoint of the Space's scope (`channel`
