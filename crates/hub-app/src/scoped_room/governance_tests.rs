@@ -2052,3 +2052,318 @@ fn mirror_cold_load_never_blesses_skipped_authority_evidence_after_restart() {
         );
     }
 }
+
+#[test]
+fn bounded_prepared_grants_open_real_ciphertext_detached_and_reject_stale_source() {
+    use std::sync::atomic::AtomicBool;
+    let owner = TestAccount::create("mirror-prepared-real-key");
+    let room = new_space(&owner, &[], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let channel = rooms
+        .create_channel(owner.device(), room, "general", 1_100)
+        .unwrap();
+    rooms
+        .ensure_writer_lane(owner.device(), room, channel, 1_200)
+        .unwrap();
+    let sent = rooms
+        .send_text(owner.device(), room, channel, "bounded actual grant", 1_300)
+        .unwrap();
+    let setting = owner
+        .app
+        .store()
+        .begin_mirror_epoch(room, 0, true)
+        .unwrap()
+        .epoch;
+    let epoch = rooms
+        .channel_current_epoch_id(room, channel)
+        .unwrap()
+        .unwrap();
+    let room_owner = rooms.room_owner(room).unwrap();
+    let held = room_owner.lock().unwrap();
+    assert!(governance::prepare_mirror_actor_held(&owner.app, &held).unwrap());
+    let source = mirror_source(&owner, room, channel, sent.operation_id);
+    let actor = governance::mirror_actor_read_held(&owner.app, &held, source)
+        .unwrap()
+        .unwrap();
+    let cancelled = AtomicBool::new(false);
+    super::index::take_keys_sealed_reads();
+    let prepared = rooms
+        .prepare_mirror_epoch_grants(held, actor, setting, epoch, owner.device(), &cancelled)
+        .unwrap()
+        .unwrap();
+    assert!(
+        prepared.evidence_bytes()
+            <= hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+    );
+    {
+        let held = room_owner.try_lock().unwrap();
+        assert!(
+            rooms
+                .open_prepared_mirror_epoch_key(owner.device(), &prepared, &cancelled)
+                .unwrap()
+                .is_none()
+        );
+        drop(held);
+    }
+    let key = rooms
+        .open_prepared_mirror_epoch_key(owner.device(), &prepared, &cancelled)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::index::take_keys_sealed_reads(),
+        0,
+        "prepared path must bypass legacy all-grant scan"
+    );
+    let membership = space_state(&owner, room)
+        .channel_lane_basis(channel, owner.account_id())
+        .unwrap();
+    let operation = authoring::find_scope_operation(
+        owner.app.store(),
+        authoring::writer_scope(room, channel, owner.account_id(), membership),
+        sent.operation_id,
+    )
+    .unwrap()
+    .unwrap();
+    let publication = decode_scoped_channel_publication(&operation).unwrap();
+    let object = owner
+        .app
+        .store()
+        .room_scoped_object(
+            derive_channel_object_commitment_digest(&publication.commitment).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let bytes = hub_crypto::open_channel_object_with_epoch(
+        &key,
+        &publication.commitment,
+        &object.ciphertext,
+    )
+    .unwrap();
+    let body = hub_core::channel_message_payload::ChannelMessageBody::decode(&bytes).unwrap();
+    assert_eq!(
+        body.payload.text.unwrap().into_inner(),
+        "bounded actual grant"
+    );
+    let progress = owner.app.store().mirror_room_progress(room).unwrap();
+    let interests = owner
+        .app
+        .store()
+        .mirror_interest_page(room, None, 64)
+        .unwrap();
+    let mut changed = hub_store::RoomScopedIndexDelta::for_room(room);
+    changed.put(
+        RoomScopedIndexTable::Messages,
+        &[91; 32],
+        b"source changed below cursor",
+    );
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&changed)
+        .unwrap();
+    assert!(
+        rooms
+            .open_prepared_mirror_epoch_key(owner.device(), &prepared, &cancelled)
+            .is_err()
+    );
+    assert_eq!(
+        owner.app.store().mirror_room_progress(room).unwrap(),
+        progress
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap(),
+        interests
+    );
+}
+
+#[test]
+fn bounded_preparation_cancellation_and_cumulative_rows_never_become_prepared() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let owner = TestAccount::create("mirror-prepared-budget");
+    let room = new_space(&owner, &[], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let channel = rooms
+        .create_channel(owner.device(), room, "general", 1_100)
+        .unwrap();
+    rooms
+        .ensure_writer_lane(owner.device(), room, channel, 1_200)
+        .unwrap();
+    let epoch = rooms
+        .channel_current_epoch_id(room, channel)
+        .unwrap()
+        .unwrap();
+    let setting = owner
+        .app
+        .store()
+        .begin_mirror_epoch(room, 0, true)
+        .unwrap()
+        .epoch;
+    let room_owner = rooms.room_owner(room).unwrap();
+    {
+        let held = room_owner.lock().unwrap();
+        assert!(governance::prepare_mirror_actor_held(&owner.app, &held).unwrap());
+        let source = mirror_source(&owner, room, channel, RoomOperationId::from_bytes([74; 32]));
+        let actor = governance::mirror_actor_read_held(&owner.app, &held, source)
+            .unwrap()
+            .unwrap();
+        assert!(
+            rooms
+                .prepare_mirror_epoch_grants(
+                    held,
+                    actor,
+                    setting,
+                    epoch,
+                    owner.device(),
+                    &AtomicBool::new(true)
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+    let mut many = hub_store::RoomScopedIndexDelta::for_room(room);
+    for n in 0..1500_u64 {
+        let mut operation = [0; 32];
+        operation[24..].copy_from_slice(&n.to_be_bytes());
+        many.put(
+            RoomScopedIndexTable::KeyGrants,
+            &hub_store::key_grants_key(
+                epoch,
+                owner.device().device_id(),
+                RoomOperationId::from_bytes(operation),
+                0,
+            ),
+            &[0; 101],
+        );
+    }
+    owner.app.store().commit_room_scoped_index(&many).unwrap();
+    let progress = owner.app.store().mirror_room_progress(room).unwrap();
+    let held = room_owner.lock().unwrap();
+    let source = mirror_source(&owner, room, channel, RoomOperationId::from_bytes([74; 32]));
+    let actor = governance::mirror_actor_read_held(&owner.app, &held, source)
+        .unwrap()
+        .unwrap();
+    let cancelled = AtomicBool::new(false);
+    assert!(matches!(
+        rooms.prepare_mirror_epoch_grants(held, actor, setting, epoch, owner.device(), &cancelled),
+        Err(super::mirror_grants::MirrorGrantPreparationError::Source(
+            hub_store::MirrorBookkeepingError::EvidenceLimit
+        ))
+    ));
+    assert_eq!(
+        owner.app.store().mirror_room_progress(room).unwrap(),
+        progress
+    );
+    assert!(room_owner.try_lock().is_ok());
+    cancelled.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn prepared_grants_refuse_registry_only_authority_then_accept_durable_adoption() {
+    use std::sync::atomic::AtomicBool;
+    let owner = TestAccount::create("mirror-prepared-registry-owner");
+    let member = TestAccount::create("mirror-prepared-registry-member");
+    let room = space_with_member(&owner, &member, 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "general", 1_100)
+        .unwrap();
+    import_space(&owner, &member, room);
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let membership = space_state(&owner, room)
+        .channel_lane_basis(channel, owner.account_id())
+        .unwrap();
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::writer_scope(room, channel, owner.account_id(), membership),
+    );
+    let rooms = member.app.scoped_rooms();
+    assert!(
+        !member
+            .app
+            .store()
+            .peer_account_authority_stamp(member.account_id(), owner.account_id())
+            .unwrap()
+            .has_governance()
+    );
+    assert!(
+        rooms.resolve_authority(room, owner.account_id()).is_ok(),
+        "ordinary registry fallback preserved"
+    );
+    let setting = member
+        .app
+        .store()
+        .begin_mirror_epoch(room, 0, true)
+        .unwrap()
+        .epoch;
+    let epoch = rooms
+        .channel_current_epoch_id(room, channel)
+        .unwrap()
+        .unwrap();
+    let room_owner = rooms.room_owner(room).unwrap();
+    let held = room_owner.lock().unwrap();
+    assert!(governance::prepare_mirror_actor_held(&member.app, &held).unwrap());
+    let source = mirror_source(
+        &member,
+        room,
+        channel,
+        RoomOperationId::from_bytes([74; 32]),
+    );
+    let actor = governance::mirror_actor_read_held(&member.app, &held, source)
+        .unwrap()
+        .unwrap();
+    let cancelled = AtomicBool::new(false);
+    let prepared = rooms
+        .prepare_mirror_epoch_grants(held, actor, setting, epoch, member.device(), &cancelled)
+        .unwrap()
+        .unwrap();
+    assert!(
+        rooms
+            .open_prepared_mirror_epoch_key(member.device(), &prepared, &cancelled)
+            .unwrap()
+            .is_none()
+    );
+    let authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room)
+        .unwrap();
+    rooms.persist_peer_account_authority(&authority).unwrap();
+    assert!(
+        rooms
+            .open_prepared_mirror_epoch_key(member.device(), &prepared, &cancelled)
+            .is_err(),
+        "old capture cannot silently adopt new authority rows"
+    );
+    let held = room_owner.lock().unwrap();
+    let source = mirror_source(
+        &member,
+        room,
+        channel,
+        RoomOperationId::from_bytes([74; 32]),
+    );
+    let actor = governance::mirror_actor_read_held(&member.app, &held, source)
+        .unwrap()
+        .unwrap();
+    let prepared = rooms
+        .prepare_mirror_epoch_grants(held, actor, setting, epoch, member.device(), &cancelled)
+        .unwrap()
+        .unwrap();
+    assert!(
+        rooms
+            .open_prepared_mirror_epoch_key(member.device(), &prepared, &cancelled)
+            .unwrap()
+            .is_some()
+    );
+}

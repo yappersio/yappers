@@ -4304,7 +4304,6 @@ pub(super) enum SealedKeyGrant {
 
 impl SealedKeyGrant {
     /// The account that sealed the key.
-    #[cfg(test)]
     pub(super) fn grantor_account_id(&self) -> AccountId {
         match self {
             Self::V1(grant) => grant.unsigned.aad.grantor_account_id,
@@ -4336,6 +4335,117 @@ struct CountedKeyRow {
     target_account_id: AccountId,
     target_device_id: DeviceId,
     target_device_generation: u32,
+}
+
+/// Fixed raw row selects a source only after exact recipient/device filtering.
+/// No authority, signature or key operation happens during this discovery.
+pub(super) fn mirror_grant_source(
+    row: &hub_store::MirrorKeyGrantRow,
+    state: &GovernanceState,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+) -> Result<Option<(RoomScopeId, RoomOperationId)>, ScopedRoomError> {
+    let value = KeyGrantValue::decode(row.value())?;
+    let mut input = RowReader(row.key());
+    let found_epoch = ChannelKeyEpochId::from_bytes(input.id()?);
+    let target_device = DeviceId::from_bytes(input.id()?);
+    let seal = RoomOperationId::from_bytes(input.id()?);
+    input.take(2)?;
+    input.finish()?;
+    if found_epoch != epoch || target_device != device {
+        return Err(corrupt());
+    }
+    if !value.seal_effective
+        || value.target_account_id != account
+        || value.target_device_generation != generation
+        || !state.incarnation_effective(value.target_account_id, value.recipient)
+    {
+        return Ok(None);
+    }
+    Ok(Some((value.lane_scope, seal)))
+}
+
+/// Reuses the exact canonical seal decoder and corroborates EVERY raw selector.
+/// The operation is subsequently signature-verified against captured authority.
+pub(super) fn mirror_grant_from_source(
+    row: &hub_store::MirrorKeyGrantRow,
+    state: &GovernanceState,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+    channel: RoomChannelId,
+    operation: &SignedRoomScopedOperation,
+) -> Result<CountedKeyGrant, ScopedRoomError> {
+    let Some((scope, seal)) = mirror_grant_source(row, state, epoch, account, device, generation)?
+    else {
+        return Err(corrupt());
+    };
+    if operation.unsigned.operation_id != seal
+        || derive_room_scope_id(&operation.unsigned.id_body.scope)? != scope
+        || operation.unsigned.id_body.scope.room_id != state.room_id()
+        || operation.unsigned.id_body.scope.channel_id != Some(channel)
+        || operation.unsigned.id_body.scope.kind != hub_core::room_scope::RoomScopeKind::WRITER_LANE
+    {
+        return Err(corrupt());
+    }
+    let value = KeyGrantValue::decode(row.value())?;
+    let index = usize::from(u16::from_be_bytes(
+        row.key()[96..98].try_into().map_err(|_| corrupt())?,
+    ));
+    let (actual_epoch, selectors) = sealed_grants(operation)?;
+    let selected = selectors.get(index).ok_or_else(corrupt)?;
+    if actual_epoch != epoch
+        || selected.recipient != value.recipient
+        || selected.target_account_id != value.target_account_id
+        || selected.target_device_id != device
+        || selected.target_device_generation != generation
+    {
+        return Err(corrupt());
+    }
+    let grant = if room_scoped_writer_action_kind(operation)
+        == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
+    {
+        let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+        let (group, device) = action
+            .groups
+            .as_slice()
+            .iter()
+            .flat_map(|group| {
+                group
+                    .devices
+                    .as_slice()
+                    .iter()
+                    .map(move |device| (group, device))
+            })
+            .nth(index)
+            .ok_or_else(corrupt)?;
+        SealedKeyGrant::V2 {
+            epoch_id: action.epoch_id,
+            grantor: keys_sealed_v2_grantor(operation),
+            group: group.clone(),
+            device: device.clone(),
+        }
+    } else {
+        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
+        SealedKeyGrant::V1(
+            action
+                .grants
+                .as_slice()
+                .get(index)
+                .ok_or_else(corrupt)?
+                .clone(),
+        )
+    };
+    Ok(CountedKeyGrant {
+        key: row.key().to_vec(),
+        target_account_id: account,
+        target_device_id: device,
+        target_device_generation: generation,
+        grant,
+    })
 }
 
 /// Every key-grant row of `epoch_id` whose grant counts in `state`, the

@@ -647,8 +647,10 @@ fn durable(write: &mut redb::WriteTransaction) -> Result<(), MirrorBookkeepingEr
 }
 pub(crate) mod custody_guard;
 pub(crate) mod governance_fence;
+pub(crate) mod grant_page;
 pub use custody_guard::{MirrorCustodySourceSnapshot, MirrorSourceTarget};
 pub use governance_fence::{MirrorGovernanceCommit, MirrorGovernanceStamp};
+pub use grant_page::{MirrorKeyGrantCursor, MirrorKeyGrantPage, MirrorKeyGrantRow};
 
 #[cfg(test)]
 mod tests;

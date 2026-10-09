@@ -1300,6 +1300,41 @@ impl ScopedRoomUseCases {
         Ok(None)
     }
 
+    /// Exact bounded prepared slice, using only previously captured durable
+    /// authorities. No grant-index/history scan or registry fallback here.
+    pub(super) fn open_mirror_prepared_grants(
+        &self,
+        local_device: &DeviceKeyBundle,
+        _state: &Arc<GovernanceState>,
+        epoch: &ScopedChannelKeyEpoch,
+        grants: &[index::CountedKeyGrant],
+        authorities: &BTreeMap<AccountId, Arc<hub_room::AcceptedRoomAccountAuthority>>,
+    ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
+        for counted in grants {
+            let opening = match &counted.grant {
+                index::SealedKeyGrant::V1(grant) => {
+                    let Some(authority) = authorities.get(&grant.unsigned.aad.grantor_account_id)
+                    else {
+                        return Ok(None);
+                    };
+                    self.open_epoch_key_grant_with_authority(local_device, grant, authority)?
+                }
+                index::SealedKeyGrant::V2 {
+                    epoch_id,
+                    grantor,
+                    group,
+                    device,
+                } => open_compact_epoch_key(local_device, *epoch_id, grantor, group, device),
+            };
+            if let GrantOpening::Opened(key) = opening
+                && derive_channel_epoch_key_commitment(epoch.epoch_id, &key) == epoch.key_commitment
+            {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+
     /// Opens `grant`, sealed to `local_device`, with its grantor device's
     /// signing key.
     fn open_epoch_key_grant(
@@ -1316,6 +1351,16 @@ impl ScopedRoomUseCases {
             }
             Err(other) => return Err(other),
         };
+        self.open_epoch_key_grant_with_authority(local_device, grant, &grantor_authority)
+    }
+
+    fn open_epoch_key_grant_with_authority(
+        &self,
+        local_device: &DeviceKeyBundle,
+        grant: &ChannelEpochKeyGrant,
+        grantor_authority: &hub_room::AcceptedRoomAccountAuthority,
+    ) -> Result<GrantOpening, ScopedRoomError> {
+        let aad = grant.unsigned.aad;
         // ADR 0055 plan slice S37d: the grantor device is looked up in the
         // manifest the grant names first, from the grantor account's history,
         // so a key sealed by a device revoked since, or by one of a manifest

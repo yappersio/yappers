@@ -119,6 +119,7 @@ mod gossip_tests;
 mod governance;
 #[cfg(test)]
 mod governance_tests;
+mod mirror_grants;
 // ADR 0055 plan slice S35: the Space's history policy for new members.
 mod history;
 #[cfg(test)]

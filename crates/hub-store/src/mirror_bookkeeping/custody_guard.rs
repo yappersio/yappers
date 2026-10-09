@@ -128,6 +128,71 @@ impl MirrorCustodySourceSnapshot {
         Ok(())
     }
 
+    /// Equality of existing scoped/local inputs while peer declarations expand.
+    /// Change parity only, never ACL or an accepted grant.
+    pub fn same_scoped_inputs(&self, other: &Self) -> bool {
+        let scoped = |row: &&InputRow| {
+            !matches!(
+                row.table,
+                InputTable::PeerFrontier | InputTable::ManifestState
+            )
+        };
+        self.target == other.target
+            && self.binding == other.binding
+            && self.room_revision == other.room_revision
+            && self.index_fence == other.index_fence
+            && self.room_index_fence == other.room_index_fence
+            && self.governance_stamp == other.governance_stamp
+            && self
+                .rows
+                .iter()
+                .filter(scoped)
+                .eq(other.rows.iter().filter(scoped))
+    }
+    pub fn evidence_bytes(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| row.key.len() + row.value.as_ref().map_or(0, Vec::len))
+            .sum()
+    }
+
+    pub(super) fn check_in_read(
+        &self,
+        read: &ReadTransaction,
+    ) -> Result<(), MirrorBookkeepingError> {
+        let revisions = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
+            .map_err(StoreError::from)?;
+        let revision = revisions
+            .get(self.target.room_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|row| row.value())
+            .unwrap_or(0);
+        let states = read
+            .open_table(schema::MIRROR_ROOM_PROGRESS)
+            .map_err(StoreError::from)?;
+        if revision != self.room_revision
+            || read_fence(&states)? != self.index_fence
+            || read_room_fence(&states, self.target.room_id)? != self.room_index_fence
+            || governance_fence::capture_in_read(read, self.target.room_id)?
+                != self.governance_stamp
+        {
+            return Err(MirrorBookkeepingError::SourceChanged);
+        }
+        for expected in &self.rows {
+            let table = read
+                .open_table(expected.table.definition())
+                .map_err(StoreError::from)?;
+            let actual = table
+                .get(expected.key.as_slice())
+                .map_err(StoreError::from)?;
+            if actual.as_ref().map(|row| row.value()) != expected.value.as_deref() {
+                return Err(MirrorBookkeepingError::SourceChanged);
+            }
+        }
+        Ok(())
+    }
+
     fn has_reference(&self) -> bool {
         self.rows
             .iter()
@@ -156,10 +221,21 @@ impl Store {
         binding: MirrorContentBinding,
         authority_accounts: &[AccountId],
     ) -> Result<MirrorCustodySourceSnapshot, MirrorBookkeepingError> {
+        self.capture_mirror_custody_source_bounded(target, binding, authority_accounts, INPUT_BYTES)
+    }
+
+    pub fn capture_mirror_custody_source_bounded(
+        &self,
+        target: MirrorSourceTarget,
+        binding: MirrorContentBinding,
+        authority_accounts: &[AccountId],
+        byte_budget: usize,
+    ) -> Result<MirrorCustodySourceSnapshot, MirrorBookkeepingError> {
+        let cap = byte_budget.min(INPUT_BYTES);
         if authority_accounts
             .len()
             .checked_mul(AccountId::BYTE_LEN)
-            .is_none_or(|bytes| bytes > INPUT_BYTES)
+            .is_none_or(|bytes| bytes > cap)
         {
             return Err(MirrorBookkeepingError::EvidenceLimit);
         }
@@ -194,6 +270,7 @@ impl Store {
             target.local_account_id.as_bytes(),
             &mut rows,
             &mut bytes,
+            cap,
         )?;
         let mut accounts = authority_accounts.to_vec();
         accounts.sort_unstable();
@@ -208,6 +285,7 @@ impl Store {
                 &crate::peer_governance::frontier_key(target.local_account_id, account),
                 &mut rows,
                 &mut bytes,
+                cap,
             )?;
             capture_row(
                 &read,
@@ -215,6 +293,7 @@ impl Store {
                 account.as_bytes(),
                 &mut rows,
                 &mut bytes,
+                cap,
             )?;
         }
         for (table, key) in [
@@ -244,7 +323,7 @@ impl Store {
                 .to_vec(),
             ),
         ] {
-            capture_row(&read, table, &key, &mut rows, &mut bytes)?;
+            capture_row(&read, table, &key, &mut rows, &mut bytes, cap)?;
         }
         Ok(MirrorCustodySourceSnapshot {
             target,
@@ -408,6 +487,7 @@ fn capture_row(
     key: &[u8],
     rows: &mut Vec<InputRow>,
     bytes: &mut usize,
+    cap: usize,
 ) -> Result<(), MirrorBookkeepingError> {
     let table = read
         .open_table(kind.definition())
@@ -416,7 +496,7 @@ fn capture_row(
     *bytes = bytes
         .checked_add(key.len())
         .and_then(|total| total.checked_add(value.as_ref().map_or(0, |row| row.value().len())))
-        .filter(|total| *total <= INPUT_BYTES)
+        .filter(|total| *total <= cap)
         .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
     rows.push(InputRow {
         table: kind,
