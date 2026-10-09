@@ -14,6 +14,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { appearanceStore, currentDocument, saveFailureIsNews } from "../../state/appearance/appearanceStore";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { toast, type ToastId } from "../ui/overlay/toast";
+import { HubButton } from "../ui/primitive/HubButton";
 import { announceMessage } from "../ui/primitive/liveAnnouncer";
 import {
   MEDIA_QUERIES,
@@ -295,30 +296,27 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   if (ready) return children;
+  // Until the essentials load only the window's own background shows, so a cold start never
+  // flashes a screen of its own; a failure offers Retry and Reload, drawn with the app's tokens.
   return (
-    <main data-appearance-loading="" style={{ minHeight: "100dvh", display: "grid", placeItems: "center",
-      padding: "24px", boxSizing: "border-box", color: "CanvasText", background: "Canvas",
-      fontFamily: "Segoe UI, sans-serif" }}>
-      <section aria-live="polite" style={{ maxWidth: "32rem" }}>
-        <h1>{failed ? messages.appearance.loadFailed : messages.appearance.loading}</h1>
-        {failed && (
-          <>
-            <p>{messages.appearance.loadFailedDetail}</p>
-            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
-              <button type="button" onClick={() => setAttempt((value) => value + 1)}
-                style={{ padding: "8px 12px", border: "1px solid ButtonBorder", borderRadius: "4px",
-                  background: "ButtonFace", color: "ButtonText", font: "inherit", outline: "revert" }}>
-                {messages.common.retry}
-              </button>
-              <button type="button" onClick={() => window.location.reload()}
-                style={{ padding: "8px 12px", border: "1px solid ButtonBorder", borderRadius: "4px",
-                  background: "ButtonFace", color: "ButtonText", font: "inherit", outline: "revert" }}>
-                {messages.appearance.reload}
-              </button>
-            </div>
-          </>
-        )}
-      </section>
+    <main data-appearance-loading="" aria-busy={!failed} style={{ minHeight: "100dvh",
+      display: "grid", placeItems: "center", padding: "var(--hub-space-6)",
+      boxSizing: "border-box" }}>
+      {failed && (
+        <section role="alert"
+          style={{ maxWidth: "32rem", display: "grid", gap: "var(--hub-space-3)" }}>
+          <h1 data-type="page-title">{messages.appearance.loadFailed}</h1>
+          <p>{messages.appearance.loadFailedDetail}</p>
+          <div style={{ display: "flex", gap: "var(--hub-space-3)", flexWrap: "wrap" }}>
+            <HubButton variant="primary" onClick={() => setAttempt((value) => value + 1)}>
+              {messages.common.retry}
+            </HubButton>
+            <HubButton variant="secondary" onClick={() => window.location.reload()}>
+              {messages.appearance.reload}
+            </HubButton>
+          </div>
+        </section>
+      )}
     </main>
   );
 }

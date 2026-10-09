@@ -79,7 +79,6 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   cancelPreview: "Vazgeç",
   previewPending: "Değişiklikleri önizliyorsun.",
   saveFailed: "Görünüm bu cihaza kaydedilemedi.",
-  loading: "Görünüm yükleniyor…",
   loadFailed: "Görünüm yüklenemedi.",
   loadFailedDetail: "Yeniden dene. Sorun sürerse Hub'ı yeniden yükle.",
   reload: "Yeniden yükle",

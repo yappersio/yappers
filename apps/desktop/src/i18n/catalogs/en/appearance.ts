@@ -81,7 +81,6 @@ export const appearanceMessages = {
   cancelPreview: "Cancel",
   previewPending: "You are previewing changes.",
   saveFailed: "Appearance could not be saved on this device.",
-  loading: "Loading appearance…",
   loadFailed: "Appearance couldn't be loaded.",
   loadFailedDetail: "Try again. If it still fails, reload Hub.",
   reload: "Reload",
