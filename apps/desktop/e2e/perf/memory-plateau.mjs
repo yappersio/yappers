@@ -1,0 +1,158 @@
+// Production React, warmed workload, real 60-minute elapsed time, owned browser/profile only.
+import { chromium } from 'playwright-core';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { previewIds } from '../preview/index.mjs';
+import { processMemory, summarizeProcesses } from '../../../../docs/design/perf/scripts/lib.mjs';
+import { installMemoryResourceCounters } from './memory-resources.mjs';
+import { captureHeap, listenerInventory } from './memory-snapshot.mjs';
+import { assessPlateau, PLATEAU_LIMITS } from './plateau-summary.mjs';
+
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const argument = (key, fallback) => {
+  const index = process.argv.indexOf(key);
+  return index < 0 ? fallback : process.argv[index + 1];
+};
+const port = Number(argument('--port', '5191')), minutes = Number(argument('--minutes', '60'));
+const label = argument('--label', 'production-before');
+if (!Number.isFinite(minutes) || minutes < 1) throw new Error('Positive real minutes required');
+const out = path.resolve(desktop, 'e2e/preview/out/memory-plateau-2026-10-10', label);
+const profile = path.resolve(desktop, '.ui-local/perf-profiles', `plateau-${label}-${Date.now()}`);
+await mkdir(out, { recursive: true });
+const sourceHash = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8' }).trim();
+const context = await chromium.launchPersistentContext(profile, {
+  channel: 'msedge', headless: true, viewport: { width: 1440, height: 900 },
+  deviceScaleFactor: 1, locale: 'en-US',
+  args: ['--enable-precise-memory-info', '--js-flags=--expose-gc'],
+});
+await context.addInitScript(installMemoryResourceCounters);
+const page = context.pages()[0] ?? await context.newPage();
+page.setDefaultTimeout(20000);
+const client = await context.newCDPSession(page);
+await client.send('Performance.enable');
+await client.send('HeapProfiler.enable');
+const errors = [], rows = [], warmup = [];
+page.on('pageerror', error => { if (errors.length < 100) errors.push(error.message); });
+let started = 0, cycles = 0, activeMs = 0, completed = false;
+const looks = ['sky-light', 'sky-dark', 'night-dark', 'lens-light', 'lens-dark',
+  'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark'];
+const channel = (space, name) => `/spaces/${previewIds.space(space)}/channels/${previewIds.channel(space, name)}`;
+const large = { spaceId: previewIds.space('crowd-large-space'),
+  channelId: previewIds.channel('crowd-large-space', 'general') };
+
+async function navigate(route, settle = 450) {
+  await page.evaluate(value => window.__HUB_PREVIEW__.navigate(value), route);
+  await page.waitForTimeout(settle);
+}
+async function cycle(look) {
+  await navigate(channel('crowd-large-space', 'general'));
+  const list = page.locator('.hub-scope-shell .hub-scope-timeline.hub-part-viewport:visible').first();
+  await list.hover();
+  for (const delta of [...Array(6).fill(-900), ...Array(6).fill(900)]) {
+    await page.mouse.wheel(0, delta); await page.waitForTimeout(60);
+  }
+  const input = page.locator('.hub-scope-shell .hub-scope-space-composer textarea:visible').first();
+  await input.fill('');
+  await input.pressSequentially('Heavy preview session unsent draft.', { delay: 12 });
+  await input.fill('');
+  await navigate(channel('tokyo', 'general'));
+  await navigate(channel('tokyo', 'trip-planning'));
+  for (const key of ['Control+Alt+ArrowDown', 'Control+Alt+ArrowUp']) {
+    const previous = await page.locator('[data-switcher-item][aria-current="page"]').first()
+      .getAttribute('data-switcher-item');
+    await page.keyboard.press(key);
+    await page.waitForFunction(held => document.querySelector('[data-switcher-item][aria-current="page"]')
+      ?.getAttribute('data-switcher-item') !== held, previous);
+    await page.waitForTimeout(1000);
+  }
+  await page.keyboard.press('Control+k');
+  await page.locator('[data-scope="command"] input:visible').first().pressSequentially('Tokyo', { delay: 20 });
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  await page.keyboard.press('Control+/'); await page.waitForTimeout(250);
+  await page.keyboard.press('Tab'); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  await navigate('/settings/appearance');
+  if (look) await page.evaluate(value => window.__HUB_PREVIEW__.setLook(value), look);
+  await navigate('/home');
+}
+async function checkpoint(final = false) {
+  await navigate('/home');
+  await page.evaluate(() => window.__HUB_PREVIEW__.setLook('sky-light'));
+  await page.evaluate(() => window.__HUB_PREVIEW__.whenSkyTexturesBaked());
+  await page.waitForTimeout(2000);
+  const listeners = await listenerInventory(client);
+  await client.send('HeapProfiler.collectGarbage');
+  await client.send('HeapProfiler.collectGarbage');
+  const index = rows.length;
+  const filename = (index % 10 === 0 || final) ? path.join(out, `checkpoint-${index}.heapsnapshot`) : null;
+  const heap = await captureHeap(client, filename);
+  const [metrics, dom, inventory, processes, targets] = await Promise.all([
+    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'),
+    page.evaluate(() => ({ ...window.__HUB_PREVIEW__.memoryInventory(),
+      resources: window.__HUB_MEMORY_RESOURCES__.read(), renderedElements: document.querySelectorAll('*').length,
+      currentLook: [...document.documentElement.classList].find(value => value.startsWith('hub-look-')),
+      animations: document.getAnimations().length, measures: performance.getEntriesByType('measure').length,
+    })), processMemory(profile), client.send('Target.getTargets'),
+  ]);
+  const row = { index, elapsedMs: performance.now() - started, cycles, activeMs, final,
+    retained: Object.fromEntries(metrics.metrics.map(metric => [metric.name, metric.value])),
+    dom, heap, listeners, inventory, processes: summarizeProcesses(processes),
+    workerTargets: targets.targetInfos.filter(target => target.type.includes('worker'))
+      .map(target => ({ type: target.type, url: target.url })),
+  };
+  rows.push(row);
+  const acceptance = assessPlateau(rows, completed && row.elapsedMs >= 3600000 && errors.length === 0);
+  await writeFile(path.join(out, 'report.json'), JSON.stringify({
+    sourceHash, label, requestedMinutes: minutes, completed, realElapsedMs: row.elapsedMs,
+    cycles, activeMs, errors, warmup, limits: PLATEAU_LIMITS, acceptance,
+    configuration: { productionReact: true, HMR: false, viewport: '1440x900', dpr: 1,
+      browser: 'headless Edge', mockIPC: true, clock: 'live', gc: 'two native collections before every full snapshot',
+      checkpoint: 'Home / Sky light, 2 s settle, completed Sky textures',
+      snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
+      instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
+      concurrentOwnQA: false }, rows,
+  }, null, 2) + '\n');
+  await page.screenshot({ path: path.join(out, `checkpoint-${index}.png`) });
+  console.log(`checkpoint ${index} ${(row.elapsedMs / 60000).toFixed(2)}min ${cycles}cycles ` +
+    `${(row.retained.JSHeapUsedSize / 1048576).toFixed(2)}MiB heap ${row.processes.rendererMb}MiB renderer ` +
+    `${dom.nodes}nodes ${dom.jsEventListeners}listeners ${heap.detachedTotal}detached ` +
+    `${inventory.resources.objectUrls.active}URLs`);
+}
+
+try {
+  const params = new URLSearchParams({ scenario: 'shell-switcher-many', route: channel('crowd-large-space', 'general'),
+    look: 'sky-light', locale: 'en', quality: 'full', clock: 'live', run: 'none' });
+  await page.goto(`http://127.0.0.1:${port}/?${params}`);
+  await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
+  await page.evaluate(() => window.__HUB_PREVIEW__.ready);
+  const production = await page.evaluate(() => window.__HUB_PREVIEW__.memoryInventory().production &&
+    !window.__HUB_REACT_PROFILE__ && !performance.getEntriesByType('resource').some(entry => entry.name.includes('/@vite/client')));
+  if (!production) throw new Error('Requires production React preview build without HMR/profiler');
+  const loaded = await page.evaluate(({ spaceId, channelId }) =>
+    window.__HUB_PREVIEW__.loadSoakMessages(spaceId, channelId), large);
+  if (loaded !== 600) throw new Error(`Expected 600 canonical messages, loaded ${loaded}`);
+  for (const look of looks) {
+    await page.evaluate(value => window.__HUB_PREVIEW__.setLook(value), look);
+    for (let round = 0; round < 3; round++) await cycle();
+    warmup.push({ look, cycles: 3 }); console.log(`warm-up ${look}: all routes, scroll, draft, switcher, overlays`);
+  }
+  started = performance.now();
+  await checkpoint();
+  let next = 60000;
+  while (performance.now() - started < minutes * 60000) {
+    const began = performance.now();
+    await cycle(cycles % 3 === 0 ? looks[Math.floor(cycles / 3) % looks.length] : null);
+    activeMs += performance.now() - began; cycles++;
+    if (performance.now() - started >= next) { await checkpoint(); next += 60000; }
+  }
+  completed = true;
+  await checkpoint(true);
+} catch (error) {
+  errors.push(error.message);
+  await writeFile(path.join(out, 'failure.json'), JSON.stringify({ sourceHash, cycles,
+    elapsedMs: started ? performance.now() - started : 0, error: error.stack }, null, 2));
+  await page.screenshot({ path: path.join(out, 'failure.png') }).catch(() => undefined);
+  throw error;
+} finally { await context.close(); }
