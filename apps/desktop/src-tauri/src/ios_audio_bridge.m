@@ -245,8 +245,12 @@ int32_t yappers_voice_set_speaker(void *handle, bool speaker) {
     YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
     @synchronized (io) {
         if (io->closed) return 1;
+        BOOL previous = io->wantsSpeaker;
         io->wantsSpeaker = speaker;
-        return io->interrupted || [io applyRoute] ? 0 : 1;
+        if (io->interrupted) return 0;
+        BOOL applied = [io applyRoute];
+        if (!applied) io->wantsSpeaker = previous;
+        return applied ? 0 : 1;
     }
 }
 int32_t yappers_voice_route(void *handle) {
