@@ -112,6 +112,9 @@ impl Default for ScopedViewing {
 #[derive(Default)]
 struct ViewingBook {
     mirrored: BTreeSet<RoomId>,
+    mirror_settings_initialized: bool,
+    mirror_settings_revision: Option<u64>,
+    mirror_settings_owner: Option<(AccountId, hub_core::ids::DeviceId, u32)>,
     /// Whether the desktop ever said what it shows.
     told: bool,
     on_screen: Option<OnScreen>,
@@ -624,6 +627,19 @@ impl ScopedRoomUseCases {
             .filter(|room| *room.as_bytes() != [0; 32])
             .take(MAX_MIRRORED_SPACES)
             .collect();
+        let settings_owner = self
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .map(|identity| {
+                (
+                    identity.account_id(),
+                    identity.device_id(),
+                    identity.device_generation(),
+                )
+            });
         let changed = {
             let mut book = self.app.scoped_room_runtime.viewing().state();
             let changed: Vec<_> = book
@@ -632,8 +648,23 @@ impl ScopedRoomUseCases {
                 .copied()
                 .collect();
             book.mirrored = rooms;
+            book.mirror_settings_revision = if !book.mirror_settings_initialized {
+                Some(1)
+            } else {
+                book.mirror_settings_revision.and_then(|n| n.checked_add(1))
+            };
+            book.mirror_settings_initialized = true;
+            book.mirror_settings_owner = settings_owner;
             changed
         };
+        if let Some((owner, revision, rooms)) = self.mirror_settings_snapshot() {
+            self.app
+                .scoped_room_runtime
+                .cached_mirrors()
+                .configure(owner, revision, rooms);
+        } else {
+            self.app.scoped_room_runtime.cached_mirrors().disable();
+        }
         for room in changed {
             super::space_presence::mirror_changed(&self.app, room, self.is_mirrored(room));
             self.app
@@ -641,6 +672,38 @@ impl ScopedRoomUseCases {
                 .runtime_events()
                 .publish(super::registry::ScopedRuntimeEvent::Priority(room));
         }
+    }
+    pub(super) fn mirror_settings_snapshot(
+        &self,
+    ) -> Option<(
+        (AccountId, hub_core::ids::DeviceId, u32),
+        u64,
+        BTreeSet<RoomId>,
+    )> {
+        let book = self.app.scoped_room_runtime.viewing().state();
+        if !book.mirror_settings_initialized {
+            return None;
+        }
+        Some((
+            book.mirror_settings_owner?,
+            book.mirror_settings_revision?,
+            book.mirrored.clone(),
+        ))
+    }
+    pub(super) fn mirror_settings_owner(
+        &self,
+    ) -> Option<(AccountId, hub_core::ids::DeviceId, u32)> {
+        self.app
+            .scoped_room_runtime
+            .viewing()
+            .state()
+            .mirror_settings_owner
+    }
+    pub(super) fn mirror_settings_ready(&self) -> bool {
+        let book = self.app.scoped_room_runtime.viewing().state();
+        book.mirror_settings_initialized
+            && book.mirror_settings_revision.is_some()
+            && book.mirror_settings_owner.is_some()
     }
     pub fn is_mirrored(&self, room: RoomId) -> bool {
         self.app

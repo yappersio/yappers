@@ -1315,7 +1315,11 @@ enum Judging {
 /// batch's own writes. `super::derived` writes this device's derived rows
 /// through it, in the batch that changes what they derive from.
 pub(super) struct Rows<'a> {
-    mirror:Option<(&'a hub_store::MirrorCustodySourceSnapshot,u64,&'a std::cell::Cell<usize>)>,
+    mirror: Option<(
+        &'a hub_store::MirrorCustodySourceSnapshot,
+        u64,
+        &'a std::cell::Cell<usize>,
+    )>,
     // Captured from the unchanged IndexBatch room; conversion cannot retag it.
     room_id: RoomId,
     /// The store's committed index, `None` for a rebuild from the stored
@@ -1333,7 +1337,7 @@ impl<'a> Rows<'a> {
     fn new(store: &'a Store, room_id: RoomId) -> Self {
         Self {
             room_id,
-            mirror:None,
+            mirror: None,
             index: Some(store),
             snapshots: store,
             writes: BTreeMap::new(),
@@ -1364,12 +1368,18 @@ impl<'a> Rows<'a> {
         if let Some(written) = self.writes.get(&(table, key.to_vec())) {
             return Ok(written.clone());
         }
-        if let Some((source,setting,used))=self.mirror {
-            let budget=hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
-                .checked_sub(used.get()).ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
-            let value=self.snapshots.mirror_index_get_bounded(source,setting,table,key,budget)
-                .map_err(|_|ScopedRoomError::ActionAdmissionUnavailable)?;
-            if let Some(value)=&value { used.set(used.get()+key.len()+value.len()); }
+        if let Some((source, setting, used)) = self.mirror {
+            let budget =
+                hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                    .checked_sub(used.get())
+                    .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+            let value = self
+                .snapshots
+                .mirror_index_get_bounded(source, setting, table, key, budget)
+                .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+            if let Some(value) = &value {
+                used.set(used.get() + key.len() + value.len());
+            }
             return Ok(value);
         }
         match self.base_store(table) {
@@ -1389,20 +1399,27 @@ impl<'a> Rows<'a> {
         end: &[u8],
         limit: usize,
     ) -> Result<KeyValueRows, ScopedRoomError> {
-        let mut rows: BTreeMap<Vec<u8>, Vec<u8>> = if let Some((source,setting,used))=self.mirror {
-            let budget=hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
-                .checked_sub(used.get()).ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
-            let values=self.snapshots.mirror_index_range_bounded(source,setting,table,start,end,limit,budget)
-                .map_err(|_|ScopedRoomError::ActionAdmissionUnavailable)?;
-            used.set(used.get()+values.iter().map(|(k,v)|k.len()+v.len()).sum::<usize>());
-            values.into_iter().collect()
-        } else { match self.base_store(table) {
-            Some(store) => store
-                .room_scoped_index_range(table, start, end, limit)?
-                .into_iter()
-                .collect(),
-            None => BTreeMap::new(),
-        }};
+        let mut rows: BTreeMap<Vec<u8>, Vec<u8>> =
+            if let Some((source, setting, used)) = self.mirror {
+                let budget =
+                    hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                        .checked_sub(used.get())
+                        .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+                let values = self
+                    .snapshots
+                    .mirror_index_range_bounded(source, setting, table, start, end, limit, budget)
+                    .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+                used.set(used.get() + values.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>());
+                values.into_iter().collect()
+            } else {
+                match self.base_store(table) {
+                    Some(store) => store
+                        .room_scoped_index_range(table, start, end, limit)?
+                        .into_iter()
+                        .collect(),
+                    None => BTreeMap::new(),
+                }
+            };
         let from = (table, start.to_vec());
         let to = (table, end.to_vec());
         for ((_, key), value) in self.writes.range(from..=to) {
@@ -1702,15 +1719,31 @@ impl<'a> IndexBatch<'a> {
         if let Some(operation) = self.stored.get(&operation_id) {
             return Ok(Some(operation.clone()));
         }
-        if let Some((source,setting,used))=self.rows.mirror {
-            let budget=hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
-                .checked_sub(used.get()).ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
-            let value=self.app.store().mirror_key_grant_source_operation(source,setting,lane_scope,operation_id,budget)
-                .map_err(|_|ScopedRoomError::ActionAdmissionUnavailable)?;
-            if let Some((_,bytes))=&value { used.set(used.get()+bytes); }
-            return Ok(value.map(|(operation,_)|operation));
+        if let Some((source, setting, used)) = self.rows.mirror {
+            let budget =
+                hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                    .checked_sub(used.get())
+                    .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+            let value = self
+                .app
+                .store()
+                .mirror_key_grant_source_operation(
+                    source,
+                    setting,
+                    lane_scope,
+                    operation_id,
+                    budget,
+                )
+                .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+            if let Some((_, bytes)) = &value {
+                used.set(used.get() + bytes);
+            }
+            return Ok(value.map(|(operation, _)| operation));
         }
-        Ok(self.app.store().room_scoped_durable_operation(lane_scope,operation_id)?)
+        Ok(self
+            .app
+            .store()
+            .room_scoped_durable_operation(lane_scope, operation_id)?)
     }
 
     /// `chain`'s profile against `state`, each statement tip read as stored
@@ -4947,26 +4980,45 @@ pub(super) fn shows_marks_in_history(
         && history.is_none_or(|history| history.shows(listed.created_at_ms)))
 }
 
-
 pub(super) struct MirrorMessageSelection {
-    pub scope:RoomScopeId,pub create:RoomOperationId,pub revision:RoomOperationId,
-    pub created_at_ms:u64,
+    pub scope: RoomScopeId,
+    pub create: RoomOperationId,
+    pub revision: RoomOperationId,
+    pub created_at_ms: u64,
 }
 impl ScopedRoomUseCases {
     pub(super) fn mirror_message_selection<'a>(
-        &'a self,source:&'a hub_store::MirrorCustodySourceSnapshot,setting:u64,
-        state:Arc<GovernanceState>,used:&'a std::cell::Cell<usize>,
-    )->Result<Option<MirrorMessageSelection>,ScopedRoomError> {
-        let target=source.target();
-        let mut batch=IndexBatch { state:Some(state),..IndexBatch::new(&self.app,target.room_id) };
-        batch.rows.mirror=Some((source,setting,used));
-        let Some(create)=batch.content(target.create_operation_id)? else { return Ok(None); };
-        if create.kind!=ContentKind::Create||create.chain.lane.channel_id!=target.channel_id { return Ok(None); }
-        let listed=batch.listing(target.create_operation_id,&create)?;
-        if !listed.shown||listed.deleted { return Ok(None); }
-        let message=batch.message(target.create_operation_id,&create)?;
-        Ok(Some(MirrorMessageSelection { scope:create.chain.lane_scope,create:target.create_operation_id,
-            revision:message.edit.map_or(target.create_operation_id,|(_,id)|id),created_at_ms:listed.created_at_ms }))
+        &'a self,
+        source: &'a hub_store::MirrorCustodySourceSnapshot,
+        setting: u64,
+        state: Arc<GovernanceState>,
+        used: &'a std::cell::Cell<usize>,
+    ) -> Result<Option<MirrorMessageSelection>, ScopedRoomError> {
+        let target = source.target();
+        let mut batch = IndexBatch {
+            state: Some(state),
+            ..IndexBatch::new(&self.app, target.room_id)
+        };
+        batch.rows.mirror = Some((source, setting, used));
+        let Some(create) = batch.content(target.create_operation_id)? else {
+            return Ok(None);
+        };
+        if create.kind != ContentKind::Create || create.chain.lane.channel_id != target.channel_id {
+            return Ok(None);
+        }
+        let listed = batch.listing(target.create_operation_id, &create)?;
+        if !listed.shown || listed.deleted {
+            return Ok(None);
+        }
+        let message = batch.message(target.create_operation_id, &create)?;
+        Ok(Some(MirrorMessageSelection {
+            scope: create.chain.lane_scope,
+            create: target.create_operation_id,
+            revision: message
+                .edit
+                .map_or(target.create_operation_id, |(_, id)| id),
+            created_at_ms: listed.created_at_ms,
+        }))
     }
 }
 
@@ -5018,19 +5070,42 @@ pub(super) fn channel_lanes(
 /// with effect: one point read of its content row. `None` for any other
 /// operation.
 pub(super) fn mirror_indexed_attachment(
-    app:&HubApp,state:Arc<GovernanceState>,source:&hub_store::MirrorCustodySourceSnapshot,setting:u64,
-    used:&std::cell::Cell<usize>,
-)->Result<Option<IndexedAttachment>,ScopedRoomError> {
-    let target=source.target();
-    let mut batch=IndexBatch { state:Some(Arc::clone(&state)),..IndexBatch::new(app,target.room_id) };
-    batch.rows.mirror=Some((source,setting,used));
-    let Some(row)=batch.content(target.origin_operation_id)? else { return Ok(None); };
-    if row.kind!=ContentKind::Attachment||row.chain.lane.channel_id!=target.channel_id { return Ok(None); }
-    let chain=batch.chain_state(row.chain,&state)?;
-    if batch.standing(&state,row.chain,&chain,row.seq,target.origin_operation_id,row.kind,row.epoch)?
-        !=ContentStanding::Effective { return Ok(None); }
-    Ok(Some(IndexedAttachment { channel_id:row.chain.lane.channel_id,
-        account_id:row.chain.lane.account_id,membership_operation_id:row.chain.lane.membership }))
+    app: &HubApp,
+    state: Arc<GovernanceState>,
+    source: &hub_store::MirrorCustodySourceSnapshot,
+    setting: u64,
+    used: &std::cell::Cell<usize>,
+) -> Result<Option<IndexedAttachment>, ScopedRoomError> {
+    let target = source.target();
+    let mut batch = IndexBatch {
+        state: Some(Arc::clone(&state)),
+        ..IndexBatch::new(app, target.room_id)
+    };
+    batch.rows.mirror = Some((source, setting, used));
+    let Some(row) = batch.content(target.origin_operation_id)? else {
+        return Ok(None);
+    };
+    if row.kind != ContentKind::Attachment || row.chain.lane.channel_id != target.channel_id {
+        return Ok(None);
+    }
+    let chain = batch.chain_state(row.chain, &state)?;
+    if batch.standing(
+        &state,
+        row.chain,
+        &chain,
+        row.seq,
+        target.origin_operation_id,
+        row.kind,
+        row.epoch,
+    )? != ContentStanding::Effective
+    {
+        return Ok(None);
+    }
+    Ok(Some(IndexedAttachment {
+        channel_id: row.chain.lane.channel_id,
+        account_id: row.chain.lane.account_id,
+        membership_operation_id: row.chain.lane.membership,
+    }))
 }
 
 pub(super) fn indexed_attachment(

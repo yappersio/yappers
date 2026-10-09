@@ -645,9 +645,11 @@ fn durable(write: &mut redb::WriteTransaction) -> Result<(), MirrorBookkeepingEr
     write.set_quick_repair(true);
     Ok(())
 }
+mod cached_worker;
 pub(crate) mod custody_guard;
 pub(crate) mod governance_fence;
 pub(crate) mod grant_page;
+pub use cached_worker::{MirrorProgressCursor, MirrorProgressPage};
 pub use custody_guard::{MirrorCustodySourceSnapshot, MirrorSourceTarget};
 pub use governance_fence::{MirrorGovernanceCommit, MirrorGovernanceStamp};
 pub use grant_page::{MirrorKeyGrantCursor, MirrorKeyGrantPage, MirrorKeyGrantRow};

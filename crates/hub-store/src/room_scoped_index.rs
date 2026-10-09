@@ -1290,7 +1290,11 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         match apply_index_delta_in_write(&write, delta) {
-            Ok(()) => commit_durable_write(self, write),
+            Ok(()) => {
+                commit_durable_write(self, write)?;
+                self.note_mirror_source_change(delta.room_context());
+                Ok(())
+            }
             Err(error) => {
                 write.abort().map_err(StoreError::from)?;
                 Err(error)
@@ -1316,7 +1320,11 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_deferred_write(&mut write)?;
         match apply_index_delta_in_write(&write, delta) {
-            Ok(()) => commit_deferred_write(self, write),
+            Ok(()) => {
+                commit_deferred_write(self, write)?;
+                self.note_mirror_source_change(delta.room_context());
+                Ok(())
+            }
             Err(error) => {
                 write.abort().map_err(StoreError::from)?;
                 Err(error)

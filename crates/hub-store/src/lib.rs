@@ -36,6 +36,7 @@ mod manifest;
 mod manifest_adoption;
 mod message_archive;
 mod mirror_bookkeeping;
+mod mirror_source_changes;
 mod outbox;
 mod own_account_backup_versions;
 mod packet_persistence;
@@ -260,8 +261,8 @@ pub use message_archive::{
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
     MirrorGovernanceCommit, MirrorGovernanceStamp, MirrorInterestObservation, MirrorInterestPage,
-    MirrorKeyGrantCursor, MirrorKeyGrantPage, MirrorKeyGrantRow, MirrorRoomProgress,
-    MirrorSourceTarget,
+    MirrorKeyGrantCursor, MirrorKeyGrantPage, MirrorKeyGrantRow, MirrorProgressCursor,
+    MirrorProgressPage, MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
     AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,

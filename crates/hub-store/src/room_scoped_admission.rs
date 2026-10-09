@@ -1023,6 +1023,15 @@ impl Store {
             Ok(outcome) => {
                 configure_deferred_write(&mut write)?;
                 commit_deferred_write(self, write)?;
+                if !batch.index.is_empty()
+                    || outcome
+                        .operations
+                        .iter()
+                        .chain(&outcome.objects)
+                        .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+                {
+                    self.note_mirror_source_change(Some(batch.room_id));
+                }
                 Ok(outcome)
             }
             Err(error) => {
@@ -1178,25 +1187,45 @@ impl Store {
     /// Mirror proof read: source/setting checked in the same MVCC transaction;
     /// raw size is bounded BEFORE object ciphertext is decoded or copied.
     pub fn mirror_object_bounded(
-        &self,source:&crate::MirrorCustodySourceSnapshot,setting_epoch:u64,
-        object_id:ChannelObjectCommitmentDigest,byte_budget:usize,
-    )->Result<Option<(RoomScopedAdmissionObject,usize)>,crate::MirrorBookkeepingError> {
-        let read=self.database().begin_read().map_err(StoreError::from)?;
-        crate::mirror_bookkeeping::grant_page::check(&read,source,setting_epoch)?;
-        let table=read.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS).map_err(StoreError::from)?;
-        let Some(raw)=table.get(object_id.as_bytes().as_slice()).map_err(StoreError::from)? else {
+        &self,
+        source: &crate::MirrorCustodySourceSnapshot,
+        setting_epoch: u64,
+        object_id: ChannelObjectCommitmentDigest,
+        byte_budget: usize,
+    ) -> Result<Option<(RoomScopedAdmissionObject, usize)>, crate::MirrorBookkeepingError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        crate::mirror_bookkeeping::grant_page::check(&read, source, setting_epoch)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
+            .map_err(StoreError::from)?;
+        let Some(raw) = table
+            .get(object_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+        else {
             return Ok(None);
         };
-        let bytes=raw.value().len();
-        if bytes>byte_budget.min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES) {
+        let bytes = raw.value().len();
+        if bytes
+            > byte_budget
+                .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES)
+        {
             return Err(crate::MirrorBookkeepingError::EvidenceLimit);
         }
-        let row=decode_object_row(raw.value()).map_err(|_|crate::MirrorBookkeepingError::Corrupt)?;
-        if derive_channel_object_commitment_digest(&row.commitment).map_err(|_|crate::MirrorBookkeepingError::Corrupt)?!=object_id {
+        let row =
+            decode_object_row(raw.value()).map_err(|_| crate::MirrorBookkeepingError::Corrupt)?;
+        if derive_channel_object_commitment_digest(&row.commitment)
+            .map_err(|_| crate::MirrorBookkeepingError::Corrupt)?
+            != object_id
+        {
             return Err(crate::MirrorBookkeepingError::Corrupt);
         }
-        Ok(Some((RoomScopedAdmissionObject { commitment:row.commitment,
-            ciphertext:row.ciphertext.into_inner() },bytes)))
+        Ok(Some((
+            RoomScopedAdmissionObject {
+                commitment: row.commitment,
+                ciphertext: row.ciphertext.into_inner(),
+            },
+            bytes,
+        )))
     }
 
     /// Whether a durable channel object with this commitment digest exists,
@@ -1519,6 +1548,15 @@ fn commit_room_scoped_admission_inner(
     match commit_batch_in_transaction(&write, batch, fault) {
         Ok(outcome) => {
             commit_durable_write(store, write)?;
+            if !batch.index.is_empty()
+                || outcome
+                    .operations
+                    .iter()
+                    .chain(&outcome.objects)
+                    .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+            {
+                store.note_mirror_source_change(Some(batch.room_id));
+            }
             Ok(outcome)
         }
         Err(error) => {

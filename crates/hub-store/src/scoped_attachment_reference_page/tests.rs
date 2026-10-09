@@ -198,3 +198,66 @@ fn a_new_earlier_reference_requires_a_fresh_pass_and_zero_limit_stays_bounded() 
     assert_eq!(fresh.candidates[0].origin_operation_id, op(1));
     assert_eq!(fresh.candidates.len(), 2);
 }
+
+#[test]
+fn malformed_short_and_max_suffix_overlong_topic_rows_cannot_false_complete() {
+    for long in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let mut key = topic(7).as_bytes().to_vec();
+        if long {
+            key.extend([u8::MAX; 65]);
+        }
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
+            .unwrap()
+            .insert(key.as_slice(), &[][..])
+            .unwrap();
+        write.commit().unwrap();
+        assert!(matches!(
+            store.scoped_attachment_reference_page(topic(7), None, 64),
+            Err(ScopedAttachmentReferencePageError::InvalidRecord)
+        ));
+        let read = store.database().begin_read().unwrap();
+        assert!(
+            read.open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
+                .unwrap()
+                .get(key.as_slice())
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn exhausted_valid_cursor_still_reports_a_later_overlong_max_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let mut key = topic(7).as_bytes().to_vec();
+    key.extend([u8::MAX; 64]);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
+        .unwrap()
+        .insert(key.as_slice(), &[][..])
+        .unwrap();
+    write.commit().unwrap();
+    let cursor = store
+        .scoped_attachment_reference_page(topic(7), None, 64)
+        .unwrap()
+        .resume_after
+        .unwrap();
+    key.push(0);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
+        .unwrap()
+        .insert(key.as_slice(), &[][..])
+        .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        store.scoped_attachment_reference_page(topic(7), Some(cursor), 64),
+        Err(ScopedAttachmentReferencePageError::InvalidRecord)
+    ));
+}

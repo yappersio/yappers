@@ -1382,6 +1382,8 @@ async fn install_scoped_attachment_custody(
 
 /// See this module's own "Waking the projection" doc.
 fn wake_projection(app: &Arc<HubApp>, room_id: RoomId, channel_id: RoomChannelId) {
+    app.scoped_room_runtime
+        .notify_cached_mirror_changed(room_id);
     if let Ok(Some(identity)) = app.store().local_identity() {
         let _ = app.publish_state_invalidation(
             identity.account_id(),

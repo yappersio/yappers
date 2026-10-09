@@ -163,19 +163,20 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
 pub(super) fn bootstrap_in_table(
     table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     room: RoomId,
-) -> Result<(), MirrorBookkeepingError> {
+) -> Result<bool, MirrorBookkeepingError> {
     if get::<u64>(table, FORMAT)? != Some(1) {
         return Err(MirrorBookkeepingError::SourceChanged);
     }
     let key = key(room);
-    if get::<u64>(table, &key)?.is_none() {
+    let missing = get::<u64>(table, &key)?.is_none();
+    if missing {
         bump(table, UNKNOWN)?;
         let zero = encode(&key, &0u64)?;
         table
             .insert(key.as_slice(), zero.as_slice())
             .map_err(StoreError::from)?;
     }
-    Ok(())
+    Ok(missing)
 }
 
 pub(crate) fn note_governance_index_write_in_write(

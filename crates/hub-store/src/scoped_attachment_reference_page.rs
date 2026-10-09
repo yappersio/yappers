@@ -9,6 +9,8 @@
 //! inserted below a cursor require an invalidation-driven rescan/change queue;
 //! reaching the current end is not a promise that a topic is fully mirrored.
 use hub_core::ids::{RoomOperationId, RoomScopeId};
+use redb::{ReadableDatabase, ReadableTable};
+use std::ops::Bound;
 
 use crate::{RoomScopedAdmissionError, RoomScopedIndexTable, Store};
 
@@ -29,6 +31,16 @@ pub struct ScopedAttachmentReferenceCursor {
 }
 
 impl ScopedAttachmentReferenceCursor {
+    pub fn topic(self) -> RoomScopeId {
+        RoomScopeId::from_bytes(self.key[..32].try_into().expect("fixed cursor"))
+    }
+    /// Worker-only progress position for an already proven empty topic.
+    pub fn empty_topic(topic: RoomScopeId) -> Self {
+        let mut key = [0; KEY_BYTES];
+        key[..32].copy_from_slice(topic.as_bytes());
+        Self { key }
+    }
+
     pub fn encode(self) -> [u8; CURSOR_BYTES] {
         let mut bytes = [0; CURSOR_BYTES];
         bytes[..2].copy_from_slice(&1u16.to_be_bytes());
@@ -79,62 +91,75 @@ impl Store {
     ) -> Result<ScopedAttachmentReferencePage, ScopedAttachmentReferencePageError> {
         let limit = limit.clamp(1, MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE);
         let mut start = [0; KEY_BYTES];
-        let mut end = [u8::MAX; KEY_BYTES];
         start[..32].copy_from_slice(topic.as_bytes());
-        end[..32].copy_from_slice(topic.as_bytes());
         if let Some(cursor) = after {
             if &cursor.key[..32] != topic.as_bytes() {
                 return Err(ScopedAttachmentReferencePageError::InvalidCursor);
             }
             start = cursor.key;
-            // Increment only the origin/create suffix. Exhaustion must not
-            // spill into another topic or wrap back to its first record.
-            let mut advanced = false;
-            for byte in start[32..].iter_mut().rev() {
-                if *byte != u8::MAX {
-                    *byte += 1;
-                    advanced = true;
-                    break;
-                }
-                *byte = 0;
-            }
-            if !advanced {
-                return Ok(ScopedAttachmentReferencePage {
-                    candidates: Vec::new(),
-                    resume_after: after,
-                    has_more: false,
-                });
+        }
+        // Exact 32-byte topic prefix includes malformed short/overlong keys;
+        // validate raw widths BEFORE any copy and visit only limit+one rows.
+        let read = self
+            .database()
+            .begin_read()
+            .map_err(crate::StoreError::from)
+            .map_err(RoomScopedAdmissionError::from)?;
+        let table = read
+            .open_table(crate::schema::ROOM_SCOPED_ATTACHMENT_REFS)
+            .map_err(crate::StoreError::from)
+            .map_err(RoomScopedAdmissionError::from)?;
+        let lower = if after.is_some() {
+            Bound::Excluded(start.as_slice())
+        } else {
+            Bound::Included(topic.as_bytes().as_slice())
+        };
+        let mut upper = *topic.as_bytes();
+        let mut incremented = false;
+        for index in (0..32).rev() {
+            if upper[index] != u8::MAX {
+                upper[index] += 1;
+                upper[index + 1..].fill(0);
+                incremented = true;
+                break;
             }
         }
-        let rows = self.room_scoped_index_range(
-            RoomScopedIndexTable::AttachmentRefs,
-            &start,
-            &end,
-            limit + 1,
-        )?;
-        let has_more = rows.len() > limit;
-        let mut candidates = Vec::with_capacity(rows.len().min(limit));
+        let upper_bound = if incremented {
+            Bound::Excluded(upper.as_slice())
+        } else {
+            Bound::Unbounded
+        };
+        let mut candidates = Vec::with_capacity(limit);
         let mut resume_after = after;
-        for (key, value) in rows.into_iter().take(limit) {
-            if key.len() != KEY_BYTES || &key[..32] != topic.as_bytes() || !value.is_empty() {
+        let mut has_more = false;
+        for (position, item) in table
+            .range::<&[u8]>((lower, upper_bound))
+            .map_err(crate::StoreError::from)
+            .map_err(RoomScopedAdmissionError::from)?
+            .take(limit + 1)
+            .enumerate()
+        {
+            let (key, value) = item
+                .map_err(crate::StoreError::from)
+                .map_err(RoomScopedAdmissionError::from)?;
+            if key.value().len() != KEY_BYTES
+                || !key.value().starts_with(topic.as_bytes())
+                || !value.value().is_empty()
+            {
                 return Err(ScopedAttachmentReferencePageError::InvalidRecord);
             }
-            let key: [u8; KEY_BYTES] = key
-                .try_into()
-                .map_err(|_| ScopedAttachmentReferencePageError::InvalidRecord)?;
-            let origin_operation_id = RoomOperationId::from_bytes(
-                key[32..64]
-                    .try_into()
-                    .map_err(|_| ScopedAttachmentReferencePageError::InvalidRecord)?,
-            );
-            let create_operation_id = RoomOperationId::from_bytes(
-                key[64..96]
-                    .try_into()
-                    .map_err(|_| ScopedAttachmentReferencePageError::InvalidRecord)?,
-            );
+            if position == limit {
+                has_more = true;
+                break;
+            }
+            let key: [u8; KEY_BYTES] = key.value().try_into().expect("validated fixed width");
             candidates.push(ScopedAttachmentReferenceCandidate {
-                origin_operation_id,
-                create_operation_id,
+                origin_operation_id: RoomOperationId::from_bytes(
+                    key[32..64].try_into().expect("fixed cursor"),
+                ),
+                create_operation_id: RoomOperationId::from_bytes(
+                    key[64..96].try_into().expect("fixed cursor"),
+                ),
             });
             resume_after = Some(ScopedAttachmentReferenceCursor { key });
         }

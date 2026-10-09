@@ -139,6 +139,7 @@ pub enum AccountNetworkChildRuntime {
     ProfilePublication,
     ProfilePhotos,
     DmHistory,
+    CachedMirrors,
     AccountSync,
     RoutePublication,
     ManifestRefresh,
@@ -161,6 +162,7 @@ impl AccountNetworkChildRuntime {
             Self::ProfilePublication => "profile_publication",
             Self::ProfilePhotos => "profile_photos",
             Self::DmHistory => "dm_history",
+            Self::CachedMirrors => "cached_mirrors",
             Self::AccountSync => "account_sync",
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
@@ -316,6 +318,7 @@ pub struct AccountNetworkRuntime {
     profile_publication: ProfilePublicationRuntime,
     profile_photos: crate::profile_photo::ProfilePhotoRuntime,
     dm_history: crate::dm_history::DmHistoryRuntime,
+    cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
     relationship_publication: RelationshipPublicationRuntime,
     inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -552,6 +555,13 @@ impl AccountNetworkRuntime {
             server.signing_device(),
             crate::dm_history::DmHistorySessionConfig::production(),
         );
+        let cached_mirrors = content.as_ref().and_then(|content| {
+            crate::scoped_room::CachedMirrorRuntime::spawn(
+                Arc::clone(&app),
+                server.signing_device(),
+                content.blobs.clone(),
+            )
+        });
         Ok(Self {
             app,
             mode,
@@ -574,6 +584,7 @@ impl AccountNetworkRuntime {
             profile_publication: backgrounds.profile_publication,
             profile_photos,
             dm_history,
+            cached_mirrors,
             inbox_processing,
             recovery_discovery: backgrounds.recovery_discovery,
             relationship_publication,
@@ -1449,6 +1460,7 @@ impl AccountNetworkRuntime {
             profile_publication,
             profile_photos,
             dm_history,
+            cached_mirrors,
             relationship_publication,
             inbox_processing,
             recovery_discovery,
@@ -1461,6 +1473,13 @@ impl AccountNetworkRuntime {
         } = self;
         drop(route_reconcile);
         let mut first_failed = None;
+        if let Some(mirrors) = cached_mirrors {
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::CachedMirrors,
+                mirrors.shutdown().await.is_err(),
+            );
+        }
         if let Some(service) = restore_service {
             observe_child_shutdown(
                 &mut first_failed,

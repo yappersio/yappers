@@ -1,0 +1,1073 @@
+//! Account-owned, event-driven LOCAL cached custody. No remote GET.
+//! One actual job at a time; cancellation joins nonabortable blocking work.
+//! Q4 non-mirror latency and Bloom global-fallback availability remain open.
+use super::{
+    authoring, governance, index,
+    mirror_custody_proof::{CachedMirrorProofError, CachedMirrorRepository},
+};
+use crate::HubApp;
+use hub_core::{
+    ids::{ContentId, RoomChannelId, RoomId, RoomOperationId},
+    room_scope::derive_room_scope_id,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_store::{
+    MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot, MirrorRoomProgress,
+    MirrorSourceTarget, ScopedAttachmentReferenceCursor,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex, TryLockError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::{sync::Notify, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+const PAGE: usize = 64;
+const DIRTY_BOUND: usize = 512; // two bounded preference sets; overflow uses paged durable audit
+pub(super) struct MirrorJobControl {
+    pub(super) cancelled: Arc<AtomicBool>,
+    gate: Mutex<()>,
+    enabled: bool,
+    identity: (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+    #[cfg(test)]
+    pause: Mutex<Option<Arc<MirrorRuntimePause>>>,
+}
+impl MirrorJobControl {
+    fn new(
+        enabled: bool,
+        identity: (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+    ) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            gate: Mutex::new(()),
+            enabled,
+            identity,
+            #[cfg(test)]
+            pause: Mutex::new(None),
+        }
+    }
+    fn cancel(&self) {
+        let _gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancelled.store(true, Ordering::Release);
+    }
+    pub(super) fn admission<'a>(
+        &'a self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+    ) -> Option<std::sync::MutexGuard<'a, ()>> {
+        let gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.cancelled.load(Ordering::Acquire)
+            || !app.scoped_rooms().mirror_settings_ready()
+            || app.scoped_rooms().mirror_settings_owner() != Some(self.identity)
+            || app.scoped_rooms().is_mirrored(room) != self.enabled
+        {
+            return None;
+        }
+        let current = app.store().local_identity().ok().flatten().map(|identity| {
+            (
+                identity.account_id(),
+                identity.device_id(),
+                identity.device_generation(),
+            )
+        });
+        if current != Some(self.identity) {
+            return None;
+        }
+        Some(gate)
+    }
+}
+#[derive(Default)]
+struct Book {
+    ready: bool,
+    revision: u64,
+    owner: Option<(hub_core::ids::AccountId, hub_core::ids::DeviceId, u32)>,
+    configured: BTreeSet<RoomId>,
+    dirty: BTreeSet<RoomId>,
+    controls: BTreeMap<RoomId, Weak<MirrorJobControl>>,
+    audit: bool,
+    #[cfg(test)]
+    pause: Option<Arc<MirrorRuntimePause>>,
+}
+#[derive(Default)]
+pub(super) struct CachedMirrorBook {
+    state: Mutex<Book>,
+    wake: Notify,
+}
+impl CachedMirrorBook {
+    pub(super) fn configure(
+        &self,
+        owner: (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+        revision: u64,
+        rooms: BTreeSet<RoomId>,
+    ) {
+        let changed = {
+            let mut book = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if revision < book.revision {
+                return;
+            }
+            let owner_changed = book.owner != Some(owner);
+            book.owner = Some(owner);
+            book.revision = revision;
+            if !book.ready {
+                book.audit = true;
+            }
+            book.ready = true;
+            let changed: Vec<_> = if owner_changed {
+                book.configured.union(&rooms).copied().collect()
+            } else {
+                book.configured
+                    .symmetric_difference(&rooms)
+                    .copied()
+                    .collect()
+            };
+            book.configured = rooms;
+            changed
+        };
+        for room in changed {
+            self.enqueue(Some(room), true);
+        }
+        self.wake.notify_one(); // explicit empty hydration is also a wake
+    }
+    pub(super) fn disable(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ready = false;
+        self.cancel_all();
+        self.wake.notify_one();
+    }
+    pub(super) fn changed(&self, room: Option<RoomId>) {
+        self.enqueue(room, false);
+    }
+    fn enqueue(&self, room: Option<RoomId>, force: bool) {
+        let controls = {
+            let mut book = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rooms: Vec<_> = room.map_or_else(
+                || {
+                    book.configured
+                        .iter()
+                        .chain(book.controls.keys())
+                        .copied()
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                },
+                |room| vec![room],
+            );
+            let mut controls = Vec::new();
+            for room in rooms {
+                if !force
+                    && !book.configured.contains(&room)
+                    && book.controls.get(&room).and_then(Weak::upgrade).is_none()
+                {
+                    continue;
+                }
+                if let Some(control) = book.controls.get(&room).and_then(Weak::upgrade) {
+                    controls.push(control);
+                }
+                if book.dirty.len() < DIRTY_BOUND || book.dirty.contains(&room) {
+                    book.dirty.insert(room);
+                } else {
+                    book.audit = true;
+                }
+            }
+            book.controls
+                .retain(|_, control| control.strong_count() > 0);
+            controls
+        };
+        // Never hold the registry across owner/DB work or an await.
+        for control in controls {
+            control.cancel();
+        }
+        self.wake.notify_one();
+    }
+    fn changed_except(&self, except: RoomId) {
+        let rooms: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .configured
+            .iter()
+            .copied()
+            .filter(|room| *room != except)
+            .collect();
+        for room in rooms {
+            self.changed(Some(room));
+        }
+    }
+    fn install(&self, room: RoomId, control: &Arc<MirrorJobControl>) {
+        let mut book = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(test)]
+        {
+            *control.pause.lock().unwrap() = book.pause.take();
+        }
+        book.controls.insert(room, Arc::downgrade(control));
+    }
+    #[cfg(test)]
+    pub(super) fn pause_next_job(&self, pause: Arc<MirrorRuntimePause>) {
+        self.state.lock().unwrap().pause = Some(pause);
+    }
+    #[cfg(test)]
+    pub(super) fn configured_for_test(&self) -> BTreeSet<RoomId> {
+        self.state.lock().unwrap().configured.clone()
+    }
+    fn ready(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ready
+    }
+    fn next(&self) -> Option<RoomId> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dirty
+            .pop_first()
+    }
+    fn audit(&self) -> bool {
+        let mut book = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut book.audit)
+    }
+    fn cancel_all(&self) {
+        let controls: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .controls
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for control in controls {
+            control.cancel();
+        }
+    }
+}
+pub(crate) struct CachedMirrorRuntime {
+    cancel: CancellationToken,
+    join: Option<JoinHandle<()>>,
+    book: Arc<CachedMirrorBook>,
+    // Kept alive until actual child/job joins; Store holds only a Weak.
+    _observer: Arc<dyn Fn(Option<RoomId>) + Send + Sync>,
+}
+impl CachedMirrorRuntime {
+    pub(crate) fn spawn(
+        app: Arc<HubApp>,
+        device: Arc<DeviceKeyBundle>,
+        blobs: hub_net::FilesystemBlobStore,
+    ) -> Option<Self> {
+        let book = app.scoped_room_runtime.cached_mirrors();
+        let identity = app.store().local_identity().ok().flatten()?;
+        let runtime_identity = (
+            identity.account_id(),
+            device.device_id(),
+            device.generation(),
+        );
+        if (
+            identity.account_id(),
+            identity.device_id(),
+            identity.device_generation(),
+        ) != runtime_identity
+        {
+            return None;
+        }
+        if let Some((owner, revision, rooms)) = app
+            .scoped_rooms()
+            .mirror_settings_snapshot()
+            .filter(|(owner, _, _)| *owner == runtime_identity)
+        {
+            book.configure(owner, revision, rooms);
+        } else {
+            book.disable();
+        }
+        let wake_book = Arc::downgrade(&book);
+        let observer: Arc<dyn Fn(Option<RoomId>) + Send + Sync> = Arc::new(move |room| {
+            if let Some(book) = wake_book.upgrade() {
+                book.changed(room);
+            }
+        });
+        if !app.store().register_mirror_source_observer(&observer) {
+            return None;
+        }
+        let cancel = CancellationToken::new();
+        let mut events = app.scoped_room_runtime.runtime_events().subscribe();
+        let mut authorities = app.scoped_room_runtime.authority_changes().subscribe();
+        let mut membership = app.scoped_room_runtime.membership_changes().subscribe();
+        let repository = Arc::new(CachedMirrorRepository::for_account_runtime(&app, blobs));
+        let task_cancel = cancel.clone();
+        let task_book = Arc::clone(&book);
+        let join = tokio::spawn(async move {
+            let mut completed: BTreeMap<RoomId, CompletedPass> = BTreeMap::new();
+            // Background pages recover old OFF work; Store open stays O(1).
+            if task_book.ready() {
+                audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
+            }
+            for room in app.scoped_rooms().mirrored_spaces() {
+                task_book.changed(Some(room));
+            }
+            loop {
+                if task_cancel.is_cancelled() {
+                    break;
+                }
+                if !task_book.ready() {
+                    tokio::select! { _=task_cancel.cancelled()=>break,_=task_book.wake.notified()=>{} }
+                    continue;
+                }
+                if task_book.audit() {
+                    audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
+                    task_book.changed(None);
+                }
+                if let Some(room) = task_book.next() {
+                    completed.remove(&room);
+                    let enabled = app.scoped_rooms().is_mirrored(room);
+                    let control = Arc::new(MirrorJobControl::new(enabled, runtime_identity));
+                    task_book.install(room, &control);
+                    let job = run_pass(
+                        Arc::clone(&app),
+                        Arc::clone(&repository),
+                        Arc::clone(&device),
+                        room,
+                        Arc::clone(&control),
+                    );
+                    tokio::pin!(job);
+                    let outcome = loop {
+                        tokio::select! {
+                            result=&mut job=>break result,
+                            _=task_cancel.cancelled()=>{ control.cancel();break job.await; },
+                            event=events.recv()=>{ handle_event(&task_book,event); },
+                            event=authorities.recv()=>{ if event.is_ok()||matches!(event,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) {task_book.changed(None);} },
+                            event=membership.changed()=>{ if event.is_ok(){task_book.changed(None);} },
+                            _=task_book.wake.notified()=>{},
+                        }
+                    };
+                    if let Ok(Some(pass)) = outcome {
+                        if enabled {
+                            completed.insert(room, pass);
+                        } else {
+                            cleanup_pass(&app, &pass).await;
+                        }
+                        // Each completion is a coalesced retry for last interests
+                        // conservatively retained while another room was pending.
+                        completed.retain(|room, _| app.scoped_rooms().is_mirrored(*room));
+                        for pass in completed.values() {
+                            cleanup_pass(&app, pass).await;
+                        }
+                        audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
+                    }
+                    if task_book.audit() {
+                        audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
+                        task_book.changed(None);
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    _=task_cancel.cancelled()=>break,
+                    event=events.recv()=>handle_event(&task_book,event),
+                    event=authorities.recv()=>{if event.is_ok()||matches!(event,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))){task_book.changed(None);}},
+                    event=membership.changed()=>{if event.is_ok(){task_book.changed(None);}},
+                    _=task_book.wake.notified()=>{},
+                }
+            }
+            task_book.cancel_all();
+        });
+        Some(Self {
+            cancel,
+            join: Some(join),
+            book,
+            _observer: observer,
+        })
+    }
+    pub(crate) async fn shutdown(mut self) -> Result<(), tokio::task::JoinError> {
+        self.book.cancel_all();
+        self.cancel.cancel();
+        if let Some(join) = self.join.take() {
+            join.await
+        } else {
+            Ok(())
+        }
+    }
+}
+impl Drop for CachedMirrorRuntime {
+    fn drop(&mut self) {
+        self.book.cancel_all();
+        self.cancel.cancel();
+    }
+}
+
+fn handle_event(
+    book: &CachedMirrorBook,
+    event: Result<super::registry::ScopedRuntimeEvent, tokio::sync::broadcast::error::RecvError>,
+) {
+    use super::registry::ScopedRuntimeEvent as E;
+    match event {
+        Ok(E::Room(room) | E::Activity(room)) => book.changed(Some(room)),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => book.changed(None),
+        _ => {}
+    }
+}
+
+struct CompletedPass {
+    room: RoomId,
+    epoch: u64,
+    source: MirrorCustodySourceSnapshot,
+    control: Arc<MirrorJobControl>,
+    // Immutable held actor for enabled passes only. OFF cleanup needs no ACL.
+    state: Option<Arc<hub_room::GovernanceState>>,
+}
+type PassError = CachedMirrorProofError;
+fn now_ms() -> Result<u64, PassError> {
+    super::session_runtime::current_time_ms().ok_or(PassError::Unavailable)
+}
+fn synthetic_target(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    channel: RoomChannelId,
+) -> Result<MirrorSourceTarget, PassError> {
+    Ok(MirrorSourceTarget {
+        room_id: room,
+        channel_id: channel,
+        local_account_id: app.scoped_rooms().local_account_id()?,
+        create_operation_id: RoomOperationId::from_bytes([1; 32]),
+        origin_operation_id: RoomOperationId::from_bytes([2; 32]),
+    })
+}
+fn dummy_binding() -> MirrorContentBinding {
+    MirrorContentBinding {
+        content_id: ContentId::from_bytes([1; 32]),
+        blob: hub_store::PhysicalBlobKey::from_bytes([2; 32]),
+        exact_bytes: 1,
+    }
+}
+fn begin_epoch(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    control: &MirrorJobControl,
+) -> Result<Option<MirrorRoomProgress>, PassError> {
+    let rooms = app.scoped_rooms();
+    let owner = rooms.room_owner(room)?;
+    let held = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(_gate) = control.admission(app, room) else {
+        return Ok(None);
+    };
+    let progress = app.store().mirror_room_progress(room)?;
+    // Restarts never trust an old cursor without a persisted source stamp.
+    let next = app
+        .store()
+        .begin_mirror_epoch(room, progress.epoch, control.enabled)?;
+    let revision = app
+        .store()
+        .room_scoped_revision(room)
+        .map_err(super::ScopedRoomError::from)?;
+    let initialized = app
+        .store()
+        .bootstrap_cached_mirror_fences(room, &next, revision)?
+        || progress.epoch == 0;
+    drop(_gate);
+    drop(held);
+    if initialized {
+        app.scoped_room_runtime
+            .cached_mirrors()
+            .changed_except(room);
+    }
+    Ok(Some(next))
+}
+fn captured_state(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    source: MirrorCustodySourceSnapshot,
+) -> Result<Option<Arc<hub_room::GovernanceState>>, PassError> {
+    let owner = app.scoped_rooms().room_owner(room)?;
+    let held = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(governance::mirror_actor_read_held(app, &held, source)?
+        .map(|actor| Arc::clone(actor.state())))
+}
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, PassError> + Send + 'static,
+) -> Result<T, PassError> {
+    // The sole account job drives this await to completion after cancellation.
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|_| PassError::Unavailable)?
+}
+async fn run_pass(
+    app: Arc<HubApp>,
+    repository: Arc<CachedMirrorRepository>,
+    device: Arc<DeviceKeyBundle>,
+    room: RoomId,
+    control: Arc<MirrorJobControl>,
+) -> Result<Option<CompletedPass>, PassError> {
+    let app_begin = Arc::clone(&app);
+    let ctl = Arc::clone(&control);
+    let Some(progress) = blocking(move || begin_epoch(&app_begin, room, &ctl)).await? else {
+        return Ok(None);
+    };
+    let initial_target = synthetic_target(&app, room, RoomChannelId::from_bytes([1; 32]))?;
+    let initial =
+        app.store()
+            .capture_mirror_custody_source(initial_target, dummy_binding(), &[])?;
+    if !control.enabled {
+        return Ok(Some(CompletedPass {
+            room,
+            epoch: progress.epoch,
+            source: initial,
+            control,
+            state: None,
+        }));
+    }
+    let app_capture = Arc::clone(&app);
+    let source = initial.clone();
+    let mut state = blocking(move || captured_state(&app_capture, room, source)).await?;
+    if state.is_none() {
+        let app_load = Arc::clone(&app);
+        if !blocking(move || {
+            governance::prepare_mirror_actor_detached(&app_load, room).map_err(PassError::from)
+        })
+        .await?
+        {
+            return Ok(None);
+        }
+        let app_capture = Arc::clone(&app);
+        let source = initial.clone();
+        state = blocking(move || captured_state(&app_capture, room, source)).await?;
+    }
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    // Only the actor's channel directory is enumerated, off-owner, never content history.
+    let topic_state = Arc::clone(&state);
+    let topics = blocking(move || {
+        let mut topics = topic_state
+            .channels()
+            .map(|(channel, _)| {
+                derive_room_scope_id(&authoring::channel_scope(room, channel))
+                    .map(|topic| (topic, channel))
+                    .map_err(super::ScopedRoomError::from)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        topics.sort_by_key(|(topic, _)| *topic);
+        Ok(topics)
+    })
+    .await?;
+    let pass = CompletedPass {
+        room,
+        epoch: progress.epoch,
+        source: initial,
+        control,
+        state: Some(Arc::clone(&state)),
+    };
+    let mut cursor = None;
+    for (topic, channel) in topics {
+        let mut after = None;
+        loop {
+            if pass.control.cancelled.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            app.store()
+                .mirror_grant_source_is_current(&pass.source, pass.epoch)?;
+            let app_page = Arc::clone(&app);
+            let page = blocking(move || {
+                app_page
+                    .store()
+                    .scoped_attachment_reference_page(topic, after, PAGE)
+                    .map_err(|_| PassError::Unavailable)
+            })
+            .await?;
+            for candidate in &page.candidates {
+                if pass.control.cancelled.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                let target = MirrorSourceTarget {
+                    channel_id: channel,
+                    create_operation_id: candidate.create_operation_id,
+                    origin_operation_id: candidate.origin_operation_id,
+                    ..pass.source.target()
+                };
+                let app_proof = Arc::clone(&app);
+                let repo = Arc::clone(&repository);
+                let key = Arc::clone(&device);
+                let actor = Arc::clone(&state);
+                let baseline = pass.source.clone();
+                let ctl = Arc::clone(&pass.control);
+                let epoch = pass.epoch;
+                let readable = blocking(move || {
+                    let rooms = app_proof.scoped_rooms();
+                    // Explicit current channel access denial safely skips this topic's
+                    // hints; incomplete data/key/signature proof does NOT complete it.
+                    if actor
+                        .channel_lane_basis(channel, target.local_account_id)
+                        .is_none()
+                        || actor
+                            .channel_history(target.local_account_id, channel)
+                            .is_none()
+                    {
+                        return Ok(None);
+                    }
+                    let source = app_proof.store().capture_mirror_custody_source(
+                        target,
+                        dummy_binding(),
+                        &[],
+                    )?;
+                    if !baseline.same_room_context(&source) {
+                        return Err(MirrorBookkeepingError::SourceChanged.into());
+                    }
+                    let used = std::cell::Cell::new(source.evidence_bytes());
+                    let Some(selected) = rooms.mirror_message_selection(
+                        &source,
+                        epoch,
+                        Arc::clone(&actor),
+                        &used,
+                    )?
+                    else {
+                        return Err(PassError::Unavailable);
+                    };
+                    if !actor
+                        .channel_history(target.local_account_id, channel)
+                        .expect("checked entitlement")
+                        .shows(selected.created_at_ms)
+                    {
+                        prove_history_denial(&app_proof, &actor, &source, epoch, &selected, &used)?;
+                        return Ok(None);
+                    }
+                    let Some(origin) =
+                        index::mirror_indexed_attachment(&app_proof, actor, &source, epoch, &used)?
+                    else {
+                        return Err(PassError::Unavailable);
+                    };
+                    let scope = derive_room_scope_id(&authoring::writer_scope(
+                        room,
+                        channel,
+                        origin.account_id,
+                        origin.membership_operation_id,
+                    ))
+                    .map_err(super::ScopedRoomError::from)?;
+                    let remaining =
+                        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                            .checked_sub(used.get())
+                            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+                    let Some((original, original_bytes)) =
+                        app_proof.store().mirror_key_grant_source_operation(
+                            &source,
+                            epoch,
+                            scope,
+                            target.origin_operation_id,
+                            remaining,
+                        )?
+                    else {
+                        return Err(PassError::Unavailable);
+                    };
+                    let publication =
+                        hub_core::channel_publication::decode_scoped_channel_publication(&original)
+                            .map_err(super::ScopedRoomError::from)?;
+                    let binding = MirrorContentBinding {
+                        content_id: publication.commitment.binding.content_id,
+                        blob: hub_store::PhysicalBlobKey::from_bytes(
+                            *publication
+                                .commitment
+                                .binding
+                                .ciphertext_blob_hash
+                                .as_bytes(),
+                        ),
+                        exact_bytes: publication.commitment.binding.ciphertext_bytes,
+                    };
+                    let budget =
+                        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                            .checked_sub(used.get())
+                            .and_then(|n| n.checked_sub(original_bytes))
+                            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+                    drop(original);
+                    drop(publication);
+                    drop(source);
+                    let observed = app_proof
+                        .store()
+                        .mirror_interest_observation(room, binding.content_id)?;
+                    let readable = rooms.prove_readable_cached_mirror_with_budget(
+                        &repo,
+                        &key,
+                        target,
+                        binding,
+                        epoch,
+                        observed,
+                        &ctl.cancelled,
+                        budget,
+                    )?;
+                    match readable {
+                        Some(readable) => Ok(Some((readable, observed))),
+                        None => Err(PassError::Unavailable),
+                    }
+                })
+                .await?;
+                let Some((readable, observed)) = readable else {
+                    continue;
+                };
+                let pinned = readable
+                    .pin_local(Arc::clone(&pass.control.cancelled))
+                    .await?;
+                let Some(pinned) = pinned else {
+                    // A missing byte stream cannot retire prior good retention.
+                    if observed.is_some() {
+                        return Ok(None);
+                    } else {
+                        continue;
+                    }
+                };
+                #[cfg(test)]
+                {
+                    let pause = pass.control.pause.lock().unwrap().take();
+                    if let Some(pause) = pause {
+                        pause.entered.send_replace(true);
+                        pause.release.cancelled().await;
+                    }
+                }
+                let app_promote = Arc::clone(&app);
+                let ctl = Arc::clone(&pass.control);
+                if !blocking(move || pinned.promote_for_runtime(&app_promote, now_ms()?, &ctl))
+                    .await?
+                {
+                    return Ok(None);
+                }
+            }
+            app.store()
+                .mirror_grant_source_is_current(&pass.source, pass.epoch)?;
+            let next = page
+                .resume_after
+                .unwrap_or_else(|| ScopedAttachmentReferenceCursor::empty_topic(topic));
+            let app_commit = Arc::clone(&app);
+            let ctl = Arc::clone(&pass.control);
+            let source = pass.source.clone();
+            let epoch = pass.epoch;
+            let expected = cursor;
+            if !blocking(move || {
+                let owner = app_commit.scoped_rooms().room_owner(room)?;
+                let held = owner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(_gate) = ctl.admission(&app_commit, room) else {
+                    return Ok(false);
+                };
+                app_commit
+                    .store()
+                    .advance_cached_mirror_progress_guarded(room, epoch, expected, next, &source)?;
+                drop(held);
+                Ok(true)
+            })
+            .await?
+            {
+                return Ok(None);
+            }
+            cursor = Some(next);
+            after = page.resume_after;
+            if !page.has_more {
+                break;
+            }
+        }
+    }
+    let app_finish = Arc::clone(&app);
+    let ctl = Arc::clone(&pass.control);
+    let source = pass.source.clone();
+    let actor = Arc::clone(&state);
+    let epoch = pass.epoch;
+    if !blocking(move || {
+        let owner = app_finish.scoped_rooms().room_owner(room)?;
+        let held = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(_gate) = ctl.admission(&app_finish, room) else {
+            return Ok(false);
+        };
+        if !governance::mirror_actor_read_held(&app_finish, &held, source.clone())?
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current.state(), &actor))
+        {
+            return Ok(false);
+        }
+        app_finish
+            .store()
+            .finish_mirror_reconcile_guarded(room, epoch, cursor, &source)?;
+        Ok(true)
+    })
+    .await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(pass))
+}
+async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
+    let mut after = None;
+    loop {
+        if pass.control.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(page) = app.store().mirror_interest_page(pass.room, after, PAGE) else {
+            return;
+        };
+        for observed in &page.interests {
+            if observed.epoch >= pass.epoch {
+                continue;
+            }
+            let app = Arc::clone(app);
+            let control = Arc::clone(&pass.control);
+            let baseline = pass.source.clone();
+            let state = pass.state.clone();
+            let room = pass.room;
+            let epoch = pass.epoch;
+            let observed = *observed;
+            let _ = blocking(move || {
+                let target = baseline.target();
+                let source =
+                    app.store()
+                        .capture_mirror_custody_source(target, observed.binding, &[])?;
+                if !baseline.same_room_context(&source) {
+                    return Err(MirrorBookkeepingError::SourceChanged.into());
+                }
+                let Some(record) = app
+                    .store()
+                    .physical_blobs()
+                    .get(observed.binding.blob)
+                    .map_err(MirrorBookkeepingError::from)?
+                else {
+                    return Err(PassError::Unavailable);
+                };
+                let owner = app.scoped_rooms().room_owner(room)?;
+                let held = owner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(_gate) = control.admission(&app, room) else {
+                    return Ok(());
+                };
+                if let Some(state) = state {
+                    if !governance::mirror_actor_read_held(&app, &held, source.clone())?
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current.state(), &state))
+                    {
+                        return Ok(());
+                    }
+                }
+                app.store().retire_old_cached_mirror_interest_guarded(
+                    room,
+                    epoch,
+                    observed,
+                    &source,
+                    record.revision,
+                    now_ms()?,
+                )?;
+                Ok(())
+            })
+            .await;
+        }
+        if !page.has_more {
+            break;
+        }
+        after = page.after;
+    }
+}
+async fn audit_disabled(
+    app: &Arc<HubApp>,
+    book: &Arc<CachedMirrorBook>,
+    cancel: &CancellationToken,
+    identity: (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+) {
+    // Fixed two phases, each paged: first remove every obsolete pending epoch,
+    // then retire last candidates. Explicit empty hydration needs no later wake.
+    for cleanup in [false, true] {
+        let mut after = None;
+        loop {
+            if cancel.is_cancelled() || !book.ready() {
+                return;
+            }
+            let Ok(page) = app.store().cached_mirror_progress_page(after.as_ref()) else {
+                return;
+            };
+            for (room, progress) in page.rooms {
+                if !app.scoped_rooms().is_mirrored(room) {
+                    let control = Arc::new(MirrorJobControl::new(false, identity));
+                    book.install(room, &control);
+                    // Existing disabled epochs can be resumed for explicit OFF cleanup;
+                    // an enabled durable row is first invalidated by a new OFF epoch.
+                    let epoch = if progress.enabled {
+                        let app_begin = Arc::clone(app);
+                        let ctl = Arc::clone(&control);
+                        match blocking(move || begin_epoch(&app_begin, room, &ctl)).await {
+                            Ok(Some(next)) => next.epoch,
+                            _ => continue,
+                        }
+                    } else {
+                        progress.epoch
+                    };
+                    if !cleanup {
+                        continue;
+                    }
+                    let Ok(target) =
+                        synthetic_target(app, room, RoomChannelId::from_bytes([1; 32]))
+                    else {
+                        continue;
+                    };
+                    let Ok(source) =
+                        app.store()
+                            .capture_mirror_custody_source(target, dummy_binding(), &[])
+                    else {
+                        continue;
+                    };
+                    let pass = CompletedPass {
+                        room,
+                        epoch,
+                        source,
+                        control,
+                        state: None,
+                    };
+                    cleanup_pass(app, &pass).await;
+                }
+            }
+            if !page.has_more {
+                break;
+            }
+            after = page.after;
+        }
+    }
+}
+
+pub(super) fn lock_for_job(
+    owner: &governance::RoomOwner,
+    wait: bool,
+) -> Option<governance::RoomLock<'_>> {
+    if wait {
+        Some(
+            owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    } else {
+        match owner.try_lock() {
+            Ok(held) => Some(held),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) struct MirrorRuntimePause {
+    entered: tokio::sync::watch::Sender<bool>,
+    release: CancellationToken,
+}
+#[cfg(test)]
+impl MirrorRuntimePause {
+    pub(super) fn new() -> Self {
+        Self {
+            entered: tokio::sync::watch::channel(false).0,
+            release: CancellationToken::new(),
+        }
+    }
+    pub(super) async fn entered(&self) {
+        let mut rx = self.entered.subscribe();
+        loop {
+            let ready = *rx.borrow_and_update();
+            if ready {
+                return;
+            }
+            rx.changed().await.unwrap();
+        }
+    }
+    pub(super) fn release(&self) {
+        self.release.cancel();
+    }
+}
+
+fn prove_history_denial(
+    app: &Arc<HubApp>,
+    state: &Arc<hub_room::GovernanceState>,
+    source: &MirrorCustodySourceSnapshot,
+    epoch: u64,
+    selected: &index::MirrorMessageSelection,
+    used: &std::cell::Cell<usize>,
+) -> Result<(), PassError> {
+    // Current N01 denial does not require an epoch key. It DOES require the
+    // exact original signed create, its declared durable authority, and parity.
+    let cap = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
+    let remaining = cap
+        .checked_sub(used.get())
+        .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+    let Some((create, bytes)) = app.store().mirror_key_grant_source_operation(
+        source,
+        epoch,
+        selected.scope,
+        selected.create,
+        remaining,
+    )?
+    else {
+        return Err(PassError::Unavailable);
+    };
+    let publication = hub_core::channel_publication::decode_scoped_channel_publication(&create)
+        .map_err(super::ScopedRoomError::from)?;
+    let target = source.target();
+    if publication.kind != hub_core::channel_publication::ChannelPublicationKind::MESSAGE_CREATED
+        || publication.commitment.identity.scope.room_id != target.room_id
+        || publication.commitment.identity.scope.channel_id != Some(target.channel_id)
+    {
+        return Err(PassError::Unavailable);
+    }
+    let author = create.unsigned.id_body.author_account_id;
+    let budget = remaining
+        .checked_sub(bytes)
+        .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+    let expanded = app.store().capture_mirror_custody_source_bounded(
+        target,
+        source.binding(),
+        &[author],
+        budget,
+    )?;
+    if !source.same_scoped_inputs(&expanded) {
+        return Err(MirrorBookkeepingError::SourceChanged.into());
+    }
+    let rooms = app.scoped_rooms();
+    let authority = if author == target.local_account_id {
+        Some(rooms.local_account_authority(target.room_id)?)
+    } else {
+        rooms.durable_peer_account_authority(target.room_id, target.local_account_id, author)?
+    };
+    let Some(authority) = authority else {
+        return Err(PassError::Unavailable);
+    };
+    let record = hub_core::room_scoped_support::RoomScopedSupportOperation {
+        version: hub_core::wire::WireVersion::new(),
+        scope: create.unsigned.id_body.scope,
+        operation_id: create.unsigned.operation_id,
+    };
+    hub_room::verify_scoped_support_signature(&record, &create, &authority)
+        .map_err(super::ScopedRoomError::from)?;
+    app.store()
+        .mirror_grant_source_is_current(&expanded, epoch)?;
+    let owner = rooms.room_owner(target.room_id)?;
+    let held = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !governance::mirror_actor_read_held(app, &held, expanded)?
+        .as_ref()
+        .is_some_and(|actor| Arc::ptr_eq(actor.state(), state))
+    {
+        return Err(PassError::Unavailable);
+    }
+    Ok(())
+}

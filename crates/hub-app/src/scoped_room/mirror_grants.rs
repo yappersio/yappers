@@ -13,7 +13,7 @@ use hub_store::{MirrorBookkeepingError, MirrorCustodySourceSnapshot};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Arc, TryLockError,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -33,7 +33,8 @@ pub(super) struct PreparedMirrorEpochGrants {
     source: MirrorCustodySourceSnapshot,
     setting_epoch: u64,
     epoch: ScopedChannelKeyEpoch,
-    epochs:Vec<ScopedChannelKeyEpoch>,
+    epochs: Vec<ScopedChannelKeyEpoch>,
+    wait_owner: bool,
     device: DeviceId,
     generation: u32,
     accounts: BTreeSet<AccountId>,
@@ -65,27 +66,53 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         cancelled: &AtomicBool,
     ) -> Result<Option<PreparedMirrorEpochGrants>, MirrorGrantPreparationError> {
-        self.prepare_mirror_keys_with_originals(held,actor,setting_epoch,&[epoch_id],
-            device,cancelled,Vec::new(),CAP)
+        self.prepare_mirror_keys_with_originals(
+            held,
+            actor,
+            setting_epoch,
+            &[epoch_id],
+            device,
+            cancelled,
+            Vec::new(),
+            CAP,
+            false,
+        )
     }
 
     pub(super) fn prepare_mirror_keys_with_originals(
-        &self,held:governance::RoomLock<'_>,actor:governance::MirrorActorRead,
-        setting_epoch:u64,epoch_ids:&[ChannelKeyEpochId],device:&DeviceKeyBundle,
-        cancelled:&AtomicBool,originals:Vec<(SignedRoomScopedOperation,usize)>,byte_budget:usize,
-    )->Result<Option<PreparedMirrorEpochGrants>,MirrorGrantPreparationError> {
-        let cap=byte_budget.min(CAP);
+        &self,
+        held: governance::RoomLock<'_>,
+        actor: governance::MirrorActorRead,
+        setting_epoch: u64,
+        epoch_ids: &[ChannelKeyEpochId],
+        device: &DeviceKeyBundle,
+        cancelled: &AtomicBool,
+        originals: Vec<(SignedRoomScopedOperation, usize)>,
+        byte_budget: usize,
+        wait_owner: bool,
+    ) -> Result<Option<PreparedMirrorEpochGrants>, MirrorGrantPreparationError> {
+        let cap = byte_budget.min(CAP);
         let source = actor.source().clone();
         let target = source.target();
         let current = governance::mirror_actor_read_held(&self.app, &held, source.clone())?;
         let valid = current
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current.state(), actor.state()));
-        let mut epochs=Vec::new();
+        let mut epochs = Vec::new();
         for id in epoch_ids {
-            if epochs.iter().any(|epoch:&ScopedChannelKeyEpoch|epoch.epoch_id==*id) { continue; }
-            let Some(epoch)=actor.state().channel_key_epoch_by_id(target.channel_id,*id).copied() else {
-                drop(held);return Ok(None);
+            if epochs
+                .iter()
+                .any(|epoch: &ScopedChannelKeyEpoch| epoch.epoch_id == *id)
+            {
+                continue;
+            }
+            let Some(epoch) = actor
+                .state()
+                .channel_key_epoch_by_id(target.channel_id, *id)
+                .copied()
+            else {
+                drop(held);
+                return Ok(None);
             };
             epochs.push(epoch);
         }
@@ -96,92 +123,97 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        let Some(epoch)=epochs.first().copied() else { return Ok(None); };
+        let Some(epoch) = epochs.first().copied() else {
+            return Ok(None);
+        };
         let base_bytes = source.evidence_bytes();
-        let mut used=originals.iter().try_fold(0usize,|sum,(_,bytes)|sum.checked_add(*bytes))
+        let mut used = originals
+            .iter()
+            .try_fold(0usize, |sum, (_, bytes)| sum.checked_add(*bytes))
             .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
         let mut accounts = BTreeSet::from([target.local_account_id]);
-        let mut operations=Vec::new();
-        for (operation,_) in originals {
+        let mut operations = Vec::new();
+        for (operation, _) in originals {
             accounts.insert(operation.unsigned.id_body.author_account_id);
             operations.push(operation);
         }
         let mut grants = Vec::new();
         for selected_epoch in &epochs {
-        let epoch_id=selected_epoch.epoch_id;
-        let mut after=None;
-        loop {
-            if cancelled.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            let remaining = cap
-                .checked_sub(base_bytes + used)
-                .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-            let page = self.app.store().mirror_key_grant_page(
-                &source,
-                setting_epoch,
-                epoch_id,
-                device.device_id(),
-                after.as_ref(),
-                remaining,
-            )?;
-            used = used
-                .checked_add(page.evidence_bytes())
-                .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-            for row in &page.rows {
+            let epoch_id = selected_epoch.epoch_id;
+            let mut after = None;
+            loop {
                 if cancelled.load(Ordering::Relaxed) {
                     return Ok(None);
                 }
-                let Some((scope, seal)) = index::mirror_grant_source(
-                    row,
-                    actor.state(),
-                    epoch_id,
-                    target.local_account_id,
-                    device.device_id(),
-                    device.generation(),
-                )?
-                else {
-                    continue;
-                };
                 let remaining = cap
                     .checked_sub(base_bytes + used)
                     .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-                let Some((operation, bytes)) = self.app.store().mirror_key_grant_source_operation(
+                let page = self.app.store().mirror_key_grant_page(
                     &source,
                     setting_epoch,
-                    scope,
-                    seal,
-                    remaining,
-                )?
-                else {
-                    return Ok(None);
-                };
-                used = used
-                    .checked_add(bytes)
-                    .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-                let grant = index::mirror_grant_from_source(
-                    row,
-                    actor.state(),
                     epoch_id,
-                    target.local_account_id,
                     device.device_id(),
-                    device.generation(),
-                    target.channel_id,
-                    &operation,
+                    after.as_ref(),
+                    remaining,
                 )?;
-                accounts.insert(operation.unsigned.id_body.author_account_id);
-                accounts.insert(grant.grant.grantor_account_id());
-                operations.push(operation);
-                grants.push(grant);
+                used = used
+                    .checked_add(page.evidence_bytes())
+                    .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+                for row in &page.rows {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    let Some((scope, seal)) = index::mirror_grant_source(
+                        row,
+                        actor.state(),
+                        epoch_id,
+                        target.local_account_id,
+                        device.device_id(),
+                        device.generation(),
+                    )?
+                    else {
+                        continue;
+                    };
+                    let remaining = cap
+                        .checked_sub(base_bytes + used)
+                        .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+                    let Some((operation, bytes)) =
+                        self.app.store().mirror_key_grant_source_operation(
+                            &source,
+                            setting_epoch,
+                            scope,
+                            seal,
+                            remaining,
+                        )?
+                    else {
+                        return Ok(None);
+                    };
+                    used = used
+                        .checked_add(bytes)
+                        .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+                    let grant = index::mirror_grant_from_source(
+                        row,
+                        actor.state(),
+                        epoch_id,
+                        target.local_account_id,
+                        device.device_id(),
+                        device.generation(),
+                        target.channel_id,
+                        &operation,
+                    )?;
+                    accounts.insert(operation.unsigned.id_body.author_account_id);
+                    accounts.insert(grant.grant.grantor_account_id());
+                    operations.push(operation);
+                    grants.push(grant);
+                }
+                if !page.has_more {
+                    break;
+                }
+                after = page.after;
+                if after.is_none() {
+                    return Err(MirrorBookkeepingError::Corrupt.into());
+                }
             }
-            if !page.has_more {
-                break;
-            }
-            after = page.after;
-            if after.is_none() {
-                return Err(MirrorBookkeepingError::Corrupt.into());
-            }
-        }
         }
         let remaining = cap
             .checked_sub(used)
@@ -209,6 +241,7 @@ impl ScopedRoomUseCases {
             setting_epoch,
             epoch,
             epochs,
+            wait_owner,
             device: device.device_id(),
             generation: device.generation(),
             accounts,
@@ -227,14 +260,28 @@ impl ScopedRoomUseCases {
         prepared: &PreparedMirrorEpochGrants,
         cancelled: &AtomicBool,
     ) -> Result<Option<Arc<ChannelEpochKey>>, MirrorGrantPreparationError> {
-        self.open_prepared_mirror_epoch_key_for(device,prepared,prepared.epoch.epoch_id,cancelled)
+        self.open_prepared_mirror_epoch_key_for(
+            device,
+            prepared,
+            prepared.epoch.epoch_id,
+            cancelled,
+        )
     }
 
     pub(super) fn open_prepared_mirror_epoch_key_for(
-        &self,device:&DeviceKeyBundle,prepared:&PreparedMirrorEpochGrants,
-        epoch_id:ChannelKeyEpochId,cancelled:&AtomicBool,
-    )->Result<Option<Arc<ChannelEpochKey>>,MirrorGrantPreparationError> {
-        let Some(epoch)=prepared.epochs.iter().find(|epoch|epoch.epoch_id==epoch_id) else { return Ok(None); };
+        &self,
+        device: &DeviceKeyBundle,
+        prepared: &PreparedMirrorEpochGrants,
+        epoch_id: ChannelKeyEpochId,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Arc<ChannelEpochKey>>, MirrorGrantPreparationError> {
+        let Some(epoch) = prepared
+            .epochs
+            .iter()
+            .find(|epoch| epoch.epoch_id == epoch_id)
+        else {
+            return Ok(None);
+        };
         if cancelled.load(Ordering::Relaxed)
             || device.device_id() != prepared.device
             || device.generation() != prepared.generation
@@ -251,10 +298,10 @@ impl ScopedRoomUseCases {
         // A caller accidentally holding this room cannot run heavy opens here.
         let owner = self.room_owner(target.room_id)?;
         {
-            let held = match owner.try_lock() {
-                Ok(held) => held,
-                Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                Err(TryLockError::WouldBlock) => return Ok(None),
+            let Some(held) =
+                super::cached_mirror_runtime::lock_for_job(&owner, prepared.wait_owner)
+            else {
+                return Ok(None);
             };
             let current =
                 governance::mirror_actor_read_held(&self.app, &held, prepared.source.clone())?;
@@ -313,9 +360,19 @@ impl ScopedRoomUseCases {
             hub_room::verify_scoped_support_signature(&record, operation, authority)
                 .map_err(ScopedRoomError::from)?;
         }
-        let grants:Vec<_>=prepared.grants.iter().filter(|grant|
-            grant.key.get(..32)==Some(epoch_id.as_bytes().as_slice())).cloned().collect();
-        let key=self.open_mirror_prepared_grants(device,prepared.actor.state(),epoch,&grants,&authorities)?;
+        let grants: Vec<_> = prepared
+            .grants
+            .iter()
+            .filter(|grant| grant.key.get(..32) == Some(epoch_id.as_bytes().as_slice()))
+            .cloned()
+            .collect();
+        let key = self.open_mirror_prepared_grants(
+            device,
+            prepared.actor.state(),
+            epoch,
+            &grants,
+            &authorities,
+        )?;
         // Complete expanded captured rows, not merely a numeric/latest stamp.
         self.app
             .store()
@@ -324,10 +381,10 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         {
-            let held = match owner.try_lock() {
-                Ok(held) => held,
-                Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                Err(TryLockError::WouldBlock) => return Ok(None),
+            let Some(held) =
+                super::cached_mirror_runtime::lock_for_job(&owner, prepared.wait_owner)
+            else {
+                return Ok(None);
             };
             let current =
                 governance::mirror_actor_read_held(&self.app, &held, prepared.source.clone())?;

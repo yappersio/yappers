@@ -71,28 +71,58 @@ pub(crate) fn check(
 impl Store {
     /// Bounded metadata lookup for the off-owner proof reader.
     pub fn mirror_index_get_bounded(
-        &self,source:&MirrorCustodySourceSnapshot,setting:u64,table:crate::RoomScopedIndexTable,
-        key:&[u8],budget:usize,
-    )->Result<Option<Vec<u8>>,MirrorBookkeepingError> {
-        let read=self.database().begin_read().map_err(StoreError::from)?;check(&read,source,setting)?;
-        let rows=read.open_table(table.definition()).map_err(StoreError::from)?;
-        let Some(raw)=rows.get(key).map_err(StoreError::from)? else { return Ok(None); };
-        if key.len().saturating_add(raw.value().len())>budget.min(CAP) { return Err(MirrorBookkeepingError::EvidenceLimit); }
+        &self,
+        source: &MirrorCustodySourceSnapshot,
+        setting: u64,
+        table: crate::RoomScopedIndexTable,
+        key: &[u8],
+        budget: usize,
+    ) -> Result<Option<Vec<u8>>, MirrorBookkeepingError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        check(&read, source, setting)?;
+        let rows = read
+            .open_table(table.definition())
+            .map_err(StoreError::from)?;
+        let Some(raw) = rows.get(key).map_err(StoreError::from)? else {
+            return Ok(None);
+        };
+        if key.len().saturating_add(raw.value().len()) > budget.min(CAP) {
+            return Err(MirrorBookkeepingError::EvidenceLimit);
+        }
         Ok(Some(raw.value().to_vec()))
     }
     pub fn mirror_index_range_bounded(
-        &self,source:&MirrorCustodySourceSnapshot,setting:u64,table:crate::RoomScopedIndexTable,
-        start:&[u8],end:&[u8],limit:usize,budget:usize,
-    )->Result<Vec<(Vec<u8>,Vec<u8>)>,MirrorBookkeepingError> {
-        if limit==0||start>end { return Ok(Vec::new()); }
-        let read=self.database().begin_read().map_err(StoreError::from)?;check(&read,source,setting)?;
-        let rows=read.open_table(table.definition()).map_err(StoreError::from)?;
-        let mut result=Vec::new();let mut used=0usize;
-        for item in rows.range::<&[u8]>(start..=end).map_err(StoreError::from)?.take(limit) {
-            let (key,value)=item.map_err(StoreError::from)?;
-            used=used.checked_add(key.value().len()).and_then(|n|n.checked_add(value.value().len()))
-                .filter(|n|*n<=budget.min(CAP)).ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-            result.push((key.value().to_vec(),value.value().to_vec()));
+        &self,
+        source: &MirrorCustodySourceSnapshot,
+        setting: u64,
+        table: crate::RoomScopedIndexTable,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+        budget: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MirrorBookkeepingError> {
+        if limit == 0 || start > end {
+            return Ok(Vec::new());
+        }
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        check(&read, source, setting)?;
+        let rows = read
+            .open_table(table.definition())
+            .map_err(StoreError::from)?;
+        let mut result = Vec::new();
+        let mut used = 0usize;
+        for item in rows
+            .range::<&[u8]>(start..=end)
+            .map_err(StoreError::from)?
+            .take(limit)
+        {
+            let (key, value) = item.map_err(StoreError::from)?;
+            used = used
+                .checked_add(key.value().len())
+                .and_then(|n| n.checked_add(value.value().len()))
+                .filter(|n| *n <= budget.min(CAP))
+                .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+            result.push((key.value().to_vec(), value.value().to_vec()));
         }
         Ok(result)
     }

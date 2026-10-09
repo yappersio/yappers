@@ -983,3 +983,181 @@ fn contextless_writer_invalidates_captures_for_both_ready_rooms() {
         ));
     }
 }
+
+#[test]
+fn cached_cleanup_old_observation_cannot_remove_a_real_renewed_interest() {
+    let (_dir, store, epoch) = fixture();
+    let source = snapshot(&store);
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &source,
+            revision(&store),
+            11,
+        )
+        .unwrap();
+    let old = store
+        .mirror_interest_observation(target().room_id, binding().content_id)
+        .unwrap()
+        .unwrap();
+    let next = store
+        .begin_mirror_epoch(target().room_id, epoch, true)
+        .unwrap()
+        .epoch;
+    let source = snapshot(&store);
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            next,
+            Some(old),
+            &source,
+            revision(&store),
+            12,
+        )
+        .unwrap();
+    store
+        .finish_mirror_reconcile_guarded(target().room_id, next, None, &source)
+        .unwrap();
+    let good = store
+        .mirror_interest_observation(target().room_id, binding().content_id)
+        .unwrap();
+    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
+    assert!(matches!(
+        store.retire_old_cached_mirror_interest_guarded(
+            target().room_id,
+            next,
+            old,
+            &source,
+            revision(&store),
+            13
+        ),
+        Err(MirrorBookkeepingError::Conflict)
+    ));
+    assert_eq!(
+        store
+            .mirror_interest_observation(target().room_id, binding().content_id)
+            .unwrap(),
+        good
+    );
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+}
+
+#[test]
+fn cached_cleanup_keeps_last_durable_candidate_until_other_room_completes() {
+    let (_dir, store, epoch) = fixture();
+    let source = snapshot(&store);
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &source,
+            revision(&store),
+            11,
+        )
+        .unwrap();
+    let old = store
+        .mirror_interest_observation(target().room_id, binding().content_id)
+        .unwrap()
+        .unwrap();
+    let next = store
+        .begin_mirror_epoch(target().room_id, epoch, true)
+        .unwrap()
+        .epoch;
+    let source = snapshot(&store);
+    store
+        .finish_mirror_reconcile_guarded(target().room_id, next, None, &source)
+        .unwrap();
+    let other = RoomId::from_bytes([201; 32]);
+    let other_epoch = store.begin_mirror_epoch(other, 0, true).unwrap().epoch;
+    let source = snapshot(&store); // capture AFTER the legacy-room unknown-fence bootstrap
+    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
+    assert!(matches!(
+        store.retire_old_cached_mirror_interest_guarded(
+            target().room_id,
+            next,
+            old,
+            &source,
+            revision(&store),
+            12
+        ),
+        Err(MirrorBookkeepingError::Retained)
+    ));
+    assert_eq!(
+        store
+            .mirror_interest_observation(target().room_id, binding().content_id)
+            .unwrap(),
+        Some(old)
+    );
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+    // Ending the other room's pending epoch makes this same durable candidate retryable.
+    store.begin_mirror_epoch(other, other_epoch, false).unwrap();
+    store
+        .retire_old_cached_mirror_interest_guarded(
+            target().room_id,
+            next,
+            old,
+            &source,
+            revision(&store),
+            13,
+        )
+        .unwrap();
+    assert!(
+        store
+            .mirror_interest_observation(target().room_id, binding().content_id)
+            .unwrap()
+            .is_none()
+    );
+    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
+    assert!(
+        owners
+            .iter()
+            .any(|o| o.kind == PhysicalBlobOwnerKind::ScopedAttachmentCopy(binding().content_id))
+    );
+    assert!(
+        !owners
+            .iter()
+            .any(|o| o.kind == PhysicalBlobOwnerKind::ScopedAttachmentMirror(binding().content_id))
+    );
+}
+
+#[test]
+fn cached_page_checkpoint_rejects_same_room_insertion_without_advancing_old_cursor() {
+    let (_dir, store, epoch) = fixture();
+    let source = snapshot(&store);
+    let next = store
+        .scoped_attachment_reference_page(topic(), None, 64)
+        .unwrap()
+        .resume_after
+        .unwrap();
+    let mut delta = RoomScopedIndexDelta::for_room(target().room_id);
+    delta.put(
+        RoomScopedIndexTable::AttachmentRefs,
+        &attachment_refs_key(
+            topic(),
+            RoomOperationId::from_bytes([1; 32]),
+            RoomOperationId::from_bytes([1; 32]),
+        ),
+        &[],
+    );
+    store.commit_room_scoped_index(&delta).unwrap();
+    assert!(matches!(
+        store.advance_cached_mirror_progress_guarded(target().room_id, epoch, None, next, &source),
+        Err(MirrorBookkeepingError::SourceChanged)
+    ));
+    assert!(
+        store
+            .mirror_room_progress(target().room_id)
+            .unwrap()
+            .cursor
+            .is_none()
+    );
+}

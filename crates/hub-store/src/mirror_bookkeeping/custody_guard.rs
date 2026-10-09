@@ -86,6 +86,23 @@ impl MirrorCustodySourceSnapshot {
         self.governance_stamp
     }
 
+    /// Room-wide change parity for one completed cached pass. Not ACL.
+    pub fn same_room_context(&self, other: &Self) -> bool {
+        self.target.room_id == other.target.room_id
+            && self.target.local_account_id == other.target.local_account_id
+            && self.room_revision == other.room_revision
+            && self.index_fence == other.index_fence
+            && self.room_index_fence == other.room_index_fence
+            && self.governance_stamp == other.governance_stamp
+            && self
+                .rows
+                .iter()
+                .filter(|row| row.table == InputTable::LocalFrontier)
+                .eq(other
+                    .rows
+                    .iter()
+                    .filter(|row| row.table == InputTable::LocalFrontier))
+    }
     pub fn target(&self) -> MirrorSourceTarget {
         self.target
     }
@@ -93,7 +110,10 @@ impl MirrorCustodySourceSnapshot {
         self.binding
     }
 
-    fn check_in_write(&self, write: &redb::WriteTransaction) -> Result<(), MirrorBookkeepingError> {
+    pub(super) fn check_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+    ) -> Result<(), MirrorBookkeepingError> {
         self.governance_stamp.check_in_write(write)?;
         let table = write
             .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
@@ -617,20 +637,20 @@ pub(crate) fn initialize_room_fence_format_in_write(
 pub(super) fn bootstrap_room_fence(
     table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     room: RoomId,
-) -> Result<(), MirrorBookkeepingError> {
+) -> Result<bool, MirrorBookkeepingError> {
     if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
         return Err(MirrorBookkeepingError::SourceChanged);
     }
     let key = room_fence_key(room);
     match get::<u64>(table, &key)? {
-        Some(_) => Ok(()),
+        Some(_) => Ok(false),
         None => {
             bump_fence(table, INDEX_FENCE)?;
             let bytes = encode(&key, &0u64)?;
             table
                 .insert(key.as_slice(), bytes.as_slice())
                 .map_err(StoreError::from)?;
-            Ok(())
+            Ok(true)
         }
     }
 }

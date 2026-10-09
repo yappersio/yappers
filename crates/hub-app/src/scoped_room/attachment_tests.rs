@@ -2094,137 +2094,783 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
 }
 
 fn cached_mirror_fixture(
-    owner:&TestAccount,room:RoomId,channel:RoomChannelId,create:RoomOperationId,
-    reference:&ScopedMessageAttachmentReference,
-)->(hub_store::MirrorSourceTarget,hub_store::MirrorContentBinding,u64) {
-    let rooms=owner.app.scoped_rooms();
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    create: RoomOperationId,
+    reference: &ScopedMessageAttachmentReference,
+) -> (
+    hub_store::MirrorSourceTarget,
+    hub_store::MirrorContentBinding,
+    u64,
+) {
+    let rooms = owner.app.scoped_rooms();
     // Fixtures explicitly derive the current signed payload refs, as the actual
     // account scoped-session worker does. The proof path never calls this worker.
-    while !rooms.run_decrypt_chunk(owner.device(),room).unwrap().emptied {}
-    let setting=owner.app.store().begin_mirror_epoch(room,0,true).unwrap().epoch;
-    let owner_lock=rooms.room_owner(room).unwrap();
-    let held=owner_lock.lock().unwrap();
-    assert!(governance::prepare_mirror_actor_held(&owner.app,&held).unwrap());
-    (hub_store::MirrorSourceTarget { room_id:room,channel_id:channel,
-        local_account_id:rooms.local_account_id().unwrap(),create_operation_id:create,
-        origin_operation_id:reference.origin_operation_id },
-     hub_store::MirrorContentBinding { content_id:reference.content_id,
-        blob:hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes()),
-        exact_bytes:reference.ciphertext_bytes },setting)
+    while !rooms
+        .run_decrypt_chunk(owner.device(), room)
+        .unwrap()
+        .emptied
+    {}
+    let setting = owner
+        .app
+        .store()
+        .begin_mirror_epoch(room, 0, true)
+        .unwrap()
+        .epoch;
+    let owner_lock = rooms.room_owner(room).unwrap();
+    let held = owner_lock.lock().unwrap();
+    assert!(governance::prepare_mirror_actor_held(&owner.app, &held).unwrap());
+    (
+        hub_store::MirrorSourceTarget {
+            room_id: room,
+            channel_id: channel,
+            local_account_id: rooms.local_account_id().unwrap(),
+            create_operation_id: create,
+            origin_operation_id: reference.origin_operation_id,
+        },
+        hub_store::MirrorContentBinding {
+            content_id: reference.content_id,
+            blob: hub_store::PhysicalBlobKey::from_bytes(
+                *reference.ciphertext_blob_hash.as_bytes(),
+            ),
+            exact_bytes: reference.ciphertext_bytes,
+        },
+        setting,
+    )
 }
 
 #[tokio::test]
 async fn cached_mirror_proof_pins_real_authenticated_bytes_and_preserves_own() {
     use std::sync::atomic::AtomicBool;
-    let owner=TestAccount::create("cached-mirror-actual-bytes").await;
-    let (room,channel)=setup_owned_channel(&owner,1000);
-    let sent=owner.app.scoped_rooms().send_with_attachments(owner.device(),&owner.blobs,
-        room,channel,"visible reference",vec![outgoing_attachment(owner.staging_dir(),"mirror.txt",
-            "text/plain",b"actual complete attachment")],owner.staging_dir(),1100).await.unwrap();
-    let reference=message_reference(&owner,room,channel,sent.operation_id);
-    let (target,binding,setting)=cached_mirror_fixture(&owner,room,channel,sent.operation_id,&reference);
-    let cancelled=Arc::new(AtomicBool::new(false));
+    let owner = TestAccount::create("cached-mirror-actual-bytes").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "visible reference",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "mirror.txt",
+                "text/plain",
+                b"actual complete attachment",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    let (target, binding, setting) =
+        cached_mirror_fixture(&owner, room, channel, sent.operation_id, &reference);
+    let cancelled = Arc::new(AtomicBool::new(false));
     index::take_keys_sealed_reads();
-    let readable=owner.app.scoped_rooms().prove_readable_cached_mirror(&super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(&owner.app,owner.blobs.clone()),owner.device(),target,binding,
-        setting,None,&cancelled).unwrap().unwrap();
-    assert_eq!(index::take_keys_sealed_reads(),0,"no legacy all-grant scan");
-    let pinned=readable.pin_local(Arc::clone(&cancelled)).await.unwrap().unwrap();
-    assert!(pinned.promote(&owner.app,1200,&cancelled).unwrap());
-    let interests=owner.app.store().mirror_interest_page(room,None,64).unwrap();
-    assert_eq!(interests.interests.len(),1);
-    let owners=owner.app.store().physical_blobs().owners(binding.blob,10).unwrap();
-    assert!(owners.iter().any(|o|o.kind==hub_store::PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id)));
-    assert!(owners.iter().any(|o|o.kind==hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(binding.content_id)));
+    let readable = owner
+        .app
+        .scoped_rooms()
+        .prove_readable_cached_mirror(
+            &super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(
+                &owner.app,
+                owner.blobs.clone(),
+            ),
+            owner.device(),
+            target,
+            binding,
+            setting,
+            None,
+            &cancelled,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        index::take_keys_sealed_reads(),
+        0,
+        "no legacy all-grant scan"
+    );
+    let pinned = readable
+        .pin_local(Arc::clone(&cancelled))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pinned.promote(&owner.app, 1200, &cancelled).unwrap());
+    let interests = owner
+        .app
+        .store()
+        .mirror_interest_page(room, None, 64)
+        .unwrap();
+    assert_eq!(interests.interests.len(), 1);
+    let owners = owner
+        .app
+        .store()
+        .physical_blobs()
+        .owners(binding.blob, 10)
+        .unwrap();
+    assert!(
+        owners
+            .iter()
+            .any(|o| o.kind
+                == hub_store::PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id))
+    );
+    assert!(
+        owners.iter().any(|o| o.kind
+            == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(binding.content_id))
+    );
 }
 
 #[tokio::test]
 async fn cached_mirror_proof_cannot_promote_after_real_message_delete_or_setting_off() {
     use std::sync::atomic::AtomicBool;
-    for setting_off in [false,true] {
-        let owner=TestAccount::create("cached-mirror-final-race").await;
-        let (room,channel)=setup_owned_channel(&owner,1000);
-        let sent=owner.app.scoped_rooms().send_with_attachments(owner.device(),&owner.blobs,
-            room,channel,"reference before race",vec![outgoing_attachment(owner.staging_dir(),"race.txt",
-                "text/plain",b"standing bytes")],owner.staging_dir(),1100).await.unwrap();
-        let reference=message_reference(&owner,room,channel,sent.operation_id);
-        let (target,binding,setting)=cached_mirror_fixture(&owner,room,channel,sent.operation_id,&reference);
-        let cancelled=Arc::new(AtomicBool::new(false));
-        let readable=owner.app.scoped_rooms().prove_readable_cached_mirror(&super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(&owner.app,owner.blobs.clone()),owner.device(),target,binding,
-            setting,None,&cancelled).unwrap().unwrap();
-        let pinned=readable.pin_local(Arc::clone(&cancelled)).await.unwrap().unwrap();
+    for setting_off in [false, true] {
+        let owner = TestAccount::create("cached-mirror-final-race").await;
+        let (room, channel) = setup_owned_channel(&owner, 1000);
+        let sent = owner
+            .app
+            .scoped_rooms()
+            .send_with_attachments(
+                owner.device(),
+                &owner.blobs,
+                room,
+                channel,
+                "reference before race",
+                vec![outgoing_attachment(
+                    owner.staging_dir(),
+                    "race.txt",
+                    "text/plain",
+                    b"standing bytes",
+                )],
+                owner.staging_dir(),
+                1100,
+            )
+            .await
+            .unwrap();
+        let reference = message_reference(&owner, room, channel, sent.operation_id);
+        let (target, binding, setting) =
+            cached_mirror_fixture(&owner, room, channel, sent.operation_id, &reference);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let readable = owner
+            .app
+            .scoped_rooms()
+            .prove_readable_cached_mirror(
+                &super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(
+                    &owner.app,
+                    owner.blobs.clone(),
+                ),
+                owner.device(),
+                target,
+                binding,
+                setting,
+                None,
+                &cancelled,
+            )
+            .unwrap()
+            .unwrap();
+        let pinned = readable
+            .pin_local(Arc::clone(&cancelled))
+            .await
+            .unwrap()
+            .unwrap();
         if setting_off {
-            owner.app.store().begin_mirror_epoch(room,setting,false).unwrap();
+            owner
+                .app
+                .store()
+                .begin_mirror_epoch(room, setting, false)
+                .unwrap();
         } else {
-            owner.app.scoped_rooms().delete_message(owner.device(),room,channel,sent.operation_id,1200).unwrap();
+            owner
+                .app
+                .scoped_rooms()
+                .delete_message(owner.device(), room, channel, sent.operation_id, 1200)
+                .unwrap();
         }
-        assert!(!matches!(pinned.promote(&owner.app,1300,&cancelled),Ok(true)));
-        assert!(owner.app.store().mirror_interest_page(room,None,64).unwrap().interests.is_empty());
-        assert!(!owner.app.store().physical_blobs().owners(binding.blob,10).unwrap().iter()
-            .any(|o|o.kind==hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(binding.content_id)));
+        assert!(!matches!(
+            pinned.promote(&owner.app, 1300, &cancelled),
+            Ok(true)
+        ));
+        assert!(
+            owner
+                .app
+                .store()
+                .mirror_interest_page(room, None, 64)
+                .unwrap()
+                .interests
+                .is_empty()
+        );
+        assert!(
+            !owner
+                .app
+                .store()
+                .physical_blobs()
+                .owners(binding.blob, 10)
+                .unwrap()
+                .iter()
+                .any(|o| o.kind
+                    == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(
+                        binding.content_id
+                    ))
+        );
     }
 }
 
 #[tokio::test]
 async fn cached_mirror_missing_local_bytes_never_become_custody_from_metadata() {
     use std::sync::atomic::AtomicBool;
-    let owner=TestAccount::create("cached-mirror-missing-bytes").await;
-    let (room,channel)=setup_owned_channel(&owner,1000);
-    let sent=owner.app.scoped_rooms().send_with_attachments(owner.device(),&owner.blobs,
-        room,channel,"ledger exists",vec![outgoing_attachment(owner.staging_dir(),"missing.txt",
-            "text/plain",b"not present in empty store")],owner.staging_dir(),1100).await.unwrap();
-    let reference=message_reference(&owner,room,channel,sent.operation_id);
-    let (target,binding,setting)=cached_mirror_fixture(&owner,room,channel,sent.operation_id,&reference);
-    let cancelled=Arc::new(AtomicBool::new(false));
-    let empty_dir=tempfile::tempdir().unwrap();
-    let empty=FilesystemBlobStore::load(empty_dir.path()).await.unwrap();
-    let repository=super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(&owner.app,empty);
-    let readable=owner.app.scoped_rooms().prove_readable_cached_mirror(&repository,owner.device(),target,binding,
-        setting,None,&cancelled).unwrap().unwrap();
-    assert!(matches!(owner.blobs.prepare_space_blob_fetch(reference.ciphertext_blob_hash,reference.ciphertext_bytes)
-        .await.unwrap(),hub_net::SpaceBlobFetchPreparation::Local(_)),
-        "identical signed bytes really exist in the OTHER repository");
+    let owner = TestAccount::create("cached-mirror-missing-bytes").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "ledger exists",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "missing.txt",
+                "text/plain",
+                b"not present in empty store",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    let (target, binding, setting) =
+        cached_mirror_fixture(&owner, room, channel, sent.operation_id, &reference);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty = FilesystemBlobStore::load(empty_dir.path()).await.unwrap();
+    let repository =
+        super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(&owner.app, empty);
+    let readable = owner
+        .app
+        .scoped_rooms()
+        .prove_readable_cached_mirror(
+            &repository,
+            owner.device(),
+            target,
+            binding,
+            setting,
+            None,
+            &cancelled,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            owner
+                .blobs
+                .prepare_space_blob_fetch(
+                    reference.ciphertext_blob_hash,
+                    reference.ciphertext_bytes
+                )
+                .await
+                .unwrap(),
+            hub_net::SpaceBlobFetchPreparation::Local(_)
+        ),
+        "identical signed bytes really exist in the OTHER repository"
+    );
     // There is no repository parameter here: those other complete bytes cannot
     // substitute for the account child repository captured by the private proof.
     assert!(readable.pin_local(cancelled).await.unwrap().is_none());
-    assert!(owner.app.store().mirror_interest_page(room,None,64).unwrap().interests.is_empty());
+    assert!(
+        owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap()
+            .interests
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn cached_mirror_rejects_a_discovery_binding_different_from_original_signed_origin() {
     use std::sync::atomic::AtomicBool;
-    let owner=TestAccount::create("cached-mirror-wrong-binding").await;
-    let (room,channel)=setup_owned_channel(&owner,1000);
-    let sent=owner.app.scoped_rooms().send_with_attachments(owner.device(),&owner.blobs,
-        room,channel,"canonical signed reference",vec![outgoing_attachment(owner.staging_dir(),"signed.txt",
-            "text/plain",b"signed exact bytes")],owner.staging_dir(),1100).await.unwrap();
-    let reference=message_reference(&owner,room,channel,sent.operation_id);
-    let (target,mut binding,setting)=cached_mirror_fixture(&owner,room,channel,sent.operation_id,&reference);
-    binding.exact_bytes+=1;
-    assert!(owner.app.scoped_rooms().prove_readable_cached_mirror(&super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(&owner.app,owner.blobs.clone()),owner.device(),target,binding,
-        setting,None,&AtomicBool::new(false)).unwrap().is_none());
-    assert!(owner.app.store().mirror_interest_page(room,None,64).unwrap().interests.is_empty());
+    let owner = TestAccount::create("cached-mirror-wrong-binding").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "canonical signed reference",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "signed.txt",
+                "text/plain",
+                b"signed exact bytes",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    let (target, mut binding, setting) =
+        cached_mirror_fixture(&owner, room, channel, sent.operation_id, &reference);
+    binding.exact_bytes += 1;
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .prove_readable_cached_mirror(
+                &super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(
+                    &owner.app,
+                    owner.blobs.clone()
+                ),
+                owner.device(),
+                target,
+                binding,
+                setting,
+                None,
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap()
+            .interests
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn cached_mirror_final_identity_guard_refuses_removed_live_identity_marker() {
     use std::sync::atomic::AtomicBool;
-    let owner=TestAccount::create("cached-mirror-identity-changed").await;
-    let (room,channel)=setup_owned_channel(&owner,1000);
-    let sent=owner.app.scoped_rooms().send_with_attachments(owner.device(),&owner.blobs,
-        room,channel,"identity race",vec![outgoing_attachment(owner.staging_dir(),"identity.txt",
-            "text/plain",b"pinned before identity change")],owner.staging_dir(),1100).await.unwrap();
-    let reference=message_reference(&owner,room,channel,sent.operation_id);
-    let (target,binding,setting)=cached_mirror_fixture(&owner,room,channel,sent.operation_id,&reference);
-    let cancelled=Arc::new(AtomicBool::new(false));
-    let readable=owner.app.scoped_rooms().prove_readable_cached_mirror(&super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(&owner.app,owner.blobs.clone()),owner.device(),target,binding,
-        setting,None,&cancelled).unwrap().unwrap();
-    let pinned=readable.pin_local(Arc::clone(&cancelled)).await.unwrap().unwrap();
+    let owner = TestAccount::create("cached-mirror-identity-changed").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "identity race",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "identity.txt",
+                "text/plain",
+                b"pinned before identity change",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    let (target, binding, setting) =
+        cached_mirror_fixture(&owner, room, channel, sent.operation_id, &reference);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let readable = owner
+        .app
+        .scoped_rooms()
+        .prove_readable_cached_mirror(
+            &super::mirror_custody_proof::CachedMirrorRepository::for_account_runtime(
+                &owner.app,
+                owner.blobs.clone(),
+            ),
+            owner.device(),
+            target,
+            binding,
+            setting,
+            None,
+            &cancelled,
+        )
+        .unwrap()
+        .unwrap();
+    let pinned = readable
+        .pin_local(Arc::clone(&cancelled))
+        .await
+        .unwrap()
+        .unwrap();
     // Leave room rows, old account frontier and physical revision unchanged.
-    let path=owner.app.store().data_dir().join("identity.current");
-    let saved=path.with_extension("saved");
-    std::fs::rename(&path,&saved).unwrap();
-    let outcome=pinned.promote(&owner.app,1200,&cancelled);
-    std::fs::rename(&saved,&path).unwrap();
-    assert!(!matches!(outcome,Ok(true)));
-    assert!(owner.app.store().mirror_interest_page(room,None,64).unwrap().interests.is_empty());
+    let path = owner.app.store().data_dir().join("identity.current");
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    let outcome = pinned.promote(&owner.app, 1200, &cancelled);
+    std::fs::rename(&saved, &path).unwrap();
+    assert!(!matches!(outcome, Ok(true)));
+    assert!(
+        owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap()
+            .interests
+            .is_empty()
+    );
+}
+
+async fn wait_cached_progress(
+    owner: &TestAccount,
+    room: RoomId,
+    predicate: impl Fn(hub_store::MirrorRoomProgress) -> bool,
+) {
+    // Hang guard only; assertions concern real ledger/cursor state, not a latency SLA.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let progress = owner.app.store().mirror_room_progress(room).unwrap();
+            if predicate(progress) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cached child completes its actual work");
+}
+
+#[tokio::test]
+async fn cached_runtime_pages_real_references_and_joins_on_off_without_removing_own() {
+    let owner = TestAccount::create("cached-runtime-pages").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    for index in 0..65 {
+        owner
+            .app
+            .scoped_rooms()
+            .send_with_attachments(
+                owner.device(),
+                &owner.blobs,
+                room,
+                channel,
+                "cached",
+                vec![outgoing_attachment(
+                    owner.staging_dir(),
+                    &format!("file-{index}.txt"),
+                    "text/plain",
+                    &[index as u8],
+                )],
+                owner.staging_dir(),
+                1100 + index,
+            )
+            .await
+            .unwrap();
+    }
+    while !owner
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(owner.device(), room)
+        .unwrap()
+        .emptied
+    {}
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room]));
+    let runtime = super::CachedMirrorRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        owner.blobs.clone(),
+    )
+    .unwrap();
+    wait_cached_progress(&owner, room, |progress| {
+        progress.enabled && progress.complete
+    })
+    .await;
+    let progress = owner.app.store().mirror_room_progress(room).unwrap();
+    assert!(
+        progress.cursor.is_some(),
+        "actual second candidate page durably checkpointed"
+    );
+    let mut after = None;
+    let mut all = Vec::new();
+    loop {
+        let page = owner
+            .app
+            .store()
+            .mirror_interest_page(room, after, 64)
+            .unwrap();
+        all.extend(page.interests);
+        if !page.has_more {
+            break;
+        }
+        after = page.after;
+    }
+    assert_eq!(
+        all.len(),
+        65,
+        "every actual signed reference promoted once across page boundary"
+    );
+    for interest in &all {
+        let owners = owner
+            .app
+            .store()
+            .physical_blobs()
+            .owners(interest.binding.blob, 10)
+            .unwrap();
+        assert!(owners.iter().any(|o| o.kind
+            == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(
+                interest.binding.content_id
+            )));
+        assert!(owners.iter().any(|o| o.kind
+            == hub_store::PhysicalBlobOwnerKind::ScopedAttachment(interest.binding.content_id)));
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::new());
+    wait_cached_progress(&owner, room, |next| {
+        !next.enabled && next.epoch > progress.epoch
+    })
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap()
+            .interests
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.shutdown().await.unwrap();
+    for interest in all {
+        let owners = owner
+            .app
+            .store()
+            .physical_blobs()
+            .owners(interest.binding.blob, 10)
+            .unwrap();
+        assert!(owners.iter().any(|o| o.kind
+            == hub_store::PhysicalBlobOwnerKind::ScopedAttachment(interest.binding.content_id)));
+        assert!(!owners.iter().any(|o| o.kind
+            == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(
+                interest.binding.content_id
+            )));
+    }
+}
+
+#[tokio::test]
+async fn cached_runtime_off_waits_for_actual_pinned_job_and_prevents_stale_promotion() {
+    let owner = TestAccount::create("cached-runtime-off-pinned-job").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "race",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "pinned.txt",
+                "text/plain",
+                b"actual pinned bytes",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    while !owner
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(owner.device(), room)
+        .unwrap()
+        .emptied
+    {}
+    let pause = Arc::new(super::cached_mirror_runtime::MirrorRuntimePause::new());
+    owner
+        .app
+        .scoped_room_runtime
+        .cached_mirrors()
+        .pause_next_job(Arc::clone(&pause));
+    let runtime = super::CachedMirrorRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        owner.blobs.clone(),
+    )
+    .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room]));
+    tokio::time::timeout(std::time::Duration::from_secs(60), pause.entered())
+        .await
+        .unwrap();
+    let before = owner.app.store().mirror_room_progress(room).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::new());
+    assert_eq!(
+        owner.app.store().mirror_room_progress(room).unwrap().epoch,
+        before.epoch,
+        "replacement OFF epoch cannot run ahead of the held actual job"
+    );
+    pause.release();
+    wait_cached_progress(&owner, room, |next| {
+        !next.enabled && next.epoch > before.epoch
+    })
+    .await;
+    runtime.shutdown().await.unwrap();
+    assert!(
+        owner
+            .app
+            .store()
+            .mirror_interest_page(room, None, 64)
+            .unwrap()
+            .interests
+            .is_empty()
+    );
+    let blob = hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
+    let owners = owner.app.store().physical_blobs().owners(blob, 10).unwrap();
+    assert!(!owners.iter().any(|o| o.kind
+        == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(reference.content_id)));
+    assert!(owners.iter().any(
+        |o| o.kind == hub_store::PhysicalBlobOwnerKind::ScopedAttachment(reference.content_id)
+    ));
+}
+
+#[tokio::test]
+async fn cached_runtime_unknown_preferences_preserve_prior_good_until_explicit_empty_hydration() {
+    use std::sync::atomic::AtomicBool;
+    let owner = TestAccount::create("cached-runtime-hydration").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "existing good",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "prior.txt",
+                "text/plain",
+                b"prior protected bytes",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    let (target, binding, epoch) =
+        cached_mirror_fixture(&owner, room, channel, sent.operation_id, &reference);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let repository =
+        super::CachedMirrorRepository::for_account_runtime(&owner.app, owner.blobs.clone());
+    let proof = owner
+        .app
+        .scoped_rooms()
+        .prove_readable_cached_mirror(
+            &repository,
+            owner.device(),
+            target,
+            binding,
+            epoch,
+            None,
+            &cancelled,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        proof
+            .pin_local(Arc::clone(&cancelled))
+            .await
+            .unwrap()
+            .unwrap()
+            .promote(&owner.app, 1200, &cancelled)
+            .unwrap()
+    );
+    assert!(!owner.app.scoped_rooms().mirror_settings_ready());
+    let runtime = super::CachedMirrorRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        owner.blobs.clone(),
+    )
+    .unwrap();
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        owner.app.store().mirror_room_progress(room).unwrap().epoch,
+        epoch
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .owners(binding.blob, 10)
+            .unwrap()
+            .iter()
+            .any(|o| o.kind
+                == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(binding.content_id))
+    );
+    // Empty is explicit only once preferences are hydrated for this exact identity.
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::new());
+    wait_cached_progress(&owner, room, |next| !next.enabled && next.epoch > epoch).await;
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cached_runtime_old_settings_snapshot_cannot_replace_newer_actual_app_configuration() {
+    let owner = TestAccount::create("cached-runtime-setting-serialization").await;
+    let (room, _channel) = setup_owned_channel(&owner, 1000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room]));
+    let (identity, old, rooms) = owner.app.scoped_rooms().mirror_settings_snapshot().unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::new());
+    owner
+        .app
+        .scoped_room_runtime
+        .cached_mirrors()
+        .configure(identity, old, rooms);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .cached_mirrors()
+            .configured_for_test()
+            .is_empty()
+    );
 }
