@@ -135,8 +135,8 @@
   --night-send-ring: inset 0 0 0 1px rgba(69, 227, 255, 0.32);
   --night-tool-on: rgba(150, 180, 255, 0.1);
   /* the mockup's type stacks (Chromium exposes Bahnschrift's condensed widths as a family) */
-  --night-font-display: "Bahnschrift Condensed", "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --night-font-sign: "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --night-font-display: "Bahnschrift Condensed", "Bahnschrift", "Hub Bahnschrift", "Segoe UI Variable Display", "Segoe UI", "Inter", system-ui, sans-serif;
+  --night-font-sign: "Bahnschrift", "Hub Bahnschrift", "Segoe UI", "Inter", system-ui, sans-serif;
 }
 
 /* PACK TOKENS that follow the line (the mockup mixes them from `--line` itself): a custom property
@@ -171,11 +171,11 @@
 
 /* The experience's families are the mockup's own stacks. */
 .hub-exp-night {
-  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, sans-serif;
   --hub-font-display: var(--night-font-display);
   --hub-font-label: var(--night-font-sign);
   --hub-font-mono: "Fira Code", ui-monospace, Consolas, monospace;
-  --hub-font-brand: "Monda", "Segoe UI", system-ui, sans-serif;
+  --hub-font-brand: "Monda", "Segoe UI", "Inter", system-ui, sans-serif;
   --hub-type-section-label: 600 12.5px/1 var(--night-font-display);
   --hub-type-kicker: 600 12.5px/1 var(--night-font-display);
 }

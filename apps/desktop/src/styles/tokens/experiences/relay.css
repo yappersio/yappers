@@ -61,11 +61,11 @@
   --hub-glass-blur-stage: 0px;
   --hub-glass-saturate-stage: 1;
   /* type families (3.6) */
-  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Segoe UI Emoji", sans-serif;
-  --hub-font-display: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
+  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, "Segoe UI Emoji", sans-serif;
+  --hub-font-display: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", "Inter", sans-serif;
   --hub-font-label: "Fira Code", "Cascadia Mono", Consolas, monospace;
   --hub-font-mono: "Fira Code", "Cascadia Mono", Consolas, monospace;
-  --hub-font-brand: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
+  --hub-font-brand: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", "Inter", sans-serif;
   /* type roles (3.6): font shorthand, stretch, tracking, case */
   /* condensed roles at 87.5 %: the concept's bare Bahnschrift renders its 75 % as the 87.5 % instance */
   --hub-type-display: 700 50px/0.92 var(--hub-font-display);

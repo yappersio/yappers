@@ -61,13 +61,13 @@
   --hub-glass-blur-stage: 30px;
   --hub-glass-saturate-stage: 1.9;
   /* type families (3.6) */
-  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Segoe UI Emoji", sans-serif;
-  --hub-font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --hub-font-label: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Segoe UI Emoji", sans-serif;
+  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, "Segoe UI Emoji", sans-serif;
+  --hub-font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, sans-serif;
+  --hub-font-label: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, "Segoe UI Emoji", sans-serif;
   --hub-font-mono: "Fira Code", "Cascadia Mono", Consolas, monospace;
-  --hub-font-brand: "Monda", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --hub-font-brand: "Monda", "Segoe UI Variable Display", "Segoe UI", "Inter", sans-serif;
   /* type roles (3.6): font shorthand, stretch, tracking, case */
-  --hub-type-display: 300 68px/1 "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
+  --hub-type-display: 300 68px/1 "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", "Inter", sans-serif;
   --hub-type-display-stretch: 100%;
   --hub-type-display-tracking: 0.30em;
   --hub-type-display-case: uppercase;
