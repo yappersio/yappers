@@ -20,7 +20,10 @@
 // A Space code joins the way its link would: the link's own policy decides
 // between "joined" and "requestPending", so it folds into the same shape.
 // Code-like text of the wrong length is refused as `code_malformed` without
-// a call (`parseInviteInput`).
+// a call (`parseInviteInput`). A code joins only the Space its preview
+// showed (R-FRIEND-1): it names that Space, and without one it is refused
+// `code_target_changed` without a call. The join dialog itself redeems the
+// link its preview resolved, so a code is never resolved twice there.
 //
 // Unrecognized text never reaches either bridge call -- the brief's "Link
 // text is hostile input: validate with the bridge's validators before
@@ -55,12 +58,16 @@ export async function redeemScopedLinkText(
   linkText: string,
   displayName: string | null,
   note: string | null,
+  expectedSpaceId: string | null = null,
 ): Promise<ScopedLinkRedemptionResult> {
   const input = parseInviteInput(linkText);
   if (input.kind === "malformed") return { outcome: "error", errorCode: "code_malformed" };
   const trimmed = linkText.trim();
   try {
-    if (input.kind === "code") return await joinSpaceByCode(input.code, displayName, note);
+    if (input.kind === "code") {
+      if (expectedSpaceId === null) return { outcome: "error", errorCode: "code_target_changed" };
+      return await joinSpaceByCode(input.code, displayName, note, expectedSpaceId);
+    }
     if (trimmed.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
       const response = await scopedRedeemInviteLink(trimmed);
       return { outcome: "joined", spaceId: response.spaceId };

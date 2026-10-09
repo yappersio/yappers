@@ -360,10 +360,17 @@ impl ScopedRoomUseCases {
     /// exactly, and stays that strict). The hash is always the origin's own,
     /// never one the request names.
     ///
-    /// A permit-book failure (a duplicate reservation, an exhausted quota)
-    /// propagates as a hard [`ScopedRoomError`] rather than a typed wire
-    /// refusal: both are rare, protective conditions, never a normal
-    /// per-request outcome a typed refusal should have to model.
+    /// Neither a repeated request nor a full permit book ends the session
+    /// (the session loop turns any `Err` here into its own end). A
+    /// duplicate reservation means the identical permit is still
+    /// outstanding, so the same grant is answered again. An exhausted quota
+    /// (endpoint, account, room or global) answers
+    /// [`RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED`]: this device
+    /// cannot serve the ciphertext right now, and the requester treats
+    /// every refusal alike by trying another holder. The closed refusal
+    /// registry has no "busy" code, and a new code would fail to decode on
+    /// an older peer. Every other permit-book failure is a local fault and
+    /// stays a hard [`ScopedRoomError`].
     ///
     /// `local_device` (ADR 0055 plan slice S23c2a): the sync loop's own
     /// device, always available here (unlike
@@ -437,15 +444,34 @@ impl ScopedRoomUseCases {
             ciphertext_blob_hash,
             ciphertext_bytes,
         };
-        let digest = self.app.scoped_room_runtime.attachment_permits().reserve(
+        let reserved = self.app.scoped_room_runtime.attachment_permits().reserve(
             peer_endpoint_id,
             intent,
             authority,
             now_ms,
             SCOPED_ATTACHMENT_PERMIT_TTL_MS,
-        )?;
-        tracing::info!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id, ?digest,
-            origin = ?origin_operation_id, "scoped attachment permit reserved");
+        );
+        match reserved {
+            Ok(digest) => {
+                tracing::info!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
+                    ?digest, origin = ?origin_operation_id, "scoped attachment permit reserved");
+            }
+            Err(ScopedAttachmentPermitError::Duplicate) => {
+                // The identical permit (same endpoint, same exact intent) is
+                // still outstanding and consumable: the grant it promised is
+                // simply answered again.
+                tracing::debug!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
+                    origin = ?origin_operation_id, "scoped attachment permit already reserved");
+            }
+            Err(error) if is_permit_quota(error) => {
+                tracing::warn!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
+                    origin = ?origin_operation_id, ?error, "scoped attachment permit quota full");
+                return Ok(RoomScopedAttachmentPermitResult::Refused(
+                    RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED,
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
 
         Ok(RoomScopedAttachmentPermitResult::Granted(
             RoomScopedAttachmentPermitGrant {
@@ -522,4 +548,16 @@ impl ScopedRoomUseCases {
             Err(error) => Err(error),
         }
     }
+}
+
+/// An exhausted permit-book quota: a full book, answered with a typed
+/// refusal (see [`ScopedRoomUseCases::grant_scoped_attachment_permit`]).
+const fn is_permit_quota(error: ScopedAttachmentPermitError) -> bool {
+    matches!(
+        error,
+        ScopedAttachmentPermitError::EndpointQuota
+            | ScopedAttachmentPermitError::AccountQuota
+            | ScopedAttachmentPermitError::RoomQuota
+            | ScopedAttachmentPermitError::GlobalQuota
+    )
 }

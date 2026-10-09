@@ -67,7 +67,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Migration preserves all source, lane floors and existing local preferences.
 /// Schema 118: the exact owner-locator reverse index replaces the Bloom-paged one of schema
 /// 110, which is dropped unread; a store holding owner rows builds it after the open.
-pub const CURRENT_SCHEMA_VERSION: u64 = 118;
+/// Schema 119 (R01): the replay bindings in store-wide admission order, so the oldest go past
+/// the global bound; the step orders a store's existing bindings once, in key order.
+pub const CURRENT_SCHEMA_VERSION: u64 = 119;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -89,7 +91,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 43] = [
+static MIGRATIONS: [Migration; 44] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -548,6 +550,13 @@ static MIGRATIONS: [Migration; 43] = [
         removed_tables: &["physical_owner_locators"],
         apply: crate::physical_blobs::owner_locator_index::initialize_in_write,
     },
+    // Derived from the replay bindings, which are bounded per sender: one pass over them.
+    Migration {
+        from: 118,
+        added_tables: &["replay_order"],
+        removed_tables: &[],
+        apply: crate::inbox::replay_order::initialize_or_repair_in_write,
+    },
 ];
 
 #[cfg(test)]
@@ -655,6 +664,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;
     write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
     write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
+    write.open_table(schema::REPLAY_ORDER)?;
     Ok(())
 }
 
@@ -1025,6 +1035,7 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
 ) -> StoreResult<()> {
     crate::inbox::usage::initialize_or_repair_usage_in_write(write, fresh)?;
     crate::inbox::replay_usage::initialize_or_repair_usage_in_write(write)?;
+    crate::inbox::replay_order::initialize_or_repair_in_write(write)?;
     crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(write, fresh)?;
     crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(write)
 }
@@ -1148,7 +1159,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 203);
+        assert_eq!(after.0.len(), 204);
         assert_eq!(
             after.1,
             vec![(
@@ -1185,7 +1196,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 203);
+        assert_eq!(after.0.len(), 204);
         assert_eq!(
             after.1,
             vec![(

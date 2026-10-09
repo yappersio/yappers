@@ -1069,12 +1069,10 @@ pub enum ScopedRoomError {
     #[error(transparent)]
     PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
     /// ADR 0055 plan slice S23c1: a fault reserving a scoped attachment
-    /// permit (`hub_net::ScopedAttachmentPermitBook::reserve`) -- a
-    /// duplicate reservation or an exhausted quota, never an ordinary
-    /// per-request outcome (see
+    /// permit (`hub_net::ScopedAttachmentPermitBook::reserve`) other than a
+    /// duplicate or an exhausted quota, which are answered on the wire (see
     /// [`attachment_permit::ScopedRoomUseCases::grant_scoped_attachment_permit`]'s
-    /// own doc for why this stays a hard error rather than a typed wire
-    /// refusal).
+    /// own doc).
     #[error(transparent)]
     AttachmentPermit(#[from] hub_net::ScopedAttachmentPermitError),
     /// ADR 0055 plan slice S23b2: a fault opening a local source file for

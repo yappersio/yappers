@@ -496,8 +496,9 @@ pub use shared_content::{
     ScopedSharedItem, SharedContentError, SharedContentKind, scoped_channel_shared_content,
 };
 pub use short_codes::{
-    MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport,
-    ShortCodeUseError, ShortCodes, SpaceShortCode, spawn_short_code_republisher,
+    FRIEND_CODE_LIFETIME_MS, FRIEND_CODE_RENEW_BEFORE_MS, MAX_SPACE_CODES, ResolvedShortCode,
+    SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport, ShortCodeUseError, ShortCodes,
+    SpaceShortCode, spawn_short_code_republisher,
 };
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,

@@ -106,12 +106,12 @@ export function joinDialogReducer(
 ): JoinDialogState {
   switch (action.kind) {
     case "open":
-      return { ...JOIN_DIALOG_START, link: formatShortCodeInput(action.prefill, "space") };
+      return { ...JOIN_DIALOG_START, link: formatShortCodeInput(action.prefill) };
     case "link":
       // The fields are not on screen while a request waits.
       return state.pending
         ? state
-        : { ...state, link: formatShortCodeInput(action.value, "space"), linkError: null };
+        : { ...state, link: formatShortCodeInput(action.value), linkError: null };
     case "name":
       return state.pending ? state : { ...state, displayName: action.value };
     case "note":
@@ -230,11 +230,11 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
   const [ownName] = useState(ownProfileName);
   const [state, dispatch] = useReducer(joinDialogReducer, {
     ...JOIN_DIALOG_START,
-    link: formatShortCodeInput(prefill, "space"),
+    link: formatShortCodeInput(prefill),
     displayName: ownName,
   });
   const linkRef = useRef<HTMLTextAreaElement>(null);
-  const start = formatShortCodeInput(prefill, "space");
+  const start = formatShortCodeInput(prefill);
 
   const query = useMemo(() => createScopedJoinPreview(session, start), [session, start]);
   const preview = useSyncExternalStore(query.subscribe, query.getSnapshot, query.getSnapshot);
@@ -284,7 +284,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       submitLabel={!state.pending && answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
       onLinkChange={(value) => {
         setRefusedFull(false);
-        query.setInput(formatShortCodeInput(value, "space"));
+        query.setInput(formatShortCodeInput(value));
         dispatch({ kind: "link", value });
       }}
       onNameChange={(value) => dispatch({ kind: "name", value })}
@@ -299,7 +299,9 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
           void navigate(buildSpaceRoute(answer.spaceId), { state: productLocationState(accountId) });
           return { ok: true };
         }
-        const sent = asksApproval ? state : { ...state, note: "" };
+        // A code joins the very link its preview resolved and showed (R-FRIEND-1).
+        const previewed = answer?.linkText ?? state.link;
+        const sent = { ...state, link: previewed, note: asksApproval ? state.note : "" };
         const attempt = await attemptScopedJoin(sent, messages, current);
         if (!current()) return;
         switch (attempt.kind) {

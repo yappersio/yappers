@@ -373,6 +373,10 @@ pub struct ProtocolLimits {
     /// Inbound connections one direct source address may hold; `None` for no
     /// cap. A relayed connection names no address and counts only per endpoint.
     pub max_inbound_connections_per_ip: Option<usize>,
+    /// Inbound connections one source address prefix may hold, and all
+    /// relayed connections together (see `SourceAddressBudget`); `None` for
+    /// no cap. Bounds what many fresh endpoint ids from one place can take.
+    pub max_inbound_connections_per_source: Option<usize>,
     pub max_streams: usize,
     pub max_bi_streams: usize,
     pub max_uni_streams: usize,
@@ -457,8 +461,12 @@ impl ProtocolLimits {
         }
     }
 
+    /// One connection per endpoint, and half the connections for one source
+    /// address prefix or for every relayed source together, so endpoint ids
+    /// minted in one place cannot hold every slot.
     const fn profile_photo() -> Self {
         let mut limits = Self::new(8, 1, 1, 3, 10, 3, 3);
+        limits.max_inbound_connections_per_source = Some(4);
         limits.receive_window_bytes = Some(
             (2 * (hub_core::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -486,6 +494,7 @@ impl ProtocolLimits {
             max_connections,
             max_inbound_connections_per_endpoint,
             max_inbound_connections_per_ip: None,
+            max_inbound_connections_per_source: None,
             max_streams,
             max_bi_streams: max_streams,
             max_uni_streams: 0,
@@ -640,6 +649,7 @@ pub struct ProtocolRuntime {
     connections: Arc<Semaphore>,
     inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    inbound_sources: Option<Arc<SourceAddressBudget>>,
     streams: Arc<Semaphore>,
 }
 
@@ -651,6 +661,9 @@ impl ProtocolRuntime {
             connections: Arc::new(Semaphore::new(limits.max_connections)),
             inbound_connections: Arc::new(Mutex::new(HashMap::new())),
             inbound_ips: Arc::new(Mutex::new(HashMap::new())),
+            inbound_sources: limits
+                .max_inbound_connections_per_source
+                .map(|limit| SourceAddressBudget::new(limit, limit)),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -684,6 +697,14 @@ impl ProtocolRuntime {
         {
             return Err(ProtocolResourceError::EndpointConnectionLimit);
         }
+        let source = match &self.inbound_sources {
+            Some(budget) => Some(
+                budget
+                    .try_acquire(direct_ip)
+                    .ok_or(ProtocolResourceError::SourceConnectionLimit)?,
+            ),
+            None => None,
+        };
         let ip = match (direct_ip, self.limits.max_inbound_connections_per_ip) {
             (Some(ip), Some(limit)) => {
                 let mut ips = self
@@ -706,6 +727,7 @@ impl ProtocolRuntime {
             inbound_connections: self.inbound_connections.clone(),
             ip,
             inbound_ips: self.inbound_ips.clone(),
+            _source: source,
         })
     }
 
@@ -725,6 +747,7 @@ pub struct InboundConnectionPermit {
     inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
     ip: Option<IpAddr>,
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    _source: Option<SourceAddressPermit>,
 }
 
 impl Drop for InboundConnectionPermit {
@@ -952,6 +975,222 @@ fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize
     };
     if remove {
         counts.remove(&key);
+    }
+}
+
+/// Where an inbound connection comes from, for budgets a fresh endpoint id
+/// (free to mint) must not reset: the /24 of a direct IPv4 source (also when
+/// IPv4-mapped), what one household or office holds, as the mailbox's wide
+/// prefix; the /64 of a direct IPv6 source, the smallest block one host or
+/// subnet is assigned; or one bucket every relayed source shares, since a
+/// relayed connection names no address. A source holding a wider IPv6 block
+/// still spreads over many /64 buckets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SourceAddress {
+    V4([u8; 3]),
+    V6([u8; 8]),
+    Relayed,
+}
+
+impl SourceAddress {
+    fn of(direct_ip: Option<IpAddr>) -> Self {
+        match direct_ip.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V4(ip)) => {
+                let [a, b, c, _] = ip.octets();
+                Self::V4([a, b, c])
+            }
+            Some(IpAddr::V6(ip)) => {
+                let [a, b, c, d, e, f, g, h, ..] = ip.octets();
+                Self::V6([a, b, c, d, e, f, g, h])
+            }
+            None => Self::Relayed,
+        }
+    }
+}
+
+/// Concurrent admissions per [`SourceAddress`], beside a per-endpoint
+/// budget: one direct source prefix holds at most `per_address` at once,
+/// every relayed source together at most `relayed`. A count lives only while
+/// a permit does, and callers keep each permit only beside a permit of their
+/// own global capacity, so the map holds no more entries than that capacity
+/// (plus the attempts in flight) and nothing needs evicting.
+#[derive(Debug)]
+pub(crate) struct SourceAddressBudget {
+    per_address: usize,
+    relayed: usize,
+    counts: Mutex<HashMap<SourceAddress, usize>>,
+}
+
+impl SourceAddressBudget {
+    pub(crate) fn new(per_address: usize, relayed: usize) -> Arc<Self> {
+        Arc::new(Self {
+            per_address,
+            relayed,
+            counts: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// One admission for the source `direct_ip` names (`None`: relayed), or
+    /// `None` while that source's budget is spent.
+    pub(crate) fn try_acquire(
+        self: &Arc<Self>,
+        direct_ip: Option<IpAddr>,
+    ) -> Option<SourceAddressPermit> {
+        let source = SourceAddress::of(direct_ip);
+        let limit = match source {
+            SourceAddress::Relayed => self.relayed,
+            SourceAddress::V4(_) | SourceAddress::V6(_) => self.per_address,
+        };
+        let mut counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if counts.get(&source).copied().unwrap_or_default() >= limit {
+            return None;
+        }
+        *counts.entry(source).or_default() += 1;
+        Some(SourceAddressPermit {
+            budget: Arc::clone(self),
+            source,
+        })
+    }
+
+    #[cfg(test)]
+    fn tracked_sources(&self) -> usize {
+        self.counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
+}
+
+/// RAII admission against a [`SourceAddressBudget`].
+#[derive(Debug)]
+pub(crate) struct SourceAddressPermit {
+    budget: Arc<SourceAddressBudget>,
+    source: SourceAddress,
+}
+
+impl Drop for SourceAddressPermit {
+    fn drop(&mut self) {
+        let mut counts = self
+            .budget
+            .counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        decrement_count(&mut counts, self.source);
+    }
+}
+
+#[cfg(test)]
+mod source_address_budget_tests {
+    use std::net::IpAddr;
+
+    use super::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime, SourceAddressBudget};
+    use crate::HubProtocol;
+
+    fn ip(text: &str) -> Option<IpAddr> {
+        Some(text.parse().unwrap())
+    }
+
+    #[test]
+    fn many_endpoints_from_one_address_cannot_take_every_slot() {
+        let budget = SourceAddressBudget::new(2, 2);
+        let held = [
+            budget.try_acquire(ip("198.51.100.7")).unwrap(),
+            // Another host in the same /24 is the same source.
+            budget.try_acquire(ip("198.51.100.200")).unwrap(),
+        ];
+        assert!(budget.try_acquire(ip("198.51.100.7")).is_none());
+        assert!(
+            budget.try_acquire(ip("::ffff:198.51.100.9")).is_none(),
+            "an IPv4-mapped address counts as its IPv4 source"
+        );
+        let other = budget
+            .try_acquire(ip("203.0.113.7"))
+            .expect("a different address still gets slots");
+        drop(held);
+        assert!(budget.try_acquire(ip("198.51.100.7")).is_some());
+        drop(other);
+        assert_eq!(
+            budget.tracked_sources(),
+            0,
+            "released sources are forgotten"
+        );
+    }
+
+    #[test]
+    fn ipv6_sources_share_one_budget_per_64() {
+        let budget = SourceAddressBudget::new(1, 1);
+        let _held = budget.try_acquire(ip("2001:db8:1:2::1")).unwrap();
+        assert!(budget.try_acquire(ip("2001:db8:1:2:ffff::9")).is_none());
+        assert!(budget.try_acquire(ip("2001:db8:1:3::1")).is_some());
+    }
+
+    #[test]
+    fn relayed_sources_share_one_bucket_apart_from_direct_ones() {
+        let budget = SourceAddressBudget::new(1, 2);
+        let _relayed = [
+            budget.try_acquire(None).unwrap(),
+            budget.try_acquire(None).unwrap(),
+        ];
+        assert!(budget.try_acquire(None).is_none());
+        assert!(
+            budget.try_acquire(ip("198.51.100.7")).is_some(),
+            "a full relayed bucket leaves direct sources their own slots"
+        );
+    }
+
+    #[test]
+    fn profile_photo_admission_caps_one_source_below_the_global_limit() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::ProfilePhoto);
+        let per_source = limits.max_inbound_connections_per_source.unwrap();
+        assert!(per_source < limits.max_connections);
+        let runtime = ProtocolRuntime::new(limits);
+        let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let held = (0..per_source)
+            .map(|index| {
+                runtime
+                    .try_acquire_inbound_connection(peer(10 + index as u8), ip("198.51.100.7"))
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            runtime
+                .try_acquire_inbound_connection(peer(60), ip("198.51.100.8"))
+                .unwrap_err(),
+            ProtocolResourceError::SourceConnectionLimit
+        );
+        let other = runtime
+            .try_acquire_inbound_connection(peer(61), ip("203.0.113.7"))
+            .expect("a different address still gets a slot");
+        // Released first, so the relayed checks below stay under the global cap.
+        drop((held, other));
+        let relayed = (0..per_source)
+            .map(|index| {
+                runtime
+                    .try_acquire_inbound_connection(peer(70 + index as u8), None)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            runtime
+                .try_acquire_inbound_connection(peer(90), None)
+                .unwrap_err(),
+            ProtocolResourceError::SourceConnectionLimit
+        );
+        assert!(
+            runtime
+                .try_acquire_inbound_connection(peer(91), ip("198.51.100.7"))
+                .is_ok(),
+            "a full relayed bucket leaves direct sources their own slots"
+        );
+        drop(relayed);
+        assert!(
+            runtime
+                .try_acquire_inbound_connection(peer(92), None)
+                .is_ok()
+        );
     }
 }
 
@@ -1399,6 +1638,8 @@ pub enum ProtocolResourceError {
     EndpointConnectionLimit,
     #[error("protocol inbound connection limit reached for one source address")]
     IpConnectionLimit,
+    #[error("protocol inbound connection limit reached for one source prefix or relayed sources")]
+    SourceConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
     #[error("admitted pairing pre-authorization session limit reached")]

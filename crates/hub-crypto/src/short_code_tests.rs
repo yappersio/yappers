@@ -1,0 +1,384 @@
+use super::*;
+use crate::EntropyError;
+
+const NOW_MS: u64 = 1_800_000_000_000;
+const HOUR_MS: u64 = 60 * 60 * 1_000;
+
+struct Fixed(u8);
+
+impl EntropySource for Fixed {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+/// A publisher, a secret and the short code they make for a ticket
+/// expiring at `expires_at_ms`.
+fn bound(seed: u8, expires_at_ms: u64) -> (ShortCodePublisher, ShortCodeSecret, ShortCode) {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(seed)).unwrap();
+    let secret = generate_code_secret(&mut Fixed(seed.wrapping_add(1))).unwrap();
+    let code = ShortCode::bind(&publisher.public_key(), &secret, expires_at_ms).unwrap();
+    (publisher, secret, code)
+}
+
+fn ticket(kind: ShortTicketKind, bytes: &[u8], expires_at_ms: Option<u64>) -> ShortTicket<'_> {
+    ShortTicket {
+        kind,
+        ticket: bytes,
+        label: None,
+        expires_at_ms,
+    }
+}
+
+#[test]
+fn parsing_normalizes_as_crockford_reads() {
+    let code = ShortCode::parse("4xh2k-9mq7r").unwrap();
+    assert_eq!(code.as_str(), "4XH2K9MQ7R");
+    assert_eq!(code.display(), "4XH2K-9MQ7R");
+    assert_eq!(ShortCode::parse(" 4XH2K 9MQ7R ").unwrap(), code);
+    assert_eq!(
+        ShortCode::parse("il0o-abcdef").unwrap().as_str(),
+        "1100ABCDEF"
+    );
+    for bad in [
+        "",
+        "7K2P-9QXM",
+        "4XH2K9MQ7",
+        "4XH2K9MQ7RA",
+        "4XH2K9MQ7U",
+        "4XH2K_9MQ7R",
+    ] {
+        assert_eq!(
+            ShortCode::parse(bad),
+            Err(ShortCodeError::Malformed),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        ShortCode::parse(&"-".repeat(SHORT_CODE_MAX_INPUT_CHARS + 1)),
+        Err(ShortCodeError::Malformed)
+    );
+}
+
+/// The code is the publisher key's fingerprint: the same key, secret and
+/// expiry day always make it, and it parses back; another key, secret or
+/// day makes another code.
+#[test]
+fn a_code_binds_its_publisher_secret_and_expiry_day() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (publisher, secret, code) = bound(3, expires);
+    assert_eq!(ShortCode::parse(&code.display()).unwrap(), code);
+    assert_eq!(
+        ShortCode::bind(&publisher.public_key(), &secret, expires).unwrap(),
+        code
+    );
+    let same_day = expires - expires % DAY_MS;
+    assert_eq!(
+        ShortCode::bind(&publisher.public_key(), &secret, same_day).unwrap(),
+        code
+    );
+    let (other, _, _) = bound(9, expires);
+    assert_ne!(
+        ShortCode::bind(&other.public_key(), &secret, expires).unwrap(),
+        code
+    );
+    assert_ne!(
+        ShortCode::bind(&publisher.public_key(), &[0x77; 16], expires).unwrap(),
+        code
+    );
+    assert_ne!(
+        ShortCode::bind(&publisher.public_key(), &secret, expires + DAY_MS).unwrap(),
+        code
+    );
+    assert!(!format!("{code:?}").contains(code.as_str()));
+}
+
+#[test]
+fn a_short_ticket_opens_with_its_label_until_it_expires() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (publisher, secret, code) = bound(5, expires);
+    let sealed = ShortTicket {
+        label: Some("Ayla"),
+        ..ticket(
+            ShortTicketKind::FriendInvite,
+            b"friend-invite",
+            Some(expires),
+        )
+    };
+    let chunks = seal_short_ticket(&code, &secret, &publisher, &sealed, &mut Fixed(7)).unwrap();
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(
+        open_short_ticket(&code, &chunks, NOW_MS).unwrap(),
+        OpenedShortTicket {
+            kind: ShortTicketKind::FriendInvite,
+            ticket: b"friend-invite".to_vec(),
+            label: Some("Ayla".to_owned()),
+            expires_at_ms: Some(expires),
+        }
+    );
+    assert_eq!(
+        open_short_ticket(&code, &chunks, expires),
+        Err(ShortCodeError::Expired)
+    );
+    assert!(open_short_ticket(&code, &chunks, expires - 1).is_ok());
+}
+
+/// R-FRIEND-1 / P-CR01: whoever knows a code can derive its record keys and
+/// its seal key, so they can seal a ticket of their own under it. Signed by
+/// their key, it does not open as the code's ticket, whatever secret they
+/// pick; nor does the owner's own signed body with one field changed.
+#[test]
+fn a_ticket_sealed_under_a_known_code_by_another_key_is_refused() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (_, secret, code) = bound(11, expires);
+    let attacker = ShortCodePublisher::generate(&mut Fixed(0x41)).unwrap();
+    for attacker_secret in [secret, [0x42; 16]] {
+        let forged = seal_short_ticket(
+            &code,
+            &attacker_secret,
+            &attacker,
+            &ticket(ShortTicketKind::SpaceJoin, b"attacker-space", Some(expires)),
+            &mut Fixed(1),
+        )
+        .unwrap();
+        assert_eq!(
+            open_short_ticket(&code, &forged, NOW_MS),
+            Err(ShortCodeError::Unbound)
+        );
+    }
+}
+
+/// A short code never stands for a ticket without an expiry, nor for one
+/// that would outlive the longest lifetime as its resolver sees it.
+#[test]
+fn a_short_code_always_expires_and_never_too_late() {
+    let far = NOW_MS + SHORT_CODE_MAX_LIFETIME_MS + ALLOWED_CLOCK_SKEW_MS + DAY_MS;
+    let (publisher, secret, code) = bound(13, far);
+    assert_eq!(
+        seal_short_ticket(
+            &code,
+            &secret,
+            &publisher,
+            &ticket(ShortTicketKind::SpaceJoin, b"link", None),
+            &mut Fixed(1),
+        ),
+        Err(ShortCodeError::Malformed)
+    );
+    let chunks = seal_short_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &ticket(ShortTicketKind::SpaceJoin, b"link", Some(far)),
+        &mut Fixed(1),
+    )
+    .unwrap();
+    assert_eq!(
+        open_short_ticket(&code, &chunks, NOW_MS),
+        Err(ShortCodeError::Unbound)
+    );
+    assert!(open_short_ticket(&code, &chunks, far - SHORT_CODE_MAX_LIFETIME_MS).is_ok());
+}
+
+#[test]
+fn a_long_ticket_spans_chunks_that_must_all_fit_together() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (publisher, secret, code) = bound(17, expires);
+    let bytes: Vec<u8> = (0..2_000_u32).map(|index| index as u8).collect();
+    let chunks = seal_short_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &ticket(ShortTicketKind::FriendInvite, &bytes, Some(expires)),
+        &mut Fixed(3),
+    )
+    .unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| chunk.len() <= SHORT_CODE_CHUNK_BYTES)
+    );
+    assert_eq!(short_ticket_chunk_count(&chunks[0]), Ok(4));
+    assert_eq!(
+        open_short_ticket(&code, &chunks, NOW_MS).unwrap().ticket,
+        bytes
+    );
+
+    let mut swapped = chunks.clone();
+    swapped.swap(1, 2);
+    assert_eq!(
+        open_short_ticket(&code, &swapped, NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
+    assert_eq!(
+        open_short_ticket(&code, &chunks[..3], NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
+    let mut tampered = chunks.clone();
+    tampered[2][100] ^= 1;
+    assert_eq!(
+        open_short_ticket(&code, &tampered, NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
+    let other = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    assert_eq!(
+        open_short_ticket(&other, &chunks, NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
+}
+
+#[test]
+fn oversize_tickets_and_bad_labels_are_refused() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (publisher, secret, code) = bound(19, expires);
+    let oversize = vec![0_u8; SHORT_CODE_MAX_TICKET_BYTES + 1];
+    assert_eq!(
+        seal_short_ticket(
+            &code,
+            &secret,
+            &publisher,
+            &ticket(ShortTicketKind::SpaceJoin, &oversize, Some(expires)),
+            &mut Fixed(1),
+        ),
+        Err(ShortCodeError::TooLarge)
+    );
+    let largest = vec![0_u8; SHORT_CODE_MAX_TICKET_BYTES];
+    let longest_label = "n".repeat(SHORT_CODE_LABEL_BYTES);
+    let chunks = seal_short_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &ShortTicket {
+            label: Some(longest_label.as_str()),
+            ..ticket(ShortTicketKind::SpaceJoin, &largest, Some(expires))
+        },
+        &mut Fixed(1),
+    )
+    .unwrap();
+    assert_eq!(chunks.len(), SHORT_CODE_MAX_CHUNKS);
+    assert!(open_short_ticket(&code, &chunks, NOW_MS).is_ok());
+    let too_long = "n".repeat(SHORT_CODE_LABEL_BYTES + 1);
+    for label in [too_long.as_str(), "line\nbreak"] {
+        assert_eq!(
+            seal_short_ticket(
+                &code,
+                &secret,
+                &publisher,
+                &ShortTicket {
+                    label: Some(label),
+                    ..ticket(ShortTicketKind::SpaceJoin, b"link", Some(expires))
+                },
+                &mut Fixed(1),
+            ),
+            Err(ShortCodeError::Malformed)
+        );
+    }
+    assert_eq!(
+        short_ticket_chunk_count(&[0]),
+        Err(ShortCodeError::Unreadable)
+    );
+    assert_eq!(
+        short_ticket_chunk_count(&[9]),
+        Err(ShortCodeError::Unreadable)
+    );
+}
+
+/// The permanent code round trip: its text parses back to itself, it never
+/// expires unless its ticket does, and it opens only a ticket its own
+/// publisher signed under its own secret.
+#[test]
+fn a_permanent_code_round_trips_and_opens_only_its_publishers_ticket() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(23)).unwrap();
+    let secret = generate_code_secret(&mut Fixed(24)).unwrap();
+    let code = PermanentCode::new(publisher.public_key(), secret);
+    let text = code.encode();
+    assert!(text.starts_with(PERMANENT_CODE_PREFIX));
+    assert_eq!(text.len(), PERMANENT_CODE_PREFIX.len() + 70);
+    assert_eq!(PermanentCode::parse(&format!("  {text}\n")).unwrap(), code);
+    assert_eq!(code.publisher(), publisher.public_key());
+    assert!(!format!("{code:?}").contains(&text[PERMANENT_CODE_PREFIX.len()..]));
+
+    let sealed = ShortTicket {
+        label: Some("Ayla"),
+        ..ticket(ShortTicketKind::FriendInvite, b"friend-invite", None)
+    };
+    let chunks = seal_permanent_ticket(&code, &publisher, &sealed, &mut Fixed(2)).unwrap();
+    let opened = open_permanent_ticket(&code, &chunks, u64::MAX).unwrap();
+    assert_eq!(opened.ticket, b"friend-invite");
+    assert_eq!(opened.label.as_deref(), Some("Ayla"));
+    assert_eq!(opened.expires_at_ms, None);
+
+    // Another key cannot seal under the code; and a code naming the
+    // attacker's key with the victim's secret opens nothing of the victim's.
+    let attacker = ShortCodePublisher::generate(&mut Fixed(0x51)).unwrap();
+    assert_eq!(
+        seal_permanent_ticket(&code, &attacker, &sealed, &mut Fixed(2)),
+        Err(ShortCodeError::Unbound)
+    );
+    let swapped = PermanentCode::new(attacker.public_key(), secret);
+    assert_eq!(
+        open_permanent_ticket(&swapped, &chunks, 0),
+        Err(ShortCodeError::Unreadable)
+    );
+    // A short code's sealed ticket never opens as a permanent one.
+    let short = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    let short_chunks = seal_short_ticket(
+        &short,
+        &secret,
+        &publisher,
+        &ticket(sealed.kind, b"x", Some(5)),
+        &mut Fixed(2),
+    )
+    .unwrap();
+    assert_eq!(
+        open_permanent_ticket(&code, &short_chunks, 0),
+        Err(ShortCodeError::Unreadable)
+    );
+
+    let expiring = seal_permanent_ticket(
+        &code,
+        &publisher,
+        &ticket(ShortTicketKind::FriendInvite, b"invite", Some(5_000)),
+        &mut Fixed(2),
+    )
+    .unwrap();
+    assert_eq!(
+        open_permanent_ticket(&code, &expiring, 5_000),
+        Err(ShortCodeError::Expired)
+    );
+}
+
+#[test]
+fn a_permanent_code_with_a_bad_prefix_length_or_checksum_is_refused() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(29)).unwrap();
+    let code = PermanentCode::new(publisher.public_key(), [0x30; 16]);
+    let text = code.encode();
+    let body = &text[PERMANENT_CODE_PREFIX.len()..];
+    let mut flipped = body.as_bytes().to_vec();
+    flipped[10] = if flipped[10] == b'A' { b'B' } else { b'A' };
+    let flipped = String::from_utf8(flipped).unwrap();
+    for bad in [
+        String::new(),
+        body.to_owned(),
+        format!("hubcode2:{body}"),
+        format!("{PERMANENT_CODE_PREFIX}{}", &body[1..]),
+        format!("{PERMANENT_CODE_PREFIX}{body}A"),
+        format!("{PERMANENT_CODE_PREFIX}{flipped}"),
+    ] {
+        assert_eq!(
+            PermanentCode::parse(&bad),
+            Err(ShortCodeError::Malformed),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_publisher_keeps_by_its_seed_and_hides_it() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(31)).unwrap();
+    let kept = ShortCodePublisher::from_seed(publisher.seed());
+    assert_eq!(kept, publisher);
+    assert_eq!(kept.public_key(), publisher.public_key());
+    assert!(!format!("{publisher:?}").contains("[31, 31, 31"));
+}

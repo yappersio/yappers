@@ -5,7 +5,12 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 
 import { changeFriendCodeRequest } from "./FriendCodeCard";
-import { friendCodeStore, loadFriendCode, rotateFriendCode } from "./friendCodeStore";
+import {
+  friendCodeStore,
+  loadFriendCode,
+  refreshFriendCode,
+  rotateFriendCode,
+} from "./friendCodeStore";
 
 vi.mock("../../bridge/shortCodesBridge", () => ({
   friendShortCode: vi.fn(),
@@ -60,6 +65,29 @@ describe("Your friend code", () => {
       phase: "ready",
       code: "7777M-MMMMM",
     });
+  });
+});
+
+describe("the day's code (R-FRIEND-1)", () => {
+  it("reads a shown code again without a loader, and keeps it when the read fails", async () => {
+    friendCodeStore.setState({ entry: { accountId: AYLA, phase: "ready", code: "4XH2K-9MQ7R" } });
+    let resolve: (value: { code: string }) => void = () => {};
+    vi.mocked(friendShortCode).mockReturnValueOnce(new Promise((done) => (resolve = done)));
+    const refreshing = refreshFriendCode(AYLA);
+    expect(friendCodeStore.getState().entry).toMatchObject({ phase: "ready", code: "4XH2K-9MQ7R" });
+    resolve({ code: "9ZZZZ-00000" });
+    await refreshing;
+    expect(friendCodeStore.getState().entry).toMatchObject({ phase: "ready", code: "9ZZZZ-00000" });
+    vi.mocked(friendShortCode).mockRejectedValueOnce({ code: "code_unreachable" });
+    await refreshFriendCode(AYLA);
+    expect(friendCodeStore.getState().entry).toMatchObject({ phase: "ready", code: "9ZZZZ-00000" });
+  });
+
+  it("reads nothing for a code that is not shown", async () => {
+    await refreshFriendCode(AYLA);
+    friendCodeStore.setState({ entry: { accountId: MERT, phase: "ready", code: "4XH2K-9MQ7R" } });
+    await refreshFriendCode(AYLA);
+    expect(friendShortCode).not.toHaveBeenCalled();
   });
 });
 

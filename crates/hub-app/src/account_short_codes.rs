@@ -1,9 +1,9 @@
 //! Short codes through the active account network (plan slice FF1; see
-//! `crate::short_codes`): the personal friend code and Space codes published
-//! through the running endpoint, a typed code resolved into what it stands
-//! for, and the friend invite a Space member's card leads to, for a
-//! one-click friend request. What a resolved code then does -- a friend
-//! request, a join -- runs through the existing flows.
+//! `crate::short_codes`): the personal friend codes and Space codes
+//! published through the running endpoint, a typed or pasted code resolved
+//! into what it stands for, and the friend invite a Space member's card
+//! leads to, for a one-click friend request. What a resolved code then does
+//! -- a friend request, a join -- runs through the existing flows.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use hub_core::{
     friend_invite::FriendInvite,
     ids::{AccountId, RoomId},
 };
-use hub_crypto::{DeviceKeyBundle, ShortCode};
+use hub_crypto::{DeviceKeyBundle, PermanentCode, ShortCode};
 use hub_net::short_code_registry::ShortCodeRegistry;
 
 use crate::{
@@ -35,14 +35,14 @@ impl AccountNetworkSupervisor {
         })
     }
 
-    /// The personal friend code, with a fresh friend invite published under
-    /// it; see [`AccountShortCodeClient::friend_code`].
+    /// The short friend code as of `now_ms`, with a fresh friend invite
+    /// published under it; see [`AccountShortCodeClient::friend_code`].
     pub async fn friend_short_code(
         &mut self,
         now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
         let invite = self.prepare_friend_invite(now_ms).await?.friend_invite;
-        self.short_code_client()?.friend_code(&invite).await
+        self.short_code_client()?.friend_code(&invite, now_ms).await
     }
 
     /// What the code `input` names stands for; see
@@ -80,43 +80,73 @@ pub struct AccountShortCodeClient {
 }
 
 impl AccountShortCodeClient {
-    /// The personal friend code, with `invite` (a fresh friend invite)
-    /// published under it: the kept code, else a new one, which this
-    /// device's member cards then carry.
+    /// The short friend code as of `now_ms`, with `invite` (a fresh friend
+    /// invite) published under it: the kept code while enough of it is
+    /// left, else a new one, which this device's member cards then carry.
     pub async fn friend_code(
         &self,
         invite: &FriendInvite,
+        now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
-        let had_code = self.app.short_codes().current_friend_code()?.is_some();
+        let held = self.app.short_codes().current_friend_code(now_ms)?;
         let code = self
             .app
             .short_codes()
-            .friend_code(self.registry.as_ref(), invite)
+            .friend_code(self.registry.as_ref(), invite, now_ms)
             .await?;
-        if !had_code {
+        if held != Some(code) {
             self.announce_friend_code();
         }
         Ok(code)
     }
 
-    /// A new personal friend code, with `invite` (a fresh friend invite)
+    /// A new short friend code, with `invite` (a fresh friend invite)
     /// published under it; the old code lapses, and this device's member
     /// cards carry the new one.
     pub async fn rotate_friend_code(
         &self,
         invite: &FriendInvite,
+        now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
         let code = self
             .app
             .short_codes()
-            .rotate_friend_code(self.registry.as_ref(), invite)
+            .rotate_friend_code(self.registry.as_ref(), invite, now_ms)
             .await?;
         self.announce_friend_code();
         Ok(code)
     }
 
-    /// Sends this device's member card, which carries the friend code, to
-    /// every Space session.
+    /// The permanent friend code, with `invite` (a fresh friend invite)
+    /// published under it: the kept code, else a new one.
+    pub async fn permanent_friend_code(
+        &self,
+        invite: &FriendInvite,
+        now_ms: u64,
+    ) -> Result<PermanentCode, AccountShortCodeError> {
+        Ok(self
+            .app
+            .short_codes()
+            .permanent_friend_code(self.registry.as_ref(), invite, now_ms)
+            .await?)
+    }
+
+    /// A new permanent friend code, with `invite` (a fresh friend invite)
+    /// published under it; the old one lapses.
+    pub async fn rotate_permanent_friend_code(
+        &self,
+        invite: &FriendInvite,
+        now_ms: u64,
+    ) -> Result<PermanentCode, AccountShortCodeError> {
+        Ok(self
+            .app
+            .short_codes()
+            .rotate_permanent_friend_code(self.registry.as_ref(), invite, now_ms)
+            .await?)
+    }
+
+    /// Sends this device's member card, which carries the short friend
+    /// code, to every Space session.
     fn announce_friend_code(&self) {
         self.app
             .scoped_rooms()
@@ -152,11 +182,13 @@ impl AccountShortCodeClient {
     }
 
     /// The friend invite of `account_id`, a member of `room_id`, through the
-    /// friend code its member card carries (`crate::scoped_room`'s member
-    /// profiles), for an ordinary friend request the receiver sees as any
-    /// other. Refused [`AccountShortCodeError::MemberHasNoFriendCode`] when
-    /// the member shares none, and [`AccountShortCodeError::MemberCodeMismatch`]
-    /// when its code stands for anything but that account's invite.
+    /// short friend code its member card carries (`crate::scoped_room`'s
+    /// member profiles), for an ordinary friend request the receiver sees as
+    /// any other. The card is signed by the member's device, and the code
+    /// bound to its publisher, so the invite is the member's own. Refused
+    /// [`AccountShortCodeError::MemberHasNoFriendCode`] when the member
+    /// shares none, and [`AccountShortCodeError::MemberCodeMismatch`] when its
+    /// code stands for anything but that account's invite.
     pub async fn member_friend_invite(
         &self,
         room_id: RoomId,
@@ -169,7 +201,7 @@ impl AccountShortCodeClient {
             .member_friend_code(room_id, account_id)?
             .ok_or(AccountShortCodeError::MemberHasNoFriendCode)?;
         match self.resolve(code.as_str(), now_ms).await? {
-            ResolvedShortCode::FriendInvite(invite)
+            ResolvedShortCode::FriendInvite { invite, .. }
                 if invite.card().unsigned.account_id == account_id =>
             {
                 Ok(invite)

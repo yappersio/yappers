@@ -140,6 +140,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::CodeExpired => "code_expired",
             DesktopStateError::CodeUnreachable => "code_unreachable",
             DesktopStateError::CodeWrongKind => "code_wrong_kind",
+            DesktopStateError::CodeTargetChanged => "code_target_changed",
             DesktopStateError::SpaceCodesFull => "space_codes_full",
             DesktopStateError::MemberFriendCodeUnavailable => "member_friend_code_unavailable",
             DesktopStateError::ShortCodeFailed => "short_code_failed",

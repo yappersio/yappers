@@ -1,6 +1,6 @@
 use hub_core::{
     codec::encode_canonical_body,
-    ids::{DeliveryId, PacketId},
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
     wire::ReceiptStatus,
@@ -56,8 +56,9 @@ pub(super) fn durable_write(
 /// sender's highest: each new binding prunes the sender's bindings that left the window and
 /// whose packet is compacted, and compaction prunes its own out-of-window ones. An exact repeat
 /// of a pruned generic packet is no longer covered; class3 publication evidence is kept
-/// separately. So the replay state stays
-/// bounded per sender, and no global count can lock out a new sender.
+/// separately. So the replay state stays bounded per sender, and past
+/// [`super::replay_order::MAX_REPLAY_BINDINGS`] across all senders (R01) the oldest binding
+/// goes: no count locks out a new sender.
 pub(super) fn record_replay_in_write(
     write: &redb::WriteTransaction,
     envelope: &PacketEnvelope,
@@ -70,19 +71,14 @@ pub(super) fn record_replay_in_write(
     let highest_seen = state.highest_seen.max(envelope.packet_seq);
     let mut usage = load_replay_usage_in_write(write)?;
     let encoded = encode_packet_binding(binding);
+    let binding_key = replay_binding_key(sender, envelope.packet_seq);
     write
         .open_table(schema::REPLAY_BINDINGS)
         .map_err(StoreError::from)?
-        .insert(
-            replay_binding_key(sender, envelope.packet_seq).as_slice(),
-            encoded.as_slice(),
-        )
+        .insert(binding_key.as_slice(), encoded.as_slice())
         .map_err(StoreError::from)?;
-    super::retention::anchor(
-        write,
-        envelope.packet_id,
-        replay_binding_key(sender, envelope.packet_seq).as_slice(),
-    )?;
+    super::replay_order::append(write, &binding_key)?;
+    super::retention::anchor(write, envelope.packet_id, binding_key.as_slice())?;
     state.highest_seen = highest_seen;
     state.binding_count = increment(state.binding_count)?;
     usage.binding_rows = increment(usage.binding_rows)?;
@@ -91,7 +87,56 @@ pub(super) fn record_replay_in_write(
         prune_compacted_bindings(write, sender, floor, &mut state, &mut usage)?;
     }
     store_replay_state(write, &state_key, &state, current_bytes, &mut usage)?;
+    evict_oldest_bindings(write, &mut usage)?;
     store_replay_usage_in_write(write, usage)
+}
+
+/// R01: while all senders together hold more bindings than the bound, drops the oldest binding
+/// whose inbox packet is compacted, through the same removal as a window prune, so its receipt
+/// evidence and delivery row follow the retention rules. A binding whose packet is still live
+/// moves to the newest end instead (the inbox quota bounds those), and one admission examines
+/// at most [`super::retention::TURN_ROWS`] bindings. An order row naming no binding is dropped.
+fn evict_oldest_bindings(
+    write: &redb::WriteTransaction,
+    usage: &mut ReplayUsage,
+) -> Result<(), InboxStoreError> {
+    let mut examined = 0;
+    while usage.binding_rows > super::replay_order::binding_limit()
+        && examined < super::retention::TURN_ROWS
+    {
+        let Some(binding_key) = super::replay_order::oldest(write)? else {
+            return Ok(());
+        };
+        examined += 1;
+        let binding = write
+            .open_table(schema::REPLAY_BINDINGS)
+            .map_err(StoreError::from)?
+            .get(binding_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_packet_binding(value.value()))
+            .transpose()?;
+        let Some(binding) = binding else {
+            super::replay_order::remove(write, &binding_key)?;
+            continue;
+        };
+        let live = write
+            .open_table(schema::INBOX)
+            .map_err(StoreError::from)?
+            .get(packet_key(binding.packet_id).as_slice())
+            .map_err(StoreError::from)?
+            .is_some();
+        if live {
+            super::replay_order::append(write, &binding_key)?;
+            continue;
+        }
+        let sender = binding_sender(&binding_key)?;
+        if !drop_binding(write, sender, binding_sequence(&binding_key)?, usage)? {
+            return Err(InboxStoreError::Corrupt(
+                "replay binding has no sender state",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// After compaction removed the inbox packet of `envelope`: drops its replay binding when it
@@ -117,19 +162,38 @@ pub(super) fn prune_compacted_binding_in_write(
 }
 
 /// Undoes the binding [`record_replay_in_write`] wrote for `envelope`, for a delivery refused in
-/// the same transaction. A sender left with no binding loses its state too.
+/// the same transaction.
 pub(super) fn forget_replay_in_write(
     write: &redb::WriteTransaction,
     envelope: &PacketEnvelope,
 ) -> Result<(), InboxStoreError> {
-    let sender = sender_selector(envelope);
+    let mut usage = load_replay_usage_in_write(write)?;
+    if drop_binding(
+        write,
+        sender_selector(envelope),
+        envelope.packet_seq,
+        &mut usage,
+    )? {
+        store_replay_usage_in_write(write, usage)?;
+    }
+    Ok(())
+}
+
+/// Removes the binding of `sender` at `sequence`, and settles the sender: one left with no
+/// binding loses its state, and one that lost its highest binding takes its next highest.
+/// Returns false, changing nothing, when the sender has no state or no such binding.
+fn drop_binding(
+    write: &redb::WriteTransaction,
+    sender: SenderSelector,
+    sequence: u64,
+    usage: &mut ReplayUsage,
+) -> Result<bool, InboxStoreError> {
     let state_key = replay_key(sender);
     let (Some(mut state), current_bytes) = load_replay_state(write, &state_key)? else {
-        return Ok(());
+        return Ok(false);
     };
-    let mut usage = load_replay_usage_in_write(write)?;
-    if !remove_binding(write, sender, envelope.packet_seq, &mut state, &mut usage)? {
-        return Ok(());
+    if !remove_binding(write, sender, sequence, &mut state, usage)? {
+        return Ok(false);
     }
     if state.binding_count == 0 {
         write
@@ -143,12 +207,12 @@ pub(super) fn forget_replay_in_write(
             .ok_or(InboxStoreError::Corrupt("replay sender usage underflow"))?;
         usage.total_bytes = sub_bytes(usage.total_bytes, current_bytes)?;
     } else {
-        if envelope.packet_seq == state.highest_seen {
+        if sequence == state.highest_seen {
             state.highest_seen = highest_binding_sequence(write, sender)?;
         }
-        store_replay_state(write, &state_key, &state, current_bytes, &mut usage)?;
+        store_replay_state(write, &state_key, &state, current_bytes, usage)?;
     }
-    store_replay_usage_in_write(write, usage)
+    Ok(true)
 }
 
 fn highest_binding_sequence(
@@ -174,6 +238,17 @@ fn binding_sequence(key: &[u8]) -> Result<u64, InboxStoreError> {
         .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
         .map(u64::from_be_bytes)
         .ok_or(InboxStoreError::Corrupt("replay binding key is invalid"))
+}
+
+fn binding_sender(key: &[u8]) -> Result<SenderSelector, InboxStoreError> {
+    if key.len() != REPLAY_BINDING_KEY_BYTES {
+        return Err(InboxStoreError::Corrupt("replay binding key is invalid"));
+    }
+    Ok(SenderSelector {
+        account_id: AccountId::from_bytes(key[..32].try_into().expect("fixed slice")),
+        device_id: DeviceId::from_bytes(key[32..64].try_into().expect("fixed slice")),
+        device_generation: u32::from_be_bytes(key[64..68].try_into().expect("fixed slice")),
+    })
 }
 
 fn load_replay_state(
@@ -273,6 +348,7 @@ fn remove_binding(
     let Some((bytes, binding)) = removed else {
         return Ok(false);
     };
+    super::replay_order::remove(write, &replay_binding_key(sender, sequence))?;
     super::retention::forget_receipt(write, binding.packet_id)?;
     state.binding_count = state
         .binding_count

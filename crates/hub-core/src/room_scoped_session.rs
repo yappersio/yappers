@@ -789,7 +789,9 @@ impl RoomScopedAttachmentPermitRefusal {
     pub const SCOPE_NOT_VISIBLE: Self = Self(2);
     /// The origin is valid and visible, but this device holds no local
     /// ciphertext custody (`PhysicalBlobOwnerKind::ScopedAttachment`) for
-    /// its content id.
+    /// its content id, or its one-use permit book is full for now: either
+    /// way it cannot serve the ciphertext, and the requester tries another
+    /// holder.
     pub const NOT_CUSTODIED: Self = Self(3);
     /// This device found no currently admitted, non-deleted message in the
     /// origin's own channel that still references it -- either every such

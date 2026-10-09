@@ -403,7 +403,7 @@ fn additive_108_migration_starts_empty_without_resetting_existing_state() {
     crate::schema_init::fail_next_migration();
     assert!(Store::open(Some(dir.path())).is_err());
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 118);
+    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 119);
     assert_eq!(
         store.mirror_room_progress(room(1)).unwrap(),
         MirrorRoomProgress::default()
@@ -509,7 +509,7 @@ fn provenance_marker_upgrade_preserves_old_interest_progress_and_unknown_control
         write.commit().unwrap();
         drop(store);
         let reopened = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(reopened.schema_version().unwrap(), 118);
+        assert_eq!(reopened.schema_version().unwrap(), 119);
         assert_eq!(reopened.mirror_room_progress(room).unwrap(), progress);
         assert_eq!(
             reopened

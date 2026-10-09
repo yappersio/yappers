@@ -447,6 +447,8 @@ pub fn run() {
             short_code_commands::current_friend_short_code,
             short_code_commands::friend_short_code,
             short_code_commands::rotate_friend_short_code,
+            short_code_commands::permanent_friend_code,
+            short_code_commands::rotate_permanent_friend_code,
             short_code_commands::create_space_short_code,
             short_code_commands::space_short_codes,
             short_code_commands::revoke_space_short_code,

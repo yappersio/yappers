@@ -92,25 +92,32 @@ describe("redeemScopedLinkText", () => {
   it("joins by a Space code in its displayed form, with either outcome, the display name and note", async () => {
     vi.mocked(joinSpaceByCode).mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
 
-    const result = await redeemScopedLinkText(" 7k2p 9qxm ", "My Name", null);
+    const result = await redeemScopedLinkText(" 7k2p9 qxmab ", "My Name", null, SPACE_ID);
 
-    expect(joinSpaceByCode).toHaveBeenCalledWith("7K2P-9QXM", "My Name", null);
+    expect(joinSpaceByCode).toHaveBeenCalledWith("7K2P9-QXMAB", "My Name", null, SPACE_ID);
     expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
     expect(scopedRedeemJoinLink).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
   });
 
   it("refuses code-like text of the wrong length as malformed without a call", async () => {
-    const result = await redeemScopedLinkText("7K2P-9Q", null, null);
+    const result = await redeemScopedLinkText("7K2P-9QXM", null, null, SPACE_ID);
 
     expect(result).toEqual({ outcome: "error", errorCode: "code_malformed" });
+    expect(joinSpaceByCode).not.toHaveBeenCalled();
+  });
+
+  it("refuses a code that names no previewed Space without a call (R-FRIEND-1)", async () => {
+    const result = await redeemScopedLinkText("7K2P9-QXMAB", null, null);
+
+    expect(result).toEqual({ outcome: "error", errorCode: "code_target_changed" });
     expect(joinSpaceByCode).not.toHaveBeenCalled();
   });
 
   it("surfaces a code's own failure, such as an expired code", async () => {
     vi.mocked(joinSpaceByCode).mockRejectedValue({ code: "code_expired" });
 
-    const result = await redeemScopedLinkText("7K2P-9QXM", null, null);
+    const result = await redeemScopedLinkText("7K2P9-QXMAB", null, null, SPACE_ID);
 
     expect(result).toEqual({ outcome: "error", errorCode: "code_expired" });
   });

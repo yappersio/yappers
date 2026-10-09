@@ -1,19 +1,24 @@
-// Short codes (plan slice FF1): the personal friend code, Space codes for a
-// join link, and the requests and joins they carry. Mirrors the Tauri
-// commands in `src-tauri/src/short_code_commands.rs`, whose DTOs live in
+// Short codes (plan slice FF1, R-FRIEND-1): the short and permanent friend
+// codes, Space codes for a join link, what a code stands for, and the
+// requests and joins they carry. Mirrors the Tauri commands in
+// `src-tauri/src/short_code_commands.rs`, whose DTOs live in
 // `state/short_codes.rs`: `friend_short_code`, `rotate_friend_short_code`,
+// `permanent_friend_code`, `rotate_permanent_friend_code`,
 // `create_space_short_code`, `space_short_codes`, `revoke_space_short_code`,
-// `request_friend_by_code`, `request_friend_from_space` and
-// `join_space_by_code`.
+// `resolve_short_code`, `request_friend_by_code`, `request_friend_from_space`
+// and `join_space_by_code`.
 //
 // A code travels as typed: the backend uppercases it, drops dashes and
 // spaces and reads I/L as 1 and O as 0 (`features/shortCodes/shortCode.ts`
 // does the same for display). Codes coming back are the displayed form,
-// `XXXXX-XXXXX` for a friend code and `XXXX-XXXX` for a Space code, in
-// Crockford base32. Errors are `CommandError` codes (`code_malformed`,
-// `code_not_found`, `code_expired`, `code_unreachable`, `code_wrong_kind`,
-// `space_codes_full`, `member_friend_code_unavailable`, `short_code_failed`),
-// plus the friend request's and the scoped redemption's own.
+// `XXXXX-XXXXX`, in Crockford base32; a permanent friend code is
+// `hubcode1:` and 70 base64url characters. A request or join by code names
+// the account or Space its preview showed; a code that by then stands for
+// another is refused `code_target_changed`. Errors are `CommandError` codes
+// (`code_malformed`, `code_not_found`, `code_expired`, `code_unreachable`,
+// `code_wrong_kind`, `code_target_changed`, `space_codes_full`,
+// `member_friend_code_unavailable`, `short_code_failed`), plus the friend
+// request's and the scoped redemption's own.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -30,12 +35,18 @@ import {
   record,
 } from "./scopedValidation";
 
-const FRIEND_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/u;
-const SPACE_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/u;
+const SHORT_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/u;
+const PERMANENT_CODE_PATTERN = /^hubcode1:[A-Za-z0-9_-]{70}$/u;
 
 export interface FriendShortCodeResponse {
   code: string;
 }
+
+/** What a code stands for: the preview shown before a request or a join goes out. */
+export type ResolvedShortCode =
+  | { kind: "friend"; accountId: string; displayName: string | null }
+  | { kind: "space_invite"; spaceId: string }
+  | { kind: "space_join"; spaceId: string };
 
 export interface CurrentFriendShortCodeResponse {
   accountId: string;
@@ -49,7 +60,7 @@ export async function currentFriendShortCode(expectedAccountId: string): Promise
   exactKeys(response, ["accountId", "code"], "Current friend short code");
   assertScopedId(response.accountId, "Current friend short code accountId");
   if (response.accountId !== expectedAccountId) throw new Error("Current friend short code account is stale");
-  if (response.code !== null) assertCode(response.code, FRIEND_CODE_PATTERN, "Current friend short code code");
+  if (response.code !== null) assertCode(response.code, SHORT_CODE_PATTERN, "Current friend short code code");
   return { accountId: response.accountId, code: response.code };
 }
 
@@ -68,14 +79,46 @@ function assertCode(value: unknown, pattern: RegExp, field: string): asserts val
 function parseFriendShortCodeResponse(value: unknown): FriendShortCodeResponse {
   const response = record(value, "Friend short code response");
   exactKeys(response, ["code"], "Friend short code response");
-  assertCode(response.code, FRIEND_CODE_PATTERN, "Friend short code response code");
+  assertCode(response.code, SHORT_CODE_PATTERN, "Friend short code response code");
   return { code: response.code };
 }
+
+function parsePermanentFriendCodeResponse(value: unknown): FriendShortCodeResponse {
+  const response = record(value, "Permanent friend code response");
+  exactKeys(response, ["code"], "Permanent friend code response");
+  assertCode(response.code, PERMANENT_CODE_PATTERN, "Permanent friend code response code");
+  return { code: response.code };
+}
+
+/** `hub_core::limits::DISPLAY_NAME_BYTES`; a name in UTF-16 is never longer than in UTF-8. */
+const DISPLAY_NAME_MAX_LENGTH = 128;
+
+function parseResolvedShortCode(value: unknown): ResolvedShortCode {
+  const response = record(value, "Resolved short code");
+  if (response.kind === "friend") {
+    exactKeys(response, ["kind", "accountId", "displayName"], "Resolved short code");
+    assertScopedId(response.accountId, "Resolved short code accountId");
+    const name = response.displayName;
+    if (
+      name !== null &&
+      (typeof name !== "string" || name.length === 0 || name.length > DISPLAY_NAME_MAX_LENGTH)
+    ) {
+      throw new Error("Resolved short code displayName is invalid");
+    }
+    return { kind: "friend", accountId: response.accountId, displayName: name };
+  }
+  exactKeys(response, ["kind", "spaceId"], "Resolved short code");
+  assertClosedValue(response.kind, SPACE_CODE_KINDS, "Resolved short code kind");
+  assertScopedId(response.spaceId, "Resolved short code spaceId");
+  return { kind: response.kind, spaceId: response.spaceId };
+}
+
+const SPACE_CODE_KINDS = ["space_invite", "space_join"] as const;
 
 function parseSpaceShortCode(value: unknown): SpaceShortCode {
   const dto = record(value, "Space short code");
   exactKeys(dto, ["code", "spaceId", "inviteOperationId", "expiresAtMs"], "Space short code");
-  assertCode(dto.code, SPACE_CODE_PATTERN, "Space short code code");
+  assertCode(dto.code, SHORT_CODE_PATTERN, "Space short code code");
   assertScopedId(dto.spaceId, "spaceId");
   assertOptionalScopedId(dto.inviteOperationId, "inviteOperationId");
   assertSafeCount(dto.expiresAtMs, "Space short code expiresAtMs");
@@ -112,14 +155,29 @@ function parseJoinResponse(value: unknown): ScopedRedeemJoinLinkResponse {
     : { outcome: "requestPending", spaceId: response.spaceId };
 }
 
-/** The personal friend code, made on first use; each call republishes the invite behind it. */
+/** The day's friend code, made anew once its day ends; each call republishes the invite behind it. */
 export async function friendShortCode(): Promise<FriendShortCodeResponse> {
   return invoke<unknown>("friend_short_code").then(parseFriendShortCodeResponse);
 }
 
-/** A new personal friend code; the old one stops resolving within minutes. */
+/** A new short friend code; the old one stops resolving within minutes. */
 export async function rotateFriendShortCode(): Promise<FriendShortCodeResponse> {
   return invoke<unknown>("rotate_friend_short_code").then(parseFriendShortCodeResponse);
+}
+
+/** The permanent friend code (`hubcode1:`), made on first use, for QR, link or copy. */
+export async function permanentFriendCode(): Promise<FriendShortCodeResponse> {
+  return invoke<unknown>("permanent_friend_code").then(parsePermanentFriendCodeResponse);
+}
+
+/** A new permanent friend code; the old one stops resolving within minutes. */
+export async function rotatePermanentFriendCode(): Promise<FriendShortCodeResponse> {
+  return invoke<unknown>("rotate_permanent_friend_code").then(parsePermanentFriendCodeResponse);
+}
+
+/** What a short or permanent code stands for, as typed, without acting on it. */
+export async function resolveShortCode(code: string): Promise<ResolvedShortCode> {
+  return invoke<unknown>("resolve_short_code", { code }).then(parseResolvedShortCode);
 }
 
 /**
@@ -147,16 +205,25 @@ export async function spaceShortCodes(spaceId: string): Promise<SpaceShortCode[]
 
 /** Stops republishing a Space code, so it dies within minutes; false when it was not shared. */
 export async function revokeSpaceShortCode(code: string): Promise<boolean> {
-  assertCode(code, SPACE_CODE_PATTERN, "code");
+  assertCode(code, SHORT_CODE_PATTERN, "code");
   return invoke<unknown>("revoke_space_short_code", { code }).then(parseRevokeResponse);
 }
 
-/** A friend request to whoever owns the friend code `code`, as typed. */
-export function requestFriendByCode(
+/**
+ * A friend request to whoever owns the friend code `code`, as typed, once it still stands for
+ * `expectedAccountId`, the account its preview showed.
+ */
+export async function requestFriendByCode(
   code: string,
   displayName: string,
+  expectedAccountId: string,
 ): Promise<FriendControlResponse> {
-  return invoke<FriendControlResponse>("request_friend_by_code", { code, displayName });
+  assertScopedId(expectedAccountId, "expectedAccountId");
+  return invoke<FriendControlResponse>("request_friend_by_code", {
+    code,
+    displayName,
+    expectedAccountId,
+  });
 }
 
 /** A friend request to a Space member, through the friend code on the member's card. */
@@ -174,11 +241,18 @@ export async function requestFriendFromSpace(
   });
 }
 
-/** Joins the Space a code stands for, as typed; `displayName` and `note` only matter for a request. */
+/**
+ * Joins the Space a code stands for, as typed, once it still names `expectedSpaceId`, the Space
+ * its preview showed; `displayName` and `note` only matter for a request.
+ */
 export async function joinSpaceByCode(
   code: string,
   displayName: string | null,
   note: string | null,
+  expectedSpaceId: string,
 ): Promise<ScopedRedeemJoinLinkResponse> {
-  return invoke<unknown>("join_space_by_code", { code, displayName, note }).then(parseJoinResponse);
+  assertScopedId(expectedSpaceId, "expectedSpaceId");
+  return invoke<unknown>("join_space_by_code", { code, displayName, note, expectedSpaceId }).then(
+    parseJoinResponse,
+  );
 }

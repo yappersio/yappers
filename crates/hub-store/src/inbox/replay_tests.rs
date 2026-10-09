@@ -2620,7 +2620,7 @@ fn replay_usage_audit_rejects_validly_encoded_counter_mismatch() {
     ));
 }
 
-/// R-FRIEND-5: replay state has no global count. More senders than the removed cap of 10,000,
+/// R-FRIEND-5: no global count refuses a sender. More senders than the removed cap of 10,000,
 /// seeded directly, leave a new sender admitted.
 #[test]
 fn a_flood_of_distinct_senders_leaves_a_new_sender_admitted() {
@@ -3238,4 +3238,97 @@ fn receipt_retention_progress_survives_reopen_with_publication_rows() {
         let reopened = Store::open(Some(temp.path())).unwrap();
         assert_eq!(retention_cursor(&reopened), cursor);
     }
+}
+
+/// R01: past the store-wide bound, each admission drops the oldest compacted binding whichever
+/// sender holds it, with its receipt evidence; a binding whose packet is still live moves to
+/// the newest end instead, and the newest bindings stay, across a reopen.
+#[test]
+fn many_senders_past_the_global_replay_bound_evict_the_oldest_and_keep_the_newest() {
+    let _limit = super::replay_order::test_binding_limit(4);
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let template_packet = fixture.scale_packet(1);
+    let template_receipt = fixture.receipt(InboxReceiveContext {
+        envelope: template_packet.envelope(),
+        receipt_seq: 1,
+    });
+    // Each generation of the sender device is its own replay sender. Generation 1 stays
+    // pending, so its packet is live; generations 2 to 7 are compacted once admitted.
+    let mut packets = Vec::new();
+    for generation in 1..=7_u32 {
+        let sequence = u64::from(generation);
+        let mut envelope = fixture.scale_envelope(template_packet.envelope(), sequence);
+        envelope.from_device_generation = generation;
+        envelope.packet_id =
+            hub_core::packet::derive_packet_id(&envelope.packet_id_body()).unwrap();
+        let receipt = fixture.scale_receipt(&template_receipt, &envelope, sequence);
+        let outcomes = store
+            .inbox()
+            .receive_preverified_batch_for_test(
+                vec![TestPreverifiedInboxItem {
+                    envelope: envelope.clone(),
+                    receiver_account: fixture.receiver_manifest.id_body.account_id,
+                    receiver_device: fixture.receiver.device_id(),
+                    receiver_device_generation: fixture.receiver.generation(),
+                    receipt,
+                    disposition: if generation == 1 {
+                        InboxReceiveDisposition::Pending
+                    } else {
+                        InboxReceiveDisposition::Processed
+                    },
+                }],
+                &|_, _, _| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(outcomes[0].kind, InboxReceiveKind::NewDelivery);
+        if generation > 1 {
+            assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 1);
+        }
+        packets.push(envelope.packet_id);
+    }
+
+    let kept = [1_u32, 5, 6, 7];
+    let check = |store: &Store| {
+        for generation in 1..=7_u32 {
+            let snapshot = store
+                .inbox()
+                .replay_snapshot(
+                    fixture.sender_manifest.id_body.account_id,
+                    fixture.sender.device_id(),
+                    generation,
+                )
+                .unwrap()
+                .map(|snapshot| (snapshot.highest_seen, snapshot.binding_count));
+            let receipt = store
+                .inbox()
+                .lookup_receipt(packets[generation as usize - 1])
+                .unwrap();
+            if kept.contains(&generation) {
+                assert_eq!(snapshot, Some((u64::from(generation), 1)));
+                assert!(
+                    receipt.is_some(),
+                    "generation {generation} keeps its receipt"
+                );
+            } else {
+                assert_eq!(snapshot, None, "generation {generation} was evicted");
+                assert!(
+                    receipt.is_none(),
+                    "generation {generation} keeps no receipt"
+                );
+            }
+        }
+        let read = store.database().begin_read().unwrap();
+        let usage = load_replay_usage_in_read(&read).unwrap();
+        assert_eq!(usage.sender_rows, 4);
+        assert_eq!(usage.binding_rows, 4);
+        assert_eq!(usage.total_bytes, replay_authoritative_bytes(&read));
+        assert_eq!(read.open_table(REPLAY_BINDINGS).unwrap().len().unwrap(), 4);
+        drop(read);
+        super::audit_inbox(store.database()).unwrap();
+    };
+    check(&store);
+    drop(store);
+    check(&Store::open(Some(temp.path())).unwrap());
 }
