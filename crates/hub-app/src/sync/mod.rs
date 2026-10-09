@@ -17,6 +17,7 @@ pub(crate) mod rotation_preparation;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
+pub use account_core_target::AccountCoreAuthoringError;
 pub(crate) use authorization::AccountAuthorityOwner;
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 #[cfg(feature = "scale-lab")]

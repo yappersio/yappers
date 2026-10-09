@@ -330,7 +330,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 return Ok(None);
             }
             let manifest = &checkpoint.snapshot.id_body.manifest;
-            let descriptor = AccountDocumentDescriptor::account_core(account)?;
+            let target = prepared.core_authoring_target()?;
+            let descriptor = target.authoring_descriptor()?;
             let selector = SourceSelector {
                 account_id: account,
                 device_id: device.device_id(),
@@ -602,14 +603,16 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<Option<(OperationId, OperationId)>, FriendPrivateDecisionError> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let checkpoint = self.app.rebuild_account_view(account_id)?;
+            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let target = prepared.core_authoring_target()?;
+            let checkpoint = prepared.checkpoint.checkpoint();
             let manifest = &checkpoint.snapshot.id_body.manifest;
             validate_device(manifest, device)?;
             let Some(blocked_operation_id) = self.app.account_block(account_id, peer_account)?
             else {
                 return Ok(None);
             };
-            let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
+            let descriptor = target.authoring_descriptor()?;
             let selector = SourceSelector {
                 account_id,
                 device_id: device.device_id(),
@@ -689,7 +692,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let checkpoint = self.app.rebuild_account_view(account_id)?;
+            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let target = prepared.core_authoring_target()?;
+            let checkpoint = prepared.checkpoint.checkpoint();
             let manifest = &checkpoint.snapshot.id_body.manifest;
             validate_device(manifest, device)?;
             if kind == FriendPrivateDecisionKind::Blocked
@@ -721,7 +726,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 close_intent = Some(begin_block_close(self.app, account_id, peer_account));
             }
 
-            let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
+            let descriptor = target.authoring_descriptor()?;
             let selector = SourceSelector {
                 account_id,
                 device_id: device.device_id(),
@@ -1125,6 +1130,8 @@ pub enum FriendPrivateDecisionError {
     Relationship(#[from] RelationshipStoreError),
     #[error(transparent)]
     Document(#[from] DocumentError),
+    #[error(transparent)]
+    CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
     #[error(transparent)]
     Publication(Box<PublicationError>),
     #[error(transparent)]

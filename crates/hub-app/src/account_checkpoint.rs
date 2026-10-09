@@ -113,10 +113,11 @@ impl<'app> AccountCheckpointUseCases<'app> {
         device: &DeviceKeyBundle,
         created_at_ms: u64,
     ) -> Result<Option<OperationId>, AccountCheckpointError> {
-        let descriptor = AccountDocumentDescriptor::account_core(selector.account_id)?;
         let actor = DocumentActor::new(device.device_id(), device.generation())?;
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let prepared = self.app.prepare_rebuilt_account_view(selector.account_id)?;
+            let target = prepared.core_authoring_target()?;
+            let descriptor = target.authoring_descriptor()?;
             if uncovered_activity_operations(&prepared.sources) == 0 {
                 return Ok(None);
             }
@@ -128,7 +129,8 @@ impl<'app> AccountCheckpointUseCases<'app> {
             let Some(checkpoint) = prepare_account_checkpoint(applied, &prepared.sources) else {
                 return Ok(None);
             };
-            self.app.recover_local_account_core_document(identity)?;
+            self.app
+                .recover_local_account_core_target(identity, &target)?;
             let manifest = &prepared.base.snapshot().id_body.manifest;
             let operation = build_operation(
                 device,
@@ -305,6 +307,8 @@ pub enum AccountCheckpointError {
     Documents(#[from] DocumentStoreError),
     #[error(transparent)]
     Document(#[from] DocumentError),
+    #[error(transparent)]
+    CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
     #[error(transparent)]
     Publication(Box<PublicationError>),
     #[error(transparent)]

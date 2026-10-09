@@ -173,6 +173,8 @@ pub(super) enum SpaceDirectoryError {
     #[error(transparent)]
     Document(#[from] DocumentError),
     #[error(transparent)]
+    CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
+    #[error(transparent)]
     Publication(Box<PublicationError>),
     #[error(transparent)]
     Rebuild(#[from] RebuildAccountViewError),
@@ -647,7 +649,6 @@ impl ScopedRoomUseCases {
             .local_identity()?
             .ok_or(ScopedRoomError::AccountNotInitialized)?;
         let account_id = identity.account_id();
-        let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
         let selector = SourceSelector {
             account_id,
             device_id: device.device_id(),
@@ -657,7 +658,10 @@ impl ScopedRoomUseCases {
         let mut published = 0;
         let mut retries = 0;
         while published < records.len() {
-            let reduction = self.app.rebuild_account_reduction(account_id)?;
+            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let target = prepared.core_authoring_target()?;
+            let descriptor = target.authoring_descriptor()?;
+            let reduction = &prepared.base;
             let manifest = &reduction.snapshot().id_body.manifest;
             let active = manifest
                 .id_body
@@ -694,7 +698,8 @@ impl ScopedRoomUseCases {
                 }
                 continue;
             }
-            self.app.recover_local_account_core_document(identity)?;
+            self.app
+                .recover_local_account_core_target(identity, &target)?;
             let operation = sign_directory_record(
                 device,
                 manifest.manifest_id,
