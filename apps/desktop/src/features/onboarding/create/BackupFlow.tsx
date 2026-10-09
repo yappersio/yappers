@@ -13,6 +13,7 @@ import { EyeOff } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { isIosRuntime } from "../../../shared/platform/iosOnboardingScroll";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../../shared/ui/primitive/HubCallout";
 import { HubField } from "../../../shared/ui/primitive/HubField";
@@ -60,7 +61,8 @@ export function BackupReveal({
   phrase: readonly string[];
   onWrittenDown(): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
+  const ios = isIosRuntime();
   const copy = messages.onboarding;
   const [hidden, setHidden] = useState(false);
   const recovery = useRecoveryWordsActions(useMemo(() => phrase.join(" "), [phrase]));
@@ -75,10 +77,11 @@ export function BackupReveal({
         <>
           <HubButton
             icon={<EyeOff aria-hidden="true" size={18} />}
+            aria-label={ios ? copy.hideWords : undefined}
             pressed={hidden}
             onClick={() => setHidden((current) => !current)}
           >
-            {copy.hideWords}
+            {ios ? (locale === "tr" ? "Gizle" : "Hide") : copy.hideWords}
           </HubButton>
           <RecoveryWordsButtons actions={recovery} />
           <HubButton variant="primary" size="lg" onClick={onWrittenDown}>

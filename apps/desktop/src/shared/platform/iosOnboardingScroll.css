@@ -7,3 +7,16 @@
 :root[data-ios-runtime] .hub-scope-onboarding-card.hub-part-root {
   min-block-size: 0;
 }
+
+/* Compact utility actions keep their labels on one line; the primary keeps its full row. */
+:root[data-ios-runtime] .hub-scope-onboarding-card[data-step="backup"]
+  .hub-scope-onboarding-card.hub-part-actions > .hub-scope-button:not(:last-child) {
+  padding-inline: 8px;
+  gap: 4px;
+}
+
+:root[data-ios-runtime] .hub-scope-onboarding-card[data-step="backup"]
+  .hub-scope-onboarding-card.hub-part-actions .hub-scope-button:is(.hub-part-label, .hub-part-done-label) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}

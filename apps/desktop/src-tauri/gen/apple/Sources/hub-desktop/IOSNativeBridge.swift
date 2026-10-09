@@ -44,6 +44,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   private var pendingClicks: [[String: Any]] = []
 
   static func install(on view: WKWebView, cachePath: String) {
+    view.scrollView.contentInsetAdjustmentBehavior = .never
     if current?.webView === view { return }
     let bridge = IOSNativeBridge(view: view, cachePath: cachePath)
     current = bridge
