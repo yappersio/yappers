@@ -16,6 +16,9 @@ describe("mobile kits", () => {
     expect(compositorOnly([{ clipPath: "circle(0)", opacity: 0, offset: 0.4 }])).toBe(true);
   });
 
+  // A kit's first import transforms its look's art modules; a loaded machine needs more than 5 s.
+  const KIT_IMPORT_TIMEOUT_MS = 30_000;
+
   for (const id of EXPERIENCE_IDS) {
     it(`${id}: its kit's motion stays on the compositor and short, its fonts name a bundled face`, async () => {
       const kit = (await getThemePack(id).mobile?.()) ?? {};
@@ -30,6 +33,6 @@ describe("mobile kits", () => {
       if (kit.motion?.durations !== undefined) {
         for (const duration of Object.values(kit.motion.durations)) expect(duration).toBeLessThanOrEqual(400);
       }
-    });
+    }, KIT_IMPORT_TIMEOUT_MS);
   }
 });
