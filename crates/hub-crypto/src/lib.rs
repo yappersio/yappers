@@ -32,6 +32,7 @@ pub mod error;
 pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
+pub mod local_history;
 pub mod local_message;
 pub mod outbox_payload;
 pub mod pairing;

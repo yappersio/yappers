@@ -110,7 +110,9 @@ mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
 };
+mod parked_history;
 mod parked_unknown;
+pub use parked_history::{ParkedHistoryCursor, ParkedHistoryPage, PreparedParkedHistory};
 pub use parked_unknown::{
     MAX_PARKED_UNKNOWN_PER_PEER, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey,
 };

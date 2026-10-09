@@ -40,18 +40,22 @@ pub enum ParkedUnknownCategory {
     /// A DM packet whose content type or schema version this build does not
     /// know: its envelope as received.
     DirectMessageContent,
+    /// Device-sealed exact sibling DM-history entry.
+    DirectMessageHistory,
 }
 
 impl ParkedUnknownCategory {
     const fn code(self) -> u8 {
         match self {
             Self::DirectMessageContent => 1,
+            Self::DirectMessageHistory => 2,
         }
     }
 
     const fn from_code(code: u8) -> Option<Self> {
         match code {
             1 => Some(Self::DirectMessageContent),
+            2 => Some(Self::DirectMessageHistory),
             _ => None,
         }
     }
@@ -68,7 +72,7 @@ pub struct ParkedUnknownKey {
 }
 
 impl ParkedUnknownKey {
-    fn encode(&self) -> [u8; KEY_BYTES] {
+    pub(crate) fn encode(&self) -> [u8; KEY_BYTES] {
         let mut key = [0_u8; KEY_BYTES];
         key[..PREFIX_BYTES].copy_from_slice(&prefix(self.category, self.peer));
         key[PREFIX_BYTES..PREFIX_BYTES + 8].copy_from_slice(&self.parked_at_ms.to_be_bytes());
@@ -123,7 +127,7 @@ fn prefix_range(prefix: [u8; PREFIX_BYTES]) -> ([u8; KEY_BYTES], [u8; KEY_BYTES]
     (start, end)
 }
 
-fn encode_value(format_level: u32, bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_value(format_level: u32, bytes: &[u8]) -> Vec<u8> {
     let mut value = Vec::with_capacity(4 + bytes.len());
     value.extend_from_slice(&format_level.to_be_bytes());
     value.extend_from_slice(bytes);
@@ -213,7 +217,8 @@ impl Store {
             let Ok(key) = ParkedUnknownKey::decode(key.value()) else {
                 continue;
             };
-            if let Some((level, bytes)) = decode_value(value.value())
+            if key.category == ParkedUnknownCategory::DirectMessageContent
+                && let Some((level, bytes)) = decode_value(value.value())
                 && level < format_level
             {
                 rows.push(ParkedUnknown {
@@ -239,6 +244,9 @@ impl Store {
             for entry in table.iter()? {
                 let (key, value) = entry?;
                 if key.value() == MARKER_KEY.as_slice() {
+                    continue;
+                }
+                if key.value().first() == Some(&2) {
                     continue;
                 }
                 let decoded = ParkedUnknownKey::decode(key.value())

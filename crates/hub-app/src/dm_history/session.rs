@@ -275,6 +275,40 @@ pub(super) async fn run(
                         Err(error) => return Err(error.into()),
                     }
                 }
+                let admitted_at_ms = u64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|_| DmHistoryError::Identity)?
+                        .as_millis(),
+                )
+                .map_err(|_| DmHistoryError::Identity)?;
+                let mut parked = Vec::new();
+                for entry in page.entries.as_slice() {
+                    if matches!(
+                        entry.decode(),
+                        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+                    ) {
+                        authorization::revalidate(app, identity, device, &context)?;
+                        parked.push(hub_store::PreparedParkedHistory::new(
+                            device,
+                            hub_crypto::local_history::LocalHistoryScope {
+                                account: identity.account_id(),
+                                local_device: identity.device_id(),
+                                local_generation: identity.device_generation(),
+                                sibling_device: context.peer_device_id(),
+                                sibling_generation: context.peer_device_generation(),
+                                sibling_endpoint: context.authenticated_endpoint_id(),
+                                log_id: remote.log_id,
+                                seq: entry.seq,
+                                peer: entry.peer,
+                            },
+                            entry,
+                            admitted_at_ms,
+                            hub_core::FORMAT_LEVEL,
+                            &mut hub_crypto::OsEntropy,
+                        )?);
+                    }
+                }
                 for entry in page.entries.as_slice() {
                     authorization::revalidate(app, identity, device, &context)?;
                     if admission::apply(app, identity, device, &context, entry, endpoint).await? {
@@ -292,12 +326,16 @@ pub(super) async fn run(
                     }
                 }
                 authorization::revalidate(app, identity, device, &context)?;
-                report.cursor = app.store().message_archive().record_history_cursor(
+                let commit_authority = app.validated_sync_frontier(&context)?;
+                report.cursor = app.store().park_history_and_record_cursor(
                     identity.account_id(),
                     context.peer_device_id(),
                     context.peer_device_generation(),
                     remote.log_id,
                     page.next_seq,
+                    &identity,
+                    &commit_authority,
+                    parked,
                 )?;
                 report.imported_entries += page.entries.as_slice().len() as u32;
                 report.pages_received += 1;

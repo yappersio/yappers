@@ -224,6 +224,16 @@ pub struct PeerCommitAuthority {
 }
 
 impl PeerCommitAuthority {
+    pub(crate) fn matches_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        account: AccountId,
+    ) -> Result<bool, crate::GovernanceStoreError> {
+        Ok(
+            crate::governance::persisted_frontier_in_write(write, account)?
+                == self.governance_frontier,
+        )
+    }
     pub fn new(governance_frontier: Vec<GovernanceOpId>) -> Result<Self, DocumentStoreError> {
         validate_expected_governance_frontier(&governance_frontier)?;
         Ok(Self {

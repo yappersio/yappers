@@ -785,32 +785,14 @@ impl MessageArchiveRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        let key = history_cursor_key(account_id, device_id);
-        let mut cursors = write
-            .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
-            .map_err(StoreError::from)?;
-        let stored = cursors
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| decode_history_cursor(value.value()))
-            .transpose()?;
-        let seq = match stored {
-            Some(stored)
-                if stored.device_generation == device_generation && stored.log_id == log_id =>
-            {
-                stored.seq.max(seq)
-            }
-            _ => seq,
-        };
-        let cursor = StoredHistoryCursor {
+        let seq = record_cursor_in_write(
+            &write,
+            account_id,
+            device_id,
             device_generation,
             log_id,
             seq,
-        };
-        cursors
-            .insert(key.as_slice(), encode_history_cursor(cursor).as_slice())
-            .map_err(StoreError::from)?;
-        drop(cursors);
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(seq)
     }
@@ -824,4 +806,42 @@ fn validate_history_cursor(
         return Err(MessageArchiveStoreError::InvalidHistoryRequest);
     }
     Ok(())
+}
+
+pub(crate) fn record_cursor_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    log_id: DmHistoryLogId,
+    seq: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    validate_history_cursor(device_generation, log_id)?;
+    let key = history_cursor_key(account_id, device_id);
+    let mut cursors = write
+        .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
+        .map_err(StoreError::from)?;
+    let stored = cursors
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_history_cursor(value.value()))
+        .transpose()?;
+    let seq = match stored {
+        Some(stored)
+            if stored.device_generation == device_generation && stored.log_id == log_id =>
+        {
+            stored.seq.max(seq)
+        }
+        _ => seq,
+    };
+    let cursor = StoredHistoryCursor {
+        device_generation,
+        log_id,
+        seq,
+    };
+    cursors
+        .insert(key.as_slice(), encode_history_cursor(cursor).as_slice())
+        .map_err(StoreError::from)?;
+    drop(cursors);
+    Ok(seq)
 }

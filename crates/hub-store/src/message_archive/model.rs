@@ -695,6 +695,8 @@ impl GlobalUsage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageArchiveStoreError {
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
     #[error("reaction target is unavailable in this conversation")]
     ReactionTargetUnavailable,
     #[error("twenty active emoji are already held for this actor and target")]
