@@ -120,6 +120,9 @@ mod governance;
 #[cfg(test)]
 mod governance_tests;
 mod mirror_grants;
+mod mirror_custody_proof;
+pub(crate) use mirror_custody_proof::CachedMirrorRepository;
+
 // ADR 0055 plan slice S35: the Space's history policy for new members.
 mod history;
 #[cfg(test)]

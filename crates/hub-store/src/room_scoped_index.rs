@@ -917,7 +917,7 @@ pub enum RoomScopedIndexTable {
 }
 
 impl RoomScopedIndexTable {
-    fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
+    pub(crate) fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
         match self {
             Self::ChainPositions => CHAIN_POSITIONS,
             Self::LaneAnchors => LANE_ANCHORS,
