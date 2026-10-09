@@ -46,12 +46,29 @@ const MNEMONIC: &str =
 fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
     use automerge::{ActorId, transaction::CommitOptions};
     use std::{fmt::Write as _, sync::Arc, time::Instant};
+    fn crash_marker(message: &str) {
+        use std::io::Write as _;
+        // Direct stderr bypasses libtest's captured output, which dies with an AV.
+        let mut stderr = std::io::stderr().lock();
+        writeln!(stderr, "R03_CRASH_DIAGNOSTIC {message}").unwrap();
+        stderr.flush().unwrap();
+    }
+    let crash_evidence = std::env::var_os("IROH_R03_CRASH_EVIDENCE_DIR")
+        .map(std::path::PathBuf::from)
+        .map(|directory| {
+            let directory = directory.join(format!("matrix-{}", std::process::id()));
+            std::fs::create_dir_all(&directory).unwrap();
+            crash_marker(&format!("evidence={}", directory.display()));
+            directory
+        });
     let mut report = String::from(
         "# R03 document-session history matrix\n\nThese are real authenticated document-session operations. Transport/audio/CPU-lane measurements are a separate attached scenario; wall time here is not CPU time.\n\n|changes|signed operations|bytes|siblings|cache|case|wall us|load-decodes|candidate-decodes|payload copies|serialized bytes|actual decoded changes|actual decoded operations|full fallback|\n|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for changes in [1_000usize, 10_000, 100_000] {
         for siblings in [1usize, 4] {
             for cached in [false, true] {
+                let cell = format!("changes={changes} siblings={siblings} cached={cached}");
+                crash_marker(&format!("{cell} phase=begin"));
                 let root = AccountMnemonic::import(MNEMONIC)
                     .unwrap()
                     .derive_root_signing_key()
@@ -122,6 +139,17 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     raw.empty_change(CommitOptions::default());
                 }
                 let bytes = raw.save_nocompress();
+                if let Some(directory) = &crash_evidence {
+                    std::fs::write(
+                        directory.join(format!("{changes}-{siblings}-{cached}-initial.automerge")),
+                        &bytes,
+                    )
+                    .unwrap();
+                }
+                crash_marker(&format!(
+                    "{cell} phase=initial-cold-extract bytes={}",
+                    bytes.len()
+                ));
                 assert!(
                     bytes.len() <= 16 * 1024 * 1024,
                     "actual lawful history must fit existing byte cap"
@@ -143,6 +171,7 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                         .compare_and_replace(&stored, None, &heads, &bytes)
                         .unwrap();
                 }
+                crash_marker(&format!("{cell} phase=warm-exchange"));
                 let host = &apps[0];
                 let mut settled = Vec::new();
                 for index in 1..=siblings {
@@ -221,6 +250,19 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                         .unwrap();
                     delta.commit();
                     let bytes = delta.save_nocompress();
+                    if let Some(directory) = &crash_evidence {
+                        std::fs::write(
+                            directory.join(format!(
+                                "{changes}-{siblings}-{cached}-delta-{index}.automerge"
+                            )),
+                            &bytes,
+                        )
+                        .unwrap();
+                    }
+                    crash_marker(&format!(
+                        "{cell} phase=delta-persist worker={index} bytes={}",
+                        bytes.len()
+                    ));
                     let mut heads = delta
                         .get_heads()
                         .into_iter()
@@ -247,6 +289,9 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                             let devices = &devices;
                             let apps = &apps;
                             scope.spawn(move || {
+                                crash_marker(&format!(
+                                    "changes={changes} siblings={siblings} cached={cached} worker={index} phase=delta-exchange-begin"
+                                ));
                                 let mut local = r03_open_measurement_session(
                                     &apps[0],
                                     &devices[0],
@@ -264,6 +309,9 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                                     manifest_id,
                                 );
                                 exchange_until_idle(&mut local, &mut remote);
+                                crash_marker(&format!(
+                                    "changes={changes} siblings={siblings} cached={cached} worker={index} phase=delta-exchange-end"
+                                ));
                             })
                         })
                         .collect::<Vec<_>>();
@@ -278,6 +326,10 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     .get(account, descriptor.document_id)
                     .unwrap()
                     .unwrap();
+                crash_marker(&format!(
+                    "{cell} phase=result-cold-extract bytes={}",
+                    result.bytes.len()
+                ));
                 let (result, _) = hub_app::sync::SignedOpDocument::extract_saved(
                     descriptor.clone(),
                     &result.bytes,
@@ -322,6 +374,7 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     after.candidate_full_fallbacks - before.candidate_full_fallbacks
                 )
                 .unwrap();
+                crash_marker(&format!("{cell} phase=end"));
             }
         }
     }
