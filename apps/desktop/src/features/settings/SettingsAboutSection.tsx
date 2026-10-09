@@ -12,6 +12,7 @@ import emojiNotices from "../../shared/emoji/EMOJI-NOTICES.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { SettingsDiagnostics } from "./SettingsDiagnostics";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
+import { SettingsWindowsStartup } from "./SettingsWindowsStartup";
 
 /**
  * Design-system 10.12.10: local projection facts, then the diagnostics a bug
@@ -48,6 +49,7 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
         </dl>
       </SettingsGroup>
       <SettingsDiagnostics />
+      <SettingsWindowsStartup />
       <SettingsGroup title={text.fontsTitle}>
         <HubDisclosure
           open={licensesOpen}

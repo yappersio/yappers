@@ -14,6 +14,7 @@ pub(crate) struct StartupGuard {
     file: Mutex<Option<File>>,
     data_dir: std::path::PathBuf,
     store_notice: Option<crate::startup_notice_commands::StartupStoreNotice>,
+    pub(crate) migration: Option<crate::data_migration::Migration>,
 }
 
 impl StartupGuard {
@@ -38,13 +39,78 @@ pub(crate) enum SingleInstanceError {
 pub(crate) fn prepare_context<R: Runtime>(
     context: &mut Context<R>,
 ) -> Result<StartupGuard, SingleInstanceError> {
-    let resolved = DataDir::resolve_with_notice(None)?;
+    #[cfg(windows)]
+    for variable in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(variable) {
+            let base = std::path::PathBuf::from(base);
+            let _ = crate::data_migration::migrate(
+                &base.join("computer.iroh.hub"),
+                &base.join("io.yappers.app"),
+            );
+        }
+    }
+    let preferred = crate::data_migration::default_store_path();
+    let legacy = preferred
+        .as_ref()
+        .and_then(|path| path.parent().and_then(Path::parent))
+        .map(|base| base.join("IrohHub"));
+    // Save the canonical legacy path before renaming it: the old WebView identifier
+    // includes its hash. Explicit paths stay explicit, including their browser profile.
+    let legacy_canonical = legacy.as_ref().and_then(|path| {
+        std::fs::canonicalize(path).ok().or_else(|| {
+            path.parent()
+                .and_then(|base| std::fs::canonicalize(base).ok())
+                .map(|base| base.join("IrohHub"))
+        })
+    });
+    let mut migration = legacy
+        .as_ref()
+        .zip(preferred.as_ref())
+        .map(|(old, new)| crate::data_migration::migrate(old, new));
+    let resolved =
+        DataDir::resolve_with_notice(migration.as_ref().map(|migration| migration.path.as_path()))
+            .inspect_err(|_| {
+                if let Some(migration) = migration.as_mut() {
+                    migration.rollback();
+                }
+            })?;
     let data_dir = resolved.data_dir.clone();
-    let mut guard = acquire_startup_lock(&data_dir)?;
+    let mut guard = acquire_startup_lock(&data_dir).inspect_err(|_| {
+        if let Some(migration) = migration.as_mut() {
+            migration.rollback();
+        }
+    })?;
     guard.store_notice =
         crate::startup_notice_commands::StartupStoreNotice::from_resolution(&resolved);
+    guard.migration = migration;
     let base_identifier = context.config().identifier.clone();
-    context.config_mut().identifier = scoped_identifier(&base_identifier, data_dir.path());
+    let identifier = scoped_identifier(&base_identifier, data_dir.path());
+    #[cfg(windows)]
+    {
+        let old_identifier = scoped_identifier(
+            "computer.iroh.hub",
+            legacy_canonical.as_deref().unwrap_or(data_dir.path()),
+        );
+        // Tauri's runtime uses the scoped identifier for all three paths. On Windows
+        // config/data both use Roaming, local data (including WebView2) uses Local.
+        for variable in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(variable) {
+                let base = std::path::PathBuf::from(base);
+                let browser = crate::data_migration::migrate(
+                    &base.join(&old_identifier),
+                    &base.join(&identifier),
+                );
+                if variable == "LOCALAPPDATA" {
+                    for window in &mut context.config_mut().app.windows {
+                        window.data_directory = Some(browser.path.clone());
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = legacy_canonical;
+    context.config_mut().identifier = identifier;
     Ok(guard)
 }
 
@@ -61,6 +127,7 @@ fn acquire_startup_lock(data_dir: &DataDir) -> Result<StartupGuard, SingleInstan
         file: Mutex::new(Some(file)),
         data_dir: data_dir.path().to_path_buf(),
         store_notice: None,
+        migration: None,
     })
 }
 

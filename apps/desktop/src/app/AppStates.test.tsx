@@ -23,7 +23,7 @@ describe("startup schema rejection", () => {
     const markup = startupError("store_schema_reset_required");
     expect(markup).toContain("This version can\u2019t open your data");
     expect(markup).toContain("Your account and files have been kept.");
-    expect(markup).toContain("Quit Hub");
+    expect(markup).toContain("Quit Yappers");
     expect(markup).toContain("store_schema_reset_required");
     expect(markup).not.toContain("<button");
   });
@@ -50,7 +50,7 @@ describe("startup loading", () => {
     expect(markup).toContain('role="status"');
     expect(markup).toContain('aria-busy="true"');
     expect(markup).not.toContain("data-shown");
-    expect(markup).not.toContain("Opening Hub");
+    expect(markup).not.toContain("Opening Yappers");
     expect(markup).not.toContain('data-scope="onboarding-card"');
   });
 });

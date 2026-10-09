@@ -1,6 +1,6 @@
 export const commonMessages = {
-  appName: "Hub",
-  appMark: "H",
+  appName: "Yappers",
+  appMark: "Y",
   close: "Close",
   back: "Back",
   save: "Save",

@@ -1,0 +1,11 @@
+:host { all: initial; position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; background: #171e3b; color: #f5f6fb; }
+button { all: unset; display: grid; grid-auto-rows: min-content; align-content: center; place-items: center; gap: 18px; width: 100%; height: 100%; cursor: pointer; }
+button:focus-visible { outline: 2px solid #ff8f52; outline-offset: -8px; }
+.mark { width: 128px; height: 128px; }
+.name { font: 600 28px "Segoe UI", sans-serif; }
+.ym { --ym-grad-d: url(#ym-gd-intro); --ym-grad-v: url(#ym-gv-intro); --ym-pivot-up: 86.97px 37.81px; --ym-pivot-low: 93.76px 73.21px; }
+.ym-star:nth-child(1) { transform-origin: 40px 50px; }
+.ym-star:nth-child(2) { transform-origin: 31px 75px; }
+.ym-star:nth-child(3) { transform-origin: 55px 87px; }
+.ym-star:nth-child(4) { transform-origin: 70px 70px; }
+@media (prefers-reduced-motion: reduce) { .ym * { animation: none !important; } }

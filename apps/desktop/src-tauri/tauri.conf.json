@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Hub",
+  "productName": "Yappers",
   "version": "0.1.0",
-  "identifier": "computer.iroh.hub",
+  "identifier": "io.yappers.app",
   "build": {
     "beforeDevCommand": "npm run dev:web",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Hub",
+        "title": "Yappers",
         "width": 1060,
         "height": 720,
         "minWidth": 720,
@@ -35,6 +35,25 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
+    "publisher": "Yappers",
+    "licenseFile": "installer/terms-en.txt",
+    "useLocalToolsDir": true,
+    "windows": {
+      "nsis": {
+        "languages": ["English"],
+        "displayLanguageSelector": false,
+        "installMode": "both",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "uninstallerHeaderImage": "installer/header.bmp",
+        "startMenuFolder": "Yappers",
+        "customLanguageFiles": { "English": "installer/English.nsh" },
+        "installerHooks": "installer/yappers-pages.nsh",
+        "template": "installer/installer.nsi"
+      }
+    },
     "resources": {
       "operator/": ""
     }
