@@ -1,4 +1,5 @@
 import { animate } from "motion";
+import { activeMobileMotion } from "../shared/theme/mobileKit";
 
 export function mobileReducedMotion(): boolean {
   return document.documentElement.dataset.hubMotion === "reduced" ||
@@ -13,8 +14,9 @@ export function settleMobileSpring(from: number, to: number, velocity: number,
     complete();
     return { stop() {} };
   }
+  const { stiffness, damping, mass } = activeMobileMotion().spring;
   return animate(from, to, {
-    type: "spring", stiffness: 480, damping: 42, mass: 0.8,
+    type: "spring", stiffness, damping, mass,
     velocity: velocity * 1000, restDelta: 0.25, restSpeed: 1,
     onUpdate: update, onComplete: complete,
   });

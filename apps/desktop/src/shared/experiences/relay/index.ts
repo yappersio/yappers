@@ -46,6 +46,7 @@ export const relayPack = definePack({
     };
   },
   previewArt: PreviewArt,
+  mobile: () => import("./mobile").then((module) => module.relayMobileKit),
   // The concept's #voice keeps the session's context column (link map, peers).
   voiceContext: "session",
 });

@@ -37,6 +37,7 @@ export const nightPack = definePack({
   decor: () => import("./decor").then((module) => module.nightDecor),
   portals,
   previewArt: PreviewArt,
+  mobile: () => import("./mobile").then((module) => module.nightMobileKit),
   // The mockup keeps the Space's own column (the Peers panel) beside a voice channel's stage.
   voiceContext: "space",
 });

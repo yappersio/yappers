@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+
+import { EXPERIENCE_IDS } from "./experiences";
+import { DEFAULT_MOBILE_MOTION, compositorOnly } from "./mobileKit";
+import { getThemePack } from "./packRegistry";
+
+describe("mobile kits", () => {
+  it("the generic motion animates only transform and opacity", () => {
+    for (const keyframes of [DEFAULT_MOBILE_MOTION.push, DEFAULT_MOBILE_MOTION.pop, DEFAULT_MOBILE_MOTION.tab]) {
+      expect(compositorOnly(keyframes)).toBe(true);
+    }
+  });
+
+  it("refuses layout and paint properties", () => {
+    expect(compositorOnly([{ left: "0px" }, { left: "10px" }])).toBe(false);
+    expect(compositorOnly([{ clipPath: "circle(0)", opacity: 0, offset: 0.4 }])).toBe(true);
+  });
+
+  for (const id of EXPERIENCE_IDS) {
+    it(`${id}: its kit's motion stays on the compositor and short, its fonts name a bundled face`, async () => {
+      const kit = (await getThemePack(id).mobile?.()) ?? {};
+      for (const key of ["push", "pop", "tab", "sheet"] as const) {
+        const keyframes = kit.motion?.[key];
+        if (keyframes !== undefined) expect(compositorOnly(keyframes), `${id} ${key}`).toBe(true);
+      }
+      for (const [name, value] of Object.entries(kit.fonts ?? {})) {
+        expect(name.startsWith("--"), name).toBe(true);
+        expect(value.includes('"Hub Bahnschrift"') || value.includes('"Monda"'), `${id} ${name}`).toBe(true);
+      }
+      if (kit.motion?.durations !== undefined) {
+        for (const duration of Object.values(kit.motion.durations)) expect(duration).toBeLessThanOrEqual(400);
+      }
+    });
+  }
+});

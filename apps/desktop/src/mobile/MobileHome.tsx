@@ -11,6 +11,8 @@ import { useDmSummaries } from "../features/messages/useDmSummaries";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
+import { homePlace } from "../app/shell/spaceTravel";
+import { useMobileSlot } from "../shared/theme/mobileKit";
 import { MobileFriendCode } from "./MobileFriendCode";
 import { useMobileHomeSpaces } from "./useMobileHomeSpaces";
 import { useMobileHomeCopy } from "./mobileHomeCopy";
@@ -30,8 +32,8 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
   const pending = countIncomingFriendRequests(contacts);
   const unread = useMobileHomeSpaces(accountId);
   const state = productLocationState(accountId);
-  return <div className="mobile-home">
-    <header className="mobile-home-profile">
+  const HomeHero = useMobileSlot("MobileHomeHero");
+  const greeting = <header className="mobile-home-profile">
       <HubAvatar seed={accountId} name={profile?.displayName ?? messages.home.setUpProfileTitle} size="lg" standalone={false} />
       <div><p className="mobile-home-caption">{messages.home.greetingLead(period)}</p>
         <h1 dir="auto">{profile?.displayName ?? messages.home.setUpProfileTitle}</h1>
@@ -39,7 +41,9 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
       </div>
       <HubIconButton label={messages.profile.editProfile} icon={<PenLine size={20} />} data-focus-origin="profile-trigger"
         onClick={() => void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" })} />
-    </header>
+    </header>;
+  return <div className="mobile-home" data-kit-hero={HomeHero ? "" : undefined}>
+    {HomeHero ? <HomeHero place={homePlace()}>{greeting}</HomeHero> : greeting}
     {pending > 0 && <Link className="mobile-home-request" to={productRoutePaths.people} state={state}>
       <span><strong>{copy.requests(pending)}</strong><small>{copy.review}</small></span><ChevronRight aria-hidden="true" size={20} />
     </Link>}

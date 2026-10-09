@@ -59,6 +59,7 @@ import {
   productRoutePaths,
 } from "../router/routeDescriptors";
 import { spaceTravelSound } from "./spaceTravelSound";
+import { playMobileSpaceSwitch } from "../../mobile/mobileSpaceSwitch";
 
 export interface SpaceTravelTarget {
   spaceId: string;
@@ -362,7 +363,15 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
           ?? (entry?.kind === "channels" ? landingChannel(target.spaceId, entry.channels) : null);
         const route = channelId === null
           ? buildSpaceRoute(target.spaceId) : buildSpaceChannelRoute(target.spaceId, channelId);
-        void go(route, { state: productLocationState(accountId) });
+        const arrive = () => void go(route, { state: productLocationState(accountId) });
+        // The look's switch plays only when the landing channel is known, so it never covers a
+        // Space's own route; then the travel sound plays with it.
+        const space = cachedSpaces().find((candidate) => candidate.spaceId === target.spaceId);
+        const switched = channelId !== null && space !== undefined && spaceIdOfPath(pathname) !== target.spaceId &&
+          playMobileSpaceSwitch({ spaceId: target.spaceId, label: space.name, place: placeOfSpace(target.spaceId) },
+            target.origin ?? null, route, arrive);
+        if (switched) uiSound(spaceTravelSound(cachedSpaces(), spaceIdOfPath(pathname), target.spaceId));
+        else arrive();
         return;
       }
       if (spaceIdOfPath(pathname) === target.spaceId) {

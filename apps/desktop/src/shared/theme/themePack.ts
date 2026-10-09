@@ -15,6 +15,7 @@ import type { ComponentType } from "react";
 
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DecorKit, EmptyArtKind } from "./decorSlots";
+import type { MobileKit } from "./mobileKit";
 import type { ExperienceId, LookId } from "./experiences";
 
 /** The look-independent description of a place (11.4); completed by P1D. */
@@ -177,6 +178,13 @@ export interface ThemePack<L extends LookId = LookId> {
   portals: () => Promise<PortalKit>;
   /** The picker miniature: eager, inline SVG of at most 150 nodes coloured by tokens (11.9). */
   previewArt: ComponentType<{ look: L }>;
+  /**
+   * The picker miniature on a phone: the phone shell in small, eager like `previewArt`; without
+   * one the picker draws the shared phone miniature in the look's colours.
+   */
+  phonePreviewArt?: ComponentType<{ look: L }>;
+  /** The phone's kit (shared/theme/mobileKit.ts): lazy, loaded only in the mobile runtime. */
+  mobile?: () => Promise<MobileKit>;
   /**
    * What the context column shows beside a voice channel's stage, as the
    * experience's concept does (design-system 10.3): the voice session

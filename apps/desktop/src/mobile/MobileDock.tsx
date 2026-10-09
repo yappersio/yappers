@@ -37,7 +37,7 @@ function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
       onPointerDown={down} onPointerMove={event => { if (start.current && Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) > 10) cancel(); }}
       onPointerUp={cancel} onPointerCancel={cancel} onPointerLeave={cancel}
       onClick={event => { cancel(); if (suppress.current) { suppress.current = false; return; } bindings.onClick(event); }}>
-      {item.kind === "space" ? <MobileSpaceArt item={item} /> : item.kind === "group"
+      {item.kind === "space" ? <MobileSpaceArt item={item} current={Boolean(bindings["aria-current"])} /> : item.kind === "group"
         ? <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={32} spaces={item.children} />
         : item.kind === "create" ? <Plus size={24} aria-hidden="true" /> : <LogIn size={24} aria-hidden="true" />}
       {(item.kind === "space" || item.kind === "group") && item.unread !== null && item.unread > 0 && <span className="mobile-dock-badge" aria-hidden="true">{item.unread > 99 ? "99+" : item.unread}</span>}

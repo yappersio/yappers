@@ -1,6 +1,7 @@
 import { Activity, Profiler, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { UNSAFE_LocationContext, useLocation, useOutlet } from "react-router";
 import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../app/shell/RegionSlots";
+import { activeMobileMotion } from "../shared/theme/mobileKit";
 
 const tabPaths = new Set(["/home", "/messages", "/messages/classic", "/spaces", "/activity"]);
 type Entry = { key: string; outlet: ReactNode; location: React.ContextType<typeof UNSAFE_LocationContext>; hosts: RegionHosts };
@@ -49,11 +50,14 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
       const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
       animation.current?.cancel();
       if (previous.current && !reduced) {
-        const from = tabPaths.has(path) ? "translate3d(0,0,0)" : `translate3d(${pop.current ? "-20%" : "100%"},0,0)`;
-        animation.current = stage.animate([{ transform: from, opacity: tabPaths.has(path) ? .92 : 1 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
-          { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" });
+        // The applied look's mobile motion: a tab settles in place, a page pushes or pops.
+        const motion = activeMobileMotion();
+        const tab = tabPaths.has(path);
+        animation.current = stage.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push,
+          { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing });
       }
       previous.current = path; pop.current = false;
+      window.dispatchEvent(new CustomEvent("hub:mobile-route", { detail: path }));
     }
     return () => { if (stage) scrolls.current.set(scrollKey, stage.scrollTop); };
   }, [accountId, current.hosts, path, parent, placement, slot, scrollKey]);

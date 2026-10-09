@@ -31,7 +31,6 @@ import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../platform/mobileRuntime";
-import { MobilePreviewArt } from "../../mobile/MobilePreviewArt";
 import type { PickerChoice } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument, type AppearanceState } from "../../state/appearance/appearanceStore";
 import { HubSelect, type SelectOption } from "../ui/overlay/HubSelect";
@@ -149,9 +148,7 @@ export function ExperiencePickerView({
   const { messages } = useI18n();
   const copy = messages.appearance;
   const mobile = isMobileRuntime();
-  const windowArt = useDecor("PreviewArt");
-  // A phone shows each look as a phone, never as a desktop window.
-  const PreviewArt = mobile ? MobilePreviewArt : windowArt;
+  const PreviewArt = useDecor("PreviewArt");
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const warmed = useRef<ExperienceId | null>(null);
@@ -213,7 +210,8 @@ export function ExperiencePickerView({
       preview: (
         <span className={anatomyClass(undefined, "preview", `hub-look-${look}`)} data-hub-preview="" data-part="preview" data-look={look}>
           <span data-part="backdrop" className="hub-has-part hub-part-backdrop" />
-          <PreviewArt look={look} />
+          {/* A phone shows each look as a phone, never as a desktop window. */}
+          <PreviewArt look={look} form={mobile ? "phone" : "window"} />
           <SwitchAccentHost
             look={look}
             playKey={accents[experience]}

@@ -29,7 +29,7 @@
 :root[data-mobile-runtime] .mobile-menu-reactions button { display: grid; place-items: center; border: 0; border-radius: var(--hub-radius-control); background: var(--hub-surface-sunken); color: inherit; font-size: 24px; }
 :root[data-mobile-runtime] .mobile-menu-reactions button:active { background: var(--hub-surface-pressed); }
 :root[data-mobile-runtime] .mobile-menu-sheet { animation: hub-mobile-sheet-in var(--hub-motion-utility) var(--hub-ease-standard); }
-:root[data-mobile-runtime] .mobile-menu-sheet[data-dragging] { animation: none; }
+:root[data-mobile-runtime] .mobile-menu-sheet:is([data-dragging], [data-kit-motion]) { animation: none; }
 @keyframes hub-mobile-sheet-in { from { transform: translate3d(0, 100%, 0); } to { transform: translate3d(0, 0, 0); } }
 @media (prefers-reduced-motion: reduce) { :root[data-mobile-runtime] .mobile-menu-sheet { animation: none; } }
 :root[data-mobile-runtime][data-hub-motion="reduced"] .mobile-menu-sheet { animation: none; }

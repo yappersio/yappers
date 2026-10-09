@@ -18,6 +18,7 @@ import { MobileHeaderBack } from "./MobileHeaderBack";
 import { MobileVoiceControls } from "./MobileVoiceControls";
 import { useMobileCallElapsed } from "./useMobileCallElapsed";
 import { MobileSpaceArt } from "./MobileSpaceArt";
+import { useMobileSlot } from "../shared/theme/mobileKit";
 import { useSwitcherItems } from "../app/shell/SwitcherHost";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { useMobileAudio } from "./useMobileAudio";
@@ -57,7 +58,9 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
   const artItem=switcher.items.flatMap(item=>item.kind==="space"?[item]:item.kind==="group"?item.children:[]).find(item=>item.spaceId===spaceId);
   const others=participants.filter(person=>!person.isLocal);
   const count=others.length+(joined||local?1:0);
-  return <section className="mobile-voice-view" data-mobile-full-call-view="true">
+  const VoiceStage=useMobileSlot("MobileVoiceStage");
+  return <section className="mobile-voice-view" data-mobile-full-call-view="true" data-kit-stage={VoiceStage ? "" : undefined}>
+    {VoiceStage && artItem && <div className="mobile-voice-stage-art" aria-hidden="true"><VoiceStage place={artItem.place} participants={count}/></div>}
     <MobileHeaderBack onBack={()=>void navigate(productRoutePaths.spaces,{state:productLocationState(accountId)})}/>
     <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header"><strong dir="auto">{channelName}</strong></div></MobileHeaderPrimary>
     <div className="mobile-voice-body">

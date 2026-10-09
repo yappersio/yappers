@@ -154,7 +154,8 @@ export interface DecorSlotProps {
   OnboardingStage: OnboardingStageProps;
   HomeHero: HomeHeroProps;
   ContextCard: ContextCardProps;
-  PreviewArt: { look: LookId };
+  /** `form`: a desktop window (the default) or a phone. */
+  PreviewArt: { look: LookId; form?: "window" | "phone" };
 }
 
 export type DecorSlotName = keyof DecorSlotProps;
@@ -180,8 +181,8 @@ function NullDecor(): null {
 }
 
 /** Picker cards preview other experiences, so this slot dispatches on its `look` prop. */
-function PreviewArtSlot({ look }: { look: LookId }) {
-  const Art = previewArtFor(look);
+function PreviewArtSlot({ look, form }: { look: LookId; form?: "window" | "phone" }) {
+  const Art = previewArtFor(look, form);
   return <Art look={look} />;
 }
 

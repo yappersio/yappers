@@ -35,6 +35,14 @@
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-leading { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-trailing button { min-inline-size: 48px; min-block-size: 48px; }
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
+  /* A look's still backdrop (its mobile kit) behind Home and the Spaces list. */
+  .mobile-backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; contain: strict; }
+  .mobile-shell[data-backdrop] .mobile-stage-content { position: relative; z-index: 1; }
+  /* The layer a look's Space switch draws into (mobileSpaceSwitch.ts). */
+  .mobile-space-switch { position: fixed; inset: 0; z-index: var(--hub-layer-transition); overflow: hidden; contain: strict; }
+  .mobile-header-art { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+  .mobile-voice-view[data-kit-stage] { position: relative; isolation: isolate; }
+  .mobile-voice-stage-art { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; contain: strict; }
   .mobile-stage-content { display: flex; flex: 1; min-inline-size: 0; min-block-size: 0; overflow-y: auto; overscroll-behavior-y: contain; }
   .mobile-stage-content > * { min-inline-size: 0; inline-size: 100%; }
   .mobile-shell :is(.hub-scope-timeline.hub-part-viewport, .mobile-stage-content, .mobile-main-list, .mobile-nav-body, .mobile-context-body) {
@@ -75,7 +83,7 @@
   .mobile-drawer-scrim { position: absolute; inset: 0; background: var(--hub-surface-scrim); opacity: 0; pointer-events: none; z-index: var(--hub-layer-local-raised); transition: opacity var(--hub-motion-utility) var(--hub-ease-settle); }
   .mobile-shell:not([data-drawer="closed"]) .mobile-drawer-scrim { pointer-events: auto; }
   .mobile-drawer-scrim[data-dragging="true"] { transition: none; }
-  .mobile-dock { display: flex; flex-direction: column; align-items: center; gap: var(--hub-space-2); inline-size: 68px; flex: none; overflow-y: auto; padding: var(--hub-space-2); background: var(--hub-surface-sunken); }
+  .mobile-dock { display: flex; flex-direction: column; align-items: center; gap: var(--hub-space-2); inline-size: 68px; flex: none; overflow-y: auto; padding: var(--hub-space-2); background: var(--m-dock-surface); }
   .mobile-dock-rule { inline-size: 32px; border-top: 1px solid var(--hub-line-strong); margin-block: var(--hub-space-1); }
   .mobile-dock-space { display: grid; place-items: center; inline-size: 48px; min-block-size: 48px; padding: 0; border: 0; border-radius: var(--hub-radius-control); background: transparent; }
   .mobile-dock-space[aria-current] { outline: var(--hub-focus-width) solid var(--hub-accent); outline-offset: var(--hub-focus-offset); }

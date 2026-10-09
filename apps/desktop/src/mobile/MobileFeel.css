@@ -9,6 +9,12 @@
     --mobile-inset: 16px;
     --mobile-gap: 8px;
     --mobile-hit: 48px;
+    /* The --m-* contract: what a look's mobile kit may set (mobileTokens.test.ts). */
+    --m-header-h: 64px;
+    --m-card-radius: var(--hub-radius-control);
+    --m-card-surface: var(--hub-surface-reading-solid);
+    --m-tabbar-pad-top: 8px;
+    --m-dock-surface: var(--hub-surface-sunken);
     --hub-hit-min: var(--mobile-hit);
     --hub-type-body: var(--mobile-body);
     --hub-type-caption: var(--mobile-caption);

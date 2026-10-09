@@ -10,7 +10,8 @@ import type { HubMenuTrigger, HubMenuTriggerProps, HubContextMenuTargetProps } f
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../shared/ui/overlay/useLayerRoot";
 import "./MobileMenu.css";
-import { settleMobileSpring } from "./mobileSpring";
+import { mobileReducedMotion, settleMobileSpring } from "./mobileSpring";
+import { activeMobileMotion } from "../shared/theme/mobileKit";
 
 /** The existing menu model presented as touch controls, without replacing feature actions. */
 export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, id: suppliedId }: {
@@ -64,6 +65,15 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     opener, returnFocus: true, focusFallback,
   });
   useLayoutEffect(() => menuExclusivity.claim(close), []);
+  // A look's own sheet entry replaces the shell's CSS one.
+  useLayoutEffect(() => {
+    const motion = activeMobileMotion();
+    const element = surface.current;
+    if (motion.sheet === undefined || element === null || mobileReducedMotion()) return undefined;
+    element.dataset.kitMotion = "";
+    const entry = element.animate(motion.sheet, { duration: motion.durations.sheet, easing: motion.easing });
+    return () => entry.cancel();
+  }, []);
   function rows() { return Array.from(viewport.current?.querySelectorAll<HTMLElement>('[data-mobile-menu-row], [role="slider"]') ?? []); }
   useLayoutEffect(() => {
     typeahead.current = EMPTY_TYPEAHEAD;

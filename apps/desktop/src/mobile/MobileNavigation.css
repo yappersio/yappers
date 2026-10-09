@@ -2,7 +2,7 @@
 @layer hub.mobile {
   .mobile-shell[data-platform="mobile"] .mobile-tabs.mobile-navigation {
     position: relative; isolation: isolate; contain:paint; overflow:hidden; display: block; flex: none; min-block-size: 76px;
-    padding: 8px 12px calc(8px + var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)));
+    padding: var(--m-tabbar-pad-top) 12px calc(8px + var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)));
     border: 0; border-block-start: 1px solid var(--hub-line-strong); background: var(--hub-surface-nav-solid);
   }
   .mobile-navigation-bed { position:absolute; inset:4px 0 auto; block-size:8px; overflow:hidden; pointer-events:none; z-index:-1; }
@@ -18,7 +18,6 @@
   /* Turkish labels run long: one line, never an ellipsis. */
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { display: block; min-inline-size: 0; max-inline-size: 100%; font: 600 12px/18px var(--hub-font-ui); white-space: nowrap; overflow: visible; text-overflow: clip; overflow-wrap: normal; letter-spacing: 0; text-align: center; }
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-code { display: none; }
-  .mobile-navigation-glyph-pixel, .mobile-navigation-glyph-relay { display: none; }
   :root[data-mobile-keyboard="open"] .mobile-shell[data-platform="mobile"] .mobile-navigation { display: none; }
   :root[data-hub-motion="reduced"] .mobile-navigation-marker { transition: none; }
   @media (prefers-reduced-motion: reduce) { .mobile-navigation-marker { transition: none; } }
@@ -29,8 +28,6 @@
   .hub-exp-pixel .mobile-navigation-bed { background:linear-gradient(90deg,transparent 0 12px,var(--pixel-bar-5) 12px 14px,transparent 14px) 0 0 / 24px 6px repeat-x; opacity:.5; }
   .hub-exp-pixel .mobile-navigation-marker { inset-block: 1px 1px; border: 2px solid var(--pixel-roof-900); border-radius: 0; background: var(--pixel-cream); box-shadow: inset 0 -3px var(--hub-surface-sunken), 0 3px var(--pixel-roof-900); clip-path: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px), 0 4px, 4px 4px); }
   .hub-exp-pixel .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { color: var(--pixel-plate-ink); }
-  .hub-exp-pixel .mobile-navigation-glyph-default { display: none; }
-  .hub-exp-pixel .mobile-navigation-glyph-pixel { display: block; }
   .hub-exp-pixel .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font-family: var(--hub-font-display); letter-spacing: .02em; }
   .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-navigation { border-block-start: 1px solid var(--relay-line-lime); background: var(--hub-surface-chrome-solid); }
   .hub-exp-relay .mobile-navigation-track { gap: 0; }
@@ -39,8 +36,6 @@
   .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop:last-child { border-inline-end: 0; }
   .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { color: var(--hub-text-on-accent); }
   .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-code { display: block; position: absolute; inset-block-start: 4px; inset-inline-end: 6px; max-inline-size: 20px; font: 600 9px/12px var(--hub-font-mono); letter-spacing: .08em; opacity: .8; }
-  .hub-exp-relay .mobile-navigation-glyph-default { display: none; }
-  .hub-exp-relay .mobile-navigation-glyph-relay { display: block; }
   .hub-exp-relay .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font-family: var(--hub-font-display); font-stretch: 87.5%; text-transform: uppercase; letter-spacing: .06em; }
   .hub-exp-sky .mobile-navigation-marker { border-radius: 12px; box-shadow: inset 0 0 0 1px var(--hub-line-default); }
   .hub-exp-night .mobile-navigation-marker { border-radius: 6px; background: var(--hub-surface-selected); box-shadow: inset 0 0 0 1px var(--hub-accent), 0 0 12px var(--hub-accent-soft); }

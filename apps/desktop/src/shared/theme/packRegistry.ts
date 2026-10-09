@@ -14,10 +14,13 @@ import { nightPack } from "../experiences/night";
 import { pixelPack } from "../experiences/pixel";
 import { relayPack } from "../experiences/relay";
 import { skyPack } from "../experiences/sky";
+import { isMobileRuntime } from "../platform/mobileRuntime";
 import type { DecorKit } from "./decorSlots";
 import { LOOKS, type ExperienceId, type LookId } from "./experiences";
 import type { ArtKit, PackPalette, PortalKit, ThemePack } from "./themePack";
 import { isExperienceStyleReady, loadExperienceStyles } from "./experienceStyles";
+import { EMPTY_MOBILE_KIT, mobileKitStore } from "./mobileKit";
+import { PhonePreviewArt } from "./decor-defaults/PhonePreviewArt";
 import { createResourceLoader } from "./resourceLoader";
 
 /** The looks one experience has (`"sky-light" | "sky-dark"` for `"sky"`). */
@@ -46,9 +49,10 @@ export function packPalette(look: LookId): PackPalette {
   return packOfLook(look).palettes[look];
 }
 
-/** The eager picker miniature of the look's pack (design-system 11.9). */
-export function previewArtFor(look: LookId): ComponentType<{ look: LookId }> {
-  return packOfLook(look).previewArt;
+/** The eager picker miniature of the look's pack (design-system 11.9), as a window or a phone. */
+export function previewArtFor(look: LookId, form: "window" | "phone" = "window"): ComponentType<{ look: LookId }> {
+  const pack = packOfLook(look);
+  return form === "window" ? pack.previewArt : pack.phonePreviewArt ?? PhonePreviewArt;
 }
 
 const BAHNSCHRIFT = '600 16px "Hub Bahnschrift"';
@@ -102,13 +106,21 @@ const decorLoading = createResourceLoader(async (id: ExperienceId) => {
   return decor;
 });
 
-/** Layout components and styles must be ready before a look becomes visible. */
+// The phone's kit: only the mobile runtime fetches it, so no desktop graph holds it.
+const mobileLoading = createResourceLoader(async (id: ExperienceId) => {
+  const kit = (await PACKS[id].mobile?.()) ?? EMPTY_MOBILE_KIT;
+  mobileKitStore.setState((state) => ({ kits: { ...state.kits, [id]: kit } }));
+  return kit;
+});
+
+/** Layout components and styles (and on a phone, the mobile kit) must be ready before a look becomes visible. */
 export function loadPackEssentials(id: ExperienceId): Promise<void> {
-  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id)]).then(() => undefined);
+  const mobile = isMobileRuntime() ? [mobileLoading.ensure(id)] : [];
+  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id), ...mobile]).then(() => undefined);
 }
 
 export function isPackEssentialsReady(id: ExperienceId): boolean {
-  return isExperienceStyleReady(id) && decorLoading.isReady(id);
+  return isExperienceStyleReady(id) && decorLoading.isReady(id) && (!isMobileRuntime() || mobileLoading.isReady(id));
 }
 
 /**

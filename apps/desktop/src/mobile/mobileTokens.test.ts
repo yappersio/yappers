@@ -9,13 +9,30 @@ const { readFileSync, readdirSync } = (await import(/* @vite-ignore */ nodeFs)) 
 
 const mobileUrl = new URL("./", import.meta.url);
 const tokensUrl = new URL("../styles/tokens/", import.meta.url);
-const sheets = readdirSync(mobileUrl).filter((name) => name.endsWith(".css")).sort();
-const read = (name: string) => readFileSync(new URL(name, mobileUrl), "utf8");
+const experiencesUrl = new URL("../shared/experiences/", import.meta.url);
+/** The shell's mobile stylesheets, and each pack's mobile kit stylesheet (`<pack>/mobile/*.css`). */
+const sheets = [
+  ...readdirSync(mobileUrl).filter((name) => name.endsWith(".css")).map((name) => new URL(name, mobileUrl)),
+  ...readdirSync(experiencesUrl).flatMap((pack) => {
+    const kit = new URL(`${pack}/mobile/`, experiencesUrl);
+    try {
+      return readdirSync(kit).filter((name) => name.endsWith(".css")).map((name) => new URL(name, kit));
+    } catch {
+      return [];
+    }
+  }),
+];
+const kitSheets = sheets.filter((url) => url.pathname.includes("/shared/experiences/"));
+const nameOf = (url: URL) => url.pathname.split("/src/")[1] ?? url.pathname;
+const read = (url: URL) => readFileSync(url, "utf8");
 
 /** Every `--hub-*` name a stylesheet declares. */
 function declared(css: string): Set<string> {
   return new Set([...css.matchAll(/(--hub-[a-z0-9-]+)\s*:/g)].map((match) => match[1]));
 }
+
+/** The --m-* contract: the names the shell declares, with its defaults, in MobileFeel.css. */
+const M_CONTRACT = new Set([...read(new URL("MobileFeel.css", mobileUrl)).matchAll(/(--m-[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
 
 /** The look contract every look sets: one look's colours, one experience's structure, the foundation. */
 const CONTRACT = new Set([
@@ -44,8 +61,9 @@ function layerBlocks(css: string): { layer: string; body: string }[] {
 describe("mobile stylesheets", () => {
   it("read only the look contract's tokens, the bridge's insets and their own names", () => {
     const strays: string[] = [];
-    for (const name of sheets) {
-      const css = read(name);
+    for (const url of sheets) {
+      const name = nameOf(url);
+      const css = read(url);
       const own = declared(css);
       for (const match of css.matchAll(/var\((--hub-[a-z0-9-]+)/g)) {
         const token = match[1];
@@ -57,16 +75,29 @@ describe("mobile stylesheets", () => {
   });
 
   it("sit in the mobile layers, with each look's rules in hub.mobile-skins", () => {
-    for (const name of sheets) {
-      const css = read(name).replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const url of sheets) {
+      const name = nameOf(url);
+      const css = read(url).replace(/\/\*[\s\S]*?\*\//g, "");
       const blocks = layerBlocks(css);
       expect(blocks.length, name).toBeGreaterThan(0);
       for (const { layer, body } of blocks) {
         expect(["hub.mobile", "hub.mobile-skins", "hub.a11y"], `${name} ${layer}`).toContain(layer);
+        if (kitSheets.includes(url)) expect(layer, `${name}: a kit stylesheet is a look's skin`).toBe("hub.mobile-skins");
         if (layer !== "hub.mobile-skins") {
           expect(/\.hub-exp-|data-look=/.test(body), `${name}: a look's rule outside hub.mobile-skins`).toBe(false);
         }
       }
     }
+  });
+
+  it("set and read only the --m-* names of the shell's contract", () => {
+    expect(M_CONTRACT.size).toBeGreaterThan(0);
+    const strays: string[] = [];
+    for (const url of sheets) {
+      for (const match of read(url).matchAll(/(--m-[a-z0-9-]+)/g)) {
+        if (!M_CONTRACT.has(match[1])) strays.push(`${nameOf(url)}: ${match[1]}`);
+      }
+    }
+    expect(strays).toEqual([]);
   });
 });

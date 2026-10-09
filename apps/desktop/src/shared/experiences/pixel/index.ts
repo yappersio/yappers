@@ -44,6 +44,7 @@ export const pixelPack = definePack({
     };
   },
   previewArt: PreviewArt,
+  mobile: () => import("./mobile").then((module) => module.pixelMobileKit),
   // The concept's #voice gives the stage the whole width: no context column beside a voice channel.
   voiceContext: "none",
   artVersion: PIXEL_ART_VERSION,
