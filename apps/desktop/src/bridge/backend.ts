@@ -391,6 +391,12 @@ export interface ConversationReplySnapshot {
   mentionsReader: boolean;
 }
 
+export interface ConversationReactionSnapshot {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
 export interface ConversationMessageSnapshot {
   direction: "incoming" | "outgoing";
   peerAccountId: string;
@@ -410,6 +416,8 @@ export interface ConversationMessageSnapshot {
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
   attachments: DmAttachmentSnapshot[];
+  /** Present participant winners; optional for old fixtures and pending rows. */
+  reactions?: readonly ConversationReactionSnapshot[];
 }
 
 /**
@@ -807,6 +815,15 @@ export function editDirectMessage(
     peerAccountId,
     deliveryId,
     text,
+  });
+}
+
+/** Adds or removes the local account's reaction using the normal encrypted send path. */
+export function setDirectMessageReaction(
+  peerAccountId: string, deliveryId: string, emoji: string, present: boolean,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("react_to_direct_message", {
+    peerAccountId, deliveryId, emoji, present,
   });
 }
 

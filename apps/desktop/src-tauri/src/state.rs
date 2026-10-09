@@ -707,6 +707,8 @@ pub enum DesktopStateError {
     DirectMessageChangeUnavailable,
     /// P-MULTI-DEVICE-DM, D4: an edit's text was blank.
     DirectMessageEditEmpty,
+    DirectMessageReactionUnavailable,
+    DirectMessageReactionAtCapacity,
     ContentResourcePolicy,
     ContentResourcePolicyStale,
     ContentResourcePolicyRefreshPending,

@@ -113,6 +113,16 @@ function sameFiles(
   );
 }
 
+function sameReactions(
+  left: readonly { emoji: string; count: number; reactedByMe: boolean }[],
+  right: readonly { emoji: string; count: number; reactedByMe: boolean }[],
+): boolean {
+  return left === right || (left.length === right.length && left.every((chip, index) => {
+    const other = right[index];
+    return other !== undefined && chip.emoji === other.emoji && chip.count === other.count && chip.reactedByMe === other.reactedByMe;
+  }));
+}
+
 function sameMessage(
   left: ConversationMessageSnapshot,
   right: ConversationMessageSnapshot,
@@ -123,6 +133,8 @@ function sameMessage(
       left.archiveSeq === right.archiveSeq &&
       left.text === right.text &&
       left.createdAtMs === right.createdAtMs &&
+      (left.editedAtMs ?? null) === (right.editedAtMs ?? null) &&
+      sameReactions(left.reactions ?? [], right.reactions ?? []) &&
       sameFiles(left.attachments, right.attachments))
   );
 }

@@ -172,6 +172,7 @@ pub fn run() {
             commands::get_conversation_placeholders,
             commands::send_direct_message,
             commands::edit_direct_message,
+            commands::react_to_direct_message,
             commands::delete_direct_message,
             commands::mark_conversation_read,
             commands::clear_conversation_history,

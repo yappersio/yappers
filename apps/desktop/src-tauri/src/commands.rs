@@ -109,6 +109,12 @@ impl From<DesktopStateError> for CommandError {
                 "direct_message_change_unavailable"
             }
             DesktopStateError::DirectMessageEditEmpty => "direct_message_edit_empty",
+            DesktopStateError::DirectMessageReactionUnavailable => {
+                "direct_message_reaction_unavailable"
+            }
+            DesktopStateError::DirectMessageReactionAtCapacity => {
+                "direct_message_reaction_at_capacity"
+            }
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
@@ -1243,6 +1249,30 @@ pub async fn edit_direct_message(
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
         .edit_direct_message(peer_account_id, delivery_id, text)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn react_to_direct_message(
+    peer_account_id: String,
+    delivery_id: String,
+    emoji: String,
+    present: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .react_to_direct_message(peer_account_id, delivery_id, emoji, present)
         .await;
     match result {
         Ok(response) => {
