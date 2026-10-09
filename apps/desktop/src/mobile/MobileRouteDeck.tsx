@@ -20,6 +20,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
   const parent = useContext(RegionHostsContext);
   const placement = useContext(ScenePlacementContext);
   const slot = tabPaths.has(path) ? path.startsWith("/messages") ? "/messages" : path : "page";
+  const scrollKey = slot === "page" ? path : slot;
   const [cache, setCache] = useState<{ accountId: string; entries: Entry[] }>({ accountId, entries: [] });
   const retained = cache.accountId === accountId ? cache.entries : [];
   const existing = retained.find(entry => entry.key === slot);
@@ -44,7 +45,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
     for (const [name, host] of Object.entries(current.hosts)) parent[name as keyof RegionHosts]?.replaceChildren(host);
     const stage = placement?.stage.current;
     if (stage && previous.current !== path) {
-      stage.scrollTop = scrolls.current.get(slot) ?? 0;
+      stage.scrollTop = scrolls.current.get(scrollKey) ?? 0;
       const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
       animation.current?.cancel();
       if (previous.current && !reduced) {
@@ -54,8 +55,8 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
       }
       previous.current = path; pop.current = false;
     }
-    return () => { if (stage) scrolls.current.set(slot, stage.scrollTop); };
-  }, [accountId, current.hosts, path, parent, placement, slot]);
+    return () => { if (stage) scrolls.current.set(scrollKey, stage.scrollTop); };
+  }, [accountId, current.hosts, path, parent, placement, slot, scrollKey]);
 
   function measure(id: string, phase: string, duration: number) {
     if (!import.meta.env.DEV) return;
