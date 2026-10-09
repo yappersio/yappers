@@ -1086,7 +1086,11 @@ fn local_photo(app: &HubApp, account_id: AccountId) -> Option<(ProfileSmallAvata
 /// Plan slice FF1: the short friend code this device keeps, live at
 /// `now_ms`, as a card carries it.
 fn local_friend_code(app: &HubApp, now_ms: u64) -> Option<MemberFriendCode> {
-    let code = app.short_codes().current_friend_code(now_ms).ok().flatten()?;
+    let code = app
+        .short_codes()
+        .current_friend_code(now_ms)
+        .ok()
+        .flatten()?;
     MemberFriendCode::new(code.as_str().as_bytes().try_into().ok()?)
 }
 

@@ -110,8 +110,7 @@ pub const SHORT_CODE_MAX_CHUNKS: usize = 8;
 /// The longest label a ticket carries: a display name.
 pub const SHORT_CODE_LABEL_BYTES: usize = DISPLAY_NAME_BYTES;
 /// The longest ticket a code can stand for, with the longest label.
-pub const SHORT_CODE_MAX_TICKET_BYTES: usize = SHORT_CODE_MAX_CHUNKS
-    * (SHORT_CODE_CHUNK_BYTES - 1)
+pub const SHORT_CODE_MAX_TICKET_BYTES: usize = SHORT_CODE_MAX_CHUNKS * (SHORT_CODE_CHUNK_BYTES - 1)
     - SEAL_OVERHEAD
     - HEADER_BYTES
     - SHORT_CODE_LABEL_BYTES;
@@ -405,9 +404,8 @@ impl PermanentCode {
         let mut publisher = [0_u8; PUBLIC_KEY_BYTES];
         publisher.copy_from_slice(&binary[..PUBLIC_KEY_BYTES]);
         let mut secret = [0_u8; SHORT_CODE_SECRET_BYTES];
-        secret.copy_from_slice(
-            &binary[PUBLIC_KEY_BYTES..PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES],
-        );
+        secret
+            .copy_from_slice(&binary[PUBLIC_KEY_BYTES..PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES]);
         if binary[PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES..]
             != permanent_checksum(&publisher, &secret)
         {
@@ -426,12 +424,16 @@ impl PermanentCode {
     }
 
     fn seal_key(&self) -> Zeroizing<[u8; 32]> {
-        Zeroizing::new(blake3::derive_key(PERMANENT_SEAL_CONTEXT, &self.key_input()))
+        Zeroizing::new(blake3::derive_key(
+            PERMANENT_SEAL_CONTEXT,
+            &self.key_input(),
+        ))
     }
 
     fn key_input(&self) -> Zeroizing<Vec<u8>> {
-        let mut input =
-            Zeroizing::new(Vec::with_capacity(PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + 1));
+        let mut input = Zeroizing::new(Vec::with_capacity(
+            PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + 1,
+        ));
         input.extend_from_slice(self.publisher.as_bytes());
         input.extend_from_slice(&self.secret);
         input

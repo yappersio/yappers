@@ -1112,7 +1112,11 @@ mod source_address_budget_tests {
         drop(held);
         assert!(budget.try_acquire(ip("198.51.100.7")).is_some());
         drop(other);
-        assert_eq!(budget.tracked_sources(), 0, "released sources are forgotten");
+        assert_eq!(
+            budget.tracked_sources(),
+            0,
+            "released sources are forgotten"
+        );
     }
 
     #[test]

@@ -45,7 +45,10 @@ pub async fn permanent_friend_code(
 pub async fn rotate_permanent_friend_code(
     state: State<'_, DesktopState>,
 ) -> Result<PermanentFriendCodeResponse, CommandError> {
-    state.rotate_permanent_friend_code().await.map_err(Into::into)
+    state
+        .rotate_permanent_friend_code()
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

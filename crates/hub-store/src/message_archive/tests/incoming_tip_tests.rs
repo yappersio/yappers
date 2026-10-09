@@ -441,7 +441,10 @@ fn undecodable_tip_row_is_never_replaced_by_a_grounded_tip() {
     write
         .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
         .unwrap()
-        .insert(conversation_key(account, peer).as_slice(), &[0xff_u8; 3][..])
+        .insert(
+            conversation_key(account, peer).as_slice(),
+            &[0xff_u8; 3][..],
+        )
         .unwrap();
     write.commit().unwrap();
 

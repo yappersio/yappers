@@ -385,7 +385,10 @@ impl<'app> ShortCodes<'app> {
 
     /// This device's publisher key: the kept one, else a new one, kept.
     fn publisher(&self) -> Result<ShortCodePublisher, ShortCodeUseError> {
-        let kept = self.book()?.as_ref().and_then(|book| book.publisher.clone());
+        let kept = self
+            .book()?
+            .as_ref()
+            .and_then(|book| book.publisher.clone());
         if let Some(publisher) = kept {
             return Ok(publisher);
         }
@@ -775,7 +778,10 @@ fn new_friend_short(
 }
 
 fn permanent_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Option<PermanentCode> {
-    Some(PermanentCode::new(publisher.public_key(), friend.permanent?))
+    Some(PermanentCode::new(
+        publisher.public_key(),
+        friend.permanent?,
+    ))
 }
 
 /// The chunks the records `seed_of` names carry, record 0's first.
@@ -837,8 +843,13 @@ async fn publish_friend(
             label: friend.label.as_deref(),
             expires_at_ms: Some(short.expires_at_ms),
         };
-        let chunks =
-            seal_short_ticket(&short.code, &short.secret, publisher, &ticket, &mut OsEntropy)?;
+        let chunks = seal_short_ticket(
+            &short.code,
+            &short.secret,
+            publisher,
+            &ticket,
+            &mut OsEntropy,
+        )?;
         publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
         published += 1;
     }
@@ -869,8 +880,13 @@ async fn publish_space(
         label: None,
         expires_at_ms: Some(short.expires_at_ms),
     };
-    let chunks =
-        seal_short_ticket(&short.code, &short.secret, publisher, &ticket, &mut OsEntropy)?;
+    let chunks = seal_short_ticket(
+        &short.code,
+        &short.secret,
+        publisher,
+        &ticket,
+        &mut OsEntropy,
+    )?;
     publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await
 }
 
@@ -1099,7 +1115,8 @@ impl<'a> Reader<'a> {
     }
 
     fn short(&mut self) -> Option<KeptShort> {
-        let code = ShortCode::parse(std::str::from_utf8(self.take(SHORT_CODE_CHARS)?).ok()?).ok()?;
+        let code =
+            ShortCode::parse(std::str::from_utf8(self.take(SHORT_CODE_CHARS)?).ok()?).ok()?;
         let secret = self.array::<SHORT_CODE_SECRET_BYTES>()?;
         let expires_at_ms = u64::from_be_bytes(self.array::<8>()?);
         Some(KeptShort {

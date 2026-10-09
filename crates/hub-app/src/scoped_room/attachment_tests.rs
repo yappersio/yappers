@@ -428,18 +428,15 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
     let grant = |start_chunk: u64| {
         let range = SpaceBlobChunkRange::new(start_chunk, None).unwrap();
         let ranges = SpaceBlobChunkRanges::new(vec![range]).unwrap();
-        owner
-            .app
-            .scoped_rooms()
-            .grant_scoped_attachment_permit(
-                room_id,
-                owner._identity.account_id(),
-                owner._identity.iroh_endpoint_id(),
-                origin_operation_id,
-                ranges,
-                owner.device(),
-                2_000,
-            )
+        owner.app.scoped_rooms().grant_scoped_attachment_permit(
+            room_id,
+            owner._identity.account_id(),
+            owner._identity.iroh_endpoint_id(),
+            origin_operation_id,
+            ranges,
+            owner.device(),
+            2_000,
+        )
     };
 
     let first = grant(0).unwrap();

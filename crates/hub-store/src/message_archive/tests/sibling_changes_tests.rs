@@ -925,8 +925,12 @@ fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
             .unwrap(),
         cursor
     );
-    let read_through =
-        |store: &Store| store.message_archive().page(account, peer, None, 10).unwrap();
+    let read_through = |store: &Store| {
+        store
+            .message_archive()
+            .page(account, peer, None, 10)
+            .unwrap()
+    };
     assert_eq!(read_through(&store).read_through_seq, Some(cursor));
 
     // Below the cursor, above it, and in another conversation: none is the record it names.

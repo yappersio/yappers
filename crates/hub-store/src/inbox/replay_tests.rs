@@ -3307,10 +3307,16 @@ fn many_senders_past_the_global_replay_bound_evict_the_oldest_and_keep_the_newes
                 .unwrap();
             if kept.contains(&generation) {
                 assert_eq!(snapshot, Some((u64::from(generation), 1)));
-                assert!(receipt.is_some(), "generation {generation} keeps its receipt");
+                assert!(
+                    receipt.is_some(),
+                    "generation {generation} keeps its receipt"
+                );
             } else {
                 assert_eq!(snapshot, None, "generation {generation} was evicted");
-                assert!(receipt.is_none(), "generation {generation} keeps no receipt");
+                assert!(
+                    receipt.is_none(),
+                    "generation {generation} keeps no receipt"
+                );
             }
         }
         let read = store.database().begin_read().unwrap();

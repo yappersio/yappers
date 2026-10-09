@@ -100,7 +100,11 @@ fn a_short_ticket_opens_with_its_label_until_it_expires() {
     let (publisher, secret, code) = bound(5, expires);
     let sealed = ShortTicket {
         label: Some("Ayla"),
-        ..ticket(ShortTicketKind::FriendInvite, b"friend-invite", Some(expires))
+        ..ticket(
+            ShortTicketKind::FriendInvite,
+            b"friend-invite",
+            Some(expires),
+        )
     };
     let chunks = seal_short_ticket(&code, &secret, &publisher, &sealed, &mut Fixed(7)).unwrap();
     assert_eq!(chunks.len(), 1);
