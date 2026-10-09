@@ -39,7 +39,14 @@ pub(crate) fn replay_parked_unknown(app: &HubApp, device: &DeviceKeyBundle) {
 }
 
 /// Runs `row` through this build's handler (see the module doc).
-fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result<(), StoreError> {
+#[derive(Debug, thiserror::Error)]
+enum ReplayError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("parked message needs fresh prepared state; original retained")]
+    Retry(#[source] MessageArchiveStoreError),
+}
+fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result<(), ReplayError> {
     // An envelope this build cannot read stays parked for one that can.
     let Ok(envelope) = decode_canonical_body::<PacketEnvelope>(&row.bytes) else {
         return Ok(());
@@ -62,7 +69,10 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
             // A packet this device's key no longer opens, or a message the
             // archive refuses, never runs: it goes.
             let Ok(plaintext) = open_kept_packet(device, &envelope) else {
-                return app.store().remove_parked_unknown(&row.key);
+                return app
+                    .store()
+                    .remove_parked_unknown(&row.key)
+                    .map_err(ReplayError::Store);
             };
             match app.store().archive_parked_message(
                 &row.key,
@@ -73,8 +83,22 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
                 &mut OsEntropy,
             ) {
                 Ok(()) => {}
-                Err(MessageArchiveStoreError::Store(error)) => return Err(error),
-                Err(_) => return app.store().remove_parked_unknown(&row.key),
+                Err(
+                    error @ (MessageArchiveStoreError::PreparedStateChanged
+                    | MessageArchiveStoreError::Entropy(_)
+                    | MessageArchiveStoreError::LocalMessage(
+                        hub_crypto::LocalMessageError::EntropyUnavailable,
+                    )),
+                ) => return Err(ReplayError::Retry(error)),
+                Err(MessageArchiveStoreError::Store(error)) => {
+                    return Err(ReplayError::Store(error));
+                }
+                Err(_) => {
+                    return app
+                        .store()
+                        .remove_parked_unknown(&row.key)
+                        .map_err(ReplayError::Store);
+                }
             }
             if known == SupportedFriendPacketContent::DirectMessageDelete {
                 app.dm_pin_cleanup_requested
@@ -88,6 +112,9 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
             );
             Ok(())
         }
-        Ok(_) | Err(_) => app.store().remove_parked_unknown(&row.key),
+        Ok(_) | Err(_) => app
+            .store()
+            .remove_parked_unknown(&row.key)
+            .map_err(ReplayError::Store),
     }
 }

@@ -24,6 +24,8 @@ use crate::{Store, StoreError, StoreResult, schema};
 /// The most rows one peer keeps parked; over it, its oldest go.
 pub const MAX_PARKED_UNKNOWN_PER_PEER: usize = 1_000;
 
+const MAX_PARKED_PREPARED_ATTEMPTS: usize = 8;
+
 /// The key of the row that holds the level the table was last settled at.
 const MARKER_KEY: [u8; 1] = [0];
 
@@ -289,25 +291,41 @@ impl Store {
         admitted_at_ms: u64,
         entropy: &mut impl hub_crypto::EntropySource,
     ) -> Result<(), crate::MessageArchiveStoreError> {
-        let prepared = crate::message_archive::prepare_direct_message(
-            self,
-            device,
-            envelope.to_account,
-            hub_crypto::LocalMessageDirection::Incoming,
-            envelope,
-            plaintext,
-            admitted_at_ms,
-            entropy,
-        )?;
-        let write = self.database().begin_write().map_err(StoreError::from)?;
-        crate::message_archive::apply_prepared_direct_message_in_write(&write, &prepared)?;
-        write
-            .open_table(schema::PARKED_UNKNOWN)
-            .map_err(StoreError::from)?
-            .remove(key.encode().as_slice())
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
-        Ok(())
+        for attempt in 0..MAX_PARKED_PREPARED_ATTEMPTS {
+            let prepared = crate::message_archive::prepare_direct_message(
+                self,
+                device,
+                envelope.to_account,
+                hub_crypto::LocalMessageDirection::Incoming,
+                envelope,
+                plaintext,
+                admitted_at_ms,
+                entropy,
+            )?;
+            #[cfg(test)]
+            run_parked_prepare_hook(self);
+            let write = self.database().begin_write().map_err(StoreError::from)?;
+            match crate::message_archive::apply_prepared_direct_message_in_write(&write, &prepared)
+            {
+                Err(crate::MessageArchiveStoreError::PreparedStateChanged)
+                    if attempt + 1 < MAX_PARKED_PREPARED_ATTEMPTS =>
+                {
+                    drop(write);
+                    continue;
+                }
+                result => {
+                    result?;
+                }
+            }
+            write
+                .open_table(schema::PARKED_UNKNOWN)
+                .map_err(StoreError::from)?
+                .remove(key.encode().as_slice())
+                .map_err(StoreError::from)?;
+            write.commit().map_err(StoreError::from)?;
+            return Ok(());
+        }
+        Err(crate::MessageArchiveStoreError::PreparedStateChanged)
     }
 }
 
@@ -437,4 +455,30 @@ mod tests {
                 .is_some()
         );
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PARKED_PREPARE_HOOK:std::cell::RefCell<Option<Box<dyn FnMut(&Store)>>> = std::cell::RefCell::new(None);
+}
+#[cfg(test)]
+pub(crate) struct ParkedPrepareHookGuard;
+#[cfg(test)]
+impl Drop for ParkedPrepareHookGuard {
+    fn drop(&mut self) {
+        PARKED_PREPARE_HOOK.with(|hook| hook.borrow_mut().take());
+    }
+}
+#[cfg(test)]
+pub(crate) fn set_parked_prepare_hook(hook: Box<dyn FnMut(&Store)>) -> ParkedPrepareHookGuard {
+    PARKED_PREPARE_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+    ParkedPrepareHookGuard
+}
+#[cfg(test)]
+fn run_parked_prepare_hook(store: &Store) {
+    PARKED_PREPARE_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(store);
+        }
+    });
 }

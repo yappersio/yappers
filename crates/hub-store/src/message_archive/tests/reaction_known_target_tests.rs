@@ -2542,3 +2542,167 @@ fn opened_read_rejects_wrong_author_marker_instead_of_hiding_bad_reaction_cipher
         "a marker cannot make damaged sealed content disappear silently"
     );
 }
+
+#[test]
+fn parked_reaction_real_group_cas_reprepares_after_one_race_and_preserves_exact_row_on_exhaustion()
+{
+    use std::{cell::Cell, rc::Rc};
+    for exhaust in [false, true] {
+        let (_dir, store, device, account, peer, target) = fixture();
+        let body = DirectMessageReaction {
+            version: WireVersion::new(),
+            target,
+            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+            present: true,
+            ext: Default::default(),
+        };
+        let plaintext = hub_core::codec::encode_canonical_body(&body).unwrap();
+        let mut packet = envelope(&device, account, peer, LocalMessageDirection::Incoming, 55);
+        packet.content_type = ContentType::new(
+            hub_core::direct_message::DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned(),
+        )
+        .unwrap();
+        refresh_packet_id(&mut packet);
+        let parked = crate::ParkedUnknown {
+            key: crate::ParkedUnknownKey {
+                category: crate::ParkedUnknownCategory::DirectMessageContent,
+                peer,
+                parked_at_ms: 10_000,
+                item: *packet.packet_id.as_bytes(),
+            },
+            format_level: 1,
+            bytes: hub_core::codec::encode_canonical_body(&packet).unwrap(),
+        };
+        let write = store.database().begin_write().unwrap();
+        crate::parked_unknown::park_in_write(&write, &parked).unwrap();
+        write.commit().unwrap();
+        let mutations = Rc::new(Cell::new(0_u8));
+        let observed = Rc::clone(&mutations);
+        let other_device = test_device(1);
+        let guard = crate::parked_unknown::set_parked_prepare_hook(Box::new(move |store| {
+            let current = observed.get();
+            if exhaust || current == 0 {
+                // This real independent writer succeeds only because replay has
+                // released its read/preparation and holds no writer yet.
+                let newer = prepared(
+                    store,
+                    &other_device,
+                    account,
+                    peer,
+                    target,
+                    peer,
+                    "👎",
+                    true,
+                    20_000 + u64::from(current),
+                    100 + current,
+                );
+                assert_eq!(apply(store, &newer), ReactionOutcome::Applied);
+                observed.set(current + 1);
+            }
+        }));
+        let outcome = store.archive_parked_message(
+            &parked.key,
+            &device,
+            &packet,
+            &plaintext,
+            10_000,
+            &mut TestEntropy(171),
+        );
+        drop(guard);
+        if exhaust {
+            assert!(matches!(
+                outcome,
+                Err(MessageArchiveStoreError::PreparedStateChanged)
+            ));
+            assert_eq!(mutations.get(), 8);
+            assert_eq!(
+                store
+                    .parked_unknown(crate::ParkedUnknownCategory::DirectMessageContent, peer)
+                    .unwrap(),
+                vec![parked.clone()],
+                "every original parked key/value and format-level survive exhaustion"
+            );
+            assert_eq!(
+                store.parked_unknown_below(hub_core::FORMAT_LEVEL).unwrap(),
+                Some(vec![parked])
+            );
+            assert!(read(&store, &device, account, peer, target, peer, "👍").is_none());
+        } else {
+            outcome.unwrap();
+            assert_eq!(mutations.get(), 1);
+            assert!(
+                store
+                    .parked_unknown(crate::ParkedUnknownCategory::DirectMessageContent, peer)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(read(&store, &device, account, peer, target, peer, "👍").is_some());
+        }
+        assert_eq!(
+            read(&store, &device, account, peer, target, peer, "👎")
+                .unwrap()
+                .rank(),
+            (
+                20_000 + u64::from(mutations.get() - 1),
+                DeliveryId::from_bytes([99 + mutations.get(); 16])
+            )
+        );
+    }
+}
+
+#[test]
+fn parked_reaction_entropy_failure_is_effect_free_and_keeps_original_for_retry() {
+    struct FailingEntropy;
+    impl hub_crypto::EntropySource for FailingEntropy {
+        fn fill(&mut self, _bytes: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            Err(hub_crypto::EntropyError::Unavailable)
+        }
+    }
+    let (_dir, store, device, account, peer, target) = fixture();
+    let body = DirectMessageReaction {
+        version: WireVersion::new(),
+        target,
+        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    let plaintext = hub_core::codec::encode_canonical_body(&body).unwrap();
+    let mut packet = envelope(&device, account, peer, LocalMessageDirection::Incoming, 55);
+    packet.content_type =
+        ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned())
+            .unwrap();
+    refresh_packet_id(&mut packet);
+    let parked = crate::ParkedUnknown {
+        key: crate::ParkedUnknownKey {
+            category: crate::ParkedUnknownCategory::DirectMessageContent,
+            peer,
+            parked_at_ms: 10_000,
+            item: *packet.packet_id.as_bytes(),
+        },
+        format_level: 1,
+        bytes: hub_core::codec::encode_canonical_body(&packet).unwrap(),
+    };
+    let write = store.database().begin_write().unwrap();
+    crate::parked_unknown::park_in_write(&write, &parked).unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        store.archive_parked_message(
+            &parked.key,
+            &device,
+            &packet,
+            &plaintext,
+            10_000,
+            &mut FailingEntropy
+        ),
+        Err(MessageArchiveStoreError::LocalMessage(
+            hub_crypto::LocalMessageError::EntropyUnavailable
+        )) | Err(MessageArchiveStoreError::Entropy(_))
+    ));
+    assert_eq!(
+        store
+            .parked_unknown(crate::ParkedUnknownCategory::DirectMessageContent, peer)
+            .unwrap(),
+        vec![parked]
+    );
+    assert!(read(&store, &device, account, peer, target, peer, "👍").is_none());
+}
