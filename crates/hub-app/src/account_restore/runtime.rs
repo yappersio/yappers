@@ -7,9 +7,17 @@ use hub_core::{
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{EndpointMode, IrohEndpoint, MailboxClient, RecoveryReadError};
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
+use hub_core::restore_locator::RESTORE_LOCATOR_LIFETIME_MS;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+
+/// How long friends may still answer once the mailbox failed and no locator
+/// is out (LocalOnly, or a failed publication).
+const FRIEND_FALLBACK_WINDOW: Duration = Duration::from_secs(10);
+/// One friend's history read, connection included; a silent candidate frees
+/// its slot after this.
+const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountRestoreError {
@@ -604,17 +612,21 @@ async fn attempt(
                     account: status.account_id,
                     nonce,
                     candidates: candidates_tx,
+                    sources: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
                 },
             )
             .map_err(|_| Reason::DiscoveryUnavailable)?
             .spawn()
             .map_err(|_| Reason::DiscoveryUnavailable)?;
         *router.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
+        // A published locator keeps this listener open for its whole lifetime
+        // once the mailbox failed: a friend's lookup may come at any point in it.
+        let mut listen_until = None;
         if mode != EndpointMode::LocalOnly {
             if let Ok(registry) =
                 hub_net::short_code_registry::PkarrShortCodeRegistry::new(&endpoint)
             {
-                let (direct_addresses, relay_urls) = super::friends::route_hints(&endpoint);
+                let (direct_addresses, relay_urls) = super::friends::route_hints(&endpoint, mode);
                 let issued_at_ms = now();
                 let locator = hub_core::restore_locator::RestoreLocatorBody {
                     version: WireVersion::new(),
@@ -622,12 +634,17 @@ async fn attempt(
                     claimant_endpoint_id: status.endpoint_id,
                     nonce,
                     issued_at_ms,
-                    expires_at_ms: issued_at_ms.saturating_add(300_000),
+                    expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
                     direct_addresses,
                     relay_urls,
                 };
-                if let Ok(packet) = keys.root.root().sign_restore_locator_packet(&locator) {
-                    let _ = registry.publish_restore_locator(&packet, now()).await;
+                if let Ok(packet) = keys.root.root().sign_restore_locator_packet(&locator)
+                    && registry.publish_restore_locator(&packet, now()).await.is_ok()
+                {
+                    listen_until = Some(
+                        tokio::time::Instant::now()
+                            + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS),
+                    );
                 }
             }
         }
@@ -640,7 +657,6 @@ async fn attempt(
                 mailbox_client.fetch_recovery_closure(&endpoint, destination, &request);
             tokio::pin!(mailbox_read);
             let mut active = tokio::task::JoinSet::new();
-            let mut seen = std::collections::BTreeSet::new();
             let mut mailbox_error = None;
             let mut fallback_end = None;
             let mut candidates_closed = false;
@@ -652,15 +668,14 @@ async fn attempt(
                 tokio::select! {
                     result=&mut mailbox_read,if mailbox_error.is_none()=>match result {
                         Ok(history)=>break Ok(history),
-                        Err(error)=>{ mailbox_error=Some(error); fallback_end=Some(tokio::time::Instant::now()+Duration::from_secs(10)); }
+                        Err(error)=>{ mailbox_error=Some(error); let soonest=tokio::time::Instant::now()+FRIEND_FALLBACK_WINDOW; fallback_end=Some(listen_until.map_or(soonest,|until: tokio::time::Instant|until.max(soonest))); }
                     },
                     candidate=candidates.recv(),if !candidates_closed && active.len()+usize::from(mailbox_error.is_none())<4=>{
                         let Some(candidate)=candidate else { candidates_closed=true; continue; };
-                        if seen.len()>=32 || !seen.insert(candidate.id) { continue; }
                         let body=RecoveryReadUnsigned{version:WireVersion::new(),request_id:request.unsigned.request_id,account_id:status.account_id,service_endpoint_id:IrohEndpointId::from_bytes(*candidate.id.as_bytes()),claimant_endpoint_id:status.endpoint_id,nonce,expected:None,after:None,limit:512,ext:Default::default()};
                         let signed=keys.root.root().sign_recovery_read(body).map_err(|_|Reason::InvalidHistory)?;
                         let endpoint=endpoint.clone();
-                        active.spawn(async move { MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate,&signed).await });
+                        active.spawn(async move { tokio::time::timeout(FRIEND_FETCH_TIMEOUT, MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate,&signed)).await.unwrap_or(Err(RecoveryReadError::Unavailable)) });
                     },
                     result=active.join_next(),if !active.is_empty()=>{
                         match result {

@@ -414,6 +414,7 @@ impl AccountProtocolServer {
             crate::account_restore::friends::FriendRecoveryDiscovery::spawn(
                 &app,
                 endpoint.clone(),
+                mode,
                 identity.account_id(),
             )
         });
