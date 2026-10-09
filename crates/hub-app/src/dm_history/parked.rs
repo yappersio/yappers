@@ -148,7 +148,8 @@ async fn replay_page(
                 #[cfg(test)]
                 let admission = {
                     let mut future = Box::pin(admission);
-                    std::future::poll_fn(|cx| {
+                    let ready = ready.clone();
+                    std::future::poll_fn(move |cx| {
                         let polled = std::future::Future::poll(future.as_mut(), cx);
                         // Signal only after the normal handler actually yielded.
                         // With the real delivery guard held this is its lock wait.

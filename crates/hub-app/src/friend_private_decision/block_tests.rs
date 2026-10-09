@@ -498,7 +498,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         .app
         .friend_authoring()
         .request(
-            &alice.device,
+            alice.device.as_ref(),
             alice.authority.clone(),
             &alice.card,
             &bob.card,
@@ -526,7 +526,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         .app
         .friend_authoring()
         .accept(
-            &bob.device,
+            bob.device.as_ref(),
             bob.authority.clone(),
             &bob.card,
             alice.account_id,
@@ -593,6 +593,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         assert!(
             !notice
                 .scopes
+                .as_slice()
                 .contains(&StateInvalidationScope::NetworkRoutes),
             "the failed publication emits no permission or route grant"
         );
@@ -667,6 +668,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         assert!(
             !notice
                 .scopes
+                .as_slice()
                 .contains(&StateInvalidationScope::NetworkRoutes)
         );
     }
