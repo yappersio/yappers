@@ -169,7 +169,7 @@ pub(super) fn open_part(
     {
         return Ok(None);
     }
-    let local = app.scoped_rooms().local_account_id()?;
+    let local = app.scoped_room_runtime.local_account_id(app.store())?;
     let line = epoch.epoch_id_body.channel_id;
     let membership = if state.is_space_line_epoch(epoch.epoch_id) {
         state.membership(local)

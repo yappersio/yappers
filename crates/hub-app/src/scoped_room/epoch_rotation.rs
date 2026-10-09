@@ -1142,7 +1142,7 @@ pub(super) fn epoch_refresh_with_bundles(
 }
 
 pub(super) fn reader_needs_epoch_key(
-    app: &crate::HubApp,
+    app: &std::sync::Arc<crate::HubApp>,
     state: &GovernanceState,
     channel: RoomChannelId,
     epoch_id: ChannelKeyEpochId,
@@ -1196,7 +1196,7 @@ pub(super) fn unsealed_readers_with_bundles(
 }
 
 pub(super) fn history_lacking_with_bundles(
-    app: &crate::HubApp,
+    app: &std::sync::Arc<crate::HubApp>,
     state: &GovernanceState,
     channel: RoomChannelId,
     recipients: &[(AccountId, RoomOperationId)],

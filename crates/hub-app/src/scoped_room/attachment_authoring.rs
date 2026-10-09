@@ -272,7 +272,7 @@ impl ScopedRoomUseCases {
                 actual: attachments.len(),
             });
         }
-        for attachment in attachments {
+        for attachment in &attachments {
             let file_bytes = std::fs::metadata(&attachment.source_path)?.len();
             if file_bytes == 0 || file_bytes > SCOPED_ATTACHMENT_MAX_FILE_BYTES {
                 return Err(ScopedRoomError::AttachmentFileSizeInvalid {
@@ -566,7 +566,7 @@ impl ScopedRoomUseCases {
         // every writer-lane operation is, never by a fold of the channel's
         // content, so a channel of any length takes attachments.
         let mut attachment_refs = Vec::with_capacity(attachments.len());
-        for attachment in &attachments {
+        for attachment in attachments {
             let (author_seq, previous) = authoring::next_author_step(
                 store,
                 writer,

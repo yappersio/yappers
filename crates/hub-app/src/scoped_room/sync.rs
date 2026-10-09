@@ -8935,7 +8935,7 @@ fn receive_own_bundle_part(
     let account = app.scoped_rooms().local_account_id()?;
     let _ = app.publish_state_invalidation(
         account,
-        [crate::StateInvalidationScope::Channel {
+        [crate::StateInvalidationScope::SpaceChannel {
             room_id: room,
             channel_id: header.line_id,
         }],

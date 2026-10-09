@@ -2357,12 +2357,10 @@ pub(super) fn bundle_membership_before(
     membership: RoomOperationId,
 ) -> Result<Option<bool>, ScopedRoomError> {
     with(app, room, |governance| {
-        Ok(governance.evaluator.bundle_membership_before(
-            &governance.state(),
-            epoch,
-            account,
-            membership,
-        ))
+        let state = governance.state();
+        Ok(governance
+            .evaluator
+            .bundle_membership_before(&state, epoch, account, membership))
     })
 }
 pub(super) fn exact_effective_original(
