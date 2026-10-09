@@ -13,6 +13,7 @@ mod account_network_runtime;
 mod account_network_supervisor;
 mod account_packet;
 mod account_pairing_approval;
+mod account_pending_cleanup_runtime;
 mod account_projection;
 mod account_protocol_server;
 mod account_recovery;

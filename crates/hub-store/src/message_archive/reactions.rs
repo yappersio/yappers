@@ -1114,7 +1114,8 @@ impl PreparedPendingReactions {
             }
         }
         drop(table);
-        super::changes::consume_pending_reaction_snapshots(write, &self.pending)
+        super::changes::consume_pending_reaction_snapshots(write, &self.pending)?;
+        super::pending_cleanup::enqueue_in_write(write, self.account, self.target)
     }
 }
 
@@ -1490,9 +1491,15 @@ impl PreparedPendingReactions {
                     return Err(MessageArchiveStoreError::PreparedStateChanged);
                 }
             }
-            Some(_) => super::changes::discard_pending_in_write(write, self.account, self.target)?,
+            Some(_) => super::changes::discard_pending_in_write(
+                write,
+                self.account,
+                self.peer,
+                self.target,
+            )?,
             None => return Err(MessageArchiveStoreError::PreparedStateChanged),
         }
+        super::pending_cleanup::enqueue_in_write(write, self.account, self.target)?;
         Ok(())
     }
 }

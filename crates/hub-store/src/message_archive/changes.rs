@@ -296,9 +296,11 @@ pub(super) fn copied_edit_is_replay_in_write(
 pub(super) fn discard_pending_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
+    peer: AccountId,
     target: DeliveryId,
 ) -> Result<(), MessageArchiveStoreError> {
-    let _pending = take_pending_in_write(write, account, target)?;
+    let _pending = take_pending_in_conversation_in_write(write, account, peer, target, false)?;
+    super::pending_cleanup::enqueue_in_write(write, account, target)?;
     Ok(())
 }
 
@@ -390,7 +392,13 @@ pub(crate) fn apply_delete_in_write(
     let mut usage = load_conversation_usage_in_write(write, conversation)?;
     usage.remove(encoded_bytes)?;
     persist_conversation_usage(write, conversation, usage)?;
-    take_pending_in_write(write, change.account_id, change.target)?;
+    take_pending_in_conversation_in_write(
+        write,
+        change.account_id,
+        change.peer_account_id,
+        change.target,
+        false,
+    )?;
     write_tombstone_in_write(
         write,
         change.account_id,
@@ -401,6 +409,7 @@ pub(crate) fn apply_delete_in_write(
             deleted_at_ms: change.deleted_at_ms,
         },
     )?;
+    super::pending_cleanup::enqueue_in_write(write, change.account_id, change.target)?;
     Ok(ChangeOutcome::Applied)
 }
 
@@ -413,7 +422,12 @@ pub(super) fn settle_pending_in_write(
     message: &ArchivedMessage,
 ) -> Result<SettledChanges, MessageArchiveStoreError> {
     if tombstone_in_write(write, message.account_id, message.delivery_id)?.is_some() {
-        discard_pending_in_write(write, message.account_id, message.delivery_id)?;
+        discard_pending_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.delivery_id,
+        )?;
         return Ok(SettledChanges {
             deleted: true,
             edit: None,
@@ -422,11 +436,12 @@ pub(super) fn settle_pending_in_write(
     let author = author_of(message);
     let mut delete = None;
     let mut newest: Option<ArchivedEdit> = None;
-    for pending in take_pending_with_retained_peer_in_write(
+    for pending in take_pending_in_conversation_in_write(
         write,
         message.account_id,
+        message.peer_account_id,
         message.delivery_id,
-        Some(message.peer_account_id),
+        true,
     )? {
         if pending.author_account_id() != author
             || pending.peer_account_id() != message.peer_account_id
@@ -453,7 +468,12 @@ pub(super) fn settle_pending_in_write(
         }
     }
     if let Some(change) = delete {
-        discard_pending_in_write(write, message.account_id, message.delivery_id)?;
+        discard_pending_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.delivery_id,
+        )?;
         write_tombstone_in_write(
             write,
             message.account_id,
@@ -464,6 +484,7 @@ pub(super) fn settle_pending_in_write(
                 deleted_at_ms: change.deleted_at_ms,
             },
         )?;
+        super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
         return Ok(SettledChanges {
             deleted: true,
             edit: None,
@@ -530,6 +551,7 @@ pub(super) fn write_tombstone_in_write(
             target,
         },
     )?;
+    super::pending_cleanup::enqueue_in_write(write, account_id, target)?;
     Ok(())
 }
 
@@ -702,74 +724,124 @@ fn insert_pending_in_write(
     Ok(())
 }
 
-/// Removes every change waiting for `target` and returns those that decode.
-fn take_pending_in_write(
+/// Only this conversation participates in admission. Other peers' pending
+/// sources cannot make a valid target writer scan the whole account.
+fn take_pending_in_conversation_in_write(
     write: &redb::WriteTransaction,
-    account_id: AccountId,
+    account: AccountId,
+    peer: AccountId,
     target: DeliveryId,
-) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
-    take_pending_with_retained_peer_in_write(write, account_id, target, None)
-}
-
-/// Keep an exact conversation's encrypted reaction rows and their order twins
-/// unchanged. No crypto or winner decision runs while holding this writer.
-fn take_pending_with_retained_peer_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    target: DeliveryId,
-    retained_peer: Option<AccountId>,
+    retain_reactions: bool,
 ) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
     let mut table = write
         .open_table(schema::MESSAGE_ARCHIVE_PENDING)
         .map_err(StoreError::from)?;
-    let start = pending_target_key(account_id, target, DeliveryId::from_bytes([0; 16]));
-    let end = pending_target_key(account_id, target, DeliveryId::from_bytes([u8::MAX; 16]));
+    let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
+    let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
     let mut rows = Vec::new();
-    for row in table
+    for (count, item) in table
         .range(start.as_slice()..=end.as_slice())
         .map_err(StoreError::from)?
+        .enumerate()
     {
-        let (key, value) = row.map_err(StoreError::from)?;
-        if value.value().len() > MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES {
+        let (order, marker) = item.map_err(StoreError::from)?;
+        if count == MAX_PENDING_CHANGES_PER_CONVERSATION
+            || order.value().len() != PENDING_ORDER_KEY_BYTES
+            || marker.value().len() != DELIVERY_BYTES
+        {
             return Err(MessageArchiveStoreError::InvalidRecord);
         }
-        // New reaction payloads must remain in place for repair rather than be
-        // silently discarded or copied before their bounded codec admits them.
-        if pending_reaction_encoding(value.value()) {
-            if value.value().len() > MAX_PENDING_REACTION_BYTES
-                || decode_pending(account_id, target, value.value()).is_err()
-            {
-                return Err(MessageArchiveStoreError::InvalidRecord);
-            }
+        if marker.value() != target.as_bytes() {
+            continue;
         }
-        rows.push((key.value().to_vec(), value.value().to_vec()));
+        let source = DeliveryId::from_bytes(
+            order.value()[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        );
+        let key = pending_target_key(account, target, source);
+        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        };
+        if value.value().len() > pending_recovery_value_bound() {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        let pending = decode_pending(account, target, value.value())?;
+        if pending.peer_account_id() != peer
+            || pending.source() != source
+            || pending_order_key(account, peer, pending.admitted_at_ms(), source).as_slice()
+                != order.value()
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        if retain_reactions && matches!(pending, PendingChange::Reaction(_)) {
+            continue;
+        }
+        rows.push((key, order.value().to_vec(), pending));
     }
     let mut taken = Vec::with_capacity(rows.len());
-    for (key, value) in rows {
-        let decoded = decode_pending(account_id, target, &value);
-        if matches!(&decoded, Ok(PendingChange::Reaction(row))
-            if Some(row.peer) == retained_peer)
-        {
-            continue;
-        }
+    for (key, order, pending) in rows {
         table.remove(key.as_slice()).map_err(StoreError::from)?;
-        let Ok(pending) = decoded else {
-            continue;
-        };
-        table
-            .remove(
-                pending_order_key(
-                    account_id,
-                    pending.peer_account_id(),
-                    pending.admitted_at_ms(),
-                    pending.source(),
-                )
-                .as_slice(),
-            )
-            .map_err(StoreError::from)?;
+        table.remove(order.as_slice()).map_err(StoreError::from)?;
         taken.push(pending);
     }
     Ok(taken)
+}
+
+pub(super) const PENDING_TARGET_PREFIX_BYTES: usize = 1 + ACCOUNT_BYTES + DELIVERY_BYTES;
+pub(super) fn pending_target_prefix(account: AccountId, target: DeliveryId) -> Vec<u8> {
+    pending_target_key(account, target, DeliveryId::from_bytes([0; 16]))
+        [..PENDING_TARGET_PREFIX_BYTES]
+        .to_vec()
+}
+pub(super) fn pending_recovery_value_bound() -> usize {
+    MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES
+}
+
+/// Metadata only. Malformed/unpaired originals stay in place for quarantine;
+/// valid foreign or terminal sources lose both key spaces in the same writer.
+pub(super) fn cleanup_pending_pair_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    target: DeliveryId,
+    key: &[u8],
+    value: &[u8],
+    keep_peer: Option<AccountId>,
+) -> Result<bool, MessageArchiveStoreError> {
+    let prefix = pending_target_prefix(account, target);
+    if key.len() != PENDING_TARGET_KEY_BYTES
+        || !key.starts_with(&prefix)
+        || value.len() > pending_recovery_value_bound()
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let pending = decode_pending(account, target, value)?;
+    if &key[PENDING_TARGET_PREFIX_BYTES..] != pending.source().as_bytes() {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    if table
+        .get(key)
+        .map_err(StoreError::from)?
+        .is_none_or(|stored| stored.value() != value)
+        || !pending_row_is_paired(&table, key, value)?
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    if keep_peer == Some(pending.peer_account_id()) {
+        return Ok(false);
+    }
+    let order = pending_order_key(
+        account,
+        pending.peer_account_id(),
+        pending.admitted_at_ms(),
+        pending.source(),
+    );
+    table.remove(key).map_err(StoreError::from)?;
+    table.remove(order.as_slice()).map_err(StoreError::from)?;
+    Ok(true)
 }
 
 pub(super) fn encode_edit(edit: &ArchivedEdit) -> Result<Vec<u8>, MessageArchiveStoreError> {

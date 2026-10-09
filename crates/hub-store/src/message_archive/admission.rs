@@ -411,7 +411,12 @@ fn apply_prepared_in_write(
         message.admitted_at_ms,
         copied || message.direction != LocalMessageDirection::Outgoing,
     )? {
-        super::changes::discard_pending_in_write(write, message.account_id, message.delivery_id)?;
+        super::changes::discard_pending_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.delivery_id,
+        )?;
         return Ok(MessageArchiveInsertOutcome::Deleted);
     }
     if let Some(plan) = prepared.pending_reactions() {
@@ -518,6 +523,7 @@ fn apply_prepared_in_write(
     if let Some(plan) = prepared.pending_reactions() {
         plan.apply_in_write(write)?;
     }
+    super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
     })

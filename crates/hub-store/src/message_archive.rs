@@ -10,6 +10,7 @@ mod copied_tombstones;
 mod history;
 mod keys;
 mod model;
+mod pending_cleanup;
 mod rebuild;
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
 #[allow(dead_code)]
@@ -19,6 +20,7 @@ mod repository;
 mod sibling_changes;
 mod usage;
 
+pub use pending_cleanup::PendingArchiveCleanupProgress;
 pub use reactions::ArchivedReaction;
 
 pub use model::{

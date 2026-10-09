@@ -255,6 +255,7 @@ pub use message_archive::{
     MAX_MESSAGE_ARCHIVE_PAGE, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
     MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
     MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    PendingArchiveCleanupProgress,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,

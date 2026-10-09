@@ -200,6 +200,7 @@ pub struct AccountNetworkSupervisor {
     /// Plan slice FF1: the short-code registry and its republisher, once
     /// this account shares a code.
     short_codes: Option<ShortCodeRuntime>,
+    pending_cleanup: Option<crate::account_pending_cleanup_runtime::AccountPendingCleanupRuntime>,
 }
 
 /// A request for another refresh at `due`, given up when dropped.
@@ -294,9 +295,11 @@ impl AccountNetworkSupervisor {
             refresh_failures: 0,
             refresh_retry: None,
             short_codes: None,
+            pending_cleanup: None,
         };
         let runtime = supervisor.start_stable_runtime().await?;
         supervisor.runtime = Some(runtime);
+        supervisor.start_pending_cleanup();
         supervisor.schedule_refresh_retry();
         // Plan slice FF1: codes kept from an earlier run are republished.
         // R-NET-4: optional; the network runs without them.
@@ -306,6 +309,24 @@ impl AccountNetworkSupervisor {
             tracing::warn!(?error, "account network: short codes are not republished");
         }
         Ok(supervisor)
+    }
+
+    fn start_pending_cleanup(&mut self) {
+        if self.pending_cleanup.is_none() {
+            if let Some(runtime) = self.runtime.as_ref() {
+                self.pending_cleanup = Some(
+                    crate::account_pending_cleanup_runtime::AccountPendingCleanupRuntime::spawn(
+                        &self.app,
+                        runtime.identity().account_id(),
+                    ),
+                );
+            }
+        }
+    }
+    async fn stop_pending_cleanup(&mut self) {
+        if let Some(worker) = self.pending_cleanup.take() {
+            worker.shutdown().await;
+        }
     }
 
     /// Plan slice FF1: the registry short codes go through -- the one the app
@@ -681,6 +702,7 @@ impl AccountNetworkSupervisor {
         let runtime = self.start_stable_runtime().await?;
         let routes = runtime.route_report();
         self.runtime = Some(runtime);
+        self.start_pending_cleanup();
         self.last_refresh_failure = None;
         self.refresh_failures = 0;
         self.schedule_refresh_retry();
@@ -707,6 +729,7 @@ impl AccountNetworkSupervisor {
             .checked_add(1)
             .ok_or(AccountNetworkSupervisorError::RestartCounterExhausted)?;
         self.refresh_retry = None;
+        self.stop_pending_cleanup().await;
         let runtime = self
             .runtime
             .take()
@@ -856,6 +879,7 @@ impl AccountNetworkSupervisor {
     }
 
     pub async fn shutdown(mut self) -> Result<(), AccountNetworkSupervisorError> {
+        self.stop_pending_cleanup().await;
         if let Some(short_codes) = self.short_codes.take() {
             drop(short_codes.stop);
             let _ = short_codes.republisher.await;

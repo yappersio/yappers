@@ -278,7 +278,7 @@ fn deletion_never_clears_membership_bits_and_budget_eviction_updates_index() {
 #[test]
 fn migration110_is_additive_and_does_not_scan_or_reset_custody() {
     let (dir, store) = fixture(10);
-    assert_eq!(store.schema_version().unwrap(), 113);
+    assert_eq!(store.schema_version().unwrap(), 114);
     assert!(store.physical_blobs().is_held(blob(5)).unwrap());
     drop(store);
     let reopened = Store::open(Some(dir.path())).unwrap();

@@ -876,6 +876,7 @@ fn wrong_conversation_target_discards_both_pending_twins() {
         20_000,
     )
     .unwrap();
+    drain_pending_cleanup(&store, account);
     assert!(pending_bytes(&store).is_empty());
     assert_eq!(queue(&store, &row), ReactionOutcome::WrongConversation);
 }
@@ -1230,6 +1231,7 @@ fn settlement_never_opens_wrong_conversation_ciphertext_and_discards_its_twins()
     queue(&store, &right);
     let plan = prepare_target(&store, &device, account, &packet, b"late");
     commit_target(&store, &plan).unwrap();
+    drain_pending_cleanup(&store, account);
     assert!(pending_bytes(&store).is_empty());
     assert!(
         read(
@@ -2221,4 +2223,257 @@ fn copied_outgoing_below_clear_cutoff_suppresses_before_bad_reaction_crypto() {
             .unwrap()
             .is_none()
     );
+}
+
+fn drain_pending_cleanup(store: &Store, account: AccountId) {
+    store
+        .message_archive()
+        .request_pending_cleanup(account)
+        .unwrap();
+    for _ in 0..10_000 {
+        if !store
+            .message_archive()
+            .progress_pending_cleanup(account)
+            .unwrap()
+            .more
+        {
+            return;
+        }
+    }
+    panic!("bounded pending cleanup must finish its finite fixture");
+}
+#[test]
+fn valid_target_is_admitted_without_cross_peer_prefix_scan_and_cleanup_resumes_sixty_four() {
+    let (dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let foreign = test_account(3);
+    let write = store.database().begin_write().unwrap();
+    for i in 1..=200_u64 {
+        let mut source = [0; 16];
+        source[8..].copy_from_slice(&i.to_be_bytes());
+        apply_delete_in_write(
+            &write,
+            &DeleteChange {
+                account_id: account,
+                peer_account_id: foreign,
+                author_account_id: account,
+                target: packet.delivery_id,
+                delete_delivery_id: DeliveryId::from_bytes(source),
+                deleted_at_ms: 100,
+                admitted_at_ms: 1000 + i,
+            },
+        )
+        .unwrap();
+    }
+    write.commit().unwrap();
+    commit_target(
+        &store,
+        &prepare_target(&store, &device, account, &packet, b"valid"),
+    )
+    .unwrap();
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(pending_bytes(&store).len(), 400);
+    let first = store
+        .message_archive()
+        .progress_pending_cleanup(account)
+        .unwrap();
+    assert_eq!(first.removed_sources, 64);
+    assert!(first.more);
+    assert_eq!(pending_bytes(&store).len(), 272);
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    drain_pending_cleanup(&store, account);
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(super::super::audit::audit(store.database()).is_ok());
+}
+#[test]
+fn cleanup_authority_disappearing_preserves_all_original_pending_twins() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let foreign = test_account(3);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            foreign,
+            packet.delivery_id,
+            foreign,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    commit_target(
+        &store,
+        &prepare_target(&store, &device, account, &packet, b"valid"),
+    )
+    .unwrap();
+    let before = pending_bytes(&store);
+    store
+        .message_archive()
+        .clear_conversation(account, peer)
+        .unwrap();
+    drain_pending_cleanup(&store, account);
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+}
+#[test]
+fn cleanup_does_not_blind_remove_malformed_pair_and_does_not_block_valid_target() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let foreign = test_account(3);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &device,
+            account,
+            foreign,
+            packet.delivery_id,
+            foreign,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    let mut original = pending_bytes(&store);
+    let (key, value) = original.iter_mut().find(|(key, _)| key[0] == 1).unwrap();
+    *value.last_mut().unwrap() ^= 1;
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .unwrap()
+        .insert(key.as_slice(), value.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    let before = pending_bytes(&store);
+    commit_target(
+        &store,
+        &prepare_target(&store, &device, account, &packet, b"valid"),
+    )
+    .unwrap();
+    let progress = store
+        .message_archive()
+        .progress_pending_cleanup(account)
+        .unwrap();
+    assert!(progress.degraded);
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        store
+            .message_archive()
+            .message(account, packet.delivery_id)
+            .unwrap()
+            .is_some()
+    );
+}
+#[test]
+fn cleanup_terminal_marker_removes_foreign_pairs_without_opening_their_ciphertext() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let target = DeliveryId::from_bytes([77; 16]);
+    let foreign = test_account(3);
+    queue(
+        &store,
+        &prepared(
+            &store,
+            &test_device(2),
+            account,
+            foreign,
+            target,
+            foreign,
+            "👍",
+            true,
+            100,
+            9,
+        ),
+    );
+    let write = store.database().begin_write().unwrap();
+    super::super::changes::write_tombstone_in_write(
+        &write,
+        account,
+        target,
+        super::super::changes::Tombstone {
+            peer_account_id: peer,
+            author_account_id: account,
+            deleted_at_ms: 200,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    drain_pending_cleanup(&store, account);
+    assert!(pending_bytes(&store).is_empty());
+    assert!(
+        store
+            .message_archive()
+            .message(account, target)
+            .unwrap()
+            .is_none()
+    );
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    assert!(matches!(
+        commit_target(
+            &store,
+            &prepare_target(&store, &device, account, &packet, b"late")
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Deleted
+    ));
+}
+
+#[test]
+fn cleanup_includes_malformed_short_long_and_oversized_suffixes_without_blind_removal() {
+    for suffix in [0, 17, 1024] {
+        let (_dir, store, device, account, peer, _) = fixture();
+        let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+        let mut key = super::super::changes::pending_target_prefix(account, packet.delivery_id);
+        key.extend(std::iter::repeat_n(9, suffix));
+        let original = b"opaque malformed original".to_vec();
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+            .unwrap()
+            .insert(key.as_slice(), original.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        commit_target(
+            &store,
+            &prepare_target(&store, &device, account, &packet, b"valid"),
+        )
+        .unwrap();
+        let progress = store
+            .message_archive()
+            .progress_pending_cleanup(account)
+            .unwrap();
+        assert!(progress.degraded);
+        assert_eq!(pending_bytes(&store), vec![(key, original)]);
+        assert!(
+            store
+                .message_archive()
+                .message(account, packet.delivery_id)
+                .unwrap()
+                .is_some()
+        );
+    }
 }
