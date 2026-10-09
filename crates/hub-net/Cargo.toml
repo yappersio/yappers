@@ -17,7 +17,6 @@ iroh.workspace = true
 iroh-blobs.workspace = true
 iroh-dns.workspace = true
 iroh-gossip.workspace = true
-iroh-mdns-address-lookup.workspace = true
 n0-future.workspace = true
 postcard.workspace = true
 rand_core.workspace = true

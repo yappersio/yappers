@@ -5,6 +5,7 @@ pub(crate) mod compaction_index;
 mod persistence;
 pub(crate) mod processing_index;
 pub(crate) mod replay_usage;
+pub(crate) mod replay_order;
 mod repository;
 pub(crate) mod retention;
 pub(crate) mod usage;

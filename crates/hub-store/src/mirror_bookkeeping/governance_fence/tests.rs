@@ -145,7 +145,7 @@ fn old112_upgrade_preserves_epoch_interests_and_custody_without_room_scan_or_rep
         write.commit().unwrap();
         drop(store);
         let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 118);
+        assert_eq!(store.schema_version().unwrap(), 119);
         assert_eq!(store.mirror_room_progress(room(1)).unwrap(), progress);
         assert_eq!(
             store.mirror_interest_page(room(1), None, 64).unwrap(),

@@ -52,7 +52,8 @@ pub(super) const REPLAY_BINDING_KEY_BYTES: usize = 32 + 32 + 4 + 8;
 pub const MAX_INBOX_PACKETS: u64 = 10_000;
 pub const MAX_INBOX_BYTES: u64 = 512 * 1024 * 1024;
 /// How many sequence numbers below a sender's highest seen packet keep their replay binding
-/// (R-FRIEND-5). Replay state has no global count: it is bounded per sender instead.
+/// (R-FRIEND-5). Across all senders, the oldest bindings go past a global bound instead of
+/// refusing a sender (R01, `replay_order`).
 pub const REPLAY_WINDOW: u64 = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

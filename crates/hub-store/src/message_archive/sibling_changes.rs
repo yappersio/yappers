@@ -81,8 +81,10 @@ fn decode_incoming_tip(encoded: &[u8]) -> Result<IncomingTip, MessageArchiveStor
     Ok(tip)
 }
 
-/// The conversation's incoming tip. A row that does not decode reads as absent: the tip is a
-/// derived cache, the exact scan recomputes it, and the next incoming admission overwrites it.
+/// The conversation's incoming tip. A row that does not decode reads as an ungrounded tip with
+/// sequence 0: the tip is a derived cache and the exact scan regrounds it, but an unreadable row
+/// may have summarized older incoming records, so it never reads as absent and an admission
+/// never replaces it with a grounded tip.
 pub(super) fn incoming_tip_in_write(
     write: &redb::WriteTransaction,
     conversation: [u8; CONVERSATION_KEY_BYTES],
@@ -92,7 +94,13 @@ pub(super) fn incoming_tip_in_write(
         .map_err(StoreError::from)?
         .get(conversation.as_slice())
         .map_err(StoreError::from)?
-        .and_then(|value| decode_incoming_tip(value.value()).ok()))
+        .map(|value| {
+            decode_incoming_tip(value.value()).unwrap_or(IncomingTip {
+                seq: 0,
+                prefix_max_created_ms: 0,
+                grounded: false,
+            })
+        }))
 }
 
 fn write_incoming_tip_in_write(
@@ -122,7 +130,10 @@ pub(super) fn invalidate_incoming_tip_in_write(
     write: &redb::WriteTransaction,
     conversation: [u8; CONVERSATION_KEY_BYTES],
 ) -> Result<(), MessageArchiveStoreError> {
-    if let Some(mut tip) = incoming_tip_in_write(write, conversation)? {
+    // An ungrounded tip, an unreadable row included, is left as it is.
+    if let Some(mut tip) = incoming_tip_in_write(write, conversation)?
+        && tip.grounded
+    {
         tip.grounded = false;
         write_incoming_tip_in_write(write, conversation, Some(tip))?;
     }

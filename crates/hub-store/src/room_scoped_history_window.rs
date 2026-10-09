@@ -252,6 +252,8 @@ mod tests {
         write
             .delete_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)
             .unwrap();
+        // Schema 119 added the replay order table.
+        write.delete_table(schema::REPLAY_ORDER).unwrap();
         // Schema 118 replaced the owner-locator table; a 116 store still has the old one.
         write
             .delete_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)

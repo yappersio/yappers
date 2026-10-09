@@ -417,3 +417,54 @@ fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     assert!(first > second);
     assert_eq!(second, 1);
 }
+
+/// Whether the conversation's stored tip row claims to be grounded.
+fn tip_grounded(store: &Store, account: AccountId, peer: AccountId) -> Option<bool> {
+    let read = store.database().begin_read().unwrap();
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
+        .unwrap();
+    table
+        .get(conversation_key(account, peer).as_slice())
+        .unwrap()
+        .map(|value| value.value().get(16) == Some(&1))
+}
+
+#[test]
+fn undecodable_tip_row_is_never_replaced_by_a_grounded_tip() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(181);
+    let (account, peer) = (test_account(181), test_account(182));
+    import_one(&store, &device, account, peer, 1, 9_000);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
+        .unwrap()
+        .insert(conversation_key(account, peer).as_slice(), &[0xff_u8; 3][..])
+        .unwrap();
+    write.commit().unwrap();
+
+    // The unreadable row may have summarized message 1, so the next admission keeps the tip
+    // ungrounded instead of proving a prefix that holds only the new message.
+    let (newest, _) = import_one(&store, &device, account, peer, 2, 1_000);
+    assert_eq!(tip_row(&store, account, peer), Some((newest, 1_000)));
+    assert_eq!(tip_grounded(&store, account, peer), Some(false));
+
+    // The mark takes the exact scan, which sees message 1 and grounds the tip.
+    store
+        .message_archive()
+        .mark_read_through_with_outcome_at(account, peer, newest, 25_000)
+        .unwrap();
+    assert_eq!(
+        store
+            .message_archive()
+            .page_at(account, peer, None, 10, 25_000)
+            .unwrap()
+            .read_through_created_at_ms,
+        Some(9_000)
+    );
+    assert_eq!(tip_row(&store, account, peer), Some((newest, 9_000)));
+    assert_eq!(tip_grounded(&store, account, peer), Some(true));
+    super::super::audit::audit(store.database()).unwrap();
+}
