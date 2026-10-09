@@ -44,7 +44,7 @@ pub(crate) fn prepare_context<R: Runtime>(
         if let Some(base) = std::env::var_os(variable) {
             let base = std::path::PathBuf::from(base);
             let _ = crate::data_migration::migrate(
-                &base.join("computer.iroh.hub"),
+                &base.join(crate::data_migration::LEGACY_IDENTIFIER),
                 &base.join("io.yappers.app"),
             );
         }
@@ -88,7 +88,7 @@ pub(crate) fn prepare_context<R: Runtime>(
     #[cfg(windows)]
     {
         let old_identifier = scoped_identifier(
-            "computer.iroh.hub",
+            crate::data_migration::LEGACY_IDENTIFIER,
             legacy_canonical.as_deref().unwrap_or(data_dir.path()),
         );
         // Tauri's runtime uses the scoped identifier for all three paths. On Windows
@@ -110,6 +110,30 @@ pub(crate) fn prepare_context<R: Runtime>(
     }
     #[cfg(not(windows))]
     let _ = legacy_canonical;
+    // The store keeps its path here, so only the browser profile follows the new identifier.
+    // The move runs before any WebView exists and never while a Hub has the store open.
+    #[cfg(target_os = "linux")]
+    if let Some((old, new)) = crate::data_migration::linux_profile_paths(
+        std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
+        std::env::var_os("HOME").as_deref().map(Path::new),
+        &scoped_identifier(crate::data_migration::LEGACY_IDENTIFIER, data_dir.path()),
+        &identifier,
+    ) {
+        // A profile that could not move stays in use where it is, so no fresh profile appears
+        // in the new place and a later launch retries the move.
+        let profile = crate::data_migration::migrate_profile(&old, &new, data_dir.path());
+        for window in &mut context.config_mut().app.windows {
+            window.data_directory = Some(profile.path.clone());
+        }
+    }
+    // WebKit keys the default data store by the bundle identifier, the unscoped one, and
+    // cannot be pointed elsewhere: a profile that could not move stays behind untouched.
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        let (old, new) =
+            crate::data_migration::macos_profile_paths(Path::new(&home), &base_identifier);
+        let _ = crate::data_migration::migrate_profile(&old, &new, data_dir.path());
+    }
     context.config_mut().identifier = identifier;
     Ok(guard)
 }
