@@ -9,7 +9,7 @@ use hub_core::{
         AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
         AccountGovernanceHeads, AccountPeerGovernanceFrontiers,
     },
-    bounded::{BoundedBytes, BoundedString},
+    bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
     document::RelationshipDocumentIdBody,
@@ -22,7 +22,7 @@ use hub_core::{
     hub_card::HubCardUnsigned,
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, PacketId, RelationshipEventId,
+        ManifestId, RelationshipEventId,
     },
     manifest::{DeviceManifest, DirectAddresses, RelayUrls},
     receipt::{Receipt, ReceiptUnsigned},

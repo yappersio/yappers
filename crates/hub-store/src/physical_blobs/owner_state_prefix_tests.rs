@@ -7,7 +7,7 @@ use super::{
 };
 use crate::Store;
 use hub_core::ids::ContentId;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
 
 fn blob() -> PhysicalBlobKey {
     PhysicalBlobKey::from_bytes([0x80; 32])

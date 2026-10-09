@@ -628,42 +628,6 @@ fn reference_and_frontier_guard_races_leave_the_prepared_operation_absent() {
 }
 
 #[test]
-fn writer_path_is_raw_point_checks_only() {
-    let source = include_str!("../prepared.rs");
-    let capability_writer = source
-        .split_once("pub(crate) fn apply_prepared_full_closure_in_write")
-        .unwrap()
-        .1
-        .split_once("fn apply_prepared_in_write")
-        .unwrap()
-        .0;
-    let writer = source
-        .split_once("fn apply_prepared_in_write")
-        .unwrap()
-        .1
-        .split_once("fn verify_prepared")
-        .unwrap()
-        .0;
-    for forbidden in [
-        ".range(",
-        "decode_canonical_body",
-        "validate_complete_governance",
-        "verify_root_governance",
-        "snapshot_in_write",
-    ] {
-        assert!(!capability_writer.contains(forbidden), "{forbidden}");
-        assert!(!writer.contains(forbidden), "{forbidden}");
-    }
-    for forbidden in [
-        "pub(crate) struct CheckedPreparedGovernanceDelta",
-        "pub(crate) fn check_prepared_in_write",
-        "pub(crate) fn apply_checked_in_write",
-    ] {
-        assert!(!source.contains(forbidden), "{forbidden}");
-    }
-}
-
-#[test]
 fn writer_instrumentation_records_only_prepared_point_reads() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

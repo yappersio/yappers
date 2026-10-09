@@ -9,10 +9,10 @@
 //! inserted below a cursor require an invalidation-driven rescan/change queue;
 //! reaching the current end is not a promise that a topic is fully mirrored.
 use hub_core::ids::{RoomOperationId, RoomScopeId};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
 use std::ops::Bound;
 
-use crate::{RoomScopedAdmissionError, RoomScopedIndexTable, Store};
+use crate::{RoomScopedAdmissionError, Store};
 
 pub const MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE: usize = 64;
 const KEY_BYTES: usize = 96;

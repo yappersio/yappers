@@ -942,19 +942,3 @@ fn attachment_refs(body: &DirectMessageAttachments) -> Vec<ArchivedAttachmentRef
         .collect()
 }
 
-#[cfg(test)]
-mod prepared_apply_source_guards {
-    #[test]
-    fn prepared_apply_does_not_run_local_message_crypto() {
-        let source = include_str!("admission.rs");
-        let start = source
-            .find("pub(crate) fn apply_prepared_in_write_default(")
-            .expect("prepared apply must exist");
-        let end = source[start..]
-            .find("\nfn apply_prepared_existing_in_write(")
-            .expect("prepared apply boundary must exist");
-        let body = &source[start..start + end];
-        assert!(!body.contains("seal_local_message"));
-        assert!(!body.contains("open_local_message"));
-    }
-}

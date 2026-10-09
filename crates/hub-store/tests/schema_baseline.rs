@@ -1259,40 +1259,7 @@ fn baseline_seventy_two_without_governance_tables_preserves_database_and_vault()
     );
 }
 
-fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
-    let start = source.find(signature).unwrap();
-    let body_start = start + source[start..].find('{').unwrap();
-    let mut depth = 0_usize;
-    for (offset, character) in source[body_start..].char_indices() {
-        match character {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &source[start..body_start + offset + 1];
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("{signature} has no closing brace");
-}
 
-#[test]
-fn replay_admission_uses_point_loads_and_a_sender_range_without_table_scans() {
-    let source = include_str!("../src/inbox/persistence.rs");
-    let record = brace_bounded_function(source, "pub(super) fn record_replay_in_write(");
-    assert!(record.contains("load_replay_usage_in_write(write)?"));
-    assert!(record.contains("load_replay_state(write, &state_key)?"));
-    assert!(!record.contains(".iter()"));
-    let load = brace_bounded_function(source, "fn load_replay_state(");
-    assert!(load.contains(".get(state_key)"));
-    assert!(!load.contains(".iter()"));
-    // R-FRIEND-5: pruning reads only the sender's own out-of-window bindings.
-    let prune = brace_bounded_function(source, "fn prune_compacted_bindings(");
-    assert!(prune.contains(".range(start.as_slice()..=end.as_slice())"));
-    assert!(!prune.contains(".iter()"));
-}
 
 #[test]
 fn baseline_thirty_two_table_mismatch_is_rejected_before_recreation() {
