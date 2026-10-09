@@ -52,6 +52,44 @@ pub(super) async fn replay_with_cancel(
     cancel: tokio_util::sync::CancellationToken,
     #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
 ) -> Result<(), DmHistoryError> {
+    replay_controlled(
+        app,
+        identity,
+        device,
+        cancel,
+        #[cfg(test)]
+        ready,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(super) async fn replay_with_after_apply_hook(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: &Arc<DeviceKeyBundle>,
+    after_apply: Arc<dyn Fn(&HubApp) + Send + Sync>,
+) -> Result<(), DmHistoryError> {
+    replay_controlled(
+        app,
+        identity,
+        device,
+        tokio_util::sync::CancellationToken::new(),
+        None,
+        Some(after_apply),
+    )
+    .await
+}
+async fn replay_controlled(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: &Arc<DeviceKeyBundle>,
+    cancel: tokio_util::sync::CancellationToken,
+    #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
+    #[cfg(test)] after_apply: Option<Arc<dyn Fn(&HubApp) + Send + Sync>>,
+) -> Result<(), DmHistoryError> {
     let mut after = None;
     loop {
         if cancel.is_cancelled() {
@@ -63,6 +101,8 @@ pub(super) async fn replay_with_cancel(
         let runtime = tokio::runtime::Handle::current();
         #[cfg(test)]
         let ready = ready.clone();
+        #[cfg(test)]
+        let after_apply = after_apply.clone();
         // One bounded job owns its strong references. Await it unconditionally;
         // shutdown cancels new actions and joins, never aborts a writer.
         let job = tokio::task::spawn_blocking(move || {
@@ -74,6 +114,8 @@ pub(super) async fn replay_with_cancel(
                 &stopped,
                 #[cfg(test)]
                 ready,
+                #[cfg(test)]
+                after_apply,
             ))
         });
         let (next, more) = job.await.map_err(|_| DmHistoryError::Writer)??;
@@ -91,6 +133,7 @@ async fn replay_page(
     after: Option<hub_store::ParkedHistoryCursor>,
     cancel: &tokio_util::sync::CancellationToken,
     #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
+    #[cfg(test)] after_apply: Option<Arc<dyn Fn(&HubApp) + Send + Sync>>,
 ) -> Result<(Option<hub_store::ParkedHistoryCursor>, bool), DmHistoryError> {
     if cancel.is_cancelled() {
         return Err(DmHistoryError::Cancelled);
@@ -103,44 +146,106 @@ async fn replay_page(
         if cancel.is_cancelled() {
             return Err(DmHistoryError::Cancelled);
         }
-        let sealed = SealedLocalHistory::decode(&row.bytes)
-            .map_err(hub_store::MessageArchiveStoreError::from)?;
+        // A row cannot turn a current local-key failure into a skipped source.
+        authorization::validate_local(app, identity, device)?;
+        let sealed = match SealedLocalHistory::decode(&row.bytes) {
+            Ok(sealed) => sealed,
+            Err(_) => {
+                retained_row(app, identity, device, "sealed-codec")?;
+                continue;
+            }
+        };
         let scope = sealed.scope();
         if scope.account != identity.account_id()
-            || scope.peer != row.key.peer
-            || sealed.item() != &row.key.item
+            || scope.local_device != identity.device_id()
+            || scope.local_generation != identity.device_generation()
         {
-            return Err(DmHistoryError::InvalidPage);
+            return Err(DmHistoryError::Identity);
         }
-        // A revoked/replaced sibling or changed local key leaves the original
-        // and its prior format intact; a later successful startup can retry.
-        let context = authorization::authorize(
+        if scope.peer != row.key.peer || sealed.item() != &row.key.item {
+            retained_row(app, identity, device, "row-binding")?;
+            continue;
+        }
+        // Provenance refusal is row-local. Keep its bytes and format, then
+        // continue the bounded raw page to other independently authorized rows.
+        let Some(context) = current_source(
             app,
             identity,
             device,
-            scope.sibling_endpoint,
-            Some((scope.sibling_device, scope.sibling_generation)),
-        )?;
-        let entry = sealed
-            .open(device)
-            .map_err(hub_store::MessageArchiveStoreError::from)?;
+            authorization::authorize(
+                app,
+                identity,
+                device,
+                scope.sibling_endpoint,
+                Some((scope.sibling_device, scope.sibling_generation)),
+            ),
+        )?
+        else {
+            continue;
+        };
+        let entry = match sealed.open(device) {
+            Ok(entry) => entry,
+            Err(_) => {
+                retained_row(app, identity, device, "sealed-entry")?;
+                continue;
+            }
+        };
         match entry.decode() {
             Err(CanonicalWireError::Unknown(_)) => {
-                authorization::revalidate(app, identity, device, &context)?;
+                if current_source(
+                    app,
+                    identity,
+                    device,
+                    authorization::revalidate(app, identity, device, &context),
+                )?
+                .is_none()
+                {
+                    continue;
+                }
                 if cancel.is_cancelled() {
                     return Err(DmHistoryError::Cancelled);
                 }
-                app.store().settle_parked_history(
+                let Some(frontier) = current_source(
+                    app,
+                    identity,
+                    device,
+                    app.validated_sync_frontier(&context)
+                        .map_err(DmHistoryError::from),
+                )?
+                else {
+                    continue;
+                };
+                let settled = app.store().settle_parked_history(
                     &row,
                     false,
                     hub_core::FORMAT_LEVEL,
                     &identity,
-                    &app.validated_sync_frontier(&context)?,
-                )?;
+                    &frontier,
+                );
+                if matches!(
+                    settled,
+                    Err(hub_store::MessageArchiveStoreError::PreparedStateChanged)
+                ) {
+                    retained_row(app, identity, device, "settlement-changed")?;
+                    continue;
+                }
+                settled?;
             }
-            Err(error) => return Err(error.into()),
+            Err(_) => {
+                retained_row(app, identity, device, "canonical-entry")?;
+                continue;
+            }
             Ok(_) => {
-                authorization::revalidate(app, identity, device, &context)?;
+                if current_source(
+                    app,
+                    identity,
+                    device,
+                    authorization::revalidate(app, identity, device, &context),
+                )?
+                .is_none()
+                {
+                    continue;
+                }
                 // The existing session budget and cancellation bound async
                 // delivery-lock waits. A synchronous admitted writer finishes
                 // before this select can run again; it is never aborted midway.
@@ -168,17 +273,6 @@ async fn replay_page(
                         admission) =>
                         result.map_err(|_| DmHistoryError::Timeout)??,
                 };
-                authorization::revalidate(app, identity, device, &context)?;
-                if cancel.is_cancelled() {
-                    return Err(DmHistoryError::Cancelled);
-                }
-                app.store().settle_parked_history(
-                    &row,
-                    true,
-                    hub_core::FORMAT_LEVEL,
-                    &identity,
-                    &app.validated_sync_frontier(&context)?,
-                )?;
                 if changed {
                     app.notify_dm_history_changed(identity.account_id());
                     let _ = app.publish_state_invalidation(
@@ -191,8 +285,84 @@ async fn replay_page(
                         ],
                     );
                 }
+                #[cfg(test)]
+                if let Some(after_apply) = &after_apply {
+                    after_apply(app);
+                }
+                if current_source(
+                    app,
+                    identity,
+                    device,
+                    authorization::revalidate(app, identity, device, &context),
+                )?
+                .is_none()
+                {
+                    continue;
+                }
+                if cancel.is_cancelled() {
+                    return Err(DmHistoryError::Cancelled);
+                }
+                let Some(frontier) = current_source(
+                    app,
+                    identity,
+                    device,
+                    app.validated_sync_frontier(&context)
+                        .map_err(DmHistoryError::from),
+                )?
+                else {
+                    continue;
+                };
+                let settled = app.store().settle_parked_history(
+                    &row,
+                    true,
+                    hub_core::FORMAT_LEVEL,
+                    &identity,
+                    &frontier,
+                );
+                if matches!(
+                    settled,
+                    Err(hub_store::MessageArchiveStoreError::PreparedStateChanged)
+                ) {
+                    retained_row(app, identity, device, "settlement-changed")?;
+                    continue;
+                }
+                settled?;
             }
         }
     }
     Ok((page.next, page.more))
+}
+
+/// Only explicit source refusal is isolated. Database, entropy and admission
+/// errors still stop the traversal; no failed row gets a format settlement.
+fn current_source<T>(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    result: Result<T, DmHistoryError>,
+) -> Result<Option<T>, DmHistoryError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            DmHistoryError::Identity
+            | DmHistoryError::Authority(crate::SyncAuthorityStateError::Authorization(_)),
+        ) => {
+            retained_row(app, identity, device, "source-refused")?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+fn retained_row(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    reason: &'static str,
+) -> Result<(), DmHistoryError> {
+    authorization::validate_local(app, identity, device)?;
+    tracing::debug!(
+        reason,
+        "parked history row retained; continuing bounded page"
+    );
+    Ok(())
 }
