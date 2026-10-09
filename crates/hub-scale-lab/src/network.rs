@@ -3151,6 +3151,7 @@ mod presence_pair_retention_tests {
         use hub_core::{
             ids::DeviceId,
             presence_state::*,
+            room_scoped_session::RoomScopedFrameKind,
             wire::{Ed25519Signature, WireVersion},
         };
         let room = RoomId::from_bytes([41; 32]);
