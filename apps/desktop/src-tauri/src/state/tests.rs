@@ -1992,13 +1992,13 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
 
     let account_id = state.event_account_id().unwrap();
     let revision_before_invalidation = state.revision();
-    let external_revision = state
-        .refresh_network_after_invalidation(account_id)
-        .await
-        .unwrap();
-    assert_eq!(external_revision, revision_before_invalidation + 1);
+    assert_eq!(
+        state.refresh_network_after_invalidation(account_id).await,
+        None
+    );
+    assert_eq!(state.revision(), revision_before_invalidation);
     let reconciled = state.snapshot().unwrap();
-    assert_eq!(reconciled.revision, external_revision);
+    assert_eq!(reconciled.revision, revision_before_invalidation);
     assert!(matches!(reconciled.backend.network, NetworkSnapshot::Ready));
 
     assert!(matches!(

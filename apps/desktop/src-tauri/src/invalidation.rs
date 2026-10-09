@@ -116,6 +116,11 @@ pub(crate) fn spawn(app: AppHandle) {
             {
                 network_refresh.send_replace(Some(binding));
             }
+            // A route wake requests native reconciliation, not a snapshot read.
+            // Its refresh publishes Account only when the observed report changed.
+            if !prepared.full && prepared.scopes.is_empty() {
+                continue;
+            }
             let applying = trace.as_ref().map(|_| Instant::now());
             let Some(revision) = app
                 .state::<DesktopState>()
@@ -331,7 +336,9 @@ impl InvalidationBatch {
             matched = true;
             for scope in invalidation.scopes.as_ref() {
                 refresh_network |= matches!(scope, StateInvalidationScope::NetworkRoutes);
-                scopes.insert(map_scope(*scope));
+                if let Some(visible) = map_scope(*scope) {
+                    scopes.insert(visible);
+                }
             }
         }
         if !matched && !full {
@@ -379,11 +386,10 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
     )
 }
 
-fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
-    match scope {
-        StateInvalidationScope::AccountProjection | StateInvalidationScope::NetworkRoutes => {
-            InvalidationScope::Account
-        }
+fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
+    Some(match scope {
+        StateInvalidationScope::NetworkRoutes => return None,
+        StateInvalidationScope::AccountProjection => InvalidationScope::Account,
         StateInvalidationScope::ProfilePhoto { account_id } => InvalidationScope::ProfilePhoto {
             account_id: encode_id(account_id.as_bytes()),
         },
@@ -417,7 +423,7 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
         StateInvalidationScope::SpacePresence { room_id } => InvalidationScope::SpacePresence {
             space_id: encode_id(room_id.as_bytes()),
         },
-    }
+    })
 }
 
 /// Separate transient cause event; the fresh readonly query repairs missed events.
@@ -542,6 +548,53 @@ mod tests {
                     peer_account_id: encode_id(peer_account_id.as_bytes()),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn route_only_wake_requests_reconciliation_without_account_snapshot_work() {
+        let local = account(1);
+        let mut sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(1, local, [StateInvalidationScope::NetworkRoutes]),
+            &mut sequence,
+        );
+        let prepared = batch.prepare_for(local).unwrap();
+        assert!(prepared.refresh_network);
+        assert!(!prepared.full);
+        assert!(!prepared.serialize);
+        assert!(prepared.scopes.is_empty());
+    }
+
+    #[test]
+    fn route_wake_preserves_a_real_conversation_invalidation_in_the_same_batch() {
+        let local = account(1);
+        let peer = account(2);
+        let mut sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(
+                1,
+                local,
+                [
+                    StateInvalidationScope::NetworkRoutes,
+                    StateInvalidationScope::Conversation {
+                        peer_account_id: peer,
+                    },
+                ],
+            ),
+            &mut sequence,
+        );
+        let prepared = batch.prepare_for(local).unwrap();
+        assert!(prepared.refresh_network);
+        assert!(prepared.serialize);
+        assert!(!prepared.full);
+        assert_eq!(
+            prepared.scopes,
+            vec![InvalidationScope::Conversation {
+                peer_account_id: encode_id(peer.as_bytes()),
+            }]
         );
     }
 
@@ -746,7 +799,8 @@ mod tests {
         );
         sender.send_replace(Some(account(223)));
         sender.send_replace(Some(current));
-        assert_eq!(attempts.recv().await, Some((current, true)));
+        // The current account is served, but its unchanged report emits no revision.
+        assert_eq!(attempts.recv().await, Some((current, false)));
         assert!(
             tokio::time::timeout(Duration::from_millis(20), attempts.recv())
                 .await
