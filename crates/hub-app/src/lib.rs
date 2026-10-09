@@ -622,7 +622,6 @@ pub struct HubApp {
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
     dm_pin_cleanup_after: std::sync::atomic::AtomicU64,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
-    account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
     device_connection_observations:
         Arc<device_connection_observations::DeviceConnectionObservations>,
@@ -665,20 +664,6 @@ pub struct HubApp {
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
-}
-
-const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AccountStateChange {
-    account_id: hub_core::ids::AccountId,
-}
-
-impl AccountStateChange {
-    #[must_use]
-    pub const fn account_id(self) -> hub_core::ids::AccountId {
-        self.account_id
-    }
 }
 
 struct AccountAuthorityState {
@@ -742,7 +727,6 @@ impl HubApp {
     }
 
     fn from_shared_store(store: Arc<Store>) -> Self {
-        let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
         Self {
             store,
             account_authority: Arc::new(Mutex::new(BTreeMap::new())),
@@ -776,7 +760,6 @@ impl HubApp {
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
             dm_pin_cleanup_after: std::sync::atomic::AtomicU64::new(0),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
-            account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
             device_connection_observations: Arc::new(
                 device_connection_observations::DeviceConnectionObservations::default(),
@@ -889,13 +872,6 @@ impl HubApp {
         );
     }
 
-    #[must_use]
-    pub fn subscribe_account_state_changes(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<AccountStateChange> {
-        self.account_changes.subscribe()
-    }
-
     pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.publish_state_invalidation(
             account_id,
@@ -904,13 +880,11 @@ impl HubApp {
                 StateInvalidationScope::NetworkRoutes,
             ],
         );
-        self.notify_legacy_account_state_changed(account_id);
     }
 
     pub(crate) fn notify_account_projection_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self
             .publish_state_invalidation(account_id, [StateInvalidationScope::AccountProjection]);
-        self.notify_legacy_account_state_changed(account_id);
     }
 
     pub(crate) fn notify_profile_photo_ready(&self, owner: hub_core::ids::AccountId) {
@@ -939,10 +913,6 @@ impl HubApp {
                 device_generation,
             }],
         );
-    }
-
-    pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
-        let _ = self.account_changes.send(AccountStateChange { account_id });
     }
 
     pub(crate) fn signal_relationship_publication_failure(

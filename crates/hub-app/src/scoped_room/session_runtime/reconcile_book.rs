@@ -34,6 +34,7 @@ impl RoomWork {
     pub(super) fn initialized(&self) -> bool {
         self.initialized
     }
+    #[cfg(any(test, feature = "scale-lab"))]
     pub(super) fn dirty_len(&self) -> usize {
         self.dirty.len()
     }

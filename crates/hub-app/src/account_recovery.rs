@@ -633,7 +633,7 @@ pub enum AccountRecoveryError {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::sync::Arc;
 
     use hub_core::wire::RecoveryCapability;
     use hub_crypto::{AccountMnemonic, OsEntropy};
@@ -749,8 +749,6 @@ mod tests {
             )
             .is_err()
         );
-        let mut first_changes = first.subscribe_account_state_changes();
-        let mut second_changes = second.subscribe_account_state_changes();
         let mut first_invalidations = first.subscribe_state_invalidations();
         let mut second_invalidations = second.subscribe_state_invalidations();
 
@@ -779,8 +777,6 @@ mod tests {
                 2
             );
         }
-        first_changes.try_recv().unwrap();
-        second_changes.try_recv().unwrap();
         for (receiver, account_id) in [
             (&mut first_invalidations, account_id),
             (&mut second_invalidations, account_id),
@@ -816,16 +812,7 @@ mod tests {
             second.store().governance().frontier(account_id).unwrap(),
             second_frontier
         );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), first_changes.recv())
-                .await
-                .is_err()
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), second_changes.recv())
-                .await
-                .is_err()
-        );
+        // Recovery completed its publication phase; neither state bus publishes a replay.
         assert!(matches!(
             first_invalidations.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)

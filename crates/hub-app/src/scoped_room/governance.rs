@@ -432,6 +432,7 @@ pub(super) fn prepare_mirror_actor_detached(
     Ok(true)
 }
 
+#[allow(dead_code)] // Inactive mirror actor preparation; the bounded foundation stays available.
 pub(super) fn prepare_mirror_actor_held(
     app: &HubApp,
     held: &RoomLock<'_>,
@@ -685,13 +686,6 @@ fn stored_frontier(
 /// `room_id`, verified when its checkpoint was stored.
 /// Legacy 124-byte digests seed with no member count. Loading does not walk their past;
 /// lazy enrichment belongs to the future causal member-count consumer.
-fn stored_digests(
-    app: &HubApp,
-    room_id: RoomId,
-) -> Result<BTreeMap<RoomOperationId, CheckpointDigest>, ScopedRoomError> {
-    let mut complete = true;
-    stored_digests_checked(app, room_id, &mut complete)
-}
 fn stored_digests_checked(
     app: &HubApp,
     room_id: RoomId,
@@ -724,13 +718,6 @@ fn stored_digests_checked(
 /// The stubs of the records pruned from `scopes` (P-SPACE-CHECKPOINTS slice
 /// SC4b). A stub that no longer reads is left out, logged: the record it
 /// stood for then waits as a missing one would.
-fn stored_stubs(
-    app: &HubApp,
-    scopes: &BTreeSet<RoomScopeId>,
-) -> Result<BTreeMap<RoomOperationId, GovernanceStub>, ScopedRoomError> {
-    let mut complete = true;
-    stored_stubs_checked(app, scopes, &mut complete)
-}
 fn stored_stubs_checked(
     app: &HubApp,
     scopes: &BTreeSet<RoomScopeId>,

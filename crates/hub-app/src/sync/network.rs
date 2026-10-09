@@ -1361,7 +1361,6 @@ impl SyncInvalidationBaseline {
         } else {
             let _ = app.publish_state_invalidation(account_id, scopes);
         }
-        app.notify_legacy_account_state_changed(account_id);
         Ok(())
     }
 }

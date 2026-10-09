@@ -124,6 +124,7 @@ mod governance_tests;
 mod mirror_custody_proof;
 mod mirror_grants;
 pub(crate) use cached_mirror_runtime::CachedMirrorRuntime;
+#[cfg(test)]
 pub(crate) use mirror_custody_proof::CachedMirrorRepository;
 
 // ADR 0055 plan slice S35: the Space's history policy for new members.

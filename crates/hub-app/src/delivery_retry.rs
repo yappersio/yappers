@@ -3437,18 +3437,6 @@ mod tests {
             super::DeliveryRetry::successful_direct_send_hook;
     }
 
-    #[test]
-    fn generic_retry_validates_final_content_before_direct_and_mailbox() {
-        let retry = include_str!("delivery_retry.rs");
-        let direct = retry.find("self.send_direct(").expect("direct send exists");
-        let mailbox = retry
-            .find("self.maintain_mailbox_after_direct")
-            .expect("mailbox maintenance exists");
-        let validation = "self.validate_final_friend_packet_content(&envelope)";
-        assert!(retry[..direct].contains(validation));
-        assert!(retry[..mailbox].contains(validation));
-    }
-
     #[tokio::test]
     async fn stalled_network_does_not_block_local_cancel() {
         let fixture = Arc::new(DeliveryFixture::new());

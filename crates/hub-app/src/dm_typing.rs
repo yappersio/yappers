@@ -533,9 +533,6 @@ impl DmTypingRuntime {
             join: Some(join),
         })
     }
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch
-    }
     pub(crate) fn sender(&self) -> DmTypingSender {
         DmTypingSender(Arc::downgrade(&self.sender))
     }
