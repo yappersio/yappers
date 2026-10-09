@@ -79,6 +79,13 @@ impl DesktopMirrorSpaces {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+    pub(super) fn export_rooms(&self) -> Result<BTreeSet<RoomId>, ()> {
+        let rooms = self.rooms.lock().map_err(|_| ())?;
+        if !self.saved.load(Ordering::Acquire) {
+            return Err(());
+        }
+        Ok(rooms.clone())
+    }
     fn save(&self, room: RoomId, enabled: bool) -> Result<bool, DesktopStateError> {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = rooms.clone();

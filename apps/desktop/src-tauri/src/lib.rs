@@ -218,6 +218,8 @@ pub fn run() {
             save_file_commands::save_logs,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::export_account_backup,
             scoped_commands::scoped_list_spaces,
             scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,

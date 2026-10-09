@@ -5,6 +5,7 @@
 
 pub mod account_backup;
 pub mod account_governance;
+pub mod account_state_export;
 pub mod account_view;
 pub mod audio;
 pub mod audio_media;

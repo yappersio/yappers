@@ -403,3 +403,52 @@ async fn save_words_to_picked_file(
 #[cfg(test)]
 #[path = "save_file_commands_tests.rs"]
 mod tests;
+
+/// Only the native dialog supplies a destination. Webview sends bounded typed
+/// preferences, never plaintext account carry, root material or a filesystem path.
+#[tauri::command]
+pub async fn export_account_backup(
+    input: crate::state::account_state_export::AccountExportInput,
+    root_password: Option<String>,
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::DesktopState>,
+) -> Result<Option<SavedAccountBackup>, crate::state::account_state_export::AccountExportCommandError>
+{
+    use crate::state::account_state_export::AccountExportCommandError as E;
+    use tauri_plugin_dialog::DialogExt;
+    let password = root_password.map(Zeroizing::new);
+    let prepared = state.prepare_desktop_account_export(input).await?;
+    let _dialog = DialogGuard::take().map_err(|_| E {
+        code: "save_file_busy",
+    })?;
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name("hub-account-backup.hubabk")
+            .add_filter("Hub account backup", &["hubabk"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|_| E {
+        code: "save_file_unavailable",
+    })?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|_| E {
+        code: "save_file_unavailable",
+    })?;
+    let outcome = state
+        .save_desktop_account_export(prepared, &path, password)
+        .await?;
+    Ok(Some(SavedAccountBackup {
+        destination: path.to_string_lossy().into_owned(),
+        durable: outcome == hub_app::AccountStateExportSaveOutcome::Saved,
+    }))
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAccountBackup {
+    destination: String,
+    durable: bool,
+}

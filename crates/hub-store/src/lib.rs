@@ -8,6 +8,11 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_blocks;
 mod account_evidence;
+mod account_export_destination;
+pub use account_export_destination::{
+    AccountExportDestinationError, AdmittedAccountExportDestination,
+    admit_account_export_destination,
+};
 mod account_restore;
 mod account_verified_signatures;
 mod account_view;
@@ -276,8 +281,9 @@ pub use outbox::{
     OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
 };
 pub use own_account_backup_versions::{
-    OwnAccountBackupObserveOutcome, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
-    OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
+    OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome, OwnAccountBackupSignedFloor,
+    OwnAccountBackupVersionError, OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
+    durable_account_export_replace,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{

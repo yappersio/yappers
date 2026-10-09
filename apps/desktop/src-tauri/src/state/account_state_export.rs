@@ -1,0 +1,340 @@
+//! Desktop-owned preference capture and exact account/session binding for local export.
+use super::{
+    DesktopState, DesktopStateError, StartupAccount, device_unlock::DeviceUnlockBinding, encode_id,
+    now_ms,
+};
+use hub_core::{
+    account_state_export::{ExportPreferenceDocument, ExportPreferences, ExportSpacePreference},
+    bounded::{BoundedString, BoundedVec},
+    codec::OpaqueExtensions,
+};
+use hub_crypto::{OsEntropy, VaultPassword, VaultRecordKind};
+use hub_store::VaultKey;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Debug, Serialize)]
+pub struct AccountExportCommandError {
+    pub(crate) code: &'static str,
+}
+fn error(code: &'static str) -> AccountExportCommandError {
+    AccountExportCommandError { code }
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrontendPreferenceDocument {
+    key: String,
+    value: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrontendSpacePreference {
+    space_id: String,
+    notification: u8,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountExportInput {
+    account_id: String,
+    language: String,
+    theme: String,
+    documents: Vec<FrontendPreferenceDocument>,
+    spaces: Vec<FrontendSpacePreference>,
+}
+pub(crate) struct PreparedDesktopAccountExport {
+    binding: DeviceUnlockBinding,
+    account_id: String,
+    language: String,
+    theme: String,
+    documents: Vec<FrontendPreferenceDocument>,
+    spaces: Vec<FrontendSpacePreference>,
+}
+impl DesktopState {
+    pub(crate) async fn prepare_desktop_account_export(
+        &self,
+        input: AccountExportInput,
+    ) -> Result<PreparedDesktopAccountExport, AccountExportCommandError> {
+        if input.documents.len() > 16
+            || input.spaces.len() > 4096
+            || input.language.len() > 32
+            || input.theme.len() > 32
+        {
+            return Err(error("account_export_preferences_invalid"));
+        }
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::BackupUnavailable)
+            .await
+            .map_err(|_| error("account_export_stale"))?;
+        let _operation = self.operations.lock().await;
+        self.require_app_unlocked()
+            .map_err(|_| error("account_export_waiting_unlock"))?;
+        let StartupAccount::Ready(identity) = self
+            .ready_account()
+            .map_err(|_| error("account_export_stale"))?
+        else {
+            return Err(error("account_export_stale"));
+        };
+        if !self.device_unlock_binding_is_current(&binding)
+            || input.account_id != encode_id(identity.account_id().as_bytes())
+        {
+            return Err(error("account_export_stale"));
+        }
+        Ok(PreparedDesktopAccountExport {
+            binding,
+            account_id: input.account_id,
+            language: input.language,
+            theme: input.theme,
+            documents: input.documents,
+            spaces: input.spaces,
+        })
+    }
+    pub(crate) async fn save_desktop_account_export(
+        &self,
+        prepared: PreparedDesktopAccountExport,
+        destination: &Path,
+        password: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<hub_app::AccountStateExportSaveOutcome, AccountExportCommandError> {
+        // Revalidate the captured account/session after the dialog and before any
+        // root unlock. Platform prompt/password KDF runs with operations released.
+        let identity = {
+            let _operation = self.operations.lock().await;
+            self.require_app_unlocked()
+                .map_err(|_| error("account_export_waiting_unlock"))?;
+            if !self.device_unlock_binding_is_current(&prepared.binding) {
+                return Err(error("account_export_stale"));
+            }
+            let identity = self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| error("account_export_stale"))?
+                .ok_or_else(|| error("account_export_stale"))?;
+            if prepared.account_id != encode_id(identity.account_id().as_bytes()) {
+                return Err(error("account_export_stale"));
+            }
+            identity
+        };
+        let admitted_destination =
+            hub_store::admit_account_export_destination(self.app.store().data_dir(), destination)
+                .map_err(|error| {
+                map_export_error(hub_app::AccountStateExportError::Destination(error))
+            })?;
+        let destination = admitted_destination.path();
+        let root = match password {
+            Some(password) => {
+                if password.is_empty() || password.len() > 1024 {
+                    return Err(error("account_export_waiting_unlock"));
+                }
+                let password = VaultPassword::new(password.as_str());
+                let now = now_ms().map_err(|_| error("account_export_waiting_unlock"))?;
+                hub_app::run_store_work(|| {
+                    self.app.store().vault().unlock_root_password(
+                        VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                        &password,
+                        now,
+                    )
+                })
+                .map_err(map_vault_unlock_error)?
+            }
+            None => self
+                .app
+                .unlock_local_root_platform_user()
+                .await
+                .map_err(|err| match err {
+                    hub_app::LocalRootUnlockError::Vault(err) => map_vault_unlock_error(err),
+                    hub_app::LocalRootUnlockError::RootIdentityMismatch => {
+                        error("account_export_stale")
+                    }
+                    _ => error("account_export_root_unavailable"),
+                })?,
+        };
+        let result = async {
+            let _operation = self.operations.lock().await;
+            self.require_app_unlocked().map_err(|_| error("account_export_waiting_unlock"))?;
+            if !self.device_unlock_binding_is_current(&prepared.binding) || self.app.store().local_identity().map_err(|_| error("account_export_stale"))? != Some(identity) {
+                return Err(error("account_export_stale"));
+            }
+            let mirrors = self.mirror_spaces.export_rooms().map_err(|_| error("account_export_preferences_unavailable"))?;
+            let mut spaces = BTreeMap::new();
+            for space in prepared.spaces {
+                if space.notification > 3 { return Err(error("account_export_preferences_invalid")); }
+                let room = super::scoped_spaces::parse_scoped_room_id(&space.space_id).map_err(|_| error("account_export_preferences_invalid"))?;
+                if spaces.insert(room, ExportSpacePreference { room_id: room, notification: space.notification, mirror: mirrors.contains(&room) }).is_some() {
+                    return Err(error("account_export_preferences_invalid"));
+                }
+            }
+            for room in mirrors { spaces.entry(room).or_insert(ExportSpacePreference { room_id: room, notification: 0, mirror: true }); }
+            let mut documents = BTreeMap::new();
+            for document in prepared.documents {
+                if document.key.len() > 64 || document.value.len() > 512 * 1024 { return Err(error("account_export_preferences_invalid")); }
+                if !matches!(document.key.as_str(), "appearance" | "notifications" | "notification-levels" | "interface-sounds" | "idle-lock" | "link-policy" | "voice-shortcut" | "go-live" | "ui-layout") || documents.contains_key(&document.key) {
+                    return Err(error("account_export_preferences_invalid"));
+                }
+                let _: serde_json::Value = serde_json::from_str(&document.value).map_err(|_| error("account_export_preferences_invalid"))?;
+                documents.insert(document.key, document.value);
+            }
+            // Every implemented frontend preference store must have an explicit capture;
+            // absence is not treated as an empty/default preference document.
+            for required in ["appearance", "notifications", "notification-levels", "interface-sounds", "idle-lock", "link-policy"] {
+                if !documents.contains_key(required) { return Err(error("account_export_preferences_unavailable")); }
+            }
+            let native_presence = serde_json::to_string(&self.presence_settings()).map_err(|_| error("account_export_preferences_unavailable"))?;
+            documents.insert("presence-settings".to_owned(), native_presence);
+            // Only explicit settings files, not applied route/cache files or user data.
+            for (key, file_name) in [("relay-settings", "relay-settings.json"), ("mailbox-settings", "mailbox-settings.json")] {
+                use std::io::Read as _;
+                let value = match std::fs::File::open(self.app.store().data_dir().join(file_name)) {
+                    Ok(file) => {
+                        let mut bytes = Vec::new();
+                        file.take(512 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| error("account_export_preferences_unavailable"))?;
+                        if bytes.len() > 512 * 1024 { return Err(error("account_export_preferences_invalid")); }
+                        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| error("account_export_preferences_unavailable"))?;
+                        serde_json::to_string(&value).map_err(|_| error("account_export_preferences_unavailable"))?
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "null".to_owned(),
+                    Err(_) => return Err(error("account_export_preferences_unavailable")),
+                };
+                documents.insert(key.to_owned(), value);
+            }
+            let policy = self.app.store().content_resource_policy().get().map_err(|_| error("account_export_preferences_unavailable"))?.policy;
+            let condition = |value| match value { hub_store::ContentResourceConditionPolicy::RequireAllowed => "require_allowed",
+                hub_store::ContentResourceConditionPolicy::AllowUnknown => "allow_unknown", hub_store::ContentResourceConditionPolicy::AllowConstrained => "allow_constrained" };
+            documents.insert("content-contribution".to_owned(), serde_json::json!({ "enabled": policy.enabled, "paused": policy.paused,
+                "maxDiskBytes": policy.max_disk_bytes, "maxContentCount": policy.max_content_count, "maxServeConcurrency": policy.max_serve_concurrency,
+                "maxUploadBytesPerSecond": policy.max_upload_bytes_per_second, "networkCondition": condition(policy.network_condition),
+                "batteryCondition": condition(policy.battery_condition), "retentionMs": policy.retention_ms }).to_string());
+            let preferences = ExportPreferences { language: BoundedString::new(prepared.language).map_err(|_| error("account_export_preferences_invalid"))?,
+                theme: BoundedString::new(prepared.theme).map_err(|_| error("account_export_preferences_invalid"))?,
+                requests_with_code: None, requests_from_spaces: None, protect_trusted_friends: None,
+                // No persistent nickname feature exists in this source baseline.
+                nicknames: BoundedVec::new(Vec::new()).unwrap(), spaces: BoundedVec::new(spaces.into_values().collect()).map_err(|_| error("account_export_preferences_invalid"))?,
+                desktop_documents: BoundedVec::new(documents.into_iter().map(|(key, value)| Ok(ExportPreferenceDocument {
+                    key: BoundedString::new(key).map_err(|_| error("account_export_preferences_invalid"))?,
+                    value: BoundedString::new(value).map_err(|_| error("account_export_preferences_invalid"))?,
+                })).collect::<Result<Vec<_>, AccountExportCommandError>>()?).map_err(|_| error("account_export_preferences_invalid"))?, ext: OpaqueExtensions::default() };
+            hub_app::run_store_work(|| {
+                let pending = self.app.export_account_state(Some(&root), preferences, &mut OsEntropy).map_err(map_export_error)?;
+                pending.save(&self.app, destination).map_err(map_export_error)
+            })
+        }.await;
+        root.lock();
+        result
+    }
+}
+fn map_vault_unlock_error(err: hub_store::VaultAccessError) -> AccountExportCommandError {
+    match err {
+        hub_store::VaultAccessError::Store(hub_store::StoreError::VaultNotFound) => {
+            error("account_export_root_unavailable")
+        }
+        hub_store::VaultAccessError::Vault(
+            hub_crypto::VaultError::UnlockFailed | hub_crypto::VaultError::UnlockThrottled { .. },
+        ) => error("account_export_waiting_unlock"),
+        _ => error("account_export_unlock_unavailable"),
+    }
+}
+fn map_export_error(error_value: hub_app::AccountStateExportError) -> AccountExportCommandError {
+    use hub_app::AccountStateExportError as E;
+    error(match error_value {
+        E::Destination(hub_store::AccountExportDestinationError::Protected) => {
+            "account_export_protected_path"
+        }
+        E::Destination(hub_store::AccountExportDestinationError::Changed) => "account_export_stale",
+        E::WaitingForUnlock => "account_export_waiting_unlock",
+        E::TooLarge => "account_export_too_large",
+        E::Stale | E::Version(hub_store::OwnAccountBackupVersionError::StaleSnapshot) => {
+            "account_export_stale"
+        }
+        E::Authority => "account_export_authority",
+        E::Incomplete => "account_export_incomplete",
+        E::Snapshot => "account_export_preferences_invalid",
+        _ => "account_export_write_failed",
+    })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    fn input(account_id: String) -> AccountExportInput {
+        AccountExportInput {
+            account_id,
+            language: "tr".to_owned(),
+            theme: "system".to_owned(),
+            documents: Vec::new(),
+            spaces: Vec::new(),
+        }
+    }
+    #[tokio::test]
+    async fn stale_desktop_binding_after_dialog_preserves_prior_file_and_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let prepared = state
+            .prepare_desktop_account_export(input(encode_id(identity.account_id().as_bytes())))
+            .await
+            .unwrap();
+        let before = state
+            .app
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap();
+        let destination = dir.path().join("prior.hubabk");
+        std::fs::write(&destination, b"prior-valid-copy").unwrap();
+        state.shutting_down.store(true, Ordering::Release);
+        let error_value = state
+            .save_desktop_account_export(prepared, &destination, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error_value.code, "account_export_stale");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"prior-valid-copy");
+        assert_eq!(
+            state
+                .app
+                .store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .unwrap(),
+            before
+        );
+    }
+    #[tokio::test]
+    async fn missing_frontend_preference_capture_never_silently_exports_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let prepared = state
+            .prepare_desktop_account_export(input(encode_id(identity.account_id().as_bytes())))
+            .await
+            .unwrap();
+        let before = state
+            .app
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let destination = export_dir.path().join("prior.hubabk");
+        std::fs::write(&destination, b"prior-valid-copy").unwrap();
+        assert_eq!(
+            state
+                .save_desktop_account_export(prepared, &destination, None)
+                .await
+                .unwrap_err()
+                .code,
+            "account_export_preferences_unavailable"
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"prior-valid-copy");
+        assert_eq!(
+            state
+                .app
+                .store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .unwrap(),
+            before
+        );
+    }
+}

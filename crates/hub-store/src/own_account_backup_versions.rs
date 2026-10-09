@@ -7,12 +7,12 @@
 //! This is independent of account_backup.rs's mnemonic-confirmation marker.
 use hub_core::{
     account_backup::AccountBackupVersion,
-    ids::{AccountId, DeviceId},
+    ids::{AccountId, DeviceId, GovernanceOpId},
 };
 use hub_crypto::account_backup::VerifiedAccountBackup;
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, schema};
+use crate::{LocalIdentity, Store, StoreError, schema};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnAccountBackupSignedFloor {
@@ -41,6 +41,10 @@ pub enum OwnAccountBackupVersionError {
     Store(#[from] StoreError),
     #[error("account backup version row is corrupt")]
     Corrupt,
+    #[error("account backup file promotion failed")]
+    Promotion(#[from] std::io::Error),
+    #[error("account backup snapshot evidence changed")]
+    StaleSnapshot,
     #[error("account backup counter is exhausted")]
     Exhausted,
     #[error("account backup owner does not match")]
@@ -49,6 +53,23 @@ pub enum OwnAccountBackupVersionError {
     Rollback,
     #[error("account backup version has conflicting ciphertext hashes")]
     Conflict,
+}
+
+/// Private Store capture of exact installed identity, verified active authority and
+/// evidence revision. Never reconstructed from webview metadata or a backup payload.
+#[derive(Clone, Debug)]
+pub struct OwnAccountBackupExportBinding {
+    identity: LocalIdentity,
+    evidence_revision: u64,
+    governance_frontier: Vec<GovernanceOpId>,
+}
+impl OwnAccountBackupExportBinding {
+    pub fn identity(&self) -> LocalIdentity {
+        self.identity
+    }
+    pub fn evidence_revision(&self) -> u64 {
+        self.evidence_revision
+    }
 }
 
 pub struct OwnAccountBackupVersionRepository<'store> {
@@ -77,6 +98,81 @@ impl OwnAccountBackupVersionRepository<'_> {
         read_state(&table, owner)
     }
 
+    /// Capture/read/verify without a writer. Identity installation is excluded by
+    /// backup_guard; Crypto verification finishes before any reservation writer.
+    pub fn prepare_export_binding(
+        &self,
+        expected: LocalIdentity,
+    ) -> Result<OwnAccountBackupExportBinding, OwnAccountBackupVersionError> {
+        let _identity_guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if crate::identity_init::current_identity_marker(self.store)? != Some(expected) {
+            return Err(OwnAccountBackupVersionError::StaleSnapshot);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let revision = crate::account_evidence::revision_in_read(&read, expected.account_id())?;
+        let governance = crate::governance::snapshot_in_read(&read, expected.account_id())
+            .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?;
+        let complete = hub_viewbase::validate_complete_governance(
+            expected.account_id(),
+            &governance.operations,
+        )
+        .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?;
+        let authority = complete
+            .authority_snapshot()
+            .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?;
+        if complete.reduction().governance_heads.as_slice() != governance.frontier
+            || !authority
+                .manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|device| {
+                    device.device_id == expected.device_id()
+                        && device.device_generation == expected.device_generation()
+                })
+        {
+            return Err(OwnAccountBackupVersionError::StaleSnapshot);
+        }
+        Ok(OwnAccountBackupExportBinding {
+            identity: expected,
+            evidence_revision: revision,
+            governance_frontier: governance.frontier,
+        })
+    }
+    pub fn reserve_export(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+    ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
+        let _identity_guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        require_export_binding(self.store, &write, binding)?;
+        durable(&mut write)?;
+        let version = reserve_in_write(
+            &write,
+            binding.identity.account_id(),
+            binding.identity.device_id(),
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(version)
+    }
+
     /// Commits before returning a usable version. Does not sign, grant device
     /// authority, mutate account evidence, or replace the previous export blob.
     pub fn reserve(
@@ -103,6 +199,64 @@ impl OwnAccountBackupVersionRepository<'_> {
         owner: AccountId,
         verified: &VerifiedAccountBackup<'_>,
     ) -> Result<OwnAccountBackupObserveOutcome, OwnAccountBackupVersionError> {
+        self.observe_signed_floor_inner(owner, verified, None)
+    }
+
+    /// Export completion CAS. Crypto is already complete before the writer is acquired.
+    pub fn observe_export_signed_floor(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+        verified: &VerifiedAccountBackup<'_>,
+    ) -> Result<OwnAccountBackupObserveOutcome, OwnAccountBackupVersionError> {
+        self.observe_signed_floor_inner(binding.identity.account_id(), verified, Some(binding))
+    }
+
+    /// Short promotion guard: caller stages/syncs bytes and verifies Crypto off-writer.
+    /// No Store rows change; keeping the writer until the atomic filesystem move
+    /// serializes promotion against authority/evidence and signed-floor changes.
+    pub fn promote_current_export<T>(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+        verified: &VerifiedAccountBackup<'_>,
+        promote: impl FnOnce() -> Result<T, std::io::Error>,
+    ) -> Result<T, OwnAccountBackupVersionError> {
+        let owner = binding.identity.account_id();
+        if verified.envelope().unsigned.metadata.owner != owner {
+            return Err(OwnAccountBackupVersionError::OwnerMismatch);
+        }
+        let _identity_guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        require_export_binding(self.store, &write, binding)?;
+        let table = write
+            .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
+            .map_err(StoreError::from)?;
+        let floor = read_state(&table, owner)?
+            .signed_floor
+            .ok_or(OwnAccountBackupVersionError::StaleSnapshot)?;
+        if floor.version != verified.envelope().unsigned.metadata.backup_version
+            || floor.ciphertext_hash != verified.envelope().unsigned.ciphertext_hash
+        {
+            return Err(OwnAccountBackupVersionError::StaleSnapshot);
+        }
+        let result = promote()?;
+        drop(table);
+        drop(write);
+        Ok(result)
+    }
+    fn observe_signed_floor_inner(
+        &self,
+        owner: AccountId,
+        verified: &VerifiedAccountBackup<'_>,
+        expected_binding: Option<&OwnAccountBackupExportBinding>,
+    ) -> Result<OwnAccountBackupObserveOutcome, OwnAccountBackupVersionError> {
         let unsigned = &verified.envelope().unsigned;
         if unsigned.metadata.owner != owner {
             return Err(OwnAccountBackupVersionError::OwnerMismatch);
@@ -111,12 +265,21 @@ impl OwnAccountBackupVersionRepository<'_> {
             version: unsigned.metadata.backup_version,
             ciphertext_hash: unsigned.ciphertext_hash,
         };
+        let _identity_guard = expected_binding.map(|_| {
+            self.store
+                .account_backup_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         durable(&mut write)?;
+        if let Some(binding) = expected_binding {
+            require_export_binding(self.store, &write, binding)?;
+        }
         let outcome = {
             let mut table = write
                 .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
@@ -143,6 +306,23 @@ impl OwnAccountBackupVersionRepository<'_> {
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
+}
+
+fn require_export_binding(
+    store: &Store,
+    write: &redb::WriteTransaction,
+    binding: &OwnAccountBackupExportBinding,
+) -> Result<(), OwnAccountBackupVersionError> {
+    if crate::identity_init::current_identity_marker(store)? != Some(binding.identity)
+        || crate::account_evidence::revision_in_write(write, binding.identity.account_id())?
+            != binding.evidence_revision
+        || crate::governance::persisted_frontier_in_write(write, binding.identity.account_id())
+            .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?
+            != binding.governance_frontier
+    {
+        return Err(OwnAccountBackupVersionError::StaleSnapshot);
+    }
+    Ok(())
 }
 
 fn durable(write: &mut redb::WriteTransaction) -> Result<(), OwnAccountBackupVersionError> {
@@ -242,3 +422,18 @@ fn decode_state(
 
 #[cfg(test)]
 mod tests;
+
+/// Existing platform durable_fs path: Windows uses MOVEFILE_WRITE_THROUGH |
+/// MOVEFILE_REPLACE_EXISTING; Unix syncs the destination parent after rename.
+/// false means promotion succeeded but the directory durability check failed.
+pub fn durable_account_export_replace(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> Result<bool, std::io::Error> {
+    crate::durable_fs::move_file(from, to, crate::durable_fs::MoveFileMode::ReplaceExisting)?;
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    Ok(crate::durable_fs::sync_parent(parent).is_ok())
+}

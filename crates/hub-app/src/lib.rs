@@ -2,6 +2,10 @@
 
 mod account_attachment_fetcher;
 mod account_backup;
+mod account_state_export;
+pub use account_state_export::{
+    AccountStateExportError, AccountStateExportSaveOutcome, PendingAccountStateExport,
+};
 mod account_checkpoint;
 mod account_core_recovery;
 mod account_friendship;

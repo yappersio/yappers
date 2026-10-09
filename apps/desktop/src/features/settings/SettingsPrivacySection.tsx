@@ -6,6 +6,7 @@ import { DeadhandGroups } from "../deadhand/DeadhandGroups";
 import { AppPasswordGroups } from "../lock/AppPasswordGroups";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
+import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
 
 /**
@@ -29,6 +30,7 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <SettingsPresenceGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
+      <SettingsAccountBackupGroup accountId={accountId} />
       <DeadhandGroups />
       <div data-scope="settings-page" data-part="callout-list"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-callout-list"
