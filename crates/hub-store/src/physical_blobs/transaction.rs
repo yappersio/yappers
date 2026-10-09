@@ -365,7 +365,7 @@ fn owner_state(
         std::ops::Bound::Excluded(end.as_slice())
     });
     for row in owners
-        .range((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))
+        .range::<&[u8]>((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))
         .map_err(StoreError::from)?
     {
         #[cfg(test)]

@@ -216,7 +216,7 @@ impl Store {
                     let mut keys = Vec::new();
                     let mut more = false;
                     for entry in index
-                        .range((start, Bound::<&[u8]>::Unbounded))
+                        .range::<&[u8]>((start, Bound::<&[u8]>::Unbounded))
                         .map_err(StoreError::from)?
                     {
                         let (key, _) = entry.map_err(StoreError::from)?;
@@ -252,7 +252,7 @@ impl Store {
                         .map_or(Bound::Unbounded, Bound::Excluded);
                     let mut more = false;
                     for entry in owners
-                        .range((start, Bound::<&[u8]>::Unbounded))
+                        .range::<&[u8]>((start, Bound::<&[u8]>::Unbounded))
                         .map_err(StoreError::from)?
                     {
                         let (key, value) = entry.map_err(StoreError::from)?;
