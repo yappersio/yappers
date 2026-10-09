@@ -9,6 +9,7 @@ import {
 import { requestFriendByCode } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
+import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import type { MessageCatalog } from "../../i18n/types";
 import { NetworkLoader } from "../../shared/network/NetworkLoader";
 import { waitsForNetwork } from "../../shared/network/networkPhase";
@@ -270,6 +271,9 @@ export function AddFriendDialog({
         />
       </HubField>
       <MobileQrScanButton kind="friend" targetKey={scanTargetKey} disabled={busy} onValue={(value) => {
+        setCode(formatShortCodeInput(value, "friend")); setLocalError(null); setShownErrorCode(null);
+      }} />
+      <IOSQrScanButton kind="friend" targetKey={scanTargetKey} disabled={busy} onValue={(value) => {
         setCode(formatShortCodeInput(value, "friend")); setLocalError(null); setShownErrorCode(null);
       }} />
     </HubFormDialog>

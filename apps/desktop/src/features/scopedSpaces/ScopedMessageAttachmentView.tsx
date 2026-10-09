@@ -2,7 +2,7 @@ import { Download } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedExportAttachment, previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
-import { androidAttachmentRuntime, viewAndroidExport } from "../../mobile/androidAttachmentActions";
+import { mobileAttachmentRuntime, viewMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
@@ -154,7 +154,7 @@ export function ScopedMessageAttachmentView({
     setBusy("idle");
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
-      const savedLabel = androidAttachmentRuntime() ? messages.viewer.mobileSaved : text.attachmentSaved(result.destination);
+      const savedLabel = mobileAttachmentRuntime() ? messages.viewer.mobileSaved : text.attachmentSaved(result.destination);
       setNote({ tone: "positive", text: savedLabel });
       if (received) toast.show({ tone: "positive", title: savedLabel, description: messages.viewer.safety.trust });
     }
@@ -268,7 +268,7 @@ export function ScopedMessageAttachmentView({
           source={viewerSource}
           received={received}
           onSave={saveFromViewer}
-          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(
+          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(
             () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent) : undefined}
           focusFallback={() => openRef.current}
         />

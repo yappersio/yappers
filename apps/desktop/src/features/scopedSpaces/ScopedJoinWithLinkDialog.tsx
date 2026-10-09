@@ -24,6 +24,7 @@ import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
+import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
@@ -443,6 +444,7 @@ export function ScopedJoinDialogView({
             />
           </HubField>
           <MobileQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open || state.pending} onValue={onLinkChange} />
+          <IOSQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open || state.pending} onValue={onLinkChange} />
           {preview !== undefined &&
             (network === "connecting" && (preview.phase === "loading" || preview.phase === "failed") ? (
               <NetworkLoader

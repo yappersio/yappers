@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { dmExportAttachment, dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
-import { androidAttachmentRuntime, viewAndroidExport } from "../../../mobile/androidAttachmentActions";
+import { mobileAttachmentRuntime, viewMobileExport } from "../../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../../i18n/format";
@@ -156,7 +156,7 @@ export function DmSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
-          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(() => dmExportAttachment(
+          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(() => dmExportAttachment(
             peerAccountId, viewing.row.origin.deliveryId, viewing.row.origin.attachment.contentId, expected),
             expected, () => viewerSource.actionTarget?.isCurrent() !== false) : undefined}
           received={viewing.row.origin.direction === "incoming"}
@@ -240,7 +240,7 @@ function DmSharedFile({
     } });
     if (source.actionTarget?.isCurrent() === false) return;
     setSaving(false);
-    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: androidAttachmentRuntime() ? messages.viewer.mobileSaved : files.saved(outcome.destination),
+    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: mobileAttachmentRuntime() ? messages.viewer.mobileSaved : files.saved(outcome.destination),
       description: row.origin.direction === "incoming" ? messages.viewer.safety.trust : undefined });
     else if (!outcome.ok) toast.show({ tone: "danger", title: outcome.message });
   }
