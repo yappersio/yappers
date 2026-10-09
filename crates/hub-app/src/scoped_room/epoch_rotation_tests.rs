@@ -877,6 +877,14 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         )
         .unwrap();
     let state = governance::state(&owner.app, room).unwrap();
+    assert!(
+        matches!(
+            super::epoch_rotation::epoch_refresh_with_bundles(&owner.app, &state, channel),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "actual startup capture is required before a bundle negative"
+    );
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
     assert_eq!(
         super::epoch_rotation::epoch_refresh_with_bundles(&owner.app, &state, channel).unwrap(),
         EpochRefresh::Fresh

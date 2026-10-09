@@ -288,11 +288,36 @@ impl ScopedRoomUseCases {
         // key for it, with no room lock -- matches every other read in this
         // module; the commit re-checks the grant and the epoch under the
         // room lock before it signs anything.
+        let preflight_account = self.local_account_authority(room_id)?.account_id();
+        let preflight = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&preflight, room_id, preflight_account)?;
+        require_text_channel(&preflight, channel_id)?;
+        authoring::writing_membership(&preflight, room_id, channel_id, preflight_account)?;
+        if !preflight
+            .channel_permissions(preflight_account, channel_id)
+            .is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
+            })
+        {
+            return Err(ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::AttachPermissionDenied,
+            ));
+        }
         self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)?;
         let account_id = self.local_account_authority(room_id)?.account_id();
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         require_text_channel(&context_state, channel_id)?;
+        if !context_state
+            .channel_permissions(account_id, channel_id)
+            .is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
+            })
+        {
+            return Err(ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::AttachPermissionDenied,
+            ));
+        }
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -520,6 +545,16 @@ impl ScopedRoomUseCases {
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
         require_text_channel(&context_state, channel_id)?;
+        if !context_state
+            .channel_permissions(account_id, channel_id)
+            .is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
+            })
+        {
+            return Err(ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::AttachPermissionDenied,
+            ));
+        }
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         // Test round 1, T34: an honest sender refuses a caption the word

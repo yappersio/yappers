@@ -39,8 +39,16 @@ impl RoomPermissions {
     /// hold every bit, and a role can grant it.
     pub const MODERATE_MESSAGES: Self = Self(1 << 13);
 
+    pub const ATTACH_FILES: Self = Self(1 << 14);
+    pub const PIN_MESSAGES: Self = Self(1 << 15);
+    pub const STREAM: Self = Self(1 << 16);
+    pub const CHANNEL_OVERRIDABLE: Self = Self::ADD_REACTIONS
+        .union(Self::ATTACH_FILES)
+        .union(Self::PIN_MESSAGES)
+        .union(Self::STREAM);
+
     /// Every permission this build knows.
-    pub const ALL_ASSIGNABLE: Self = Self(0x3fff);
+    pub const ALL_ASSIGNABLE: Self = Self(0x1ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

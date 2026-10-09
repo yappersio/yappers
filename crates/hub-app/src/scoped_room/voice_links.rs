@@ -221,6 +221,7 @@ struct ChannelPeer {
     /// It speaks and the local account has not blocked it: this device
     /// plays its frames.
     heard: bool,
+    streams: bool,
 }
 
 /// Why a large voice call could not take this device (P-VOICE-FORWARDERS
@@ -866,7 +867,7 @@ fn device_revoked(
 fn channel_peers(
     app: &Arc<HubApp>,
     local: &LocalVoiceParticipation,
-) -> Option<(bool, ChannelPeers)> {
+) -> Option<(bool, bool, ChannelPeers)> {
     let (room_id, channel_id) = (local.room_id, local.channel_id);
     let state = match governance::state(app, room_id) {
         Ok(state) => state,
@@ -882,6 +883,7 @@ fn channel_peers(
     };
     let local_speaks =
         state.voice_standing(local.account_id, channel_id) == Some(ScopedVoiceStanding::Speak);
+    let local_streams = state.stream_standing(local.account_id, channel_id);
     let blocked = blocks::blocked_accounts(app);
     let rooms = app.scoped_rooms();
     let peers: ChannelPeers = app
@@ -902,11 +904,12 @@ fn channel_peers(
                     participation,
                     speaks,
                     heard,
+                    streams: state.stream_standing(participation.account_id, channel_id),
                 },
             ))
         })
         .collect();
-    Some((local_speaks, peers))
+    Some((local_speaks, local_streams, peers))
 }
 
 /// A random whole number below `bound`; zero when entropy is unavailable.
@@ -1314,7 +1317,7 @@ impl LinkManager {
         let Some(local) = presence.local_participation() else {
             return Flow::Stop;
         };
-        let Some((local_speaks, channel)) = channel_peers(&app, &local) else {
+        let Some((local_speaks, local_streams, channel)) = channel_peers(&app, &local) else {
             return Flow::Continue;
         };
         let blocked = blocks::blocked_accounts(&app);
@@ -1372,7 +1375,18 @@ impl LinkManager {
             if relink {
                 screen_share.enter(self.share_scope());
             }
-            screen_share.set_may_share(self.share_key(), local_speaks);
+            screen_share.set_may_share(self.share_key(), local_streams);
+            screen_share.set_stream_permissions(
+                self.share_key(),
+                self.channel
+                    .iter()
+                    .filter(|(_, peer)| peer.streams)
+                    .map(|(key, _)| StreamPeer {
+                        account_id: key.0,
+                        device_id: key.1,
+                    })
+                    .collect(),
+            );
             screen_share.set_blocked(self.share_key(), (*blocked).clone());
         }
         let gone: Vec<PeerKey> = self

@@ -197,6 +197,14 @@ fn intersected<'a>(stated: impl Iterator<Item = &'a ScopedChainCutoffs>) -> Scop
 pub struct GovernanceState {
     room_id: RoomId,
     pub(super) view: Arc<GovernanceSnapshot>,
+    // One descriptor per shared permission loss; never a per-account row.
+    permission_losses: Sharded<
+        RoomOperationId,
+        (
+            Option<RoomChannelId>,
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+        ),
+    >,
     // The Space's own settings, computed whole on every change.
     genesis: Option<ScopedSpaceGenesis>,
     owner: Option<AccountId>,
@@ -317,7 +325,16 @@ impl GovernanceState {
             open_invites: Sharded::default(),
             routes: Sharded::default(),
             takes: Sharded::default(),
+            permission_losses: Sharded::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn permission_storage_counts(&self) -> (usize, usize) {
+        (
+            self.permission_losses.iter().count(),
+            self.takes.iter().count(),
+        )
     }
 
     /// The first part in which `self` and `other` differ, by name, `None`
@@ -374,6 +391,7 @@ impl GovernanceState {
             open_invites,
             routes,
             takes,
+            permission_losses,
         );
         self.view.first_difference(&other.view)
     }
@@ -400,6 +418,7 @@ mod row {
     pub(super) const OPEN_INVITE: u8 = 16;
     pub(super) const CATEGORY: u8 = 17;
     pub(super) const ROUTE: u8 = 18;
+    pub(super) const EVERYONE: u8 = 19;
     // A channel checkpoint's rows (slice SC5).
     pub(super) const CHANNEL: u8 = 32;
     pub(super) const PLACEMENT: u8 = 33;
@@ -409,6 +428,7 @@ mod row {
     pub(super) const PIN: u8 = 37;
     pub(super) const APPROVAL: u8 = 38;
     pub(super) const LOSS_RECORD: u8 = 39;
+    pub(super) const PERMISSION_OVERRIDE: u8 = 40;
 }
 
 /// A grantee as a checkpoint row writes it: its kind, then its ids.
@@ -457,6 +477,15 @@ impl GovernanceState {
                     .u64(genesis.default_member_permissions.bits()),
             );
         }
+        // No new row for an unchanged legacy genesis. Old checkpoint bytes
+        // retain their exact commitments until a permission change has effect.
+        if self
+            .genesis
+            .as_ref()
+            .is_some_and(|genesis| genesis.default_member_permissions != self.view.default_mask)
+        {
+            push(CheckpointEntry::new(row::EVERYONE).u64(self.view.default_mask.bits()));
+        }
         if let Some(owner) = self.owner {
             push(CheckpointEntry::new(row::OWNER).id(owner.as_bytes()));
         }
@@ -497,7 +526,11 @@ impl GovernanceState {
             let mut entry = CheckpointEntry::new(row::MEMBER)
                 .id(account.as_bytes())
                 .id(member.membership.as_bytes())
-                .u64(member.permissions.bits())
+                .u64(
+                    self.permission_of(*account)
+                        .unwrap_or(RoomPermissions::NONE)
+                        .bits(),
+                )
                 .flag(member.admin)
                 .ids(member.appointments.iter())
                 .u32(u32::try_from(member.roles.len()).unwrap_or(u32::MAX));
@@ -594,6 +627,21 @@ impl GovernanceState {
         let mut rows: Vec<Vec<u8>> = Vec::new();
         let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
         let id = channel.as_bytes();
+        if let Some(overrides) = self.view.channel_overrides.get(&channel) {
+            use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+            for (target, layer) in overrides {
+                if !layer.active {
+                    continue;
+                }
+                let entry = CheckpointEntry::new(row::PERMISSION_OVERRIDE).id(id);
+                let entry = match target {
+                    Target::Everyone => entry.u32(1),
+                    Target::Role { role_id } => entry.u32(2).id(role_id.as_bytes()),
+                    Target::Unknown { .. } => continue,
+                };
+                push(entry.u64(layer.allow.bits()).u64(layer.deny.bits()));
+            }
+        }
         if let Some(settings) = self.channels.get(&channel) {
             let mut entry = CheckpointEntry::new(row::CHANNEL)
                 .id(id)
@@ -862,6 +910,25 @@ impl GovernanceState {
             .map(|(account_id, member)| (*account_id, member.membership))
     }
 
+    /// Exact ascending continuation used by bounded source discovery.
+    pub fn members_after(
+        &self,
+        after: Option<AccountId>,
+    ) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {
+        self.members
+            .range_after(after)
+            .map(|(account, member)| (*account, member.membership))
+    }
+
+    /// Unchanged membership/incarnation sources, even when a role changes.
+    /// Shared shard roots skip all unchanged entries.
+    pub fn same_membership_sources(&self, other: &Self) -> bool {
+        self.room_id == other.room_id
+            && self.members.same_values_by(&other.members, |left, right| {
+                left.membership == right.membership
+            })
+    }
+
     /// Samples current members in AccountId order from an inclusive start, wrapping once.
     /// The examined-member budget applies before a caller filters busy/self/cooldown entries,
     /// so even an entirely rejected sample cannot turn into a full member walk.
@@ -1022,20 +1089,145 @@ impl GovernanceState {
                 }
             }
         }
+        // Only accounts with a lane, member grant or channel authority author
+        // can require a statement. Granting leaves every shared loss set empty.
+        let mut candidates: BTreeSet<AccountId> =
+            content_lanes.iter().map(|(account, _)| *account).collect();
+        if let Some(accounts) = self.member_grants.get(&channel_id) {
+            candidates.extend(accounts.keys().copied());
+        }
+        if let Some(accounts) = self.channel_authors.get(&channel_id) {
+            candidates.extend(accounts.keys().copied());
+        }
+        for account in candidates {
+            for loss in self.permission_losses_for(account, channel_id) {
+                if !self.view.statement_free(loss)
+                    && !self.records.contains_key(&(loss, channel_id, account))
+                {
+                    unrecorded.insert((loss, account));
+                }
+            }
+        }
         unrecorded
+    }
+
+    /// Shared permission losses relevant to one account and one channel. The
+    /// Everyone layer and per-target overrides are kept once; no per-member loss
+    /// rows, account invalidation or channel scan is needed on an ordinary event.
+    pub fn permission_losses_for(
+        &self,
+        account: AccountId,
+        channel: RoomChannelId,
+    ) -> BTreeSet<RoomOperationId> {
+        if self.owner == Some(account) || !self.incarnations.contains_key(&account) {
+            return BTreeSet::new();
+        }
+        let mut losses: BTreeSet<_> = self
+            .view
+            .everyone_losses
+            .iter()
+            .filter(|loss| {
+                loss.bits.intersection(super::rules::CHANNEL_JUDGED) != RoomPermissions::NONE
+            })
+            .map(|loss| loss.revocation_id)
+            .collect();
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        let mut targets = BTreeSet::from([Target::Everyone]);
+        for membership in self.account_incarnations(account) {
+            targets.extend(
+                self.incarnation_grants(account, membership)
+                    .filter_map(|grant| grant.role_id)
+                    .map(|role_id| Target::Role { role_id }),
+            );
+        }
+        for target in targets {
+            if let Some(layer) = self.view.channel_permission_override(channel, target) {
+                losses.extend(
+                    layer
+                        .losses
+                        .iter()
+                        .filter(|loss| {
+                            loss.dropped_allow.union(loss.added_deny) != RoomPermissions::NONE
+                        })
+                        .map(|loss| loss.revocation_id),
+                );
+            }
+        }
+        losses
+    }
+
+    /// Direct coverage query for a deferred chain snapshot; no incarnation
+    /// list or channel directory is copied.
+    pub fn permission_loss_covers(
+        &self,
+        loss: RoomOperationId,
+        account: AccountId,
+        membership: RoomOperationId,
+    ) -> bool {
+        if self.owner == Some(account)
+            || !self
+                .incarnations
+                .get(&account)
+                .is_some_and(|ids| ids.contains(&membership))
+        {
+            return false;
+        }
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        match self.permission_losses.get(&loss).map(|(_, target)| target) {
+            Some(Target::Everyone) => true,
+            Some(Target::Role { role_id }) => self
+                .incarnation_grants(account, membership)
+                .any(|grant| grant.role_id == Some(*role_id)),
+            _ => false,
+        }
+    }
+
+    fn shared_loss_incarnations(
+        &self,
+        loss: RoomOperationId,
+        account: AccountId,
+    ) -> BTreeSet<RoomOperationId> {
+        if self.owner == Some(account) {
+            return BTreeSet::new();
+        }
+        let Some(incarnations) = self.incarnations.get(&account) else {
+            return BTreeSet::new();
+        };
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        match self.permission_losses.get(&loss).map(|(_, target)| target) {
+            Some(Target::Everyone) => incarnations.clone(),
+            Some(Target::Role { role_id }) => incarnations
+                .iter()
+                .copied()
+                .filter(|membership| {
+                    self.incarnation_grants(account, *membership)
+                        .any(|grant| grant.role_id == Some(*role_id))
+                })
+                .collect(),
+            _ => BTreeSet::new(),
+        }
     }
 
     /// Every account the effective loss `revocation_id` takes something
     /// from.
     #[must_use]
     pub fn loss_subjects(&self, revocation_id: RoomOperationId) -> BTreeSet<AccountId> {
-        self.takes
+        let mut subjects: BTreeSet<_> = self
+            .takes
             .get(&revocation_id)
             .into_iter()
             .flat_map(|takes| takes.accounts.iter())
             .filter(|(_, taken)| !taken.is_empty())
             .map(|(account_id, _)| *account_id)
-            .collect()
+            .collect();
+        // Explicit loss expansion is used when an authored loss updates lane
+        // anchors; ordinary message judging reads its cached shared layer.
+        subjects.extend(self.incarnations.keys().copied().filter(|account| {
+            !self
+                .shared_loss_incarnations(revocation_id, *account)
+                .is_empty()
+        }));
+        subjects
     }
 
     /// The incarnations of `subject_account_id` whose standing the loss
@@ -1046,11 +1238,14 @@ impl GovernanceState {
         revocation_id: RoomOperationId,
         subject_account_id: AccountId,
     ) -> BTreeSet<RoomOperationId> {
-        self.takes
+        let mut incarnations: BTreeSet<_> = self
+            .takes
             .get(&revocation_id)
             .and_then(|takes| takes.accounts.get(&subject_account_id))
             .map(|taken| taken.keys().copied().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        incarnations.extend(self.shared_loss_incarnations(revocation_id, subject_account_id));
+        incarnations
     }
 
     /// Every effective statement-free loss that takes something of
@@ -1058,7 +1253,8 @@ impl GovernanceState {
     /// what an on-demand cut of the account may state in a channel.
     #[must_use]
     pub fn statement_free_losses_of(&self, account_id: AccountId) -> Vec<RoomOperationId> {
-        self.takes
+        let mut losses: BTreeSet<_> = self
+            .takes
             .iter()
             .filter(|(loss_id, takes)| {
                 self.view.statement_free(**loss_id)
@@ -1068,7 +1264,21 @@ impl GovernanceState {
                         .is_some_and(|taken| !taken.is_empty())
             })
             .map(|(loss_id, _)| *loss_id)
-            .collect()
+            .collect();
+        if self.incarnations.contains_key(&account_id) {
+            losses.extend(
+                self.view
+                    .everyone_losses
+                    .iter()
+                    .map(|loss| loss.revocation_id)
+                    .filter(|id| self.view.statement_free(*id)),
+            );
+            losses.extend(self.permission_losses.keys().copied().filter(|id| {
+                self.view.statement_free(*id)
+                    && !self.shared_loss_incarnations(*id, account_id).is_empty()
+            }));
+        }
+        losses.into_iter().collect()
     }
 
     /// Every effective loss that takes something of `account_id`'s standing
@@ -1080,16 +1290,20 @@ impl GovernanceState {
         account_id: AccountId,
         channel_id: RoomChannelId,
     ) -> impl Iterator<Item = RoomOperationId> + '_ {
-        self.takes
-            .iter()
-            .filter(move |(_, takes)| {
-                takes.channel.is_none_or(|channel| channel == channel_id)
-                    && takes
-                        .accounts
-                        .get(&account_id)
-                        .is_some_and(|taken| !taken.is_empty())
-            })
-            .map(|(loss_id, _)| *loss_id)
+        let mut losses = self.permission_losses_for(account_id, channel_id);
+        losses.extend(
+            self.takes
+                .iter()
+                .filter(|(_, takes)| {
+                    takes.channel.is_none_or(|channel| channel == channel_id)
+                        && takes
+                            .accounts
+                            .get(&account_id)
+                            .is_some_and(|taken| !taken.is_empty())
+                })
+                .map(|(loss_id, _)| *loss_id),
+        );
+        losses.into_iter()
     }
 
     /// The account's current permission mask: every assignable bit for the
@@ -1097,9 +1311,71 @@ impl GovernanceState {
     #[must_use]
     pub fn permission_of(&self, account_id: AccountId) -> Option<RoomPermissions> {
         self.genesis.as_ref()?;
-        self.members
-            .get(&account_id)
-            .map(|member| member.permissions)
+        let member = self.members.get(&account_id)?;
+        Some(if self.owner == Some(account_id) || member.admin {
+            RoomPermissions::ALL_ASSIGNABLE
+        } else {
+            self.view.default_mask.union(member.permissions)
+        })
+    }
+
+    /// Current per-channel powers. Access remains an independent decision.
+    pub fn channel_permissions(
+        &self,
+        account: AccountId,
+        channel: RoomChannelId,
+    ) -> Option<RoomPermissions> {
+        self.channel_type(channel)?;
+        let mut mask = self.permission_of(account)?;
+        if self.owner().is_some_and(|(owner, _)| owner == account) || self.is_admin(account) {
+            return Some(mask);
+        }
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        if let Some(layer) = self
+            .view
+            .channel_permission_override(channel, Target::Everyone)
+        {
+            mask = mask.difference(layer.deny).union(layer.allow);
+        }
+        let (mut allow, mut deny) = (RoomPermissions::NONE, RoomPermissions::NONE);
+        for role_id in self.member_roles(account) {
+            if let Some(layer) = self
+                .view
+                .channel_permission_override(channel, Target::Role { role_id })
+            {
+                allow = allow.union(layer.allow);
+                deny = deny.union(layer.deny);
+            }
+        }
+        Some(mask.difference(deny).union(allow))
+    }
+
+    /// Exact current overrides for channel readers; the role-deleted target
+    /// has already been removed by the shared channel part.
+    pub fn permission_overrides(
+        &self,
+        channel: RoomChannelId,
+    ) -> impl Iterator<
+        Item = (
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+            RoomPermissions,
+            RoomPermissions,
+        ),
+    > + '_ {
+        self.view
+            .channel_overrides
+            .get(&channel)
+            .into_iter()
+            .flat_map(|overrides| overrides.iter())
+            .filter(|(_, layer)| layer.active)
+            .map(|(target, layer)| (*target, layer.allow, layer.deny))
+    }
+
+    pub fn stream_standing(&self, account: AccountId, channel: RoomChannelId) -> bool {
+        self.voice_standing(account, channel) == Some(ScopedVoiceStanding::Speak)
+            && self
+                .channel_permissions(account, channel)
+                .is_some_and(|mask| mask.contains(RoomPermissions::STREAM))
     }
 
     /// Whether the account is a current member with a standing Admin
@@ -1716,7 +1992,17 @@ impl GovernanceView for GovernanceState {
     fn default_mask(&self) -> RoomPermissions {
         self.view.default_mask()
     }
+    fn everyone_permissions(&self) -> crate::PermissionLayer<'_> {
+        self.view.everyone_permissions()
+    }
 
+    fn channel_permission_override(
+        &self,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    ) -> Option<&crate::PermissionOverrideLayer> {
+        self.view.channel_permission_override(channel, target)
+    }
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.view.channel_kind(channel_id)
     }

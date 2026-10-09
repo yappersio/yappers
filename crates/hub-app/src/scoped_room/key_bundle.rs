@@ -14,7 +14,7 @@ use hub_core::{
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, derive_channel_epoch_key_commitment};
 use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::RoomScopedKeyPart;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Rollout remains OFF until desktop custody selection and all equivalence
 /// gates land. Tests can exercise the real sealer branch directly.
@@ -287,10 +287,11 @@ pub(super) struct Pending {
 }
 pub(super) type Headers = BTreeMap<[u8; 32], Pending>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum DeviceExposureMemo {
     Clear,
-    Reached(hub_core::ids::RoomOperationId),
+    RoomLoss(hub_core::ids::RoomOperationId),
+    AccountRevocation(AccountRevocationExposure),
     Unavailable(u64),
 }
 
@@ -375,15 +376,18 @@ fn membership_original(
 /// `None` means absent exact local evidence, never "not held". Only one
 /// target chunk is point-read. A freshly verified own chunk may supply the
 /// same evidence without retaining another reader's ciphertext on disk.
-fn device_in_bundle(
+#[allow(clippy::too_many_arguments)]
+fn recipient_in_bundle(
     app: &HubApp,
     state: &GovernanceState,
     epoch: &ScopedChannelKeyEpoch,
     action: &ChannelKeyEpochAnnouncementAction,
     grantor: KeyGrantor,
-    loss: &hub_room::GovernanceDeviceLoss,
+    account: hub_core::ids::AccountId,
+    device: DeviceId,
+    generation: u32,
     supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
-) -> Result<Option<bool>, ScopedRoomError> {
+) -> Result<Option<Option<hub_core::ids::RoomOperationId>>, ScopedRoomError> {
     let Some(commitment) = action.ext.key_bundle else {
         return Ok(None);
     };
@@ -403,8 +407,8 @@ fn device_in_bundle(
     if !verified_header(header, &encoded, epoch, action, grantor) {
         return Ok(None);
     }
-    let Some(index) = header.chunk_for(loss.device_id) else {
-        return Ok(Some(false));
+    let Some(index) = header.chunk_for(device) else {
+        return Ok(Some(None));
     };
     let stored_bytes = if supplied.is_some_and(|(own_header, chunk, bytes)| {
         own_header == header && chunk.matches(header, index, bytes)
@@ -434,13 +438,14 @@ fn device_in_bundle(
     // Inspect every bounded group: a first-entry lookup must not turn an
     // ambiguous same device id in another account's group into false absence.
     let Some(group) = chunk.groups.as_slice().iter().find(|group| {
-        group.target_account_id == loss.subject_account_id
-            && group.devices.as_slice().iter().any(|device| {
-                device.device_id == loss.device_id
-                    && device.device_generation == loss.device_generation
-            })
+        group.target_account_id == account
+            && group
+                .devices
+                .as_slice()
+                .iter()
+                .any(|entry| entry.device_id == device && entry.device_generation == generation)
     }) else {
-        return Ok(Some(false));
+        return Ok(Some(None));
     };
     let incarnation = group.recipient_membership_operation_id;
     if !membership_original(app, state.room_id(), group.target_account_id, incarnation)?
@@ -454,17 +459,35 @@ fn device_in_bundle(
     {
         return Ok(None);
     }
-    Ok(Some(true))
+    Ok(Some(Some(incarnation)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn device_in_bundle(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+    action: &ChannelKeyEpochAnnouncementAction,
+    grantor: KeyGrantor,
+    account: hub_core::ids::AccountId,
+    device: DeviceId,
+    generation: u32,
+    supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
+) -> Result<Option<bool>, ScopedRoomError> {
+    Ok(recipient_in_bundle(
+        app, state, epoch, action, grantor, account, device, generation, supplied,
+    )?
+    .map(|incarnation| incarnation.is_some()))
 }
 
 /// Before any device-exposure positive, refresh the current epoch and its
 /// signed Root. Only checked negatives are memoized across sends; a positive
 /// also rechecks the exact current loss ORIGINAL before it may rotate.
 pub(super) fn current_device_exposure(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     state: &GovernanceState,
     channel: hub_core::ids::RoomChannelId,
-) -> Result<Option<hub_core::ids::RoomOperationId>, ScopedRoomError> {
+) -> Result<Option<DeviceExposureProof>, ScopedRoomError> {
     let Some(expected) = state
         .line_key_epoch(channel)
         .or_else(|| state.channel_key_epoch(channel))
@@ -487,17 +510,65 @@ pub(super) fn current_device_exposure(
     if action.ext.key_bundle.is_none() {
         return Ok(None);
     }
+    super::index::require_scope_permission_fresh(app.store(), fresh.room_id(), channel)?;
+    app.scoped_room_runtime.bundle_sources().note_epoch(
+        app,
+        Arc::clone(&fresh),
+        epoch.epoch_id_body.channel_id,
+        epoch.epoch_id,
+        epoch.operation_id,
+    );
+    // No checked-negative can bypass required source discovery/current events.
+    let account_exposure_result = app.scoped_room_runtime.bundle_sources().exposure(
+        app,
+        &fresh,
+        epoch.epoch_id,
+        epoch.operation_id,
+    );
     if let Some(cached) = governance::bundle_device_exposure_memo(app, &fresh, epoch.epoch_id)? {
         match cached {
-            DeviceExposureMemo::Clear => return Ok(None),
-            DeviceExposureMemo::Reached(id) => {
+            DeviceExposureMemo::Clear if matches!(&account_exposure_result, Ok(None)) => {
+                return Ok(None);
+            }
+            DeviceExposureMemo::Clear if account_exposure_result.is_err() => {
+                return account_exposure_result.map(|_| None);
+            }
+            DeviceExposureMemo::Clear => {
+                if let Ok(Some(proof)) = &account_exposure_result {
+                    if !confirm_current_account_exposure(app, &fresh, channel, epoch, proof)?
+                        || !governance::remember_account_revocation_exposure(
+                            app,
+                            &fresh,
+                            proof.clone(),
+                        )?
+                    {
+                        return unavailable();
+                    }
+                    return Ok(Some(DeviceExposureProof::AccountRevocation(proof.clone())));
+                }
+            }
+            DeviceExposureMemo::RoomLoss(id) => {
                 if loss_original(app, &fresh, id)?.is_none() {
                     return unavailable();
                 }
-                return Ok(Some(id));
+                return Ok(Some(DeviceExposureProof::RoomLoss(id)));
+            }
+            DeviceExposureMemo::AccountRevocation(proof) => {
+                if account_exposure_result
+                    .as_ref()
+                    .ok()
+                    .and_then(|proof| proof.as_ref())
+                    == Some(&proof)
+                {
+                    if !confirm_current_account_exposure(app, &fresh, channel, epoch, &proof)? {
+                        return unavailable();
+                    }
+                    return Ok(Some(DeviceExposureProof::AccountRevocation(proof)));
+                }
             }
             DeviceExposureMemo::Unavailable(generation)
-                if generation == app.scoped_room_runtime.seal_generation(state.room_id()) =>
+                if !matches!(&account_exposure_result, Ok(Some(_)))
+                    && generation == app.scoped_room_runtime.seal_generation(state.room_id()) =>
             {
                 return unavailable();
             }
@@ -508,6 +579,16 @@ pub(super) fn current_device_exposure(
     if matches!(&result, Err(ScopedRoomError::Pending { .. })) {
         governance::remember_unavailable_device_exposure(app, &fresh, epoch.epoch_id)?;
     }
+    if matches!(&result, Ok(None) | Err(ScopedRoomError::Pending { .. })) {
+        if let Some(proof) = account_exposure_result? {
+            if !confirm_current_account_exposure(app, &fresh, channel, epoch, &proof)?
+                || !governance::remember_account_revocation_exposure(app, &fresh, proof.clone())?
+            {
+                return unavailable();
+            }
+            return Ok(Some(DeviceExposureProof::AccountRevocation(proof)));
+        }
+    }
     result
 }
 fn derive_device_exposure(
@@ -517,12 +598,22 @@ fn derive_device_exposure(
     action: &ChannelKeyEpochAnnouncementAction,
     grantor: KeyGrantor,
     supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
-) -> Result<Option<hub_core::ids::RoomOperationId>, ScopedRoomError> {
+) -> Result<Option<DeviceExposureProof>, ScopedRoomError> {
     for id in governance::bundle_loss_ids(app, state.room_id())?.iter() {
         let Some(loss) = loss_original(app, state, *id)? else {
             return unavailable();
         };
-        match device_in_bundle(app, state, epoch, action, grantor, &loss, supplied)? {
+        match device_in_bundle(
+            app,
+            state,
+            epoch,
+            action,
+            grantor,
+            loss.subject_account_id,
+            loss.device_id,
+            loss.device_generation,
+            supplied,
+        )? {
             Some(true) => {
                 if !governance::remember_bundle_device_exposure(
                     app,
@@ -532,7 +623,7 @@ fn derive_device_exposure(
                 )? {
                     return unavailable();
                 }
-                return Ok(Some(*id));
+                return Ok(Some(DeviceExposureProof::RoomLoss(*id)));
             }
             Some(false) => {}
             None => return unavailable(),
@@ -548,7 +639,7 @@ fn derive_device_exposure(
 /// exact source/hash and current loss again, retaining only the result;
 /// no other reader's grant or chunk is persisted with an own part.
 pub(super) fn note_verified_own_chunk(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     state: &GovernanceState,
     epoch: &ScopedChannelKeyEpoch,
     header: &KeyBundleHeader,
@@ -566,5 +657,242 @@ pub(super) fn note_verified_own_chunk(
         grantor,
         Some((header, chunk, bytes)),
     );
+    let fresh = governance::state(app, state.room_id())?;
+    let _ = app
+        .scoped_room_runtime
+        .bundle_sources()
+        .note_own_chunk(app, fresh, epoch, header, chunk, bytes);
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DeviceExposureProof {
+    RoomLoss(hub_core::ids::RoomOperationId),
+    AccountRevocation(AccountRevocationExposure),
+}
+
+/// A Root-account revocation is independent of a Space DEVICE_REVOKED
+/// Original. In particular, receiving a key never requires a Room chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AccountRevocationExposure {
+    pub account: hub_core::ids::AccountId,
+    pub device: DeviceId,
+    pub generation: u32,
+    pub original: hub_core::governance::RootGovernanceEnvelope,
+    pub freeze: hub_viewbase::FreezeConstraint,
+    pub authority_commitment: hub_core::manifest_authority::ManifestAuthorityCommitment,
+    pub epoch: hub_core::ids::ChannelKeyEpochId,
+    pub epoch_original: hub_core::ids::RoomOperationId,
+    pub recipient_incarnation: hub_core::ids::RoomOperationId,
+}
+
+/// Validate an effective reduction freeze against its actual Root-signed
+/// source. Manifest omission and `active == false` alone prove nothing.
+fn exact_account_freeze(
+    authority: &hub_room::AcceptedRoomAccountAuthority,
+    device: DeviceId,
+    generation: u32,
+    freeze: &hub_viewbase::FreezeConstraint,
+) -> Option<hub_core::governance::RootGovernanceEnvelope> {
+    use hub_core::{
+        codec::decode_canonical_body,
+        governance::{DeviceRevokedPayload, DeviceRevokedWithLanesPayload},
+        wire::GovernanceActionKind,
+    };
+    let envelope = authority
+        .governance_envelopes()
+        .iter()
+        .find(|envelope| envelope.unsigned.governance_op_id == freeze.governance_op_id)?;
+    let body = &envelope.unsigned.id_body;
+    if body.account_id != authority.account_id() {
+        return None;
+    }
+    let matches = if body.action_kind == GovernanceActionKind::REVOKE {
+        let payload =
+            decode_canonical_body::<DeviceRevokedPayload>(body.action_payload.as_slice()).ok()?;
+        payload.device_id == device
+            && payload.device_generation == generation
+            && payload.frozen_seq == freeze.frozen_seq
+            && payload.frozen_head == freeze.frozen_head
+            && freeze.relationship_lane_map_root.is_none()
+            && freeze.room_lane_map_root.is_none()
+    } else if body.action_kind == GovernanceActionKind::REVOKE_WITH_LANES {
+        let payload =
+            decode_canonical_body::<DeviceRevokedWithLanesPayload>(body.action_payload.as_slice())
+                .ok()?;
+        payload.device_id == device
+            && payload.device_generation == generation
+            && payload.frozen_seq == freeze.frozen_seq
+            && payload.frozen_head == freeze.frozen_head
+            && Some(payload.relationship_lane_map_root) == freeze.relationship_lane_map_root
+            && payload.room_lane_map_root == freeze.room_lane_map_root
+    } else {
+        false
+    };
+    matches.then(|| envelope.clone())
+}
+
+/// Targeted account event/sweep entry point. Complete accepted authority
+/// supplies the effective freeze set; each probe reads only its target chunk.
+pub(super) fn current_account_revocation_exposure(
+    app: &Arc<HubApp>,
+    state: &GovernanceState,
+    channel: hub_core::ids::RoomChannelId,
+    captured: &hub_room::AcceptedRoomAccountAuthority,
+) -> Result<Option<AccountRevocationExposure>, ScopedRoomError> {
+    account_revocation_exposure_with_chunk(app, state, channel, captured, None)
+}
+
+pub(super) fn account_revocation_exposure_with_chunk(
+    app: &Arc<HubApp>,
+    state: &GovernanceState,
+    channel: hub_core::ids::RoomChannelId,
+    captured: &hub_room::AcceptedRoomAccountAuthority,
+    supplied: Option<(&KeyBundleHeader, &KeyBundleChunk, &[u8])>,
+) -> Result<Option<AccountRevocationExposure>, ScopedRoomError> {
+    if captured.room_id() != state.room_id() {
+        return unavailable();
+    }
+    super::index::require_scope_permission_fresh(app.store(), state.room_id(), channel)?;
+    let current = account_authority(app, state.room_id(), captured.account_id())?;
+    if current.commitment() != captured.commitment() {
+        return unavailable();
+    }
+    let fresh = governance::state(app, state.room_id())?;
+    let Some(epoch) = fresh
+        .line_key_epoch(channel)
+        .or_else(|| fresh.channel_key_epoch(channel))
+    else {
+        return Ok(None);
+    };
+    let expected = state
+        .line_key_epoch(channel)
+        .or_else(|| state.channel_key_epoch(channel));
+    if expected.is_none_or(|expected| {
+        expected.epoch_id != epoch.epoch_id || expected.operation_id != epoch.operation_id
+    }) {
+        return unavailable();
+    }
+    let Some((action, grantor)) = epoch_original(app, &fresh, epoch)? else {
+        return unavailable();
+    };
+    if action.ext.key_bundle.is_none() {
+        return Ok(None);
+    }
+    for device in &current.governance().reduction().devices {
+        for generation in &device.generations {
+            for freeze in &generation.freezes {
+                let Some(original) = exact_account_freeze(
+                    &current,
+                    device.device_id,
+                    generation.device_generation,
+                    freeze,
+                ) else {
+                    return unavailable();
+                };
+                match recipient_in_bundle(
+                    app,
+                    &fresh,
+                    epoch,
+                    &action,
+                    grantor,
+                    current.account_id(),
+                    device.device_id,
+                    generation.device_generation,
+                    supplied,
+                )? {
+                    Some(None) => {}
+                    None => return unavailable(),
+                    Some(Some(recipient_incarnation)) => {
+                        // Re-resolve durable authority and signed current Root after
+                        // the chunk read. The source commitment is the fence.
+                        let latest = account_authority(app, state.room_id(), current.account_id())?;
+                        let latest_state = governance::state(app, state.room_id())?;
+                        let latest_epoch = latest_state
+                            .line_key_epoch(channel)
+                            .or_else(|| latest_state.channel_key_epoch(channel));
+                        if latest.commitment() != current.commitment()
+                            || latest_epoch.is_none_or(|latest| {
+                                latest.epoch_id != epoch.epoch_id
+                                    || latest.operation_id != epoch.operation_id
+                            })
+                            || epoch_original(app, &latest_state, epoch)?.is_none()
+                        {
+                            return unavailable();
+                        }
+                        let proof = AccountRevocationExposure {
+                            account: current.account_id(),
+                            device: device.device_id,
+                            generation: generation.device_generation,
+                            original,
+                            freeze: freeze.clone(),
+                            authority_commitment: current.commitment().clone(),
+                            epoch: epoch.epoch_id,
+                            epoch_original: epoch.operation_id,
+                            recipient_incarnation,
+                        };
+                        return Ok(Some(proof));
+                    }
+                }
+            }
+        }
+    }
+    // A targeted checked-negative may only describe the same source and
+    // epoch; callers cannot memoize an absence across a concurrent revoke.
+    let latest = account_authority(app, state.room_id(), current.account_id())?;
+    let latest_state = governance::state(app, state.room_id())?;
+    let latest_epoch = latest_state
+        .line_key_epoch(channel)
+        .or_else(|| latest_state.channel_key_epoch(channel));
+    if latest.commitment() != current.commitment()
+        || latest_epoch.is_none_or(|latest| {
+            latest.epoch_id != epoch.epoch_id || latest.operation_id != epoch.operation_id
+        })
+        || epoch_original(app, &latest_state, epoch)?.is_none()
+    {
+        return unavailable();
+    }
+    Ok(None)
+}
+
+fn confirm_current_account_exposure(
+    app: &Arc<HubApp>,
+    state: &GovernanceState,
+    channel: hub_core::ids::RoomChannelId,
+    epoch: &ScopedChannelKeyEpoch,
+    proof: &AccountRevocationExposure,
+) -> Result<bool, ScopedRoomError> {
+    let authority = account_authority(app, state.room_id(), proof.account)?;
+    let fresh = governance::state(app, state.room_id())?;
+    let current = fresh
+        .line_key_epoch(channel)
+        .or_else(|| fresh.channel_key_epoch(channel));
+    Ok(authority.commitment() == &proof.authority_commitment
+        && exact_account_freeze(&authority, proof.device, proof.generation, &proof.freeze).as_ref()
+            == Some(&proof.original)
+        && current.is_some_and(|current| {
+            current.epoch_id == epoch.epoch_id && current.operation_id == epoch.operation_id
+        })
+        && epoch_original(app, &fresh, epoch)?.is_some()
+        && app
+            .scoped_room_runtime
+            .bundle_sources()
+            .exposure(app, &fresh, epoch.epoch_id, epoch.operation_id)?
+            .as_ref()
+            == Some(proof))
+}
+
+fn account_authority(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    account: hub_core::ids::AccountId,
+) -> Result<Arc<hub_room::AcceptedRoomAccountAuthority>, ScopedRoomError> {
+    match app.scoped_rooms().resolve_authority(room, account) {
+        Ok(authority) => Ok(authority),
+        Err(
+            ScopedRoomError::AuthorityUnavailable { .. }
+            | ScopedRoomError::AccountAuthorityUnavailable,
+        ) => unavailable(),
+        Err(error) => Err(error),
+    }
 }

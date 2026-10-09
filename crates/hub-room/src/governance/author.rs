@@ -226,6 +226,11 @@ fn draft_writes(
             channel_id: in_channel()?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        Action::SpaceEveryonePermissionsSet(_) => vec![SubjectKey::Everyone],
+        Action::ChannelPermissionOverrideSet(action) => vec![SubjectKey::PermissionOverride {
+            channel_id: in_channel()?,
+            target: action.target,
+        }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
         // A build never authors what it does not know.
         Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
@@ -454,6 +459,12 @@ fn draft_reads(
                 .into_iter()
                 .collect()
         }
+        Action::ChannelPermissionOverrideSet(action) => match action.target {
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => {
+                vec![SubjectKey::Role(role_id)]
+            }
+            _ => Vec::new(),
+        },
         Action::RoleAssigned(assignment) => vec![
             SubjectKey::Role(assignment.role_id),
             SubjectKey::Admin(assignment.subject_membership_operation_id),
@@ -604,6 +615,17 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         })
         .collect();
     authority.extend(appointments.iter().map(|grant| graph.nodes[*grant].id()));
+    let everyone = ctx.everyone_versions();
+    authority.extend(
+        everyone
+            .iter()
+            .filter(|node| {
+                !everyone.iter().any(|other| {
+                    other != *node && ctx.dominates(*other, SubjectId::Everyone, **node)
+                })
+            })
+            .map(|node| graph.nodes[*node].id()),
+    );
     let mut roles: Vec<(RoomOperationId, NodeId)> = Vec::new();
     for assignment in ctx.bucket(Watch::AssignOf(incarnation_id)) {
         if let Action::RoleAssigned(action) = &graph.nodes[*assignment].action
@@ -641,6 +663,34 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         }
         grants.sort_unstable();
         authority.extend(grants.into_iter().map(|(_, grant)| grant));
+    }
+    if let Some(channel) = draft.scope.channel_id {
+        let targets = std::iter::once(
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone,
+        )
+        .chain(roles.iter().map(|(role_id, _)| {
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+                role_id: *role_id,
+            }
+        }));
+        for target in targets {
+            let versions = ctx.override_versions(channel, target);
+            authority.extend(
+                versions
+                    .iter()
+                    .filter(|node| {
+                        !versions.iter().any(|other| {
+                            other != *node
+                                && ctx.dominates(
+                                    *other,
+                                    SubjectId::Override(channel, target),
+                                    **node,
+                                )
+                        })
+                    })
+                    .map(|node| graph.nodes[*node].id()),
+            );
+        }
     }
     for (role, assignment) in roles {
         authority.push(graph.nodes[assignment].id());

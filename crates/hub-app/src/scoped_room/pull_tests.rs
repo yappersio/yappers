@@ -3131,6 +3131,31 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
         RoomScopedFrameKind::HistoryPage(page) => page,
         other => panic!("expected history page, got {other:?}"),
     };
+    assert!(
+        first.ext.request_nonce.is_none(),
+        "legacy absent selector remains absent"
+    );
+    for nonce in [[0x72; 16], [0x73; 16]] {
+        let mut bound = pull.clone();
+        bound.ext.request_nonce = Some(nonce);
+        probe
+            .request(&owner.app, room_id, member.account_id(), &queue, bound)
+            .unwrap();
+        let RoomScopedFrameKind::HistoryPage(mut response) = frames.try_recv().unwrap().frame.kind
+        else {
+            panic!("bound retry");
+        };
+        assert_eq!(
+            response.ext.request_nonce,
+            Some(nonce),
+            "a retry echoes THIS accepted request selector"
+        );
+        response.ext.request_nonce = None;
+        assert_eq!(
+            response, first,
+            "request binding changes no Original/object/floor contents"
+        );
+    }
     assert_eq!(
         first
             .operations
@@ -3297,4 +3322,544 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
             Some(operation)
         );
     }
+}
+
+/// Real two-store serving/receiver path: a forged unsigned final floor
+/// rolls back Originals and cursor, then the same owned request can accept
+/// the exact signed page. A completed scope matches the normal content view.
+#[tokio::test(start_paused = true)]
+async fn matched_history_receiver_commits_exact_originals_and_rejects_forged_floor_atomically() {
+    let owner = TestAccount::create("rh3b-match-owner").await;
+    let member = TestAccount::create("rh3b-match-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1000);
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let lane = lane_scope(&owner, room, channel, owner.account_id());
+    // Keep real signed OPENED/ANCHORED/key controls through normal admission.
+    import_scope(&owner, &member, room, lane);
+    let message = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room, channel, "bound source", 3000)
+        .unwrap()
+        .operation_id;
+    let (request_queue, mut requests) = sync::WriterQueue::new_for_test();
+    let (response_queue, mut responses) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
+    reader
+        .select(&member.app, room, channel, &request_queue)
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPull(pull) = request_queue
+        .written_for_test(requests.try_recv().unwrap())
+        .kind
+    else {
+        panic!("bound request")
+    };
+    assert!(pull.ext.request_nonce.is_some());
+    let mut server = sync::HistoryServeProbe::new();
+    server
+        .request(
+            &owner.app,
+            room,
+            member.account_id(),
+            &response_queue,
+            pull.clone(),
+        )
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPage(page) = response_queue
+        .written_for_test(responses.try_recv().unwrap())
+        .kind
+    else {
+        panic!("bound page")
+    };
+    assert_eq!(page.ext.request_nonce, pull.ext.request_nonce);
+    assert!(page.next.is_none());
+    assert!(!page.floors.is_empty());
+    let mut forged = page.clone();
+    let mut floors = forged.floors.as_slice().to_vec();
+    floors[0].seq += 1;
+    forged.floors = hub_core::bounded::BoundedVec::new(floors).unwrap();
+    assert!(
+        reader
+            .receive(&member.app, room, &request_queue, forged)
+            .is_err()
+    );
+    assert!(
+        member
+            .app
+            .store()
+            .room_scoped_durable_operation(derive_room_scope_id(&lane).unwrap(), message)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap(),
+        None
+    );
+    assert!(
+        reader
+            .receive(&member.app, room, &request_queue, page.clone())
+            .unwrap()
+    );
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap(),
+        Some(hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: true
+        })
+    );
+    assert!(has_message_text(&member, room, channel, "bound source"));
+    for operation in page.operations.as_slice() {
+        let scope = derive_room_scope_id(&operation.unsigned.id_body.scope).unwrap();
+        assert_eq!(
+            member
+                .app
+                .store()
+                .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
+                .unwrap(),
+            Some(operation.clone())
+        );
+    }
+}
+
+/// Changing the actual device policy cancels the owned old nonce. Its
+/// delayed final page cannot complete the new window or advance its cursor.
+#[tokio::test(start_paused = true)]
+async fn widened_history_ignores_the_delayed_bound_final_page_of_an_old_window() {
+    let owner = TestAccount::create("rh3b-window-owner").await;
+    let member = TestAccount::create("rh3b-window-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1000);
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    import_scope(
+        &owner,
+        &member,
+        room,
+        lane_scope(&owner, room, channel, owner.account_id()),
+    );
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            8 * 86_400_000,
+        )
+        .unwrap();
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let (reply, mut pages) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
+    reader.select(&member.app, room, channel, &queue).unwrap();
+    let RoomScopedFrameKind::HistoryPull(old) =
+        queue.written_for_test(requests.try_recv().unwrap()).kind
+    else {
+        panic!("request")
+    };
+    let mut server = sync::HistoryServeProbe::new();
+    server
+        .request(&owner.app, room, member.account_id(), &reply, old.clone())
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPage(stale) =
+        reply.written_for_test(pages.try_recv().unwrap()).kind
+    else {
+        panic!("page")
+    };
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room,
+            hub_store::RoomScopedHistoryChoice::All,
+            8 * 86_400_000,
+        )
+        .unwrap();
+    reader.select(&member.app, room, channel, &queue).unwrap();
+    let RoomScopedFrameKind::HistoryPull(new) =
+        queue.written_for_test(requests.try_recv().unwrap()).kind
+    else {
+        panic!("fresh request")
+    };
+    assert_ne!(new.ext.request_nonce, old.ext.request_nonce);
+    assert!(!reader.receive(&member.app, room, &queue, stale).unwrap());
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap(),
+        None
+    );
+}
+
+/// One real Space budget/selection is shared by two authenticated sessions.
+/// A newly admitted live publication postpones the held page, and legacy
+/// fallback waits while the other live session still supports bound pages.
+#[tokio::test(start_paused = true)]
+async fn two_history_sessions_share_ownership_bytes_and_yield_to_actual_live_admission() {
+    let owner = TestAccount::create("rh3b-budget-owner").await;
+    let member = TestAccount::create("rh3b-budget-member").await;
+    let peer = TestAccount::create("rh3b-budget-peer").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member, &peer], 1000);
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    import_scope(
+        &owner,
+        &member,
+        room,
+        lane_scope(&owner, room, channel, owner.account_id()),
+    );
+    for index in 0..20 {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room,
+                channel,
+                &"x".repeat(15_000),
+                3000 + index,
+            )
+            .unwrap();
+    }
+    let (one, mut first) = sync::WriterQueue::new_for_test();
+    let (two, mut second) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
+    let mut sibling = sync::HistoryReadProbe::new(&member.app, room, peer.account_id());
+    reader.select(&member.app, room, channel, &one).unwrap();
+    let RoomScopedFrameKind::HistoryPull(pull) =
+        one.written_for_test(first.try_recv().unwrap()).kind
+    else {
+        panic!("request")
+    };
+    sibling.select(&member.app, room, channel, &two).unwrap();
+    assert!(second.try_recv().is_err(), "one accepted request per Space");
+    // A real authoring commit publishes newly admitted live bytes.
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&member.device, room, channel, 2000)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .send_text(&member.device, room, channel, "live wins", 2100)
+        .unwrap();
+    let (reply, mut responses) = sync::WriterQueue::new_for_test();
+    let mut server = sync::HistoryServeProbe::new();
+    server
+        .request(&owner.app, room, member.account_id(), &reply, pull.clone())
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPage(page) =
+        reply.written_for_test(responses.try_recv().unwrap()).kind
+    else {
+        panic!("page")
+    };
+    assert!(reader.receive(&member.app, room, &one, page).unwrap());
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap(),
+        None,
+        "actual live push pauses page admission"
+    );
+    let due = reader.due(&member.app, room).unwrap();
+    assert!(due >= tokio::time::Instant::now() + Duration::from_secs(1));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    reader.drive(&member.app, room, &one).unwrap();
+    assert!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap()
+            .unwrap()
+            .done
+    );
+    // Register another real scope and retain the still-bound session.
+    let another = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room, "next scope", 5000)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room,
+            another,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: membership(&owner, room, member.account_id()),
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            5100,
+        )
+        .unwrap();
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::channel_scope(room, another),
+    );
+    reader.select(&member.app, room, another, &one).unwrap();
+    assert!(
+        first.try_recv().is_err(),
+        "owned canonical page bytes delay the next Scope request"
+    );
+    assert!(
+        reader.due(&member.app, room).unwrap() > tokio::time::Instant::now(),
+        "one shared Space byte debt remains after the live pause"
+    );
+    let book = member.app.scoped_room_runtime.history_backfill();
+    assert!(book.select(room, another, 1).unwrap());
+    sibling.unsupported(&member.app, room);
+    assert!(
+        book.fallback(room).is_empty(),
+        "a live bound peer preserves ranged mode"
+    );
+    reader.unsupported(&member.app, room);
+    assert_eq!(book.fallback(room), vec![channel_topic(room, another)]);
+}
+
+/// Actual cryptographically verified boundary bytes, a stale real window,
+/// and a second store demonstrate first-floor/Original/cursor atomicity.
+#[tokio::test]
+async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commits_with_its_original()
+ {
+    let owner = TestAccount::create("rh3b-floor-owner").await;
+    let member = TestAccount::create("rh3b-floor-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1000);
+    let id = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room, channel, "signed boundary", 3000)
+        .unwrap()
+        .operation_id;
+    let lane = lane_scope(&owner, room, channel, owner.account_id());
+    let scope = derive_room_scope_id(&lane).unwrap();
+    let operation = owner
+        .app
+        .store()
+        .room_scoped_durable_operation(scope, id)
+        .unwrap()
+        .unwrap();
+    assert!(operation.unsigned.id_body.author_seq > 1);
+    let authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room)
+        .unwrap();
+    let record = hub_core::room_scoped_support::RoomScopedSupportOperation {
+        version: WireVersion::new(),
+        scope: lane,
+        operation_id: id,
+    };
+    let token = hub_room::verify_scoped_support_signature(&record, &operation, &authority)
+        .unwrap()
+        .into_owned_token();
+    let dir = tempfile::tempdir().unwrap();
+    let store = hub_store::Store::open(Some(dir.path())).unwrap();
+    let batch = hub_store::RoomScopedAdmissionBatch {
+        room_id: room,
+        operations: hub_core::bounded::BoundedVec::new(vec![token]).unwrap(),
+        objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+        index: hub_store::RoomScopedIndexDelta::for_room(room),
+    };
+    let context = hub_store::RoomScopedHistoryAdmissionContext {
+        room,
+        channel,
+        window: Default::default(),
+        expected_cursor: None,
+        next: hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: true,
+        },
+        expected_room_revision: 0,
+        requested_since: 0,
+        required_operations: vec![id],
+        required_scopes: std::collections::BTreeMap::from([(id, scope)]),
+        final_floors: Vec::new(),
+    };
+    store
+        .put_room_scoped_history_window(
+            room,
+            hub_store::RoomScopedHistoryWindow::at(
+                hub_store::RoomScopedHistoryChoice::Last7Days,
+                7 * 86_400_000,
+            ),
+        )
+        .unwrap();
+    assert!(matches!(
+        store.commit_room_scoped_history_admission(&batch, &context, &[], 64),
+        Err(hub_store::RoomScopedAdmissionError::StaleHistoryContext)
+    ));
+    let body = &operation.unsigned.id_body;
+    assert!(
+        store
+            .room_scoped_durable_operation(scope, id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .room_scoped_lane_floor(scope, body.author_device_id, body.author_device_generation)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.room_scoped_backfill_cursor(room, channel).unwrap(),
+        None
+    );
+    store
+        .put_room_scoped_history_window(room, Default::default())
+        .unwrap();
+    store
+        .commit_room_scoped_history_admission(&batch, &context, &[], 64)
+        .unwrap();
+    assert_eq!(
+        store.room_scoped_durable_operation(scope, id).unwrap(),
+        Some(operation.clone())
+    );
+    assert_eq!(
+        store
+            .room_scoped_lane_floor(scope, body.author_device_id, body.author_device_generation)
+            .unwrap(),
+        hub_store::RoomScopedLaneFloor::at(&operation)
+    );
+    assert_eq!(
+        store.room_scoped_backfill_cursor(room, channel).unwrap(),
+        Some(context.next)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_history_request_records_no_shared_nonce_cursor_or_phase() {
+    let owner = TestAccount::create("rh3b-refuse-owner").await;
+    let member = TestAccount::create("rh3b-refuse-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1000);
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    import_scope(
+        &owner,
+        &member,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let closing = sync::WriterQueue::new();
+    closing.enqueue_close(hub_core::room_scoped_session::RoomScopedCloseCode::DONE);
+    let mut rejected = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
+    rejected
+        .select(&member.app, room, channel, &closing)
+        .unwrap();
+    assert!(
+        rejected.due(&member.app, room).is_none(),
+        "queue refusal waits for real capacity/session work"
+    );
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap(),
+        None
+    );
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut other = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
+    other.select(&member.app, room, channel, &queue).unwrap();
+    assert!(
+        matches!(
+            queue.written_for_test(frames.try_recv().unwrap()).kind,
+            RoomScopedFrameKind::HistoryPull(_)
+        ),
+        "the other session can own the first accepted request after the real refusal"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ranged_history_waits_for_actual_7f_permission_work_without_recording_a_request() {
+    let owner = TestAccount::create("rh7f-pending-owner").await;
+    let member = TestAccount::create("rh7f-pending-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room, channel, "real source", 2000)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            &owner.device,
+            room,
+            channel,
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            2100,
+        )
+        .unwrap();
+    assert!(matches!(
+        index::require_scope_permission_fresh(owner.app.store(), room, channel),
+        Err(super::ScopedRoomError::Pending { .. })
+    ));
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&owner.app, room, member.account_id());
+    reader.select(&owner.app, room, channel, &queue).unwrap();
+    assert!(
+        frames.try_recv().is_err(),
+        "dirty 7f scope emits no request or nonce"
+    );
+    assert!(
+        reader.due(&owner.app, room).is_none(),
+        "only the actual owned upgrade event retries Pending"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap(),
+        None
+    );
+    for _ in 0..64 {
+        index::ensure_index_ready(&owner.app, room).unwrap();
+        if index::require_scope_permission_fresh(owner.app.store(), room, channel).is_ok() {
+            break;
+        }
+    }
+    index::require_scope_permission_fresh(owner.app.store(), room, channel).unwrap();
+    reader.drive(&owner.app, room, &queue).unwrap();
+    assert!(
+        matches!(
+            queue.written_for_test(frames.try_recv().unwrap()).kind,
+            RoomScopedFrameKind::HistoryPull(_)
+        ),
+        "completed current source work permits the first actual queued request"
+    );
 }

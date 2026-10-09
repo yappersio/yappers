@@ -29,6 +29,7 @@
 
 use std::fmt;
 
+use crate::room_permission_controls::RoomPermissionOverrideTarget;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, SeqAccess, Visitor},
@@ -278,9 +279,16 @@ pub enum SubjectKey {
         channel_id: RoomChannelId,
         revision_operation_id: RoomOperationId,
     },
-    /// A subject this build does not know (P-FORWARD-COMPAT slice 4): its
-    /// tag, past the twenty above, and its body as received.
-    Unknown { tag: u16, body: UnknownSubjectBody },
+    Everyone,
+    PermissionOverride {
+        channel_id: RoomChannelId,
+        target: RoomPermissionOverrideTarget,
+    },
+    /// A subject this build does not know, including unallocated20/22.
+    Unknown {
+        tag: u16,
+        body: UnknownSubjectBody,
+    },
 }
 
 impl SubjectKey {
@@ -291,6 +299,10 @@ impl SubjectKey {
     pub const fn unknown_code(&self) -> Option<u16> {
         match self {
             Self::Unknown { tag, .. } => Some(*tag),
+            Self::PermissionOverride {
+                target: RoomPermissionOverrideTarget::Unknown { .. },
+                ..
+            } => Some(23),
             Self::SpaceField(SpaceField::Unknown(code))
             | Self::ChannelField {
                 field: ChannelField::Unknown(code),
@@ -305,7 +317,14 @@ impl SubjectKey {
     /// S46k).
     pub fn validate_shape(&self) -> Result<(), RoomScopedGovernanceShapeError> {
         match self {
-            Self::Space | Self::SpaceField(_) | Self::SpaceArchived => Ok(()),
+            Self::Space | Self::SpaceField(_) | Self::SpaceArchived | Self::Everyone => Ok(()),
+            Self::PermissionOverride { channel_id, target } => {
+                reject_zero_id(channel_id.as_bytes())?;
+                if let RoomPermissionOverrideTarget::Role { role_id } = target {
+                    reject_zero_id(role_id.as_bytes())?;
+                }
+                Ok(())
+            }
             Self::Member(account_id) => reject_zero_id(account_id.as_bytes()),
             Self::Invite(invite_operation_id) => reject_zero_id(invite_operation_id.as_bytes()),
             Self::Role(role_id) => reject_zero_id(role_id.as_bytes()),
@@ -391,7 +410,7 @@ impl SubjectKey {
                 reject_zero_id(revision_operation_id.as_bytes())
             }
             Self::Unknown { tag, .. } => {
-                if *tag < KNOWN_SUBJECT_TAGS {
+                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23) {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
                 Ok(())
@@ -526,6 +545,21 @@ impl Serialize for SubjectKey {
                 tuple.serialize_element(&19_u16)?;
                 tuple.serialize_element(&(channel_id, revision_operation_id))?;
             }
+            Self::Everyone => {
+                tuple.serialize_element(&21_u16)?;
+                tuple.serialize_element(&RawBody(&[]))?;
+            }
+            Self::PermissionOverride { channel_id, target } => {
+                let bytes = postcard::to_allocvec(&(channel_id, target))
+                    .map_err(serde::ser::Error::custom)?;
+                if bytes.len() > UNKNOWN_SUBJECT_BODY_BYTES {
+                    return Err(serde::ser::Error::custom(
+                        "override subject exceeds opaque subject bound",
+                    ));
+                }
+                tuple.serialize_element(&23_u16)?;
+                tuple.serialize_element(&RawBody(&bytes))?;
+            }
             Self::Unknown { tag, body } => {
                 tuple.serialize_element(tag)?;
                 tuple.serialize_element(&RawBody(body.as_slice()))?;
@@ -643,6 +677,33 @@ impl<'de> Deserialize<'de> for SubjectKey {
                         SubjectKey::Approval {
                             channel_id,
                             revision_operation_id,
+                        }
+                    }
+                    21 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        if !body.as_slice().is_empty() {
+                            return Err(de::Error::custom("Everyone subject must be empty"));
+                        }
+                        SubjectKey::Everyone
+                    }
+                    23 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let (value, trailing): (
+                            (RoomChannelId, RoomPermissionOverrideTarget),
+                            &[u8],
+                        ) = postcard::take_from_bytes(body.as_slice())
+                            .map_err(de::Error::custom)?;
+                        if !trailing.is_empty()
+                            || postcard::to_allocvec(&value)
+                                .map_err(de::Error::custom)?
+                                .as_slice()
+                                != body.as_slice()
+                        {
+                            return Err(de::Error::custom("override subject body is noncanonical"));
+                        }
+                        SubjectKey::PermissionOverride {
+                            channel_id: value.0,
+                            target: value.1,
                         }
                     }
                     tag => {

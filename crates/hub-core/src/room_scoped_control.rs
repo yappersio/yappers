@@ -1,6 +1,10 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+pub use crate::room_permission_controls::{
+    RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget,
+    RoomSpaceEveryonePermissionsSetAction,
+};
 use std::fmt;
 
 use serde::{
@@ -192,7 +196,9 @@ open_kind!(
     // scope, in that scope -- SPACE_GOVERNANCE, or since slice SC5 a
     // channel's CHANNEL_AUTHORITY for its own. An even code: an older build
     // stores it without effect and keeps its full history.
-    GOVERNANCE_CHECKPOINT = 40
+    GOVERNANCE_CHECKPOINT = 40,
+    SPACE_EVERYONE_PERMISSIONS_SET = 41,
+    CHANNEL_PERMISSION_OVERRIDE_SET = 43
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -1793,6 +1799,8 @@ pub enum DecodedRoomScopedControlAction {
     WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
     MessageApproved(RoomMessageApprovedAction),
     GovernanceCheckpoint(RoomGovernanceCheckpointAction),
+    SpaceEveryonePermissionsSet(RoomSpaceEveryonePermissionsSetAction),
+    ChannelPermissionOverrideSet(RoomChannelPermissionOverrideSetAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -1922,6 +1930,16 @@ impl RoomRevocationCutoffAction {
 }
 
 impl RoomScopedControlAction {
+    pub fn space_everyone_permissions_set(
+        body: &RoomSpaceEveryonePermissionsSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_EVERYONE_PERMISSIONS_SET, body)
+    }
+    pub fn channel_permission_override_set(
+        body: &RoomChannelPermissionOverrideSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_OVERRIDE_SET, body)
+    }
     pub fn target_invite_accepted(
         body: &RoomTargetInviteAcceptanceAction,
     ) -> Result<Self, CanonicalWireError> {
@@ -2212,6 +2230,14 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::GovernanceCheckpoint)
             }
+            RoomScopedControlKind::SPACE_EVERYONE_PERMISSIONS_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet)
+            }
+            RoomScopedControlKind::CHANNEL_PERMISSION_OVERRIDE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -2309,7 +2335,9 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => public,
         // ADR 0055 plan slice S35: Space-wide governance, like the join
         // policy it sits beside.
-        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => public,
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
+        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_) => public,
+        DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => channel,
         // ADR 0055 plan slice S41a: a channel's name, topic, deletion and
         // pins reach only its readers, and the Space scope never names a
         // channel; the Space's own name and deletion are Space-wide
@@ -2649,7 +2677,11 @@ pub fn validate_revocation_cutoff_context(
         DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::RoleUpdated(_)
         | DecodedRoomScopedControlAction::RoleDeleted(_)
-        | DecodedRoomScopedControlAction::AdminRemoved(_) => (true, in_space),
+        | DecodedRoomScopedControlAction::AdminRemoved(_)
+        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_) => (true, in_space),
+        DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => {
+            (true, in_record_channel)
+        }
         DecodedRoomScopedControlAction::OwnershipTransferred(_) => (
             revocation_body.author_account_id == cutoff.subject_account_id,
             in_space,
@@ -3092,7 +3124,9 @@ fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
         | DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_)
         | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-        | DecodedRoomScopedControlAction::OwnershipTransferred(_) => true,
+        | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
+        | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => true,
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT
         }

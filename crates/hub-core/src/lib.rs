@@ -84,6 +84,7 @@ pub mod room_join_preview;
 pub mod room_member_profile_card;
 pub mod room_metadata;
 pub mod room_operation;
+pub mod room_permission_controls;
 pub mod room_permissions;
 pub mod room_scope;
 pub mod room_scope_frontier;

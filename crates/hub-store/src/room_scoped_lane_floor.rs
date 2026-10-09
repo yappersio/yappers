@@ -60,7 +60,7 @@ impl RoomScopedLaneFloor {
 
     /// A row's floor; `None` for a malformed one, which reads as no floor:
     /// the chain is then asked for from its start, as before floors.
-    fn decode(value: &[u8]) -> Option<Self> {
+    pub(crate) fn decode(value: &[u8]) -> Option<Self> {
         if value.len() != VALUE_BYTES {
             return None;
         }
@@ -101,7 +101,7 @@ pub(crate) fn lane_floored(
 
 /// Sets the chain's floor to `floor` in `write`; `None` removes the row, the
 /// chain being held from its start.
-fn set_lane_floor_in_write(
+pub(crate) fn set_lane_floor_in_write(
     write: &redb::WriteTransaction,
     lane_scope: RoomScopeId,
     device: DeviceId,

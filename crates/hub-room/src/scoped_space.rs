@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod fingerprint;
 #[cfg(any(test, feature = "fold-oracle"))]
 mod fold;
-mod judge;
+pub(crate) mod judge;
 mod profile;
 
 pub use fingerprint::content_fingerprint;
@@ -58,7 +58,8 @@ pub use fold::{
 };
 pub use judge::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
-    LaneChainId, LanePosition, LaneStanding, StatementReading, lane_standing_at,
+    LaneChainId, LanePosition, LaneStanding, PermissionLayer, PermissionOverrideLayer,
+    PermissionOverrideLoss, StatementReading, lane_standing_at,
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
@@ -558,6 +559,8 @@ pub enum ScopedRejectReason {
     PinAlreadyLive,
     #[error("issuer lacks add_reactions permission")]
     ReactionPermissionDenied,
+    #[error("author lacks attach_files permission")]
+    AttachPermissionDenied,
     #[error("reaction does not name a message create of its own channel")]
     InvalidReactionTarget,
     #[error("device loss is not authored by another device of the account it names")]
@@ -647,6 +650,7 @@ impl ScopedRejectReason {
                 | Self::SpaceArchiveNotOwner
                 | Self::PinPermissionDenied
                 | Self::ReactionPermissionDenied
+                | Self::AttachPermissionDenied
                 | Self::OwnershipTransferNotOwner
                 | Self::WordFilterPermissionDenied
                 | Self::MessageApprovalPermissionDenied

@@ -415,7 +415,7 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
     let mut writes = known.header.writes.as_slice().to_vec();
     writes.push(SubjectWrite {
         subject: SubjectKey::Unknown {
-            tag: 23,
+            tag: 25,
             body: UnknownSubjectBody::new(&[1, 2]).unwrap(),
         },
         supersedes: BoundedVec::new(Vec::new()).unwrap(),
@@ -431,7 +431,7 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
         decoded,
         DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction {
             kind: action_space_archived().kind,
-            part: UnknownGovernancePart::Subject(23),
+            part: UnknownGovernancePart::Subject(25),
         })
     );
 }

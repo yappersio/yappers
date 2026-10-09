@@ -2292,7 +2292,7 @@ pub(super) fn bundle_device_exposure_memo(
 ) -> Result<Option<super::key_bundle::DeviceExposureMemo>, ScopedRoomError> {
     with(app, state.room_id(), |governance| {
         Ok(std::ptr::eq(governance.state().as_ref(), state)
-            .then(|| governance.bundle_device_exposure.get(&epoch).copied())
+            .then(|| governance.bundle_device_exposure.get(&epoch).cloned())
             .flatten())
     })
 }
@@ -2312,7 +2312,7 @@ pub(super) fn remember_bundle_device_exposure(
         governance.bundle_device_exposure.insert(
             epoch,
             match loss {
-                Some(id) => super::key_bundle::DeviceExposureMemo::Reached(id),
+                Some(id) => super::key_bundle::DeviceExposureMemo::RoomLoss(id),
                 None => super::key_bundle::DeviceExposureMemo::Clear,
             },
         );
@@ -2393,5 +2393,25 @@ pub(super) fn exact_effective_original(
                 .evaluator
                 .stored(operation.unsigned.operation_id)
                 .is_some_and(|input| input.operation.as_ref() == operation))
+    })
+}
+
+pub(super) fn remember_account_revocation_exposure(
+    app: &HubApp,
+    state: &GovernanceState,
+    proof: super::key_bundle::AccountRevocationExposure,
+) -> Result<bool, ScopedRoomError> {
+    with(app, state.room_id(), |governance| {
+        if !std::ptr::eq(governance.state().as_ref(), state) {
+            return Ok(false);
+        }
+        if governance.bundle_device_exposure.len() >= 4096 {
+            governance.bundle_device_exposure.clear();
+        }
+        governance.bundle_device_exposure.insert(
+            proof.epoch,
+            super::key_bundle::DeviceExposureMemo::AccountRevocation(proof),
+        );
+        Ok(true)
     })
 }

@@ -130,6 +130,10 @@ impl ScopedRoomUseCases {
         self.app
             .store()
             .put_room_scoped_history_window(room_id, window)?;
+        self.app
+            .scoped_room_runtime
+            .history_backfill()
+            .cancel(room_id);
         Ok(window)
     }
 }

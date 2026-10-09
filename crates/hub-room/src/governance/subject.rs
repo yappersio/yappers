@@ -45,6 +45,7 @@
 //! as usual, and a subject this build does not know forms a bucket nothing
 //! reads.
 
+use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
 use std::collections::BTreeMap;
 
 use hub_core::{
@@ -90,6 +91,8 @@ pub(super) enum SubjectId {
     Pin(RoomChannelId, RoomOperationId),
     WordFilterPage(u8),
     Approval(RoomChannelId, RoomOperationId),
+    Everyone,
+    Override(RoomChannelId, RoomPermissionOverrideTarget),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -168,6 +171,10 @@ impl SubjectId {
                 channel_id,
                 revision_operation_id,
             } => Self::Approval(channel_id, revision_operation_id),
+            SubjectKey::Everyone => Self::Everyone,
+            SubjectKey::PermissionOverride { channel_id, target } => {
+                Self::Override(channel_id, target)
+            }
             SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
     }
@@ -183,6 +190,7 @@ impl SubjectId {
             }
             Self::Device(account_id, _, _) => vec![Watch::DevicesOf(account_id)],
             Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
+            Self::Override(channel_id, _) => vec![Watch::OverridesOf(channel_id)],
             Self::Epoch(_, epoch_id) => vec![Watch::EpochId(epoch_id)],
             _ => Vec::new(),
         }
@@ -205,6 +213,8 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::DeviceRevoked(_)
             | DecodedRoomScopedControlAction::RevocationCutoff(_)
             | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
+            | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
     )
 }
 
@@ -239,6 +249,10 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::OwnershipTransferred(transfer) => {
             vec![transfer.new_owner_membership_operation_id]
         }
+        Action::ChannelPermissionOverrideSet(action) => match action.target {
+            RoomPermissionOverrideTarget::Role { role_id } => vec![role_id],
+            _ => Vec::new(),
+        },
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
@@ -262,6 +276,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::WordFilterSet(_)
         | Action::WordFilterEntriesSet(_)
         | Action::MessageApproved(_)
+        | Action::SpaceEveryonePermissionsSet(_)
         | Action::Unknown(_) => Vec::new(),
     }
 }
@@ -426,6 +441,11 @@ pub(crate) fn implied_subject_keys<'a>(
             channel_id: channel?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        Action::SpaceEveryonePermissionsSet(_) => vec![SubjectKey::Everyone],
+        Action::ChannelPermissionOverrideSet(action) => vec![SubjectKey::PermissionOverride {
+            channel_id: channel?,
+            target: action.target,
+        }],
         Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
         Action::Unknown(_) => return None,
     };
@@ -458,6 +478,9 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         }
         (Action::Denial(_), SubjectId::Admin(_)) => true,
         (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
+        (Action::ChannelPermissionOverrideSet(action), SubjectId::Role(role_id)) => {
+            matches!(action.target, RoomPermissionOverrideTarget::Role { role_id: target } if target == role_id)
+        }
         (Action::RoleAssigned(assignment), SubjectId::Role(role_id)) => {
             assignment.role_id == role_id
         }
@@ -649,7 +672,9 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::MessageApproved(_)
         | Action::RoleDefined(_)
         | Action::RoleUpdated(_)
-        | Action::OwnershipTransferred(_) => 1,
+        | Action::OwnershipTransferred(_)
+        | Action::SpaceEveryonePermissionsSet(_)
+        | Action::ChannelPermissionOverrideSet(_) => 1,
         _ => 0,
     }
 }

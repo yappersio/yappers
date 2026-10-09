@@ -1935,13 +1935,21 @@ impl RoomScopedCheckpointPages {
     }
 }
 
+crate::codec::extensions! {
+    /// RH3b request correlation only. Absent retains the legacy encoding;
+    /// a nonce proves no permission, Original, floor or object entitlement.
+    pub struct RoomScopedHistoryExt {
+        2 => request_nonce: [u8;16],
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedHistoryPull {
     pub topic: RoomScopeId,
     pub since_ms: u64,
     pub before: Option<(u64, RoomOperationId)>,
     pub max_ops: u16,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomScopedHistoryExt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1958,7 +1966,7 @@ pub struct RoomScopedHistoryPage {
     pub objects: RoomScopedObjectBatch,
     pub next: Option<(u64, RoomOperationId)>,
     pub floors: BoundedVec<RoomScopedHistoryFloor, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS>,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomScopedHistoryExt,
 }
 
 impl RoomScopedFrameKind {
@@ -1968,7 +1976,8 @@ impl RoomScopedFrameKind {
             Self::CheckpointPages(response) => response.validate_shape(),
             Self::HistoryPull(pull) => {
                 validate_gossip_topic(&pull.topic)?;
-                if pull.max_ops == 0
+                if pull.ext.request_nonce.is_some_and(|nonce| nonce == [0; 16])
+                    || pull.max_ops == 0
                     || usize::from(pull.max_ops) > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
                     || pull.before.is_some_and(|(_, id)| all_zero(id.as_bytes()))
                 {
@@ -1978,7 +1987,8 @@ impl RoomScopedFrameKind {
             }
             Self::HistoryPage(page) => {
                 validate_gossip_topic(&page.topic)?;
-                if page.next.is_some_and(|(_, id)| all_zero(id.as_bytes()))
+                if page.ext.request_nonce.is_some_and(|nonce| nonce == [0; 16])
+                    || page.next.is_some_and(|(_, id)| all_zero(id.as_bytes()))
                     || page.operations.as_slice().iter().any(|operation| {
                         let scope = &operation.unsigned.id_body.scope;
                         scope.kind != RoomScopeKind::WRITER_LANE
@@ -4217,6 +4227,72 @@ mod history_carrier_tests {
                     .validate_shape()
                     .is_err()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod history_request_nonce_tests {
+    use super::*;
+    use crate::codec::{decode_canonical_body, encode_canonical_body};
+    fn hex(text: &str) -> Vec<u8> {
+        let text = text.trim();
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+    #[test]
+    fn bound_history_request_and_page_goldens_preserve_the_unbound_legacy_bytes() {
+        for (legacy, bound) in [
+            (
+                include_str!("../../../testdata/wire-v1/space-history-pull.hex"),
+                include_str!("../../../testdata/wire-v1/space-history-pull-bound.hex"),
+            ),
+            (
+                include_str!("../../../testdata/wire-v1/space-history-page-empty.hex"),
+                include_str!("../../../testdata/wire-v1/space-history-page-empty-bound.hex"),
+            ),
+        ] {
+            let old = hex(legacy);
+            let mut frame = decode_canonical_body::<RoomScopedFrame>(&old).unwrap();
+            assert_eq!(encode_canonical_body(&frame).unwrap(), old);
+            let ext = match &mut frame.kind {
+                RoomScopedFrameKind::HistoryPull(pull) => &mut pull.ext,
+                RoomScopedFrameKind::HistoryPage(page) => &mut page.ext,
+                _ => panic!("history golden"),
+            };
+            assert!(ext.request_nonce.is_none());
+            ext.request_nonce = Some([0x71; 16]);
+            let bytes = encode_canonical_body(&frame).unwrap();
+            assert_eq!(bytes, hex(bound));
+            assert_eq!(
+                decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
+                frame
+            );
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+            let mut malformed = bytes.clone();
+            *malformed.last_mut().unwrap() = 0;
+            // A changed nonce is another valid request, not authority. Only
+            // a wrong size/trailing entry is a canonical codec error.
+            assert_ne!(
+                decode_canonical_body::<RoomScopedFrame>(&malformed).unwrap(),
+                frame
+            );
+            let mut wrong_size = bytes;
+            let length_at = wrong_size.len() - 17;
+            wrong_size[length_at] = 17;
+            wrong_size.push(1);
+            assert!(decode_canonical_body::<RoomScopedFrame>(&wrong_size).is_err());
+            let ext = match &mut frame.kind {
+                RoomScopedFrameKind::HistoryPull(pull) => &mut pull.ext,
+                RoomScopedFrameKind::HistoryPage(page) => &mut page.ext,
+                _ => unreachable!(),
+            };
+            ext.request_nonce = Some([0; 16]);
+            assert!(frame.validate_shape().is_err());
         }
     }
 }

@@ -34,6 +34,7 @@ use hub_core::{
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::{AccountId, DeviceId, RoomChannelId, RoomOperationId},
     room_operation::RoomOperationKind,
+    room_permission_controls::RoomPermissionOverrideTarget,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_control::RoomChannelType,
@@ -55,9 +56,24 @@ pub trait GovernanceView {
 
     /// The Space's default member mask, no bit before its genesis.
     fn default_mask(&self) -> RoomPermissions;
+    fn everyone_permissions(&self) -> PermissionLayer<'_> {
+        let mask = self.default_mask();
+        PermissionLayer {
+            standing: mask,
+            had: mask,
+            losses: &[],
+        }
+    }
 
     /// A channel's type, `None` for a channel this governance does not hold.
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType>;
+    fn channel_permission_override(
+        &self,
+        _channel: RoomChannelId,
+        _target: RoomPermissionOverrideTarget,
+    ) -> Option<&PermissionOverrideLayer> {
+        None
+    }
 
     /// The founding operations of `account_id`'s membership incarnations
     /// with effect, ended or not.
@@ -273,6 +289,7 @@ pub enum ContentNeed {
     /// `send_message` and read-write access: a message create or edit, and
     /// an attachment.
     WriteSend,
+    WriteAttach,
     /// `delete_others_messages`: a tombstone of another member's message,
     /// beside [`ContentNeed::Tombstone`].
     ModDelete,
@@ -285,7 +302,7 @@ pub enum ContentNeed {
 
 impl ContentNeed {
     /// How many needs there are: the length of a verdict array.
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 7;
 
     /// Every need, in the order a verdict array holds them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -293,6 +310,7 @@ impl ContentNeed {
         Self::Read,
         Self::ReadReact,
         Self::WriteSend,
+        Self::WriteAttach,
         Self::ModDelete,
         Self::Tombstone,
     ];
@@ -323,6 +341,8 @@ impl ContentNeed {
                 let publication = decode_scoped_channel_publication(operation).ok()?;
                 Some(if publication.kind == ChannelPublicationKind::REACTION {
                     Self::ReadReact
+                } else if publication.kind == ChannelPublicationKind::ATTACHMENT {
+                    Self::WriteAttach
                 } else {
                     Self::WriteSend
                 })
@@ -352,6 +372,21 @@ impl ContentNeed {
                 standing.verdict(
                     RoomPermissions::SEND_MESSAGE,
                     ScopedRejectReason::SendMessagePermissionDenied,
+                ),
+                standing
+                    .access
+                    .verdict(AccessLevel::Write, ScopedRejectReason::ChannelReadOnly),
+            ),
+            Self::WriteAttach => both(
+                both(
+                    standing.verdict(
+                        RoomPermissions::SEND_MESSAGE,
+                        ScopedRejectReason::SendMessagePermissionDenied,
+                    ),
+                    standing.verdict(
+                        RoomPermissions::ATTACH_FILES,
+                        ScopedRejectReason::AttachPermissionDenied,
+                    ),
                 ),
                 standing
                     .access
@@ -414,6 +449,7 @@ pub(super) fn need_verdicts<G: GovernanceView>(
             need,
             ContentNeed::ReadReact
                 | ContentNeed::WriteSend
+                | ContentNeed::WriteAttach
                 | ContentNeed::ModDelete
                 | ContentNeed::Tombstone
         );
@@ -517,14 +553,31 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
             missing: Vec::new(),
         });
     }
-    let default = view.default_mask();
-    let (mut kept, mut reach, mut had) = (default, default, default);
+    let everyone = view.everyone_permissions();
+    let bits = everyone.bits(&verdict);
+    let (mut kept, mut reach, mut had) = (bits.kept, bits.reach, everyone.had);
+    let mut kept_admin = false;
+    let mut reach_admin = false;
     for grant in view.incarnation_grants(chain.account_id, chain.membership) {
         let bits = grant.bits(&verdict);
         kept = kept.union(bits.kept);
         reach = reach.union(bits.reach);
         had = had.union(grant.had);
+        if grant.role_id.is_none() {
+            kept_admin |= bits.kept.contains(RoomPermissions::ALL_ASSIGNABLE);
+            reach_admin |= bits.reach.contains(RoomPermissions::ALL_ASSIGNABLE);
+        }
     }
+    apply_channel_overrides(
+        view,
+        chain,
+        &verdict,
+        &mut kept,
+        &mut reach,
+        &mut had,
+        kept_admin,
+        reach_admin,
+    );
     Ok(Standing {
         kept: Some(kept),
         reach: Some(reach),
@@ -808,6 +861,149 @@ pub struct GrantLoss {
     pub reduction: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionOverrideLayer {
+    /// Deleted role targets retain historical had/loss evidence but match no current holder.
+    pub active: bool,
+    pub allow: RoomPermissions,
+    pub deny: RoomPermissions,
+    pub had_allow: RoomPermissions,
+    pub losses: Vec<PermissionOverrideLoss>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PermissionOverrideLoss {
+    pub revocation_id: RoomOperationId,
+    pub dropped_allow: RoomPermissions,
+    pub added_deny: RoomPermissions,
+}
+impl PermissionOverrideLayer {
+    pub(crate) fn at(
+        &self,
+        verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+    ) -> (
+        RoomPermissions,
+        RoomPermissions,
+        RoomPermissions,
+        RoomPermissions,
+    ) {
+        let (mut restore_allow, mut possible_allow, mut cut_allow, mut missing_allow) = (
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+        );
+        let (mut suspended_deny, mut possible_deny, mut cut_deny, mut missing_deny) = (
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+        );
+        for loss in &self.losses {
+            match verdict(loss.revocation_id) {
+                RecordVerdict::Keeps => {
+                    restore_allow = restore_allow.union(loss.dropped_allow);
+                    suspended_deny = suspended_deny.union(loss.added_deny);
+                }
+                RecordVerdict::Missing => {
+                    possible_allow = possible_allow.union(loss.dropped_allow);
+                    missing_allow = missing_allow.union(loss.dropped_allow);
+                    possible_deny = possible_deny.union(loss.added_deny);
+                    missing_deny = missing_deny.union(loss.added_deny);
+                }
+                RecordVerdict::Cuts => {
+                    cut_allow = cut_allow.union(loss.dropped_allow);
+                    cut_deny = cut_deny.union(loss.added_deny);
+                }
+            }
+        }
+        (
+            self.allow
+                .union(restore_allow)
+                .difference(cut_allow)
+                .difference(missing_allow),
+            self.allow
+                .union(restore_allow)
+                .union(possible_allow)
+                .difference(cut_allow),
+            self.deny
+                .difference(suspended_deny)
+                .union(cut_deny)
+                .union(missing_deny),
+            self.deny
+                .difference(suspended_deny)
+                .difference(possible_deny)
+                .union(cut_deny),
+        )
+    }
+}
+fn apply_channel_overrides<G: GovernanceView>(
+    view: &G,
+    chain: &LaneChainId,
+    verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+    kept: &mut RoomPermissions,
+    reach: &mut RoomPermissions,
+    had: &mut RoomPermissions,
+    kept_admin: bool,
+    reach_admin: bool,
+) {
+    if let Some(layer) =
+        view.channel_permission_override(chain.channel_id, RoomPermissionOverrideTarget::Everyone)
+    {
+        let (allow_kept, allow_reach, deny_kept, deny_reach) = layer.at(verdict);
+        if !kept_admin {
+            *kept = kept.difference(deny_kept).union(allow_kept);
+        }
+        if !reach_admin {
+            *reach = reach.difference(deny_reach).union(allow_reach);
+        }
+        *had = had.union(layer.had_allow);
+    }
+    let (mut allow_kept, mut allow_reach, mut deny_kept, mut deny_reach) = (
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    for grant in view.incarnation_grants(chain.account_id, chain.membership) {
+        let Some(role_id) = grant.role_id else {
+            continue;
+        };
+        let mut role_kept = true;
+        let mut role_reach = true;
+        for loss in grant.losses.iter().filter(|loss| !loss.reduction) {
+            match verdict(loss.revocation_id) {
+                RecordVerdict::Keeps => {}
+                RecordVerdict::Missing => role_kept = false,
+                RecordVerdict::Cuts => {
+                    role_kept = false;
+                    role_reach = false;
+                }
+            }
+        }
+        if let Some(layer) = view.channel_permission_override(
+            chain.channel_id,
+            RoomPermissionOverrideTarget::Role { role_id },
+        ) {
+            let (ak, ar, dk, dr) = layer.at(verdict);
+            if role_kept {
+                allow_kept = allow_kept.union(ak);
+                deny_reach = deny_reach.union(dr);
+            }
+            if role_reach {
+                allow_reach = allow_reach.union(ar);
+                deny_kept = deny_kept.union(dk);
+            }
+            *had = had.union(layer.had_allow);
+        }
+    }
+    if !kept_admin {
+        *kept = kept.difference(deny_kept).union(allow_kept);
+    }
+    if !reach_admin {
+        *reach = reach.difference(deny_reach).union(allow_reach);
+    }
+}
+
 /// What one grant gives an operation: the bits it holds for sure, and the
 /// ones it holds should every record it waits for keep it.
 pub(super) struct GrantBits {
@@ -815,7 +1011,31 @@ pub(super) struct GrantBits {
     pub(super) reach: RoomPermissions,
 }
 
+/// Borrowed mask/loss data shared by ordinary grants and future Everyone
+/// state. It carries no role, Admin classification or membership identity.
+/// Construction alone is descriptive and confers no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PermissionLayer<'a> {
+    pub standing: RoomPermissions,
+    pub had: RoomPermissions,
+    pub losses: &'a [GrantLoss],
+}
+
 impl GrantLosses {
+    pub fn permission_layer(&self) -> PermissionLayer<'_> {
+        PermissionLayer {
+            standing: self.standing,
+            had: self.had,
+            losses: &self.losses,
+        }
+    }
+
+    pub(super) fn bits(&self, verdict: &impl Fn(RoomOperationId) -> RecordVerdict) -> GrantBits {
+        self.permission_layer().bits(verdict)
+    }
+}
+
+impl PermissionLayer<'_> {
     /// What this grant gives an operation whose losses' records `verdict`
     /// reads (ADR 0055 owner decision 33): a loss whose record cuts the
     /// operation takes its bits, one without a record in its channel leaves
@@ -826,7 +1046,7 @@ impl GrantLosses {
         let mut missing = RoomPermissions::NONE;
         let mut restored = RoomPermissions::NONE;
         let mut restorable = RoomPermissions::NONE;
-        for loss in &self.losses {
+        for loss in self.losses {
             match verdict(loss.revocation_id) {
                 RecordVerdict::Keeps if loss.reduction => restored = restored.union(loss.bits),
                 RecordVerdict::Keeps => {}
@@ -850,7 +1070,7 @@ impl GrantLosses {
 /// How a loss's records in one channel judge one operation of its subject
 /// there (ADR 0055 owner decision 33).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RecordVerdict {
+pub(crate) enum RecordVerdict {
     /// A record keeps the operation: it is at or below its chain's cutoff.
     Keeps,
     /// The channel holds no record of the loss for the subject yet, which

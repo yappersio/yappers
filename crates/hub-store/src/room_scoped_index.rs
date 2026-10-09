@@ -1262,6 +1262,29 @@ impl Store {
         Ok(found)
     }
 
+    /// Immutable-source presence lookahead for a derived index initialization.
+    /// Missing local revision/metadata never substitutes for this source check.
+    pub fn room_scoped_has_original(
+        &self,
+        scope: RoomScopeId,
+    ) -> Result<bool, RoomScopedAdmissionError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(crate::schema::ROOM_SCOPED_DURABLE_OPERATIONS)
+            .map_err(StoreError::from)?;
+        let mut start = scope.as_bytes().to_vec();
+        start.extend([0; 32]);
+        let mut end = scope.as_bytes().to_vec();
+        end.extend([255; 32]);
+        Ok(table
+            .range::<&[u8]>(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+            .next()
+            .transpose()
+            .map_err(StoreError::from)?
+            .is_some())
+    }
+
     /// Every row of `table` whose key k has start <= k <= end (byte order),
     /// ascending, at most `limit` of them.
     pub fn room_scoped_index_range(
@@ -1285,6 +1308,50 @@ impl Store {
             if found.len() == limit {
                 break;
             }
+        }
+        Ok(found)
+    }
+
+    /// An inclusive raw range with both row and cumulative key/value byte
+    /// limits. Check mapped lengths before copying; exhaustion is never
+    /// confused with an oversized persisted row. The caller owns its exclusive
+    /// cursor and advances it only after committing a successfully read page.
+    pub fn room_scoped_index_range_bounded(
+        &self,
+        table: RoomScopedIndexTable,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+        byte_budget: usize,
+    ) -> Result<IndexRows, RoomScopedAdmissionError> {
+        if limit == 0 || start > end {
+            return Ok(Vec::new());
+        }
+        let limit = limit.min(65);
+        let byte_budget = byte_budget
+            .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let rows = read
+            .open_table(table.definition())
+            .map_err(StoreError::from)?;
+        let mut found = Vec::new();
+        let mut used = 0usize;
+        for entry in rows
+            .range(start..=end)
+            .map_err(StoreError::from)?
+            .take(limit)
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            used = key
+                .value()
+                .len()
+                .checked_add(value.value().len())
+                .and_then(|bytes| used.checked_add(bytes))
+                .filter(|bytes| *bytes <= byte_budget)
+                .ok_or(StoreError::Corrupt(
+                    "scoped index range exceeds raw byte budget",
+                ))?;
+            found.push((key.value().to_vec(), value.value().to_vec()));
         }
         Ok(found)
     }
@@ -2256,5 +2323,77 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn bounded_upgrade_range_refuses_oversized_rows_and_cumulative_pages_without_consuming_cursor()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let room = RoomId::from_bytes([0x6f; 32]);
+        let key = |suffix: &[u8]| {
+            let mut key = room.as_bytes().to_vec();
+            key.extend(suffix);
+            key
+        };
+        let mut delta = RoomScopedIndexDelta::for_room(room);
+        // A short key and a longer key sharing it must both survive exclusive
+        // pagination; an oversized next row cannot turn into false exhaustion.
+        delta.put(RoomScopedIndexTable::IndexMeta, &key(&[0]), &[1; 12]);
+        delta.put(RoomScopedIndexTable::IndexMeta, &key(&[0, 0]), &[2; 12]);
+        delta.put(
+            RoomScopedIndexTable::IndexMeta,
+            &key(&[0, 0, 1]),
+            &[3; 4096],
+        );
+        store.commit_room_scoped_index(&delta).unwrap();
+        let read = |start: &[u8], limit, budget| {
+            store.room_scoped_index_range_bounded(
+                RoomScopedIndexTable::IndexMeta,
+                start,
+                &key(&[0, 0, 255]),
+                limit,
+                budget,
+            )
+        };
+        let first = read(&key(&[0]), 1, 45).unwrap();
+        assert_eq!(first, vec![(key(&[0]), vec![1; 12])]);
+        let cursor = key(&[0, 0]); // after the complete first key
+        assert_eq!(
+            read(&cursor, 1, 46).unwrap(),
+            vec![(cursor.clone(), vec![2; 12])]
+        );
+        assert!(
+            read(&key(&[0]), 2, 90).is_err(),
+            "cumulative 45+46 bytes cannot fit 90"
+        );
+        assert_eq!(
+            read(&key(&[0]), 2, 91).unwrap().len(),
+            2,
+            "row limit excludes the oversized suffix before copying it"
+        );
+        assert!(
+            read(&key(&[0, 0, 1]), 1, 4130).is_err(),
+            "key plus raw value exceeds the cap"
+        );
+        assert!(
+            read(&cursor, 8, 4176).is_err(),
+            "a failed page preserves its whole cursor"
+        );
+        assert_eq!(
+            store
+                .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &key(&[0, 0, 1]))
+                .unwrap(),
+            Some(vec![3; 4096])
+        );
+        let retried = read(&cursor, 8, 4177).unwrap();
+        assert_eq!(
+            retried
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>(),
+            vec![cursor, key(&[0, 0, 1])]
+        );
+        assert!(read(&key(&[1]), 8, 8192).unwrap().is_empty());
     }
 }

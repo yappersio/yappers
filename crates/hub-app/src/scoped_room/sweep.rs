@@ -727,6 +727,13 @@ async fn watch_room(
     // all this device's own account's (see the module doc's "The watcher").
     let mut authority_changes = app.scoped_room_runtime.authority_changes().subscribe();
     let mut authority_changes_closed = false;
+    // KB4 bundle source capture: a bounded member-authority pass that only a
+    // bundle epoch's exposure reads. It runs once bundle rotations are on;
+    // until then no epoch is a bundle and a member change costs no pass.
+    let mut source_jobs = super::key_bundle_sources::JobQueue::default();
+    let mut source_due = super::key_bundle::BUNDLE_ROTATIONS_ENABLED.then(Instant::now);
+    let mut source_retry = true;
+    let source_wake = app.scoped_room_runtime.bundle_sources().wake(room_id);
     let own = app.scoped_rooms().local_account_id().ok();
     let mut due = own.map(|account_id| {
         let own_devices = SweepTarget::devices_of(Some(BTreeSet::from([account_id])), true);
@@ -748,6 +755,31 @@ async fn watch_room(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
+            _ = source_wake.notified() => source_retry = true,
+            () = tokio::time::sleep_until(source_due.unwrap_or_else(Instant::now)),
+                if source_due.is_some() =>
+            {
+                source_due = None;
+                if let Some(job) = source_jobs.take() {
+                    match app.scoped_room_runtime.bundle_sources().run(&app, job) {
+                        Ok(accounts) => {
+                            if !accounts.is_empty() {
+                                let accounts = Some(accounts.into_iter().collect());
+                                (due, deferred) =
+                                    schedule_devices(due, deferred, accounts, [0; 32]);
+                            }
+                        }
+                        Err(error) => {
+                            source_retry = false;
+                            tracing::warn!(
+                                room = ?room_id,
+                                ?error,
+                                "bundle source capture waits for an event"
+                            );
+                        }
+                    }
+                }
+            }
             // Ahead of the broadcast, so steady traffic never holds a due
             // sweep back.
             () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
@@ -774,6 +806,7 @@ async fn watch_room(
                 write_checkpoint(&app, &device, room_id);
             }
             changed = authority_changes.recv(), if !authority_changes_closed => {
+                source_retry = true;
                 match changed {
                     Ok(account_id) if Some(account_id) == own => {
                         complete_device_losses(&app, &device, room_id);
@@ -803,6 +836,7 @@ async fn watch_room(
                 }
             }
             received = admissions.recv() => {
+                source_retry = true;
                 if let Ok(admission) = &received {
                     attest_checkpoints(&app, &device, room_id, admission);
                 }
@@ -830,6 +864,26 @@ async fn watch_room(
                 };
                 if let Some((target, floor_ms, trigger)) = asked {
                     due = Some(join_due(due.take(), target, floor_ms, trigger));
+                }
+            }
+        }
+        if super::key_bundle::BUNDLE_ROTATIONS_ENABLED && source_retry {
+            let sources = app.scoped_room_runtime.bundle_sources();
+            match sources.prepare(&app, room_id) {
+                Ok(Some(job)) => {
+                    // The queue owns the actual job before its cursor advances.
+                    if source_jobs.enqueue(sources, job) {
+                        source_due = Some(Instant::now());
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    source_retry = false;
+                    tracing::warn!(
+                        room = ?room_id,
+                        ?error,
+                        "bundle source discovery waits for an event"
+                    );
                 }
             }
         }
@@ -1291,8 +1345,32 @@ impl ScopedRoomUseCases {
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let mut holders =
             epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
-        let bundle_exposed =
-            super::key_bundle::current_device_exposure(&self.app, &state, channel_id)?.is_some();
+        // Only a bundle epoch can reach a revoked recipient that never
+        // authored Room work (so has no Space device-loss Original), and only
+        // this targeted account set is inspected. An inline epoch, all of them
+        // while bundle rotations are off, asks no account: one ORIGINAL read.
+        let bundle_line = state
+            .line_key_epoch(channel_id)
+            .or_else(|| state.channel_key_epoch(channel_id))
+            .is_some_and(|epoch| {
+                !matches!(
+                    super::key_bundle::epoch_sealing(&self.app, &state, epoch),
+                    Ok(super::key_bundle::EpochSealing::Inline)
+                )
+            });
+        let mut account_bundle_exposed = false;
+        if bundle_line {
+            for account in accounts {
+                account_bundle_exposed |= super::key_bundle::current_account_revocation_exposure(
+                    &self.app, &state, channel_id, account,
+                )?
+                .is_some();
+            }
+        }
+        let bundle_exposed = account_bundle_exposed
+            || (bundle_line
+                && super::key_bundle::current_device_exposure(&self.app, &state, channel_id)?
+                    .is_some());
         let revoked = bundle_exposed
             || accounts.iter().any(|account| {
                 let devices = epoch_rotation::AccountDevices::of(account);

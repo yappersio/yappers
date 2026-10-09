@@ -305,12 +305,14 @@ const SCOPED_AUTHORITY_CHANGE_CAPACITY: usize = 256;
 /// from one revoked.
 pub(super) struct ScopedAuthorityChanges {
     sender: broadcast::Sender<AccountId>,
+    pub(super) journal: super::key_bundle_sources::AuthorityJournal,
 }
 
 impl Default for ScopedAuthorityChanges {
     fn default() -> Self {
         Self {
             sender: broadcast::channel(SCOPED_AUTHORITY_CHANGE_CAPACITY).0,
+            journal: Default::default(),
         }
     }
 }
@@ -320,6 +322,7 @@ impl ScopedAuthorityChanges {
     /// no error: a watcher that starts later checks its room's devices when
     /// it starts.
     pub(super) fn publish(&self, account_id: AccountId) {
+        self.journal.publish(account_id);
         let _ = self.sender.send(account_id);
     }
 
@@ -567,6 +570,8 @@ pub(crate) struct ScopedRoomRuntime {
     attachment_holders: super::attachment_holders::ScopedAttachmentHolders,
     /// ADR 0055 plan slice S37e: see [`Self::authority_changes`].
     authority_changes: ScopedAuthorityChanges,
+    bundle_sources: super::key_bundle_sources::Sources,
+    history_backfill: super::history_backfill::Book,
     /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
     membership_changes: ScopedMembershipChanges,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
@@ -578,7 +583,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S37g: per room, the topics whose last digest
     /// exchange with a peer of another account found this device holding
     /// every head the peer held; see [`Self::note_digest_exchange`].
-    caught_up: Mutex<BTreeMap<RoomId, BTreeSet<RoomScopeId>>>,
+    caught_up: Mutex<BTreeMap<RoomId, Arc<BTreeSet<RoomScopeId>>>>,
+    /// Bounded source receipts for deferred shared permission losses.
+    permission_receipts: Mutex<VecDeque<(RoomId, RoomOperationId, Arc<BTreeSet<RoomScopeId>>)>>,
     /// P-SPACE-SCALE SS6: per room and topic, how many equal digest exchanges with a peer of
     /// another account this device has had; see [`Self::equal_exchanges`].
     equal_exchanges: Mutex<BTreeMap<(RoomId, RoomScopeId), u64>>,
@@ -726,7 +733,14 @@ impl ScopedRoomRuntime {
             .authorities
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let changed = authorities
+            .get(&key)
+            .is_none_or(|old| old.commitment() != authority.commitment());
         authorities.insert(key, authority);
+        drop(authorities);
+        if changed {
+            self.authority_changes.publish(key.1);
+        }
     }
 
     /// The authority registered for this room/account pair, validated once
@@ -1166,7 +1180,7 @@ impl ScopedRoomRuntime {
             .caught_up
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let topics = caught_up.entry(room_id).or_default();
+        let topics = Arc::make_mut(caught_up.entry(room_id).or_default());
         if equal {
             topics.insert(topic);
         } else {
@@ -1271,6 +1285,44 @@ impl ScopedRoomRuntime {
         caught_up
             .get(&room_id)
             .is_some_and(|topics| topics.contains(&topic))
+    }
+
+    pub(super) fn capture_permission_receipt(&self, room: RoomId, loss: RoomOperationId) {
+        let snapshot = self
+            .caught_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room)
+            .cloned()
+            .unwrap_or_default();
+        let mut receipts = self
+            .permission_receipts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if receipts
+            .iter()
+            .any(|(stored_room, id, _)| *stored_room == room && *id == loss)
+        {
+            return;
+        }
+        receipts.push_back((room, loss, snapshot));
+        while receipts.len() > 128 {
+            receipts.pop_front();
+        }
+    }
+
+    pub(super) fn permission_receipt_caught_up(
+        &self,
+        room: RoomId,
+        loss: RoomOperationId,
+        topic: RoomScopeId,
+    ) -> bool {
+        self.permission_receipts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(stored_room, id, _)| *stored_room == room && *id == loss)
+            .is_some_and(|(_, _, topics)| topics.contains(&topic))
     }
 
     /// Replaces the room's pending buffer wholesale with the outcome of one
@@ -1414,6 +1466,15 @@ impl ScopedRoomRuntime {
     pub(super) fn publish_live(&self, room_id: RoomId, admission: ScopedLiveAdmission) {
         if admission.operations.is_empty() {
             return;
+        }
+        if admission.operations.iter().any(|live| {
+            matches!(
+                live.path,
+                ScopedAdmissionPath::Broadcast | ScopedAdmissionPath::Pushed { .. }
+            )
+        }) {
+            self.history_backfill
+                .live(room_id, tokio::time::Instant::now());
         }
         if admission.operations.iter().any(|live| {
             matches!(
@@ -1611,6 +1672,14 @@ impl ScopedRoomRuntime {
 
     /// ADR 0055 plan slice S37e: the authority-change broadcast the sweep
     /// watchers read ([`ScopedAuthorityChanges`]).
+    pub(super) fn history_backfill(&self) -> &super::history_backfill::Book {
+        &self.history_backfill
+    }
+
+    pub(super) fn bundle_sources(&self) -> &super::key_bundle_sources::Sources {
+        &self.bundle_sources
+    }
+
     pub(super) const fn authority_changes(&self) -> &ScopedAuthorityChanges {
         &self.authority_changes
     }

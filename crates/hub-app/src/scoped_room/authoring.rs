@@ -64,7 +64,9 @@ pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = RoomPermissions::
         | RoomPermissions::SEND_MESSAGE.bits()
         | RoomPermissions::JOIN_VOICE.bits()
         | RoomPermissions::SPEAK.bits()
-        | RoomPermissions::ADD_REACTIONS.bits(),
+        | RoomPermissions::ADD_REACTIONS.bits()
+        | RoomPermissions::ATTACH_FILES.bits()
+        | RoomPermissions::STREAM.bits(),
 );
 
 pub(super) fn space_scope(room_id: RoomId) -> RoomScopeIdBody {
