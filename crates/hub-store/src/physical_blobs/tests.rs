@@ -1163,6 +1163,43 @@ fn active_lease_renewal_extends_exact_token_only() {
     ));
 }
 
+/// A serve's release and heartbeat read the wall clock before redb orders
+/// their write, so a lease write can carry a time behind the last use another
+/// writer already committed: it is taken at that last use, never refused, and
+/// recency never moves back.
+#[test]
+fn lease_writes_behind_the_committed_last_use_keep_it() {
+    let (_directory, database) = setup();
+    let first = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let second = PhysicalBlobLeaseToken::from_bytes([6; 16]);
+    let serve = |token: PhysicalBlobLeaseToken, now_ms: u64| super::PhysicalBlobLeaseInput {
+        key: key(1),
+        exact_bytes: 100,
+        token,
+        scope: content_scope(42),
+        kind: PhysicalBlobLeaseKind::Serve,
+        now_ms,
+        ttl_ms: 10,
+    };
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, content(2), 100).unwrap();
+    transaction::acquire_lease_in_write(&write, serve(first, 100), 1).unwrap();
+    // The first GET's release read the clock last but committed first ...
+    transaction::release_lease_in_write(&write, first, 105, 2).unwrap();
+    // ... before the next GET's admission, which read it at 104.
+    let (_, apply) = transaction::acquire_lease_in_write(&write, serve(second, 104), 3).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Inserted);
+    let (_, apply) = transaction::renew_lease_in_write(&write, second, 103, 4, 10).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Updated);
+    transaction::release_lease_in_write(&write, second, 102, 5).unwrap();
+    write.commit().unwrap();
+    let read = database.begin_read().unwrap();
+    let record = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    assert_eq!(record.last_used_at_ms, 105);
+    assert_eq!(record.eligible_after_ms, None);
+    assert_eq!(read.open_table(LEASES).unwrap().len().unwrap(), 0);
+}
+
 #[test]
 fn startup_recovery_preserves_wall_clock_monotonicity() {
     let (_directory, database) = setup();

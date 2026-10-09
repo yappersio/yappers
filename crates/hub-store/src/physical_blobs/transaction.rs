@@ -574,8 +574,10 @@ pub(crate) fn acquire_lease_in_write(
     let current = read_record(&records, key)?;
     if let Some(record) = current.as_ref() {
         require_record_binding(record, exact_bytes)?;
-        require_monotonic(record, now_ms)?;
     }
+    let now_ms = current
+        .as_ref()
+        .map_or(now_ms, |record| lease_use_time(record, now_ms));
     let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
     validate_owner_state(&owners, key, current.as_ref())?;
     drop(owners);
@@ -714,7 +716,7 @@ pub(crate) fn release_lease_in_write(
     let records = write.open_table(RECORDS).map_err(StoreError::from)?;
     let current = read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&current, lease.exact_bytes)?;
-    require_monotonic(&current, now_ms)?;
+    let now_ms = lease_use_time(&current, now_ms);
     let active_after = active_lease_count(&leases, lease.key, lease_now_ms)?
         .checked_sub((lease.expires_at_ms > lease_now_ms) as usize)
         .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
@@ -782,7 +784,7 @@ pub(crate) fn renew_lease_in_write(
     let mut record =
         read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&record, lease.exact_bytes)?;
-    require_monotonic(&record, now_ms)?;
+    let now_ms = lease_use_time(&record, now_ms);
     lease.acquired_at_ms = lease_now_ms;
     lease.expires_at_ms = expires_at_ms;
     record.revision = next_revision(record.revision)?;
@@ -996,6 +998,17 @@ fn require_monotonic(
         Ok(())
     }
 }
+
+/// The wall time a lease write stamps on `record`: `now_ms`, or the record's
+/// last use when a concurrent write already committed a later reading. Lease
+/// callers read the clock before redb orders their write (a serve's release
+/// and heartbeat run outside the admission lock), so a strict check would
+/// refuse a GET that merely lost that race; recency still only moves forward,
+/// as the expired-lease sweep and recovery keep it.
+fn lease_use_time(record: &PhysicalBlobRecord, now_ms: u64) -> u64 {
+    now_ms.max(record.last_used_at_ms)
+}
+
 pub(super) fn grace_after(now_ms: u64) -> Result<u64, PhysicalBlobStoreError> {
     now_ms
         .checked_add(PHYSICAL_BLOB_GC_GRACE_MS)
