@@ -102,14 +102,14 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     settle.current?.stop();
     surface.current?.removeAttribute("data-settling");
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragging.current = { id: event.pointerId, y: event.clientY - sheetOffset.current, lastY: event.clientY, time: performance.now(), velocity: 0,
+    dragging.current = { id: event.pointerId, y: event.clientY - sheetOffset.current, lastY: event.clientY, time: event.timeStamp, velocity: 0,
       distance: 0, height: surface.current?.getBoundingClientRect().height ?? window.innerHeight };
     surface.current?.setAttribute("data-dragging", "");
   }
   function dragMove(event: PointerEvent<HTMLButtonElement>) {
     const drag = dragging.current;
     if (drag === null || event.pointerId !== drag.id) return;
-    const now = performance.now();
+    const now = event.timeStamp;
     drag.velocity = (event.clientY - drag.lastY) / Math.max(1, now - drag.time);
     drag.lastY = event.clientY;
     drag.time = now;
@@ -119,17 +119,29 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     sheetOffset.current = offset;
     surface.current?.style.setProperty("--sheet-drag", `${offset}px`);
   }
-  function dragEnd(cancelled = false) {
+  function dragEnd(cancelled: boolean, event: PointerEvent<HTMLButtonElement>) {
     const drag = dragging.current;
+    if (drag !== null && drag.id !== event.pointerId) return;
     dragging.current = null;
     suppressHandleClick.current = performance.now() + 300;
     surface.current?.removeAttribute("data-dragging");
     if (drag === null || surface.current === null) return;
-    const dismiss = !cancelled && (drag.distance > 96 || (drag.distance > 32 && performance.now() - drag.time < 100 && drag.velocity > .65));
+    const elapsed = event.timeStamp - drag.time;
+    if (!cancelled) {
+      const finalDelta = event.clientY - drag.lastY;
+      if (Math.abs(finalDelta) > .5 && elapsed > 0 && elapsed <= 100) drag.velocity = finalDelta / elapsed;
+      drag.distance = event.clientY - drag.y;
+      const offset = drag.distance < 0 ? -Math.sqrt(-drag.distance) * 2
+        : drag.distance > drag.height ? drag.height + Math.sqrt(drag.distance - drag.height) * 2 : drag.distance;
+      sheetOffset.current = offset;
+      surface.current.style.setProperty("--sheet-drag", `${offset}px`);
+    }
+    const velocity = elapsed >= 0 && elapsed <= 100 ? drag.velocity : 0;
+    const dismiss = !cancelled && (drag.distance > 96 || (drag.distance > 32 && velocity > .65));
     const target = surface.current;
     target.setAttribute("data-settling", "true");
     settle.current = settleMobileSpring(sheetOffset.current, dismiss ? drag.height + 24 : 0,
-      performance.now() - drag.time < 100 ? drag.velocity : 0, offset => {
+      velocity, offset => {
         sheetOffset.current = offset;
         target.style.setProperty("--sheet-drag", `${offset}px`);
       }, () => { target.removeAttribute("data-settling"); if (dismiss) close(); });
@@ -159,7 +171,7 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
   const content = <div className="mobile-menu-overlay" data-mobile-layer="sheet">
     <button className="mobile-menu-scrim" type="button" aria-label={copy.close} tabIndex={-1} onClick={close} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="mobile-menu-sheet" aria-busy={busy !== null || undefined}>
-      <button type="button" className="mobile-menu-handle" aria-label={copy.close} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={() => dragEnd()} onPointerCancel={() => dragEnd(true)} onClick={(event) => { if (event.detail === 0 && performance.now() >= suppressHandleClick.current) close(); }}><span /></button>
+      <button type="button" className="mobile-menu-handle" aria-label={copy.close} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={event => dragEnd(false, event)} onPointerCancel={event => dragEnd(true, event)} onClick={(event) => { if (event.detail === 0 && performance.now() >= suppressHandleClick.current) close(); }}><span /></button>
       <header>{path.length > 0 && <HubIconButton label={copy.back} onClick={back}><ArrowLeft size={22} /></HubIconButton>}<h2>{title}</h2><HubIconButton label={copy.close} onClick={close}><X size={22} /></HubIconButton></header>
       {entries.some((entry) => (entry.kind === undefined || entry.kind === "item") && entry.quickActions?.length) &&
         <div className="mobile-menu-reactions" role="group" aria-label={title}>

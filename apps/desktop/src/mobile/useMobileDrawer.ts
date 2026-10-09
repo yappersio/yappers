@@ -142,7 +142,17 @@ export function useMobileDrawer(enabled = true) {
     suppressClick.current = true;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const direction = current.side === "left" ? 1 : -1;
-    const velocity = event.timeStamp - current.time < 100 ? current.velocity * direction : 0;
+    const elapsed = event.timeStamp - current.time;
+    if (!cancelled) {
+      // Native/WebView delivery can skip the final MOVE; UP still carries the actual endpoint.
+      const finalDelta = event.clientX - current.lastX;
+      if (Math.abs(finalDelta) > .5 && elapsed > 0 && elapsed <= 100) current.velocity = finalDelta / elapsed;
+      const distance = current.start + (event.clientX - current.x) * direction;
+      current.offset = distance < 0 ? -Math.sqrt(-distance) * 2 : distance > current.width
+        ? current.width + Math.sqrt(distance - current.width) * 2 : distance;
+      paint(current.side, current.offset, current.width, false);
+    }
+    const velocity = elapsed >= 0 && elapsed <= 100 ? current.velocity * direction : 0;
     const open = cancelled ? side === current.side : Math.abs(velocity) > 0.45
       ? velocity > 0 : current.offset > current.width * (current.start > 0 ? 0.6 : 0.4);
     const nextSide = open ? current.side : null;
