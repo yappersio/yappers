@@ -155,6 +155,7 @@ describe("what a refusal says", () => {
       "app_password_keystore_failed",
       "app_password_conflict",
       "app_password_same_as_duress",
+      "app_password_restore_pending",
       "backend_unavailable",
     ];
     const fallback = en.refusal("something_else");

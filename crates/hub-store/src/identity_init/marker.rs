@@ -23,6 +23,8 @@ pub(super) const MARKER_FILE: &str = "identity.current";
 const MARKER_TEMP_FILE: &str = "identity.current.tmp";
 const MARKER_MAGIC: &[u8; 8] = b"HUBIDENT";
 const MAX_MARKER_BYTES: usize = 512;
+/// The store health entry a restored identity's failed history audit is noted under.
+const RESTORED_HISTORY_TABLE: &str = "local_identity";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalIdentity {
@@ -283,21 +285,7 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
         ))?;
     let durable = match identity.kind {
         LocalIdentityKind::Restored => {
-            let read = store.database().begin_read()?;
-            let snapshot = crate::governance::snapshot_in_read(&read, identity.account_id)
-                .map_err(super::map_governance_error)?;
-            let complete = validate_complete_governance(identity.account_id, &snapshot.operations)
-                .map_err(|_| StoreError::IdentityInitCorrupt("restored complete authority"))?;
-            if !complete
-                .reduction()
-                .accepted
-                .iter()
-                .any(|op| op.governance_op_id == identity.governance_op_id)
-            {
-                return Err(StoreError::IdentityInitCorrupt(
-                    "restored authorization is ineffective",
-                ));
-            }
+            audit_restored_history(store, identity)?;
             LocalIdentity::from_restored_authority(&authorization, &manifest)?
         }
         LocalIdentityKind::Root => {
@@ -325,6 +313,53 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
         return Err(StoreError::IdentityInitCorrupt(
             "local identity marker does not match durable authority",
         ));
+    }
+    Ok(())
+}
+
+/// Re-validates the account's complete history around a restored
+/// authorization. The marker is no authority of its own: the network start
+/// checks the current device against current governance before it signs or
+/// connects. So a history that fails here is reported as degraded rather
+/// than refusing to open the store; the authorization and manifest the
+/// marker names must still exist and match it.
+fn audit_restored_history(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
+    let read = store.database().begin_read()?;
+    let finding = match crate::governance::snapshot_in_read(&read, identity.account_id) {
+        Err(error) => Some(format!(
+            "restored history unreadable: {}",
+            super::map_governance_error(error)
+        )),
+        Ok(snapshot) => {
+            match validate_complete_governance(identity.account_id, &snapshot.operations) {
+                Err(_) => Some("restored complete authority is invalid".to_owned()),
+                Ok(complete)
+                    if !complete
+                        .reduction()
+                        .accepted
+                        .iter()
+                        .any(|op| op.governance_op_id == identity.governance_op_id) =>
+                {
+                    Some("restored authorization is ineffective".to_owned())
+                }
+                Ok(_) => None,
+            }
+        }
+    };
+    drop(read);
+    if let Some(reason) = finding {
+        // `local_identity` runs this audit on every read: note each finding once.
+        let noted = store
+            .table_findings()
+            .iter()
+            .any(|finding| finding.table == RESTORED_HISTORY_TABLE && finding.reason == reason);
+        if !noted {
+            store.note_table_health(
+                RESTORED_HISTORY_TABLE,
+                crate::store_health::StoreTableState::Degraded,
+                reason,
+            );
+        }
     }
     Ok(())
 }

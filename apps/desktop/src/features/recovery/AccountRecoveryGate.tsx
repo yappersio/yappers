@@ -1,14 +1,17 @@
 // Account recovery (design-system 10.14): this device needs recovery. The
 // card says what is blocked, shows a failed refresh with its diagnostic
 // code, and offers Refresh (busy while it runs, one request per account
-// generation). Entering the gate resets the utility and feedback stores, so
+// generation). A restore that installed nothing also offers Start over, which
+// asks first. Entering the gate resets the utility and feedback stores, so
 // nothing from the account's normal session lingers.
 
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import type { AccountSnapshot } from "../../bridge/backend";
+import { abandonAccountRestore, commandErrorCode, type AccountSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { ConfirmActionResult } from "../../shared/ui/overlay/confirmQueue";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -33,6 +36,10 @@ export function AccountRecoveryGate({
   const { messages } = useI18n();
   const copy = messages.recovery;
   const restore = account.restoreStatus ?? null;
+  const confirm = useConfirm();
+  // Authorizing and activating may install authority, which no longer starts over.
+  const canStartOver =
+    restore !== null && restore.phase !== "authorizing_device" && restore.phase !== "activating";
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const requests = useRef(createTargetRequestCoordinator());
   const [refreshing, setRefreshing] = useState(false);
@@ -59,6 +66,24 @@ export function AccountRecoveryGate({
     }
   }
 
+  function startOver() {
+    void confirm({
+      title: copy.startOverTitle,
+      description: copy.startOverDetail,
+      confirmLabel: copy.startOver,
+      tone: "danger",
+      // The device returns to onboarding once the restore is dropped; a refusal shows here.
+      action: async (): Promise<ConfirmActionResult<void>> => {
+        try {
+          await abandonAccountRestore();
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, message: copy.startOverFailed(commandErrorCode(error)) };
+        }
+      },
+    });
+  }
+
   return (
     <OnboardingCard
       title={restore === null ? copy.accountRequired : restore.phase === "incomplete" ? copy.restoreIncomplete : copy.restoreTitle}
@@ -66,6 +91,7 @@ export function AccountRecoveryGate({
         <div role="status" aria-live="polite" aria-atomic="true">
           <p>{copy.restoreReason(restore.reason)}</p>
           <p>{restore.retrying ? copy.restoreRetrying : copy.restorePaused}</p>
+          {restore.reason === "history_not_found" ? <p>{copy.startOverHint}</p> : null}
         </div>
       )}
       feedback={
@@ -81,15 +107,22 @@ export function AccountRecoveryGate({
       }
       feedbackLines={3}
       actions={
-        <HubButton
-          variant="primary"
-          size="lg"
-          icon={<RefreshCw aria-hidden="true" size={18} />}
-          busy={refreshing}
-          onClick={() => void refresh()}
-        >
-          {copy.refresh}
-        </HubButton>
+        <>
+          <HubButton
+            variant="primary"
+            size="lg"
+            icon={<RefreshCw aria-hidden="true" size={18} />}
+            busy={refreshing}
+            onClick={() => void refresh()}
+          >
+            {copy.refresh}
+          </HubButton>
+          {canStartOver ? (
+            <HubButton variant="secondary" size="lg" onClick={startOver}>
+              {copy.startOver}
+            </HubButton>
+          ) : null}
+        </>
       }
     >
       {health !== undefined ? (

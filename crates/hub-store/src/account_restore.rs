@@ -12,6 +12,8 @@ const MAX_JOURNAL_BYTES: usize = 512 * 1024;
 thread_local! { static FAIL_AFTER_JOURNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[cfg(test)]
 thread_local! { static FAIL_AFTER_INSTALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+thread_local! { static FAIL_AFTER_ABANDON_VAULTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountRestoreJournalPhase {
@@ -1129,6 +1131,55 @@ impl Store {
         drop(table);
         write.commit()?;
         Ok(pending.status)
+    }
+
+    /// Drops a staged restore that installed nothing: wrong recovery words,
+    /// or history no mailbox or friend ever answered. Refused once a restored
+    /// authority was installed or any local identity exists.
+    ///
+    /// The vault files go first: a crash before the journal row is removed
+    /// leaves the staged restore whole, because the next open recreates its
+    /// vaults from the journal copies, and the abandon can simply run again.
+    /// Returns the dropped material; the caller discards its keystore
+    /// credentials only after this returns, so a crash never leaves a journal
+    /// whose credentials are gone.
+    pub fn abandon_account_restore(&self) -> StoreResult<PendingAccountRestore> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = self
+            .pending_restore_material()?
+            .ok_or(StoreError::IdentityInitConflict)?;
+        let read = self.database().begin_read()?;
+        let installed = read
+            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+            .get(INSTALLED_KEY)?
+            .is_some();
+        drop(read);
+        if installed || crate::identity_init::current_identity_marker(self)?.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let account = pending.status.account_id;
+        for kind in [VaultRecordKind::Device, VaultRecordKind::Root] {
+            self.vault().remove_unauthorized(crate::VaultKey::new(account, kind))?;
+        }
+        #[cfg(test)]
+        if FAIL_AFTER_ABANDON_VAULTS.with(|fail| fail.replace(false)) {
+            return Err(StoreError::IdentityInitCorrupt(
+                "injected failure after abandoned restore vault removal",
+            ));
+        }
+        let mut write = self.database().begin_write()?;
+        crate::relationship::durable_write(&mut write).map_err(|error| match error {
+            crate::RelationshipStoreError::Store(error) => error,
+            _ => StoreError::IdentityInitCorrupt("restore durability"),
+        })?;
+        let mut table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
+        table.remove(KEY)?;
+        drop(table);
+        write.commit()?;
+        Ok(pending)
     }
 }
 
@@ -2493,16 +2544,271 @@ mod tests {
         );
         assert!(other_store.pending_account_restore().unwrap().is_none());
     }
+
+    fn staged_restore(
+        store: &Store,
+        seed: u8,
+    ) -> (PendingAccountRestore, DeviceKeyBundle, IrohEndpointSecret) {
+        let mut entropy = Entropy(seed);
+        let words = AccountMnemonic::generate(&mut entropy).unwrap();
+        let account = words.derive_root_signing_key().unwrap().account_id();
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let endpoint = IrohEndpointSecret::generate(&mut entropy).unwrap();
+        let password = VaultPassword::new("abandon-restore-test");
+        let pending = PendingAccountRestore::new(
+            VaultRecord::seal_root_password(&words, &password, &mut entropy).unwrap(),
+            VaultRecord::seal_device_password(account, &device, &endpoint, &password, &mut entropy)
+                .unwrap(),
+            account,
+            device.device_id(),
+            device.generation(),
+            endpoint.endpoint_id(),
+            [seed; 32],
+        )
+        .unwrap();
+        store.stage_account_restore(&pending).unwrap();
+        (pending, device, endpoint)
+    }
+
+    fn has_finding(store: &Store, state: crate::store_health::StoreTableState) -> bool {
+        store
+            .table_findings()
+            .iter()
+            .any(|finding| finding.table == "pending_account_restore" && finding.state == state)
+    }
+
+    #[test]
+    fn abandoned_restore_drops_journal_and_vaults_and_admits_other_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let (pending, _, _) = staged_restore(&store, 40);
+        store
+            .update_account_restore(
+                1,
+                AccountRestoreJournalPhase::Incomplete,
+                Some(AccountRestoreJournalReason::HistoryNotFound),
+                Some(1_000),
+                false,
+            )
+            .unwrap();
+        let dropped = store.abandon_account_restore().unwrap();
+        assert_eq!(dropped.nonce(), pending.nonce());
+        assert!(store.pending_account_restore().unwrap().is_none());
+        assert!(!store.vault().has_any_records().unwrap());
+        assert!(
+            store.abandon_account_restore().is_err(),
+            "nothing is left to abandon"
+        );
+        let (other, _, _) = staged_restore(&store, 90);
+        assert_ne!(other.status().account_id, pending.status().account_id);
+        drop(store);
+        let reopened = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            reopened
+                .pending_account_restore()
+                .unwrap()
+                .map(|status| status.account_id),
+            Some(other.status().account_id)
+        );
+    }
+
+    #[test]
+    fn abandon_cut_short_after_vault_removal_reopens_whole_and_abandons_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let (pending, _, _) = staged_restore(&store, 41);
+        FAIL_AFTER_ABANDON_VAULTS.with(|fail| fail.set(true));
+        assert!(store.abandon_account_restore().is_err());
+        drop(store);
+        let reopened = Store::open(Some(dir.path())).unwrap();
+        let kept = reopened.pending_restore_material().unwrap().unwrap();
+        assert_eq!(kept.nonce(), pending.nonce());
+        assert!(reopened.vault().contains_exact(pending.root_vault()).unwrap());
+        assert!(
+            reopened
+                .vault()
+                .contains_exact(pending.device_vault())
+                .unwrap()
+        );
+        reopened.abandon_account_restore().unwrap();
+        drop(reopened);
+        let again = Store::open(Some(dir.path())).unwrap();
+        assert!(again.pending_account_restore().unwrap().is_none());
+        assert!(!again.vault().has_any_records().unwrap());
+    }
+
+    #[test]
+    fn installed_restore_cannot_be_abandoned() {
+        let fixture = activation_fixture();
+        let before = fixture.store.pending_account_restore().unwrap();
+        assert!(matches!(
+            fixture.store.abandon_account_restore(),
+            Err(StoreError::IdentityInitConflict)
+        ));
+        assert_eq!(fixture.store.pending_account_restore().unwrap(), before);
+        assert!(fixture.store.local_identity().unwrap().is_some());
+        for kind in [VaultRecordKind::Root, VaultRecordKind::Device] {
+            assert!(
+                fixture
+                    .store
+                    .vault()
+                    .load(crate::VaultKey::new(fixture.status.account_id, kind))
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn installed_restore_reseal_while_incomplete_reopens_and_journal_follows_the_vault() {
+        let ActivationFixture {
+            _dir: dir,
+            store,
+            device,
+            endpoint,
+            status,
+            ..
+        } = activation_fixture();
+        let incomplete = store
+            .update_account_restore(
+                status.attempt_generation,
+                AccountRestoreJournalPhase::Incomplete,
+                Some(AccountRestoreJournalReason::MailboxUnavailable),
+                Some(1_000),
+                true,
+            )
+            .unwrap();
+        let account = status.account_id;
+        let key = crate::VaultKey::new(account, VaultRecordKind::Device);
+        let new_password = VaultPassword::new("resealed-while-incomplete");
+        let mut entropy = Entropy(230);
+        let resealed = VaultRecord::seal_device_password(
+            account,
+            &device,
+            &endpoint,
+            &new_password,
+            &mut entropy,
+        )
+        .unwrap();
+        let expected = store.vault().load(key).unwrap();
+        store.vault().replace_exact(&expected, &resealed).unwrap();
+        drop(store);
+        let reopened =
+            Store::open(Some(dir.path())).expect("a reseal never stops the store from opening");
+        assert!(has_finding(
+            &reopened,
+            crate::store_health::StoreTableState::Repaired
+        ));
+        let pending = reopened.pending_restore_material().unwrap().unwrap();
+        assert_eq!(
+            pending.device_vault().encode().unwrap(),
+            resealed.encode().unwrap()
+        );
+        let mut stopped = incomplete;
+        stopped.retrying = false;
+        assert_eq!(pending.status(), &stopped);
+        let opened = reopened
+            .vault()
+            .unlock_device_password(key, &new_password, 300)
+            .unwrap();
+        let binding = opened.opened_binding().unwrap();
+        let witness = reopened
+            .prepare_account_restore_activation(stopped.attempt_generation, binding)
+            .unwrap();
+        let activated = reopened
+            .consume_account_restore_activation(witness, binding)
+            .unwrap();
+        assert_eq!(activated.status, stopped);
+        drop(reopened);
+        let again = Store::open(Some(dir.path())).unwrap();
+        assert!(
+            !has_finding(&again, crate::store_health::StoreTableState::Repaired),
+            "the adopted journal matches the vault on the next open"
+        );
+    }
+
+    #[test]
+    fn staged_restore_with_a_differing_vault_record_opens_degraded_and_can_be_abandoned() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let (pending, device, endpoint) = staged_restore(&store, 42);
+        let account = pending.status().account_id;
+        let key = crate::VaultKey::new(account, VaultRecordKind::Device);
+        let mut entropy = Entropy(240);
+        let differing = VaultRecord::seal_device_password(
+            account,
+            &device,
+            &endpoint,
+            &VaultPassword::new("differing-staged-vault"),
+            &mut entropy,
+        )
+        .unwrap();
+        let expected = store.vault().load(key).unwrap();
+        store.vault().replace_exact(&expected, &differing).unwrap();
+        drop(store);
+        let reopened = Store::open(Some(dir.path()))
+            .expect("a differing staged vault never stops the store from opening");
+        assert!(has_finding(
+            &reopened,
+            crate::store_health::StoreTableState::Degraded
+        ));
+        let kept = reopened.pending_restore_material().unwrap().unwrap();
+        assert_eq!(
+            kept.device_vault().encode().unwrap(),
+            pending.device_vault().encode().unwrap(),
+            "nothing was installed: the journal keeps its own copy"
+        );
+        assert_eq!(
+            reopened.vault().load(key).unwrap().record().encode().unwrap(),
+            differing.encode().unwrap()
+        );
+        reopened.abandon_account_restore().unwrap();
+        assert!(reopened.pending_account_restore().unwrap().is_none());
+        assert!(!reopened.vault().has_any_records().unwrap());
+    }
+
+    #[test]
+    fn restored_identity_with_unverifiable_history_opens_degraded() {
+        let ActivationFixture {
+            _dir: dir,
+            store,
+            governance,
+            status,
+            ..
+        } = activation_fixture();
+        let identity = store.local_identity().unwrap().unwrap();
+        // The restored authorization stays; the history it descends from loses its root.
+        let mut parent = status.account_id.as_bytes().to_vec();
+        parent.extend_from_slice(governance[0].unsigned.governance_op_id.as_bytes());
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::GOVERNANCE)
+            .unwrap()
+            .remove(parent.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        drop(store);
+        let reopened = Store::open(Some(dir.path()))
+            .expect("an unverifiable restored history never stops the store from opening");
+        assert_eq!(reopened.local_identity().unwrap(), Some(identity));
+        assert_eq!(reopened.local_identity().unwrap(), Some(identity));
+        let noted = reopened
+            .table_findings()
+            .into_iter()
+            .filter(|finding| {
+                finding.table == "local_identity"
+                    && finding.state == crate::store_health::StoreTableState::Degraded
+            })
+            .count();
+        assert_eq!(noted, 1, "noted once however often the identity is read");
+    }
 }
 pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
-    let Some(pending) = store.restore_journal()? else {
+    let Some(mut pending) = store.restore_journal()? else {
         return Ok(());
     };
     if pending.status.phase == AccountRestoreJournalPhase::Ready {
         return Ok(());
     }
-    ensure_restore_vault(store, &pending.root_vault)?;
-    ensure_restore_vault(store, &pending.device_vault)?;
     let read = store.database().begin_read()?;
     let installed = read
         .open_table(schema::PENDING_ACCOUNT_RESTORE)?
@@ -2513,39 +2819,73 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
         })
         .transpose()?;
     drop(read);
+    let root = ensure_restore_vault(store, &pending.root_vault)?;
+    let device = ensure_restore_vault(store, &pending.device_vault)?;
+    let mut rewrite = pending.status.retrying;
+    if root.is_some() || device.is_some() {
+        if installed.is_some() {
+            // The installed identity owns its vault: an owner reseal (the app
+            // password) replaced the sealing of the same keys. The journal
+            // follows it, so later activation compares the opened vault with
+            // the record on disk. Its keys still have to match the authorized
+            // device in current governance before anything activates.
+            if let Some(root) = root {
+                pending.root_vault = root;
+            }
+            if let Some(device) = device {
+                pending.device_vault = device;
+            }
+            rewrite = true;
+            store.note_table_health(
+                "pending_account_restore",
+                crate::store_health::StoreTableState::Repaired,
+                "restore journal adopted the resealed vault records".to_owned(),
+            );
+        } else {
+            // Nothing was installed, so no authority names these keys. The
+            // journal keeps its own copies: activation stays refused until
+            // the restore is abandoned and staged again, and the vault on
+            // disk is left as it is.
+            store.note_table_health(
+                "pending_account_restore",
+                crate::store_health::StoreTableState::Degraded,
+                "staged restore vault records differ from the journal".to_owned(),
+            );
+        }
+    }
     if let Some(installed) = installed {
         let identity = restored_identity(store, &pending, &installed)?;
         crate::identity_init::marker::ensure(store, &identity)?;
     }
-    if pending.status.retrying {
-        let mut stopped = pending;
-        stopped.status.retrying = false;
+    if rewrite {
+        pending.status.retrying = false;
         let write = store.database().begin_write()?;
         write
             .open_table(schema::PENDING_ACCOUNT_RESTORE)?
-            .insert(KEY, encode(&stopped)?.as_slice())?;
+            .insert(KEY, encode(&pending)?.as_slice())?;
         write.commit()?;
     }
     Ok(())
 }
 
 // Unlock attempts update revision/throttle metadata while this journal remains
-// active. Recovery requires the exact sealed credentials, not unused metadata.
-fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<()> {
+// active; that metadata is not provenance. Returns the vault's own record when
+// it differs from the journal's sealed copy, and recreates a missing one.
+fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<Option<VaultRecord>> {
     let key = crate::VaultKey::new(record.account_id(), record.kind());
     match store.vault().load(key) {
         Ok(existing) => {
             if existing.record().encode().map_err(StoreError::VaultCodec)?
-                != record.encode().map_err(StoreError::VaultCodec)?
+                == record.encode().map_err(StoreError::VaultCodec)?
             {
-                return Err(StoreError::IdentityInitConflict);
+                return Ok(None);
             }
-            Ok(())
+            Ok(Some(existing.record().clone()))
         }
         Err(StoreError::VaultNotFound) => store
             .vault()
             .create(record, hub_crypto::UnlockThrottle::default())
-            .map(drop),
+            .map(|_| None),
         Err(error) => Err(error),
     }
 }

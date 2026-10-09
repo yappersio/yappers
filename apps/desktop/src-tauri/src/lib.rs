@@ -214,6 +214,7 @@ pub fn run() {
             commands::resume_account_backup,
             commands::confirm_account_backup,
             commands::import_account,
+            commands::abandon_account_restore,
             commands::enable_device_admin,
             commands::start_device_pairing,
             commands::resume_device_pairing,

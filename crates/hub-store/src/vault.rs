@@ -479,6 +479,27 @@ impl<'store> VaultRepository<'store> {
         Ok(())
     }
 
+    /// Deletes `key`'s vault file and any staged copy of it. Only an
+    /// abandoned restore that installed nothing calls this: no authority
+    /// names the keys the file holds.
+    pub(crate) fn remove_unauthorized(&self, key: VaultKey) -> StoreResult<()> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        for target in [&path, &path.with_extension("vault.tmp")] {
+            match fs::remove_file(target) {
+                Ok(()) => sync_parent(target.parent().expect("vault parent"))
+                    .map_err(|error| vault_io("sync removed vault", target, error))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(vault_io("remove vault", target, error)),
+            }
+        }
+        Ok(())
+    }
+
     fn path(&self, key: VaultKey) -> PathBuf {
         let kind = match key.kind {
             VaultRecordKind::Root => "root",

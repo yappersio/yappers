@@ -114,6 +114,32 @@ impl crate::HubApp {
         }
     }
 
+    /// Drops a staged restore that installed nothing, so this device can
+    /// start over: wrong recovery words, or history no mailbox or friend ever
+    /// answered. The restore owner stops first. Refused once the restore
+    /// installed authority. The dropped vaults' keystore credentials are
+    /// discarded only after the journal is gone; one left behind by a crash
+    /// opens nothing.
+    pub async fn abandon_account_restore(&self) -> Result<(), AccountRestoreError> {
+        self.lock_pending_account_restore();
+        let dropped = {
+            let slot = self
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if slot.as_ref().is_some_and(|owner| !owner.is_cancelled()) {
+                return Err(AccountRestoreError::Busy);
+            }
+            self.store().abandon_account_restore()?
+        };
+        self.account_restore.clear_credentials();
+        for record in [dropped.root_vault(), dropped.device_vault()] {
+            let _ = record.discard_platform_credential().await;
+        }
+        Ok(())
+    }
+
     pub(crate) fn restore_password_is_open(&self, nonce: [u8; 32]) -> bool {
         self.account_restore.credentials(nonce).is_some()
     }

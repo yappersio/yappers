@@ -346,8 +346,10 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
     .await
     .unwrap();
     let holder_addr = holder_node.endpoint().addr();
-    let (direct_addresses, relay_urls) =
-        crate::account_restore::friends::route_hints(holder_node.endpoint());
+    let (direct_addresses, relay_urls) = crate::account_restore::friends::route_hints(
+        holder_node.endpoint(),
+        EndpointMode::LocalOnly,
+    );
     // An observed holder dial-back reaches the actual pending transport; its hint
     // grants no history authority. The following root-read must verify the closure.
     tokio::time::timeout(Duration::from_secs(90), async {
@@ -585,8 +587,10 @@ async fn joined_friend_restore_fixture_with_mailbox(
     .await
     .unwrap();
     let holder_addr = holder_node.endpoint().addr();
-    let (direct_addresses, relay_urls) =
-        crate::account_restore::friends::route_hints(holder_node.endpoint());
+    let (direct_addresses, relay_urls) = crate::account_restore::friends::route_hints(
+        holder_node.endpoint(),
+        EndpointMode::LocalOnly,
+    );
     // An observed holder dial-back reaches the actual pending transport; its hint
     // grants no history authority. The following root-read must verify the closure.
     tokio::time::timeout(Duration::from_secs(90), async {
@@ -1028,4 +1032,100 @@ async fn normal_restore_service_lock_cancels_and_shutdown_joins_without_ready() 
     })
     .await
     .expect("lock must invalidate and join the actual service exchange without false Ready");
+}
+
+#[tokio::test]
+async fn abandoned_restore_returns_to_no_account_and_admits_other_words() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("abandoned restore");
+    app.import_account(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap();
+    app.unlock_app_password(password, 1).await.unwrap();
+    app.abandon_account_restore().await.unwrap();
+    assert!(app.account_restore_status().unwrap().is_none());
+    assert!(app.store().pending_restore_material().unwrap().is_none());
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert!(
+        app.abandon_account_restore().await.is_err(),
+        "nothing is left to abandon"
+    );
+    let mut entropy = hub_crypto::OsEntropy;
+    let other = AccountMnemonic::generate(&mut entropy).unwrap();
+    let words = other.expose_words();
+    let password = VaultPassword::new("other words");
+    let outcome = app
+        .import_account(words.as_str(), InitialVaultProtector::Password(&password))
+        .unwrap();
+    let AccountRestoreOutcome::Pending(status) = outcome else {
+        panic!("other words stage their own restore");
+    };
+    assert_eq!(status.account_id, other.derive_root_signing_key().unwrap().account_id());
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .account_restore_status()
+            .unwrap()
+            .map(|status| status.account_id),
+        Some(status.account_id)
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn app_password_reseal_is_refused_while_an_installed_restore_is_incomplete() {
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = joined_friend_restore_fixture().await;
+        let identity = fixture.restored.store().local_identity().unwrap().unwrap();
+        let key = hub_store::VaultKey::new(
+            identity.account_id(),
+            hub_crypto::VaultRecordKind::Device,
+        );
+        let sealed = || {
+            fixture
+                .restored
+                .store()
+                .vault()
+                .load(key)
+                .unwrap()
+                .record()
+                .encode()
+                .unwrap()
+        };
+        let before = sealed();
+        assert!(matches!(
+            fixture
+                .restored
+                .set_app_password(None, VaultPassword::new("set while restoring"), 1)
+                .await,
+            Err(crate::AppPasswordError::RestorePending)
+        ));
+        assert!(matches!(
+            fixture
+                .restored
+                .remove_app_password(VaultPassword::new("set while restoring"), 1)
+                .await,
+            Err(crate::AppPasswordError::RestorePending)
+        ));
+        assert_eq!(sealed(), before, "the device vault keeps the journal's sealing");
+        assert!(
+            fixture.restored.abandon_account_restore().await.is_err(),
+            "an installed restore cannot be abandoned"
+        );
+        assert!(
+            fixture
+                .restored
+                .store()
+                .pending_restore_material()
+                .unwrap()
+                .is_some()
+        );
+        fixture.runtime.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+    })
+    .await
+    .expect("an installed incomplete restore must refuse re-seals");
 }

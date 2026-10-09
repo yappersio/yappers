@@ -41,6 +41,20 @@ export const recoveryMessages = {
   restoreIncomplete: "Restore incomplete",
   restoreRetrying: "Retrying automatically.",
   restorePaused: "Restore is paused.",
+  // Dropping a restore that installed nothing: wrong words, or history nobody answered.
+  startOver: "Start over",
+  startOverHint: "If the recovery words might be wrong, start over and enter them again.",
+  startOverTitle: "Start the restore over?",
+  startOverDetail:
+    "This device forgets the recovery words you entered. Nothing changes on your account.",
+  startOverFailed: (code: string): string => {
+    switch (code) {
+      case "account_exists":
+        return "This restore already set up this device, so it can’t start over.";
+      default:
+        return "Couldn’t start over. Try again.";
+    }
+  },
   mailboxRecoveryRetrying: "Mailbox recovery incomplete, retrying",
   mailboxRecoveryIncomplete: "Mailbox recovery incomplete",
   restoreReason: (reason: string | null): string => {

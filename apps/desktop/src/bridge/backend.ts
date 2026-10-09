@@ -543,6 +543,11 @@ export function importAccount(words: string, password?: string): Promise<AppSnap
   ).then(validateRestoreSnapshot);
 }
 
+/** Drops a staged restore that installed nothing; the device returns to onboarding. */
+export function abandonAccountRestore(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("abandon_account_restore").then(validateRestoreSnapshot);
+}
+
 export function startDevicePairing(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("start_device_pairing");
 }

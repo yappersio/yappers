@@ -66,6 +66,8 @@ export const lockMessages = {
         return "This computer's secure storage refused the change. Nothing was changed.";
       case "app_password_conflict":
         return "This device's keys changed while you were working. Nothing was changed; try again.";
+      case "app_password_restore_pending":
+        return "Your account is still being restored. Try again once it finishes.";
       case "app_password_same_as_duress":
         return "That password is already used for something else in Hub. Choose a different one.";
       case "backend_unavailable":

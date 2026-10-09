@@ -783,6 +783,24 @@ pub fn import_account(
     })
 }
 
+/// Drops a staged restore that installed nothing and returns to onboarding.
+#[tauri::command(async)]
+pub fn abandon_account_restore(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> BoxedCommandFuture<'_, AppSnapshot> {
+    Box::pin(async move {
+        let snapshot = state
+            .abandon_account_restore()
+            .await
+            .map_err(CommandError::from)?;
+        emit_revision(&app, snapshot.revision());
+        crate::app_lock_commands::emit_app_lock_status(&app);
+        crate::spawn_network_start(app);
+        Ok(snapshot)
+    })
+}
+
 #[tauri::command]
 pub async fn enable_device_admin(
     words: String,

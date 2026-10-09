@@ -135,6 +135,10 @@ pub enum AppPasswordError {
     Conflict,
     #[error("the app password must differ from the duress password")]
     SameAsDuress,
+    /// A restore of this account is not finished: its journal still holds
+    /// the sealed keys it was staged with, and a re-seal waits until it is.
+    #[error("an account restore is still finishing")]
+    RestorePending,
     #[error("the deadhand triggers could not be turned off")]
     TriggersOff(#[source] std::io::Error),
     #[error("the app password worker stopped")]
@@ -255,6 +259,7 @@ impl HubApp {
         }
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
+        self.require_no_pending_restore()?;
         let key = device_key(identity);
         let vault_store = self.store().vault();
         let sealed = vault_store.load(key).map_err(AppPasswordError::Store)?;
@@ -345,6 +350,7 @@ impl HubApp {
         }
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
+        self.require_no_pending_restore()?;
         let vault_store = self.store().vault();
         let sealed = vault_store
             .load(device_key(identity))
@@ -460,6 +466,21 @@ impl HubApp {
                 .unlock_root_password(root_key, password, 0)
                 .map_err(vault_access_error)?;
             self.replace_app_password_open_root(Some(root));
+        }
+        Ok(())
+    }
+
+    /// A restore's journal keeps the exact sealed vault records it was
+    /// staged with until it is Ready; a re-seal before then would leave the
+    /// journal naming a sealing the vault no longer holds.
+    fn require_no_pending_restore(&self) -> Result<(), AppPasswordError> {
+        if self
+            .store()
+            .pending_restore_material()
+            .map_err(AppPasswordError::Store)?
+            .is_some()
+        {
+            return Err(AppPasswordError::RestorePending);
         }
         Ok(())
     }

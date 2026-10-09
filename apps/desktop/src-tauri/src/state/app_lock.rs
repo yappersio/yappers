@@ -142,6 +142,9 @@ pub(crate) enum AppLockErrorKind {
     Conflict,
     /// The new app password is the duress password.
     SameAsDuress,
+    /// An account restore is still finishing; the device keys stay as they
+    /// are until it does.
+    RestorePending,
     /// A deadhand command's own refusal (`state/deadhand.rs`).
     Deadhand(DeadhandErrorKind),
     Failed,
@@ -162,6 +165,7 @@ impl AppLockErrorKind {
             Self::KeystoreFailed => "app_password_keystore_failed",
             Self::Conflict => "app_password_conflict",
             Self::SameAsDuress => "app_password_same_as_duress",
+            Self::RestorePending => "app_password_restore_pending",
             Self::Deadhand(kind) => kind.code(),
             Self::Failed => "app_password_failed",
         }
@@ -374,6 +378,7 @@ pub(super) fn map_app_password_error(error: AppPasswordError) -> DesktopStateErr
         AppPasswordError::KeystoreFailed => AppLockErrorKind::KeystoreFailed,
         AppPasswordError::Conflict => AppLockErrorKind::Conflict,
         AppPasswordError::SameAsDuress => AppLockErrorKind::SameAsDuress,
+        AppPasswordError::RestorePending => AppLockErrorKind::RestorePending,
         AppPasswordError::WorkerStopped
         | AppPasswordError::TriggersOff(_)
         | AppPasswordError::Unlock(_)

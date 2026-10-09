@@ -866,4 +866,54 @@ impl DesktopState {
         }
         outcome
     }
+
+    /// Drops a staged restore that installed nothing and returns this device
+    /// to onboarding: wrong recovery words, or history no mailbox or friend
+    /// ever answered. The restore driver is invalidated and joined first.
+    /// Refused as `AccountExists` once the restore installed authority.
+    pub async fn abandon_account_restore(&self) -> Result<AppSnapshot, DesktopStateError> {
+        self.require_app_unlocked()?;
+        {
+            let _operation = self.operations.lock().await;
+            let account = *self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            if !matches!(account, StartupAccount::Restoring(_)) {
+                return Err(DesktopStateError::AccountExists);
+            }
+            self.app.lock_pending_account_restore();
+            self.begin_network_generation();
+        }
+        // The driver wakes on the generation change; its gate frees once its
+        // transport and retry children have joined.
+        drop(self.restore_execution.lock().await);
+        let _operation = self.operations.lock().await;
+        if !self
+            .account
+            .lock()
+            .is_ok_and(|account| matches!(*account, StartupAccount::Restoring(_)))
+        {
+            return Err(DesktopStateError::AccountExists);
+        }
+        self.app
+            .abandon_account_restore()
+            .await
+            .map_err(|error| match error {
+                hub_app::AccountRestoreError::Store(StoreError::IdentityInitConflict) => {
+                    DesktopStateError::AccountExists
+                }
+                _ => DesktopStateError::AccountInitialization,
+            })?;
+        let account = {
+            let mut account = self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            *account = StartupAccount::Uninitialized;
+            *account
+        };
+        let revision = self.announce_restore_progress();
+        self.build_snapshot(account, revision)
+    }
 }

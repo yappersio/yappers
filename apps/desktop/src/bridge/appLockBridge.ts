@@ -52,6 +52,7 @@ export type AppLockErrorCode =
   | "app_password_keystore_unavailable"
   | "app_password_keystore_failed"
   | "app_password_conflict"
+  | "app_password_restore_pending"
   | "app_password_failed";
 
 /** A refused command: its code, and for a wrong or backed-off entry when the next one is allowed. */

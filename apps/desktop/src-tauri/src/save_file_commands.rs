@@ -424,8 +424,8 @@ pub async fn export_account_backup(
     let picked = tokio::task::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_file_name("hub-account-backup.hubabk")
-            .add_filter("Hub account backup", &["hubabk"])
+            .set_file_name("yappers-account-backup.yabk")
+            .add_filter("Yappers account backup", &["yabk"])
             .blocking_save_file()
     })
     .await

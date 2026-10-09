@@ -41,6 +41,19 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   restoreIncomplete: "Geri yükleme tamamlanamadı",
   restoreRetrying: "Otomatik olarak yeniden deneniyor.",
   restorePaused: "Geri yükleme duraklatıldı.",
+  startOver: "Baştan başla",
+  startOverHint: "Kurtarma kelimeleri yanlış olabilir; baştan başla ve yeniden gir.",
+  startOverTitle: "Geri yükleme baştan başlasın mı?",
+  startOverDetail:
+    "Bu cihaz girdiğin kurtarma kelimelerini unutur. Hesabında hiçbir şey değişmez.",
+  startOverFailed: (code: string): string => {
+    switch (code) {
+      case "account_exists":
+        return "Bu geri yükleme cihazı zaten kurdu, baştan başlatılamaz.";
+      default:
+        return "Baştan başlatılamadı. Tekrar dene.";
+    }
+  },
   mailboxRecoveryRetrying: "Posta kutusu kurtarması tamamlanmadı, yeniden deneniyor",
   mailboxRecoveryIncomplete: "Posta kutusu kurtarması tamamlanmadı",
   restoreReason: (reason: string | null): string => {

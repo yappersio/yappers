@@ -60,6 +60,8 @@ export const lockMessages: MessageCatalog["lock"] = {
         return "Bu bilgisayarın güvenli depolaması değişikliği reddetti. Hiçbir şey değişmedi.";
       case "app_password_conflict":
         return "Sen işlem yaparken bu cihazın anahtarları değişti. Hiçbir şey değişmedi; tekrar dene.";
+      case "app_password_restore_pending":
+        return "Hesabın hâlâ geri yükleniyor. Bitince tekrar dene.";
       case "app_password_same_as_duress":
         return "Bu parola Hub'da başka bir amaç için zaten kullanılıyor. Farklı bir parola seç.";
       case "backend_unavailable":
