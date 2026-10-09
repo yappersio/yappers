@@ -166,6 +166,13 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
     let (key, value) = raw_reaction(&store);
     let mut originals = Vec::new();
     let write = store.database().begin_write().unwrap();
+    // Keep the MD5 log consistent with this raw structural fixture mutation;
+    // overfull cardinality alone should make the first audit fail.
+    super::super::history::remove_log_subject_in_write(
+        &write,
+        super::super::reactions::log_subject(&key).unwrap(),
+    )
+    .unwrap();
     {
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
         table.remove(key.as_slice()).unwrap();
@@ -173,6 +180,11 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
             let mut key = key.clone();
             key[143] = marker;
             table.insert(key.as_slice(), value.as_slice()).unwrap();
+            super::super::history::append_log_in_write(
+                &write,
+                super::super::reactions::log_subject(&key).unwrap(),
+            )
+            .unwrap();
             originals.push((key, value.clone()));
         }
     }
