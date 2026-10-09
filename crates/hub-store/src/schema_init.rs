@@ -63,7 +63,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 114;
+/// Schema115: additive measured governance-stub local codec; existing rows are
+/// read tolerantly and no source/history scan or pruning runs during migration.
+pub const CURRENT_SCHEMA_VERSION: u64 = 115;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -82,7 +84,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 39] = [
+static MIGRATIONS: [Migration; 40] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -507,6 +509,12 @@ static MIGRATIONS: [Migration; 39] = [
             write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
             Ok(())
         },
+    },
+    Migration {
+        from: 114,
+        added_tables: &[],
+        removed_tables: &[],
+        apply: |_| Ok(()),
     },
 ];
 
@@ -994,6 +1002,7 @@ mod schema_114_cleanup_repair_tests {
         key[0] = 1;
         let original = b"\0\0\0\x01 exact original parked envelope bytes";
         let write = database.begin_write().unwrap();
+        rewind_in_write(&write, 114);
         write
             .open_table(schema::PARKED_UNKNOWN)
             .unwrap()
@@ -1047,7 +1056,7 @@ mod schema_114_cleanup_repair_tests {
     }
     fn assert_cold_open_preserves(dir: &std::path::Path, original: Vec<(Vec<u8>, Vec<u8>)>) {
         let store = crate::Store::open(Some(dir)).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 114);
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         let read = store.database().begin_read().unwrap();
         let table = read.open_table(schema::PARKED_UNKNOWN).unwrap();
         let held = table
@@ -1089,7 +1098,13 @@ mod schema_114_cleanup_repair_tests {
         initialize(&database).unwrap();
         let after = snapshot(&database);
         assert_eq!(after.0.len(), 201);
-        assert_eq!(after.1, vec![(schema::SCHEMA_VERSION_KEY.to_owned(), 114)]);
+        assert_eq!(
+            after.1,
+            vec![(
+                schema::SCHEMA_VERSION_KEY.to_owned(),
+                CURRENT_SCHEMA_VERSION
+            )]
+        );
         assert_eq!(after.2, before.2);
         assert!(
             database
@@ -1120,7 +1135,13 @@ mod schema_114_cleanup_repair_tests {
         initialize(&database).unwrap();
         let after = snapshot(&database);
         assert_eq!(after.0.len(), 201);
-        assert_eq!(after.1, before.1);
+        assert_eq!(
+            after.1,
+            vec![(
+                schema::SCHEMA_VERSION_KEY.to_owned(),
+                CURRENT_SCHEMA_VERSION
+            )]
+        );
         assert_eq!(after.2, before.2);
         drop(database);
         assert_cold_open_preserves(dir.path(), before.2);

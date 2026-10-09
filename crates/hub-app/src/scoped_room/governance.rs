@@ -359,6 +359,40 @@ fn mirror_owner_matches(app: &HubApp, held: &RoomLock<'_>, room: RoomId) -> bool
 /// Explicit cold preparation only, called on a blocking background path.
 /// A cache loaded before fence bootstrap cannot be silently stamped current.
 /// This can reload history once; ordinary proof lookups never reload a stale cache.
+/// Background cold load occurs OFF the room owner. Installation is brief and
+/// refuses pending/authored memory or any intervening exact source revision.
+pub(super) fn prepare_mirror_actor_detached(
+    app: &Arc<HubApp>,
+    room: RoomId,
+) -> Result<bool, ScopedRoomError> {
+    let mut loaded = load(app, room)?;
+    let Some(stamp) = loaded.mirror_stamp else {
+        return Ok(false);
+    };
+    let _ = loaded.state(); // projection rebuild is off-owner too
+    let owner = app.scoped_rooms().room_owner(room)?;
+    let held = owner.lock().unwrap_or_else(PoisonError::into_inner);
+    if !mirror_owner_matches(app, &held, room)
+        || app.store().mirror_governance_stamp(room).ok() != Some(stamp)
+    {
+        return Ok(false);
+    }
+    let mut slot = held
+        .governance
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if slot.as_ref().is_some_and(|actor| {
+        actor.uncommitted.is_some()
+            || !actor.authored.is_empty()
+            || !actor.authored_changed.is_empty()
+    }) {
+        return Ok(false);
+    }
+    // Held state generation and original-source stamp are both captured here.
+    *slot = Some(loaded);
+    Ok(true)
+}
+
 pub(super) fn prepare_mirror_actor_held(
     app: &HubApp,
     held: &RoomLock<'_>,
@@ -674,16 +708,23 @@ fn stored_stubs_checked(
         for (key, value) in rows {
             if key.len() != 64 {
                 *complete = false;
+                continue;
             }
             let Some(operation_id) = id_at(&key, 32).map(RoomOperationId::from_bytes) else {
                 *complete = false;
                 continue;
             };
             match GovernanceStub::from_bytes(&value) {
-                Some(stub) => {
+                Some(stub)
+                    if derive_room_scope_id(&stub.scope).ok() == Some(*scope_id)
+                        && matches!(
+                            stub.scope.kind,
+                            RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+                        ) =>
+                {
                     stubs.insert(operation_id, stub);
                 }
-                None => {
+                _ => {
                     *complete = false;
                     tracing::warn!(operation = ?operation_id,
                         "scoped governance: a stored stub is malformed");
@@ -1017,6 +1058,9 @@ pub(super) fn checkpoint_due(
     channel: Option<RoomChannelId>,
 ) -> Result<Option<Option<RoomOperationId>>, ScopedRoomError> {
     with(app, room_id, |governance| {
+        if !governance.evaluator.checkpoint_authoring_ready(channel) {
+            return Ok(None);
+        }
         Ok(governance.evaluator.checkpoint_due(channel))
     })
 }
@@ -1260,6 +1304,15 @@ fn committed_checkpoint(
     roots.extend(header.authority.as_slice().iter().copied());
     roots.sort_unstable();
     roots.dedup();
+    // A due counter alone cannot sign commitments the current nested reducer
+    // cannot yet reconstruct. Recheck here under the room owner, including
+    // callers that did not go through sweep scheduling.
+    if !governance
+        .evaluator
+        .checkpoint_authoring_ready(scope.channel_id)
+    {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
     let digest = governance
         .evaluator
         .checkpoint_digest_at(scope, &roots)
@@ -2039,4 +2092,55 @@ pub(super) fn stored_order(operations: &[SignedRoomScopedOperation]) -> Vec<Room
         }
     }
     order
+}
+
+#[cfg(test)]
+mod stub_scope_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn wrong_scope_stub_does_not_hide_signed_genesis_or_bless_cold_mirror_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("stub-original-scope");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let created = app
+            .scoped_rooms()
+            .create_space(unlocked.signing_device(), "Scope", 1_000)
+            .unwrap();
+        let scope = super::super::authoring::space_scope(created.room_id);
+        let scope_id = derive_room_scope_id(&scope).unwrap();
+        let before = load(&app, created.room_id).unwrap();
+        let mut wrong = before.evaluator.stub(created.genesis_operation_id).unwrap();
+        wrong.scope.room_id = RoomId::from_bytes([201; 32]);
+        let raw = wrong.to_bytes();
+        let key = gov_stubs_key(scope_id, created.genesis_operation_id);
+        let mut delta = RoomScopedIndexDelta::for_room(created.room_id);
+        delta.put(Table::GovStubs, &key, &raw);
+        app.store().commit_room_scoped_index(&delta).unwrap();
+        // Cold production loader rejects container/provenance disagreement;
+        // the still-held signed original remains usable and the cache is not current proof.
+        let after = load(&app, created.room_id).unwrap();
+        assert_eq!(
+            after.evaluator.verdict(created.genesis_operation_id),
+            Some(&GovernanceVerdict::Effective)
+        );
+        assert!(
+            after
+                .evaluator
+                .state()
+                .first_difference(&before.evaluator.state())
+                .is_none()
+        );
+        assert!(after.mirror_stamp.is_none());
+        assert_eq!(
+            app.store()
+                .room_scoped_index_get(Table::GovStubs, &key)
+                .unwrap(),
+            Some(raw)
+        );
+        unlocked.lock();
+    }
 }

@@ -39,6 +39,9 @@ pub struct GovernanceStub {
     pub generation: u32,
     pub seq: u64,
     pub depth: u32,
+    /// Original canonical operation-body length, not sealed/container length.
+    /// Legacy local rows have no measurement; never invent zero for them.
+    pub body_bytes: Option<u32>,
     pub newest_losses: Vec<RoomOperationId>,
 }
 
@@ -46,12 +49,18 @@ impl GovernanceStub {
     /// The stub's stored form: the scope's canonical encoding behind its
     /// length (2 bytes, big-endian), the account and device (32 each), the
     /// generation (4), the sequence (8), the depth (4), then the newest
-    /// losses (32 each).
+    /// losses (32 each). Measured originals prepend marker 0xFF, version 1,
+    /// then body_bytes (4 bytes); unknown legacy originals retain the old form.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let scope = encode_canonical_body(&self.scope).unwrap_or_default();
         let length = u16::try_from(scope.len()).unwrap_or(u16::MAX);
         let mut bytes = Vec::with_capacity(2 + scope.len() + 80 + 32 * self.newest_losses.len());
+        if let Some(body_bytes) = self.body_bytes {
+            // Legacy scope lengths are below 0xFF00. The additive form is explicit.
+            bytes.extend_from_slice(&[0xFF, 1]);
+            bytes.extend_from_slice(&body_bytes.to_be_bytes());
+        }
         bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(&scope);
         bytes.extend_from_slice(self.account.as_bytes());
@@ -68,6 +77,12 @@ impl GovernanceStub {
     /// A stored stub; `None` for bytes that are not one.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (body_bytes, bytes) = if bytes.first() == Some(&0xFF) {
+            if bytes.get(1) != Some(&1) { return None; }
+            let measured = u32::from_be_bytes(bytes.get(2..6)?.try_into().ok()?);
+            if measured == 0 || u64::from(measured) > hub_core::limits::ROOM_OPERATION_BODY_BYTES as u64 { return None; }
+            (Some(measured), bytes.get(6..)?)
+        } else { (None, bytes) };
         let length = usize::from(u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?));
         let scope = decode_canonical_body(bytes.get(2..2 + length)?).ok()?;
         let rest = bytes.get(2 + length..)?;
@@ -83,6 +98,7 @@ impl GovernanceStub {
             generation: u32::from_be_bytes(rest.get(64..68)?.try_into().ok()?),
             seq: u64::from_be_bytes(rest.get(68..76)?.try_into().ok()?),
             depth: u32::from_be_bytes(rest.get(76..80)?.try_into().ok()?),
+            body_bytes,
             newest_losses: losses
                 .chunks_exact(32)
                 .filter_map(|loss| loss.try_into().ok().map(RoomOperationId::from_bytes))
@@ -96,6 +112,7 @@ pub(super) struct Stub {
     pub(super) chain: usize,
     pub(super) seq: u64,
     pub(super) depth: u32,
+    pub(super) body_bytes: Option<u32>,
     pub(super) newest_losses: Vec<RoomOperationId>,
 }
 
@@ -112,12 +129,17 @@ impl Graph {
             else {
                 continue;
             };
+            if let Some(previous) = self.stubs.remove(&operation_id) {
+                self.count_stub(previous.chain, previous.body_bytes, false);
+            }
+            self.count_stub(chain, stub.body_bytes, true);
             self.stubs.insert(
                 operation_id,
                 Stub {
                     chain,
                     seq: stub.seq,
                     depth: stub.depth,
+                    body_bytes: stub.body_bytes,
                     newest_losses: stub.newest_losses,
                 },
             );
@@ -240,6 +262,7 @@ impl Graph {
             generation: chain.generation,
             seq: record.seq(),
             depth: record.depth,
+            body_bytes: u32::try_from(record.body().operation_body.as_slice().len()).ok(),
             newest_losses: self.newest_loss_ids(node),
         }
     }
@@ -250,7 +273,11 @@ impl GovernanceEvaluator {
     /// (P-SPACE-CHECKPOINTS slice SC4b), before the records it keeps are
     /// inserted: each stands in for its record from then on.
     pub fn seed_stubs(&mut self, stubs: BTreeMap<RoomOperationId, GovernanceStub>) {
-        self.graph.seed_stubs(stubs);
+        self.graph.seed_stubs(stubs.into_iter().filter(|(_, stub)| {
+            stub.scope.room_id == self.room_id && matches!(stub.scope.kind,
+                hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE |
+                hub_core::room_scope::RoomScopeKind::CHANNEL_AUTHORITY)
+        }).collect());
     }
 
     /// The stub a device pruning the present record `operation_id` keeps of

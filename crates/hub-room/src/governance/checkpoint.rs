@@ -354,6 +354,16 @@ impl GovernanceEvaluator {
         Some(at_heads(&self.graph, scope, &nodes))
     }
 
+    /// Temporary implementation readiness, not a trust decision: cadence can
+    /// count stubs already, but authoring must wait for full digest/seed parity.
+    /// A channel also depends on its Space's authority history. Other channels
+    /// do not block an unrelated scope. No scan of historical records is needed.
+    #[must_use]
+    pub fn checkpoint_authoring_ready(&self, channel: Option<RoomChannelId>) -> bool {
+        self.graph.stub_counts.get(&None).copied().unwrap_or(0) == 0 &&
+            channel.is_none_or(|channel| self.graph.stub_counts.get(&Some(channel)).copied().unwrap_or(0) == 0)
+    }
+
     /// The previous checkpoint a checkpoint of the Space's scope (`channel`
     /// `None`) or of `channel`'s authority scope written now names, when one
     /// is due (P-SPACE-CHECKPOINTS section 3, slice SC5): `Some(None)` for
@@ -366,6 +376,9 @@ impl GovernanceEvaluator {
         &self,
         channel: Option<RoomChannelId>,
     ) -> Option<Option<RoomOperationId>> {
+        // Seeded originals remain part of the record count. Legacy unmeasured
+        // stub bytes form a lower bound: they cannot falsely prove byte cadence,
+        // and they do not block an exact record-count cadence proof.
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
         let newest = self.newest_checkpoint(channel);
         let (base_records, base_bytes) = newest
