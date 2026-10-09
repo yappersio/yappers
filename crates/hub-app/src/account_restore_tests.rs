@@ -877,6 +877,10 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
         let port = NonZeroU16::new(address.ip_addrs().next().unwrap().port()).unwrap();
         let route = crate::DefaultMailboxRoute::from_endpoint_addr(address).unwrap();
         mailbox.shutdown().await.unwrap();
+        // Keep the stopped service's socket unavailable to other ephemeral
+        // local endpoints during restore setup and normal network startup.
+        let down_port =
+            std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port.get())).unwrap();
 
         let fixture = joined_friend_restore_fixture_with_mailbox(Some(route.clone())).await;
         let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
@@ -921,13 +925,13 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
 
         // Same durable service key and pinned port: existing clients' endpoint
         // hints now reach the actual mailbox, with no replacement device endpoint.
-        let mailbox = MailboxService::start(
+        let restart_config =
             MailboxServiceConfig::load_or_create(Some(mailbox_dir.path()), EndpointMode::LocalOnly)
                 .unwrap()
-                .with_bind_port(port),
-        )
-        .await
-        .unwrap();
+                .with_bind_port(port);
+        drop(down_port);
+        let mailbox = MailboxService::start(restart_config).await.unwrap();
+        assert_eq!(mailbox.endpoint_addr().id, route.destination().id);
         timeout(Duration::from_secs(120), async {
             loop {
                 let status = fixture.restored.account_restore_status().unwrap().unwrap();
