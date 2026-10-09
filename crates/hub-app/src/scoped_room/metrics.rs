@@ -506,10 +506,16 @@ pub(super) enum SessionEvent {
     GossipGraftDeferredDropped,
     /// A device that was no leaf becoming one, having lagged.
     GossipLeafEntered,
+    PresenceColdGreeting,
+    PresenceWarmGreeting,
+    PresenceRejectFreshness,
+    PresenceRejectSupersession,
+    PresenceRejectAuthority,
+    PresenceRejectMembership,
 }
 
 /// Kept in sync with [`SessionEvent`]'s variant count, as [`PHASE_COUNT`] is.
-const SESSION_EVENT_COUNT: usize = 20;
+const SESSION_EVENT_COUNT: usize = 26;
 
 impl SessionEvent {
     /// Every event, in the fixed order [`SessionEventsSnapshot`] prints them.
@@ -534,6 +540,12 @@ impl SessionEvent {
         SessionEvent::GossipGraftDeferredSent,
         SessionEvent::GossipGraftDeferredDropped,
         SessionEvent::GossipLeafEntered,
+        SessionEvent::PresenceColdGreeting,
+        SessionEvent::PresenceWarmGreeting,
+        SessionEvent::PresenceRejectFreshness,
+        SessionEvent::PresenceRejectSupersession,
+        SessionEvent::PresenceRejectAuthority,
+        SessionEvent::PresenceRejectMembership,
     ];
 
     const fn index(self) -> usize {
@@ -558,6 +570,12 @@ impl SessionEvent {
             SessionEvent::GossipGraftDeferredSent => 17,
             SessionEvent::GossipGraftDeferredDropped => 18,
             SessionEvent::GossipLeafEntered => 19,
+            SessionEvent::PresenceColdGreeting => 20,
+            SessionEvent::PresenceWarmGreeting => 21,
+            SessionEvent::PresenceRejectFreshness => 22,
+            SessionEvent::PresenceRejectSupersession => 23,
+            SessionEvent::PresenceRejectAuthority => 24,
+            SessionEvent::PresenceRejectMembership => 25,
         }
     }
 
@@ -584,6 +602,12 @@ impl SessionEvent {
             SessionEvent::GossipGraftDeferredSent => "gossip_graft_deferred_sent",
             SessionEvent::GossipGraftDeferredDropped => "gossip_graft_deferred_dropped",
             SessionEvent::GossipLeafEntered => "gossip_leaf_entered",
+            SessionEvent::PresenceColdGreeting => "presence_cold_greeting",
+            SessionEvent::PresenceWarmGreeting => "presence_warm_greeting",
+            SessionEvent::PresenceRejectFreshness => "presence_reject_freshness",
+            SessionEvent::PresenceRejectSupersession => "presence_reject_supersession",
+            SessionEvent::PresenceRejectAuthority => "presence_reject_authority",
+            SessionEvent::PresenceRejectMembership => "presence_reject_membership",
         }
     }
 }

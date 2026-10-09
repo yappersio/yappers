@@ -228,6 +228,9 @@ pub(super) const INVALIDATION_INTERVAL_MS: u64 = 1_000;
 /// go to each peer together (see the module doc's "Gossip"): every state
 /// arriving within it shares a frame, and presence is never this urgent.
 pub(super) const PUSH_BATCH: Duration = Duration::from_secs(1);
+// Catch-up visits four neighbours and at most one bounded id page each per turn.
+const CATCHUP_TURN: Duration = Duration::from_millis(50);
+const CATCHUP_PEERS_PER_TURN: usize = 4;
 
 /// How long after its creation an expired state stays its device's
 /// supersession floor: past it, nothing the state superseded is fresh any
@@ -486,6 +489,10 @@ struct PresenceGossip {
     announcements: BTreeMap<AccountId, BTreeMap<RoomOperationId, u16>>,
     /// When the waiting frames go, while any wait ([`PUSH_BATCH`]).
     flush_at: Option<tokio::time::Instant>,
+    // One cursor per live readable neighbour, never a full copied catalogue.
+    catchup: BTreeMap<AccountId, Option<RoomOperationId>>,
+    catchup_after: Option<AccountId>,
+    catchup_at: Option<tokio::time::Instant>,
 }
 
 impl PresenceGossip {
@@ -502,6 +509,11 @@ impl PresenceGossip {
 
 /// What the gossip tree is handed (see the module doc's "Gossip").
 enum GossipInput {
+    SessionReady(AccountId),
+    SnapshotLearned {
+        from: AccountId,
+        ids: Vec<RoomOperationId>,
+    },
     /// States this device authored.
     Broadcast(Vec<RoomOperationId>),
     /// A push from `from` -- a `PresencePush`, or a state the peer sent
@@ -1137,6 +1149,48 @@ impl RoomBook {
             }
             other => other,
         };
+        // Snapshot answers are held but intentionally never broadcast into the
+        // PlumTree cache. Fulfil a named graft from the verified presence book,
+        // and still let the core make the neighbour eager without a cache lookup.
+        let input = match input {
+            Some(GossipInput::Graft {
+                from,
+                state_id: Some(id),
+                round,
+            }) => {
+                if let Some(state) = self.state_by_id(id).cloned().filter(|state| {
+                    peers.contains(&from)
+                        && presence_now_ms()
+                            .is_some_and(|now_ms| is_live_at(&state.unsigned, now_ms))
+                }) {
+                    let entries =
+                        RoomScopedPresencePushEntries::new(vec![RoomScopedPresencePushEntry {
+                            state,
+                            round: round.min(hub_net::ROOM_GOSSIP_MAX_ROUND),
+                        }])
+                        .expect("one grafted state is bounded");
+                    effects.to_peers.push((
+                        room_id,
+                        from,
+                        presence_frame(RoomScopedFrameKind::PresencePush { topic, entries }),
+                    ));
+                    Some(GossipInput::Graft {
+                        from,
+                        state_id: None,
+                        round,
+                    })
+                } else {
+                    // Missing/superseded/expired states cannot be resurrected
+                    // from the proto's separate historical cache.
+                    Some(GossipInput::Graft {
+                        from,
+                        state_id: None,
+                        round,
+                    })
+                }
+            }
+            other => other,
+        };
         let now = tokio::time::Instant::now().into_std();
         let gossip = self.gossip.get_or_insert_with(|| PresenceGossip {
             me,
@@ -1146,16 +1200,24 @@ impl RoomBook {
             pushes: BTreeMap::new(),
             announcements: BTreeMap::new(),
             flush_at: None,
+            catchup: BTreeMap::new(),
+            catchup_after: None,
+            catchup_at: None,
         });
         let mut actions = Vec::new();
         let gone: Vec<AccountId> = gossip.neighbours.difference(peers).copied().collect();
         for peer in gone {
             gossip.neighbours.remove(&peer);
+            gossip.catchup.remove(&peer);
             actions.extend(gossip.core.neighbour_down(topic, peer, now));
         }
         let new: Vec<AccountId> = peers.difference(&gossip.neighbours).copied().collect();
         for peer in new {
             gossip.neighbours.insert(peer);
+            gossip.catchup.insert(peer, None);
+            gossip
+                .catchup_at
+                .get_or_insert(tokio::time::Instant::now() + CATCHUP_TURN);
             actions.extend(gossip.core.neighbour_up(topic, peer, now));
         }
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut gossip.timers)
@@ -1166,6 +1228,25 @@ impl RoomBook {
             actions.extend(gossip.core.timer_fired(timer, now));
         }
         match input {
+            Some(GossipInput::SessionReady(peer)) => {
+                if peers.contains(&peer) {
+                    gossip.catchup.insert(peer, None);
+                    gossip
+                        .catchup_at
+                        .get_or_insert(tokio::time::Instant::now() + CATCHUP_TURN);
+                }
+            }
+            Some(GossipInput::SnapshotLearned { from, ids }) => {
+                // Do not broadcast full snapshot answers. Let other live
+                // neighbours discover these newly verified states by id.
+                for peer in peers.iter().filter(|peer| **peer != from) {
+                    let announced = gossip.announcements.entry(*peer).or_default();
+                    for id in &ids {
+                        announced.insert(*id, 0);
+                    }
+                }
+                gossip.arm_flush();
+            }
             Some(GossipInput::Broadcast(ids)) => {
                 for id in ids {
                     actions.extend(gossip.core.broadcast(topic, id, now));
@@ -1203,7 +1284,7 @@ impl RoomBook {
             None => {}
         }
         let own_id = self.own_id;
-        let mut scheduled = false;
+        let mut scheduled = gossip.catchup_at.is_some() || gossip.flush_at.is_some();
         for action in &actions {
             match action {
                 RoomGossipAction::ScheduleTimer { at, timer } => {
@@ -1244,6 +1325,89 @@ impl RoomBook {
             self.wake();
         }
         self.gossip_frames(room_id, topic, actions, effects);
+    }
+
+    /// Existing IHave/Graft frames reconcile states predating a new neighbour.
+    /// Cursor work is bounded independently of Space/member count; receivers
+    /// still validate the fetched original signature, device and membership.
+    fn catchup_neighbours(
+        &mut self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        now_ms: u64,
+        effects: &mut Effects,
+    ) {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let Some(gossip) = self.gossip.as_mut() else {
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        if gossip.catchup_at.is_none_or(|at| at > now) {
+            return;
+        }
+        let mut visited = BTreeSet::new();
+        for _ in 0..CATCHUP_PEERS_PER_TURN {
+            let next = gossip
+                .catchup_after
+                .and_then(|after| {
+                    gossip
+                        .catchup
+                        .range((Excluded(after), Unbounded))
+                        .find(|(peer, _)| !visited.contains(*peer))
+                })
+                .or_else(|| {
+                    gossip
+                        .catchup
+                        .iter()
+                        .find(|(peer, _)| !visited.contains(*peer))
+                })
+                .map(|(peer, cursor)| (*peer, *cursor));
+            let Some((peer, cursor)) = next else {
+                break;
+            };
+            visited.insert(peer);
+            gossip.catchup_after = Some(peer);
+            let lower = cursor.map_or(Unbounded, Excluded);
+            // Only PAGE+1 keys are examined, including stale entries.
+            let ids: Vec<_> = self
+                .ids
+                .range((lower, Unbounded))
+                .take(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS + 1)
+                .map(|(id, device)| (*id, *device))
+                .collect();
+            let more = ids.len() > ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS;
+            let page = &ids[..ids.len().min(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS)];
+            let announcements: Vec<_> = page
+                .iter()
+                .filter_map(|(id, device)| {
+                    self.held
+                        .get(device)
+                        .filter(|held| now_ms < held.expires_at_ms())
+                        .map(|_| RoomScopedGossipAnnouncement {
+                            operation_id: *id,
+                            round: 0,
+                        })
+                })
+                .collect();
+            if !announcements.is_empty() {
+                let announcements = RoomScopedGossipAnnouncements::new(announcements)
+                    .expect("catch-up id page is bounded by the frame limit");
+                effects.to_peers.push((
+                    room_id,
+                    peer,
+                    presence_frame(RoomScopedFrameKind::PresenceIHave {
+                        topic,
+                        announcements,
+                    }),
+                ));
+            }
+            if more {
+                gossip.catchup.insert(peer, page.last().map(|(id, _)| *id));
+            } else {
+                gossip.catchup.remove(&peer);
+            }
+        }
+        gossip.catchup_at = (!gossip.catchup.is_empty()).then_some(now + CATCHUP_TURN);
     }
 
     /// Sends every push waiting for the flush once it is due at `now` (see
@@ -1898,7 +2062,13 @@ impl ScopedSpacePresence {
         let book = self.state();
         let gossip = book.rooms.get(&room_id)?.gossip.as_ref()?;
         let flush = gossip.flush_at.map(tokio::time::Instant::into_std);
-        gossip.timers.iter().map(|(at, _)| *at).chain(flush).min()
+        gossip
+            .timers
+            .iter()
+            .map(|(at, _)| *at)
+            .chain(flush)
+            .chain(gossip.catchup_at.map(tokio::time::Instant::into_std))
+            .min()
     }
 
     /// Whether `room_id`'s stored last seen is still to be read: `true` once
@@ -2091,6 +2261,7 @@ impl ScopedSpacePresence {
             let input = (!broadcast.is_empty()).then_some(GossipInput::Broadcast(broadcast));
             room.run_gossip(room_id, topic, me, peers, input, &mut effects);
         }
+        room.catchup_neighbours(room_id, topic, now_ms, &mut effects);
         room.flush_pushes(room_id, topic, tokio::time::Instant::now(), &mut effects);
 
         let publish_due = room.publish_due
@@ -2368,6 +2539,7 @@ impl SessionPresence {
             self.gossip(GossipInput::Broadcast(vec![authored]));
         }
         self.greet(queue);
+        self.refresh_neighbours();
     }
 
     /// Hands the Space's gossip tree `input`, its neighbours read now (see
@@ -2381,12 +2553,28 @@ impl SessionPresence {
             .apply(&self.app);
     }
 
+    fn refresh_neighbours(&self) {
+        let peers = space_readers(&self.app, self.room_id, &self.topic);
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .gossip(
+                self.room_id,
+                self.topic,
+                self.local.0,
+                &peers,
+                Some(GossipInput::SessionReady(self.peer)),
+            )
+            .apply(&self.app);
+    }
+
     /// Plan slice S44e: the peer may read `gained` now and could not before
     /// (`gossip::PeerTopicsWatch`); the session greets it once the Space
     /// topic is among them.
     pub(super) fn topics_gained(&self, gained: &BTreeSet<RoomScopeId>, queue: &WriterQueue) {
         if gained.contains(&self.topic) {
             self.greet(queue);
+            self.refresh_neighbours();
         }
     }
 
@@ -2403,6 +2591,12 @@ impl SessionPresence {
         };
         self.greeted.store(true, Ordering::Release);
         let cold = self.cold.load(Ordering::Acquire);
+        #[cfg(any(test, feature = "scale-lab"))]
+        super::metrics::record_session_event(if cold {
+            super::metrics::SessionEvent::PresenceColdGreeting
+        } else {
+            super::metrics::SessionEvent::PresenceWarmGreeting
+        });
         let greeting =
             self.app
                 .scoped_room_runtime
@@ -2455,7 +2649,12 @@ impl SessionPresence {
         );
         let taken = std::mem::take(&mut effects.taken);
         effects.apply(&self.app);
-        if !answering && !taken.is_empty() {
+        if answering && !taken.is_empty() {
+            self.gossip(GossipInput::SnapshotLearned {
+                from: self.peer,
+                ids: taken,
+            });
+        } else if !taken.is_empty() {
             self.gossip(GossipInput::Pushed {
                 from: self.peer,
                 taken: taken.into_iter().map(|id| (id, 0)).collect(),
@@ -2593,10 +2792,25 @@ impl SessionPresence {
                 && (evidence_open || hidden)
                 && evidence_age <= LAST_SEEN_RETENTION_MS
                 && unsigned.created_at_ms.saturating_sub(now_ms) <= ALLOWED_CLOCK_SKEW_MS;
-            if !(counts || as_evidence)
-                || !presence.wants(self.room_id, unsigned, counts, now_ms)
-                || !signed_by_member_device(&self.app, &state)
-            {
+            if !(counts || as_evidence) {
+                #[cfg(any(test, feature = "scale-lab"))]
+                super::metrics::record_session_event(
+                    super::metrics::SessionEvent::PresenceRejectFreshness,
+                );
+                continue;
+            }
+            if !presence.wants(self.room_id, unsigned, counts, now_ms) {
+                #[cfg(any(test, feature = "scale-lab"))]
+                super::metrics::record_session_event(
+                    super::metrics::SessionEvent::PresenceRejectSupersession,
+                );
+                continue;
+            }
+            if !signed_by_member_device(&self.app, &state) {
+                #[cfg(any(test, feature = "scale-lab"))]
+                super::metrics::record_session_event(
+                    super::metrics::SessionEvent::PresenceRejectAuthority,
+                );
                 continue;
             }
             let state_of_space =
@@ -2605,6 +2819,10 @@ impl SessionPresence {
                 .as_ref()
                 .is_some_and(|space| space.is_member(unsigned.account_id))
             {
+                #[cfg(any(test, feature = "scale-lab"))]
+                super::metrics::record_session_event(
+                    super::metrics::SessionEvent::PresenceRejectMembership,
+                );
                 continue;
             }
             if counts {
@@ -4399,5 +4617,89 @@ mod contact_visibility_tests {
         );
         visible.device_generation = 2;
         assert!(!contact_supersedes_hidden(&visible, &hidden));
+    }
+}
+
+#[cfg(test)]
+mod catchup_bounds_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn catchup_catalogue_work_is_paged_and_canceled_with_the_neighbour() {
+        let presence = ScopedSpacePresence::default();
+        let room = RoomId::from_bytes([91; 32]);
+        let topic = derive_room_scope_id(&authoring::space_scope(room)).unwrap();
+        let me = AccountId::from_bytes([92; 32]);
+        let peer = AccountId::from_bytes([93; 32]);
+        let now_ms = presence_now_ms().unwrap();
+        let count = ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS * (CATCHUP_PEERS_PER_TURN + 1) + 3;
+        let states = (1..=count)
+            .map(|index| {
+                let mut account = [94; 32];
+                account[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                SignedPresenceState {
+                    version: WireVersion::new(),
+                    unsigned: PresenceStateUnsigned {
+                        version: WireVersion::new(),
+                        room_id: room,
+                        account_id: AccountId::from_bytes(account),
+                        device_id: DeviceId::from_bytes([95; 32]),
+                        device_generation: 1,
+                        incarnation: PresenceIncarnation::from_bytes([96; 16]),
+                        sequence: 1,
+                        flags: PresenceFlags::NONE,
+                        created_at_ms: now_ms,
+                        ext: hub_core::presence_state::PresenceStateExt::default(),
+                    },
+                    device_signature: hub_core::wire::Ed25519Signature::from_bytes([97; 64]),
+                }
+            })
+            .collect();
+        // Shape/work-bound test at the private already-validated book boundary.
+        // The real-session sparse test separately proves actual device signatures.
+        presence.admit(room, states, Vec::new(), now_ms);
+        let peers = BTreeSet::from([peer]);
+        presence.gossip(room, topic, me, &peers, None);
+        tokio::time::advance(CATCHUP_TURN).await;
+        let first = presence.tick(room, topic, &peers, now_ms + 50);
+        let pages: Vec<_> = first
+            .to_peers
+            .iter()
+            .filter_map(|(_, _, frame)| match &frame.kind {
+                RoomScopedFrameKind::PresenceIHave { announcements, .. } => Some(announcements),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pages.len(),
+            1,
+            "each distinct peer gets only one page per turn"
+        );
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.as_slice().len() <= ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS)
+        );
+        assert!(
+            presence.state().rooms[&room]
+                .gossip
+                .as_ref()
+                .unwrap()
+                .catchup
+                .contains_key(&peer)
+        );
+        presence.gossip(room, topic, me, &BTreeSet::new(), None);
+        assert!(
+            presence.state().rooms[&room]
+                .gossip
+                .as_ref()
+                .unwrap()
+                .catchup
+                .is_empty()
+        );
+        tokio::time::advance(CATCHUP_TURN).await;
+        let canceled = presence.tick(room, topic, &BTreeSet::new(), now_ms + 100);
+        assert!(canceled.to_peers.iter().all(|(_, to, frame)| *to != peer
+            || !matches!(frame.kind, RoomScopedFrameKind::PresenceIHave { .. })));
     }
 }
