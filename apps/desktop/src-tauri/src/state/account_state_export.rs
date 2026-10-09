@@ -133,11 +133,18 @@ impl DesktopState {
         };
         let admitted_destination = destination
             .map(|destination| {
-                hub_store::admit_account_export_destination(self.app.store().data_dir(), destination)
+                hub_store::admit_account_export_destination(
+                    self.app.store().data_dir(),
+                    destination,
+                )
             })
             .transpose()
-            .map_err(|error| map_export_error(hub_app::AccountStateExportError::Destination(error)))?;
-        let destination = admitted_destination.as_ref().map(|admitted| admitted.path());
+            .map_err(|error| {
+                map_export_error(hub_app::AccountStateExportError::Destination(error))
+            })?;
+        let destination = admitted_destination
+            .as_ref()
+            .map(|admitted| admitted.path());
         let root = self.unlock_backup_root(identity, password).await?;
         let result = async {
             let preferences = {

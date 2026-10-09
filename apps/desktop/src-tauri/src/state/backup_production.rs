@@ -232,7 +232,9 @@ mod tests {
         state.create_account().await.unwrap();
         let identity = state.app.store().local_identity().unwrap().unwrap();
         assert!(matches!(
-            state.persist_backup_preferences(input("ff".repeat(32))).await,
+            state
+                .persist_backup_preferences(input("ff".repeat(32)))
+                .await,
             Err(Error {
                 code: "account_export_stale"
             })

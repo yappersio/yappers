@@ -349,7 +349,13 @@ mod tests {
                 .unwrap(),
             floor
         );
-        assert!(state.app.pending_account_backup_adoption().unwrap().is_none());
+        assert!(
+            state
+                .app
+                .pending_account_backup_adoption()
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
     }
 }
