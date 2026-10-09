@@ -4,6 +4,11 @@ use automerge::{
     AutoCommit, ROOT, ReadDoc,
     sync::{Capability, Message, MessageVersion, State, SyncDoc},
 };
+use hub_core::{codec::decode_canonical_body, governance::SignedOp};
+use hub_viewbase::{
+    AccountDocumentDescriptor, DocumentLimits, ensure_no_account_document_schema_rejections,
+    extract_account_document_history, parse_account_document_operation_key,
+};
 use std::{
     path::Path,
     sync::{Arc, Barrier},
@@ -15,6 +20,7 @@ enum PathKind {
     SyncV1,
     SyncGenerated,
     SyncGeneratedV1,
+    SyncGeneratedV1Cold,
 }
 
 // The transport delivers every generated message immediately, in order. States
@@ -103,6 +109,57 @@ fn generated_sync(
     panic!("generated sync exceeded {MAX_ROUNDS} rounds: order={order:?} sibling={sibling}");
 }
 
+// The recorded matrix uses ACCOUNT_CORE, partition 0, generation 1 (see its
+// account_core_descriptor). Derive the account from actual canonical bytes,
+// and require the resulting document/scope hashes to match those bytes.
+fn descriptor_from_saved_operation(document: &AutoCommit) -> AccountDocumentDescriptor {
+    let key = document
+        .keys(ROOT)
+        .find(|key| key.starts_with("v1/op/"))
+        .unwrap();
+    let (value, _) = document.get(ROOT, &key).unwrap().unwrap();
+    let signed: SignedOp = decode_canonical_body(value.to_bytes().unwrap()).unwrap();
+    signed.validate_integrity().unwrap();
+    assert_eq!(
+        parse_account_document_operation_key(&key).unwrap(),
+        signed.unsigned.operation_id
+    );
+    let body = &signed.unsigned.id_body;
+    let descriptor = AccountDocumentDescriptor::account_core(body.account_id).unwrap();
+    descriptor.validate().unwrap();
+    assert_eq!(descriptor.document_id, body.document_id);
+    assert_eq!(descriptor.body.scope_id, body.scope_id);
+    descriptor
+}
+
+fn cold_schema_extract(
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    changes: usize,
+    signed_operations: usize,
+    order: [usize; 4],
+    phase: &str,
+) {
+    eprintln!(
+        "R03_REPLAY thread={:?} path=SyncGeneratedV1Cold order={order:?} phase={phase}-full-schema-extract",
+        std::thread::current().id()
+    );
+    let extracted =
+        extract_account_document_history(document, descriptor, DocumentLimits::production())
+            .unwrap();
+    ensure_no_account_document_schema_rejections(&extracted).unwrap();
+    assert_eq!(extracted.change_count, changes);
+    assert_eq!(extracted.operation_count, signed_operations);
+    assert_eq!(extracted.operations.len(), signed_operations);
+    assert!(extracted.canonical_bytes > 0);
+    for signed in &extracted.operations {
+        signed.validate_integrity().unwrap();
+        assert_eq!(signed.unsigned.id_body.account_id, descriptor.account_id);
+        assert_eq!(signed.unsigned.id_body.document_id, descriptor.document_id);
+        assert_eq!(signed.unsigned.id_body.scope_id, descriptor.body.scope_id);
+    }
+}
+
 fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge::ChangeHash> {
     eprintln!(
         "R03_REPLAY thread={:?} path={path:?} order={order:?} phase=initial-load",
@@ -112,6 +169,13 @@ fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge:
     let mut receiver = AutoCommit::load(&bytes).unwrap();
     assert_eq!(receiver.get_changes_meta(&[]).len(), 100_000);
     assert_eq!(receiver.keys(ROOT).count(), 1);
+    let cold_descriptor = if matches!(path, PathKind::SyncGeneratedV1Cold) {
+        let descriptor = descriptor_from_saved_operation(&receiver);
+        cold_schema_extract(&mut receiver, &descriptor, 100_000, 1, order, "initial");
+        Some(descriptor)
+    } else {
+        None
+    };
     let baseline_heads = receiver.get_heads();
     for (position, sibling) in order.into_iter().enumerate() {
         eprintln!("R03_REPLAY order={order:?} sibling={sibling} phase=delta-load");
@@ -120,6 +184,9 @@ fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge:
                 .unwrap();
         let mut sender = AutoCommit::load(&bytes).unwrap();
         assert_eq!(sender.get_changes_meta(&[]).len(), 100_001);
+        if let Some(descriptor) = &cold_descriptor {
+            cold_schema_extract(&mut sender, descriptor, 100_001, 2, order, "delta");
+        }
         let before = receiver.get_heads();
         eprintln!("R03_REPLAY order={order:?} sibling={sibling} phase=fork");
         let mut prepared = receiver.fork();
@@ -152,7 +219,7 @@ fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge:
                     .receive_sync_message(&mut State::new(), message)
                     .unwrap();
             }
-            PathKind::SyncGenerated | PathKind::SyncGeneratedV1 => {
+            PathKind::SyncGenerated | PathKind::SyncGeneratedV1 | PathKind::SyncGeneratedV1Cold => {
                 eprintln!(
                     "R03_REPLAY path={path:?} order={order:?} sibling={sibling} phase=sender-delta-check"
                 );
@@ -162,7 +229,10 @@ fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge:
                     &mut candidate,
                     order,
                     sibling,
-                    matches!(path, PathKind::SyncGeneratedV1),
+                    matches!(
+                        path,
+                        PathKind::SyncGeneratedV1 | PathKind::SyncGeneratedV1Cold
+                    ),
                 );
                 assert_eq!(sender.get_changes_meta(&[]).len(), 100_001 + position);
                 assert_eq!(sender.keys(ROOT).count(), 2 + position);
@@ -172,11 +242,31 @@ fn replay(directory: &Path, order: [usize; 4], path: PathKind) -> Vec<automerge:
         assert_eq!(candidate.get_changes(&before).len(), 1);
         assert_eq!(candidate.get_changes_meta(&[]).len(), 100_001 + position);
         assert_eq!(candidate.keys(ROOT).count(), 2 + position);
+        if let Some(descriptor) = &cold_descriptor {
+            cold_schema_extract(
+                &mut candidate,
+                descriptor,
+                100_001 + position,
+                2 + position,
+                order,
+                "post-receive",
+            );
+        }
         eprintln!("R03_REPLAY order={order:?} sibling={sibling} phase=save-reload");
         let bytes = candidate.save_nocompress();
         receiver = AutoCommit::load(&bytes).unwrap();
         assert_eq!(receiver.get_changes_meta(&[]).len(), 100_001 + position);
         assert_eq!(receiver.keys(ROOT).count(), 2 + position);
+        if let Some(descriptor) = &cold_descriptor {
+            cold_schema_extract(
+                &mut receiver,
+                descriptor,
+                100_001 + position,
+                2 + position,
+                order,
+                "reload",
+            );
+        }
     }
     let mut heads = receiver.get_heads();
     heads.sort();
@@ -204,8 +294,9 @@ fn main() {
         "manual-v1" => vec![PathKind::SyncV1],
         "generated" => vec![PathKind::SyncGenerated],
         "generated-v1" => vec![PathKind::SyncGeneratedV1],
+        "generated-v1-cold" => vec![PathKind::SyncGeneratedV1Cold],
         other => panic!(
-            "unknown replay path {other:?}; use all, merge, manual-v1, generated, generated-v1"
+            "unknown replay path {other:?}; use all, merge, manual-v1, generated, generated-v1, generated-v1-cold"
         ),
     };
     let mut orders = Vec::new();
