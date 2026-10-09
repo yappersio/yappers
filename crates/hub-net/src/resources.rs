@@ -454,7 +454,18 @@ impl ProtocolLimits {
             }
             HubProtocol::AccountRecoveryPaged => Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
             HubProtocol::ProfilePhoto => Self::profile_photo(),
+            HubProtocol::AccountBackup => Self::account_backup(),
         }
+    }
+
+    /// One short request per stream; a backup file of at most 2 MiB follows in chunk frames.
+    const fn account_backup() -> Self {
+        let mut limits = Self::new(8, 1, 1, 5, 60, 20, 20);
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::account_backup_buddy::BACKUP_FILE_CHUNK_BODY_BYTES + FRAME_HEADER_LEN))
+                as u32,
+        );
+        limits
     }
 
     const fn profile_photo() -> Self {

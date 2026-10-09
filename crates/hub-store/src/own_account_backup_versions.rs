@@ -72,6 +72,13 @@ impl OwnAccountBackupExportBinding {
     }
 }
 
+/// Promotion-only token made from exact Crypto-verified bytes before staging.
+/// It carries no snapshot authority, keys or permission to adopt data.
+pub struct OwnAccountBackupPreparedPromotion {
+    binding: OwnAccountBackupExportBinding,
+    floor: OwnAccountBackupSignedFloor,
+}
+
 pub struct OwnAccountBackupVersionRepository<'store> {
     store: &'store Store,
 }
@@ -99,27 +106,31 @@ impl OwnAccountBackupVersionRepository<'_> {
     }
 
     /// Capture/read/verify without a writer. Identity installation is excluded by
-    /// backup_guard; Crypto verification finishes before any reservation writer.
+    /// backup_guard only while the inputs are read; the owned governance capture is
+    /// validated after the guard is released. Every later writer compares all inputs.
     pub fn prepare_export_binding(
         &self,
         expected: LocalIdentity,
     ) -> Result<OwnAccountBackupExportBinding, OwnAccountBackupVersionError> {
-        let _identity_guard = self
-            .store
-            .account_backup_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if crate::identity_init::current_identity_marker(self.store)? != Some(expected) {
-            return Err(OwnAccountBackupVersionError::StaleSnapshot);
-        }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let revision = crate::account_evidence::revision_in_read(&read, expected.account_id())?;
-        let governance = crate::governance::snapshot_in_read(&read, expected.account_id())
-            .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?;
+        let (revision, governance) = {
+            let _identity_guard = self
+                .store
+                .account_backup_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if crate::identity_init::current_identity_marker(self.store)? != Some(expected) {
+                return Err(OwnAccountBackupVersionError::StaleSnapshot);
+            }
+            let read = self
+                .store
+                .database()
+                .begin_read()
+                .map_err(StoreError::from)?;
+            let revision = crate::account_evidence::revision_in_read(&read, expected.account_id())?;
+            let governance = crate::governance::snapshot_in_read(&read, expected.account_id())
+                .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?;
+            (revision, governance)
+        };
         let complete = hub_viewbase::validate_complete_governance(
             expected.account_id(),
             &governance.operations,
@@ -211,6 +222,37 @@ impl OwnAccountBackupVersionRepository<'_> {
         self.observe_signed_floor_inner(binding.identity.account_id(), verified, Some(binding))
     }
 
+    /// Records the exact verified file identity off the writer. The final promotion
+    /// still checks installed identity, authority, evidence and the highest signed floor.
+    pub fn prepare_export_promotion(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+        verified: &VerifiedAccountBackup<'_>,
+    ) -> Result<OwnAccountBackupPreparedPromotion, OwnAccountBackupVersionError> {
+        let unsigned = &verified.envelope().unsigned;
+        if unsigned.metadata.owner != binding.identity.account_id() {
+            return Err(OwnAccountBackupVersionError::OwnerMismatch);
+        }
+        Ok(OwnAccountBackupPreparedPromotion {
+            binding: binding.clone(),
+            floor: OwnAccountBackupSignedFloor {
+                version: unsigned.metadata.backup_version,
+                ciphertext_hash: unsigned.ciphertext_hash,
+            },
+        })
+    }
+
+    /// [`Self::prepare_export_promotion`] then [`Self::promote_prepared_export`].
+    pub fn promote_current_export<T>(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+        verified: &VerifiedAccountBackup<'_>,
+        promote: impl FnOnce() -> Result<T, std::io::Error>,
+    ) -> Result<T, OwnAccountBackupVersionError> {
+        let prepared = self.prepare_export_promotion(binding, verified)?;
+        self.promote_prepared_export(&prepared, promote)
+    }
+
     /// Promotion check: the caller stages and syncs the bytes and verifies them off the store.
     /// No store row changes. The check reads the binding and the signed floor in a short writer
     /// it then drops, so `promote` -- the atomic filesystem move and its sync -- never runs
@@ -218,16 +260,13 @@ impl OwnAccountBackupVersionRepository<'_> {
     /// move, keeps identity installation and every other export promotion out meanwhile. A
     /// later evidence or floor change only finds a file that was current when it was moved,
     /// as it would had it come after the move; a crash leaves the old file or the new one.
-    pub fn promote_current_export<T>(
+    pub fn promote_prepared_export<T>(
         &self,
-        binding: &OwnAccountBackupExportBinding,
-        verified: &VerifiedAccountBackup<'_>,
+        prepared: &OwnAccountBackupPreparedPromotion,
         promote: impl FnOnce() -> Result<T, std::io::Error>,
     ) -> Result<T, OwnAccountBackupVersionError> {
+        let binding = &prepared.binding;
         let owner = binding.identity.account_id();
-        if verified.envelope().unsigned.metadata.owner != owner {
-            return Err(OwnAccountBackupVersionError::OwnerMismatch);
-        }
         let _identity_guard = self
             .store
             .account_backup_guard
@@ -243,12 +282,7 @@ impl OwnAccountBackupVersionRepository<'_> {
             let table = write
                 .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
                 .map_err(StoreError::from)?;
-            let floor = read_state(&table, owner)?
-                .signed_floor
-                .ok_or(OwnAccountBackupVersionError::StaleSnapshot)?;
-            if floor.version != verified.envelope().unsigned.metadata.backup_version
-                || floor.ciphertext_hash != verified.envelope().unsigned.ciphertext_hash
-            {
+            if read_state(&table, owner)?.signed_floor != Some(prepared.floor) {
                 return Err(OwnAccountBackupVersionError::StaleSnapshot);
             }
         }

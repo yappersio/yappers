@@ -520,8 +520,21 @@ pub(crate) const ROOM_SCOPED_HISTORY_WINDOW: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_history_window");
 pub(crate) const ROOM_SCOPED_BACKFILL_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_backfill_cursors");
+// Schema 119 (P-ACCOUNT-BACKUP): the pending backup-file adoption journal, each side's latest
+// root-signed backup trust statement, the encrypted copies held for mutually trusted friends
+// with their metadata, and the possession checks of this account's own holders.
+pub(crate) const ACCOUNT_BACKUP_ADOPTIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_backup_adoptions");
+pub(crate) const BACKUP_TRUST_RECORDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("backup_trust_records");
+pub(crate) const BACKUP_HELD_COPIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("backup_held_copies");
+pub(crate) const BACKUP_HELD_META: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("backup_held_meta");
+pub(crate) const BACKUP_HOLDER_CHECKS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("backup_holder_checks");
 
-pub(crate) const TABLE_NAMES: [&str; 203] = [
+pub(crate) const TABLE_NAMES: [&str; 208] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -725,6 +738,11 @@ pub(crate) const TABLE_NAMES: [&str; 203] = [
     "room_scoped_lane_floors",
     "room_scoped_history_window",
     "room_scoped_backfill_cursors",
+    "account_backup_adoptions",
+    "backup_trust_records",
+    "backup_held_copies",
+    "backup_held_meta",
+    "backup_holder_checks",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

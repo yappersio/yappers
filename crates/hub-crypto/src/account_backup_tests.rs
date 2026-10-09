@@ -276,3 +276,71 @@ fn approved_version_order_uses_counter_then_device_bytes() {
     assert!(version(10, 2) > version(10, 1));
     assert_eq!(version(10, 2), version(10, 2));
 }
+
+#[test]
+fn trust_statements_verify_only_under_the_grantors_root_and_exact_body() {
+    use crate::account_backup::verify_backup_trust;
+    use hub_core::{
+        account_backup_buddy::BackupTrustUnsigned, codec::OpaqueExtensions, wire::WireVersion,
+    };
+    let owner = session(WORDS);
+    let friend = session(OTHER_WORDS);
+    let unsigned = BackupTrustUnsigned {
+        version: WireVersion::new(),
+        grantor: owner.root().account_id(),
+        grantee: friend.root().account_id(),
+        sequence: 1,
+        granted: true,
+        ext: OpaqueExtensions::default(),
+    };
+    let signed = owner.root().sign_backup_trust(unsigned.clone()).unwrap();
+    verify_backup_trust(&signed).unwrap();
+    // Nobody signs a statement in another account's name.
+    assert!(matches!(
+        friend.root().sign_backup_trust(unsigned),
+        Err(CryptoError::SigningIdentityMismatch)
+    ));
+    for field in 0..3 {
+        let mut altered = signed.clone();
+        match field {
+            0 => altered.unsigned.sequence += 1,
+            1 => altered.unsigned.granted = false,
+            _ => altered.unsigned.grantee = AccountId::from_bytes([7; 32]),
+        }
+        assert!(verify_backup_trust(&altered).is_err());
+    }
+}
+
+#[test]
+fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
+    use crate::account_backup::verify_backup_retrieve;
+    use hub_core::{
+        account_backup_buddy::BackupRetrieveUnsigned, codec::OpaqueExtensions,
+        ids::IrohEndpointId, wire::WireVersion,
+    };
+    let owner = session(WORDS);
+    let holder = IrohEndpointId::from_bytes([2; 32]);
+    let claimant = IrohEndpointId::from_bytes([3; 32]);
+    let request = owner
+        .root()
+        .sign_backup_retrieve(BackupRetrieveUnsigned {
+            version: WireVersion::new(),
+            owner: owner.root().account_id(),
+            holder_endpoint_id: holder,
+            claimant_endpoint_id: claimant,
+            nonce: [5; 32],
+            ext: OpaqueExtensions::default(),
+        })
+        .unwrap();
+    verify_backup_retrieve(&request, claimant, holder).unwrap();
+    assert!(verify_backup_retrieve(&request, IrohEndpointId::from_bytes([4; 32]), holder).is_err());
+    assert!(verify_backup_retrieve(&request, claimant, IrohEndpointId::from_bytes([4; 32])).is_err());
+    // Only the owner's own root asks for its backup.
+    let other = session(OTHER_WORDS);
+    let mut stolen = request.clone();
+    stolen.unsigned.owner = other.root().account_id();
+    assert!(verify_backup_retrieve(&stolen, claimant, holder).is_err());
+    let mut replayed = request.clone();
+    replayed.unsigned.nonce = [6; 32];
+    assert!(verify_backup_retrieve(&replayed, claimant, holder).is_err());
+}

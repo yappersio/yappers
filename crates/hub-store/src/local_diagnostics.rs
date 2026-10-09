@@ -61,6 +61,7 @@ pub enum LocalDiagnosticProtocol {
     AccountRecovery,
     DmHistory,
     ProfilePhoto,
+    AccountBackup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1243,6 +1244,7 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::AccountRecovery => 16,
         LocalDiagnosticProtocol::DmHistory => 20,
         LocalDiagnosticProtocol::ProfilePhoto => 21,
+        LocalDiagnosticProtocol::AccountBackup => 22,
         // 17-19: reserved, formerly RoomSiblingBootstrap/
         // RoomTerminalGovernance/RoomJoin. Same rule as 10-12 above.
     }
@@ -1266,6 +1268,7 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         16 => Ok(LocalDiagnosticProtocol::AccountRecovery),
         20 => Ok(LocalDiagnosticProtocol::DmHistory),
         21 => Ok(LocalDiagnosticProtocol::ProfilePhoto),
+        22 => Ok(LocalDiagnosticProtocol::AccountBackup),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -1362,6 +1365,11 @@ mod tests {
         assert_eq!(
             decode_protocol(21).unwrap(),
             LocalDiagnosticProtocol::ProfilePhoto
+        );
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::AccountBackup), 22);
+        assert_eq!(
+            decode_protocol(22).unwrap(),
+            LocalDiagnosticProtocol::AccountBackup
         );
         let observation = LocalDiagnosticObservation {
             direction: LocalDiagnosticDirection::Inbound,

@@ -77,6 +77,38 @@ impl RootSigningKey {
         })
     }
 
+    /// P-ACCOUNT-BACKUP: this account's standing trust statement about one friend.
+    pub fn sign_backup_trust(
+        &self,
+        unsigned: hub_core::account_backup_buddy::BackupTrustUnsigned,
+    ) -> Result<hub_core::account_backup_buddy::SignedBackupTrust, CryptoError> {
+        if unsigned.grantor != self.account_id() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let message = crate::account_backup::backup_trust_signing_bytes(&unsigned)?;
+        Ok(hub_core::account_backup_buddy::SignedBackupTrust {
+            version: hub_core::wire::WireVersion::new(),
+            unsigned,
+            root_signature: self.signing_key.sign(&message),
+        })
+    }
+
+    /// P-ACCOUNT-BACKUP: a restored device's request for the copy one friend holds.
+    pub fn sign_backup_retrieve(
+        &self,
+        unsigned: hub_core::account_backup_buddy::BackupRetrieveUnsigned,
+    ) -> Result<hub_core::account_backup_buddy::SignedBackupRetrieve, CryptoError> {
+        if unsigned.owner != self.account_id() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let message = crate::account_backup::backup_retrieve_signing_bytes(&unsigned)?;
+        Ok(hub_core::account_backup_buddy::SignedBackupRetrieve {
+            version: hub_core::wire::WireVersion::new(),
+            unsigned,
+            root_signature: self.signing_key.sign(&message),
+        })
+    }
+
     /// Builds and signs the complete BEP44 packet here. Net receives only
     /// public signed bytes, never a root seed or a general signing capability.
     pub fn sign_restore_locator_packet(

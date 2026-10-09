@@ -1,0 +1,428 @@
+//! Backup buddies (P-ACCOUNT-BACKUP): root-signed mutual trust between two friends, and the
+//! direct friend exchange that keeps a verified copy of each one's encrypted backup with the
+//! other.
+//!
+//! Each side states its trust in the other with a statement its account ROOT signs, so any
+//! holder of the account id verifies it without device authority. The later statement of a
+//! grantor about a grantee stands: the higher sequence, and at an equal sequence a revocation.
+//! Trust is mutual only while both standing statements grant it.
+//!
+//! One bi-stream carries one request and one response under [`crate::ALPN_ACCOUNT_BACKUP`]:
+//! MEET exchanges trust statements and challenges the responder's copy of the requester's
+//! backup, OFFER hands over the requester's newest backup file, and RETRIEVE lets a device
+//! restored from the recovery words fetch the copy a friend holds. A file follows its request
+//! or response as [`BackupFileChunk`] frames, so no frame exceeds the absolute frame body.
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    account_backup::{AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES},
+    bounded::BoundedBytes,
+    codec::{
+        CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, WireBody, private,
+    },
+    ids::{AccountId, IrohEndpointId},
+    limits::{FRAME_EXTENSION_BYTES, SMALL_EXTENSION_BYTES},
+    message::MessageType,
+    wire::{BackupBuddyOutcome, BackupBuddyRequestKind, Ed25519Signature, WireVersion},
+};
+
+pub const BACKUP_TRUST_SIGNATURE_DOMAIN: &[u8] = b"hub.account-backup-trust-signature.v1";
+pub const BACKUP_RETRIEVE_SIGNATURE_DOMAIN: &[u8] = b"hub.account-backup-retrieve-signature.v1";
+pub const BACKUP_POSSESSION_DOMAIN: &[u8] = b"hub.account-backup-possession.v1";
+pub const BACKUP_BUDDY_CONTROL_BODY_BYTES: usize = 3 * 1024 + FRAME_EXTENSION_BYTES;
+pub const BACKUP_FILE_CHUNK_BYTES: usize = 512 * 1024;
+pub const BACKUP_FILE_CHUNK_BODY_BYTES: usize =
+    BACKUP_FILE_CHUNK_BYTES + 16 + FRAME_EXTENSION_BYTES;
+
+/// The chunk frames that carry a file of `file_len` bytes.
+#[must_use]
+pub const fn backup_file_chunks(file_len: u32) -> usize {
+    (file_len as usize).div_ceil(BACKUP_FILE_CHUNK_BYTES)
+}
+
+/// One account's statement about holding backups with one friend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupTrustUnsigned {
+    pub version: WireVersion,
+    pub grantor: AccountId,
+    pub grantee: AccountId,
+    /// Allocated above every statement of this grantor about this grantee seen so far.
+    pub sequence: u64,
+    /// True grants trust; false revokes it.
+    pub granted: bool,
+    pub ext: OpaqueExtensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedBackupTrust {
+    pub version: WireVersion,
+    pub unsigned: BackupTrustUnsigned,
+    pub root_signature: Ed25519Signature,
+}
+
+impl SignedBackupTrust {
+    /// Order of one grantor's statements about one grantee: the higher sequence stands, and
+    /// at an equal sequence a revocation outranks a grant.
+    #[must_use]
+    pub const fn precedence(&self) -> (u64, bool) {
+        (self.unsigned.sequence, !self.unsigned.granted)
+    }
+
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let unsigned = &self.unsigned;
+        if unsigned.grantor.as_bytes() == &[0; 32]
+            || unsigned.grantee.as_bytes() == &[0; 32]
+            || unsigned.grantor == unsigned.grantee
+            || unsigned.sequence == 0
+            || self.root_signature.as_bytes() == &[0; 64]
+        {
+            return Err(CanonicalShapeError::new("invalid backup trust statement"));
+        }
+        nested_unsigned(&self.unsigned)
+    }
+}
+
+/// A restored device's request for the copy a friend holds. The owner's root signs the holder
+/// endpoint addressed, the actual claimant endpoint and a fresh nonce, so the holder serves it
+/// to that endpoint only. A restoring device knows its holders by endpoint, not by account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRetrieveUnsigned {
+    pub version: WireVersion,
+    pub owner: AccountId,
+    pub holder_endpoint_id: IrohEndpointId,
+    pub claimant_endpoint_id: IrohEndpointId,
+    pub nonce: [u8; 32],
+    pub ext: OpaqueExtensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedBackupRetrieve {
+    pub version: WireVersion,
+    pub unsigned: BackupRetrieveUnsigned,
+    pub root_signature: Ed25519Signature,
+}
+
+impl SignedBackupRetrieve {
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let unsigned = &self.unsigned;
+        if unsigned.owner.as_bytes() == &[0; 32]
+            || unsigned.holder_endpoint_id.as_bytes() == &[0; 32]
+            || unsigned.claimant_endpoint_id.as_bytes() == &[0; 32]
+            || unsigned.holder_endpoint_id == unsigned.claimant_endpoint_id
+            || unsigned.nonce == [0; 32]
+            || self.root_signature.as_bytes() == &[0; 64]
+        {
+            return Err(CanonicalShapeError::new("invalid backup retrieve request"));
+        }
+        nested_unsigned(&self.unsigned)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupBuddyRequest {
+    pub version: WireVersion,
+    pub kind: BackupBuddyRequestKind,
+    /// The requester's standing statement about the responder (MEET, OFFER).
+    pub trust: Option<SignedBackupTrust>,
+    /// A fresh challenge over the copy the responder holds of the requester's backup.
+    pub nonce: [u8; 32],
+    /// The length of the requester's newest backup file, which follows in chunks (OFFER only).
+    pub file_len: u32,
+    /// The restored device's root-signed request (RETRIEVE only).
+    pub retrieve: Option<SignedBackupRetrieve>,
+    pub ext: OpaqueExtensions,
+}
+
+/// What a holder keeps of an owner's backup, and its answer to the owner's challenge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupHeldCopy {
+    pub backup_version: AccountBackupVersion,
+    pub ciphertext_hash: [u8; 32],
+    /// [`backup_possession_proof`] over the request's nonce and the stored file.
+    pub proof: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupBuddyResponse {
+    pub version: WireVersion,
+    pub outcome: BackupBuddyOutcome,
+    /// The responder's standing statement about the requester.
+    pub trust: Option<SignedBackupTrust>,
+    /// The copy the responder holds of the requester's (or, for RETRIEVE, the owner's) backup.
+    pub held: Option<BackupHeldCopy>,
+    /// The length of the held file, which follows in chunks (RETRIEVE only).
+    pub file_len: u32,
+    pub ext: OpaqueExtensions,
+}
+
+/// One piece of a backup file. Every chunk but the last is exactly
+/// [`BACKUP_FILE_CHUNK_BYTES`] long.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupFileChunk {
+    pub version: WireVersion,
+    pub bytes: BoundedBytes<BACKUP_FILE_CHUNK_BYTES>,
+    pub ext: OpaqueExtensions,
+}
+
+/// Possession proof: BLAKE3 over the domain, both accounts, the challenge nonce and the exact
+/// stored file. Only a holder of the very bytes answers a fresh nonce; a reply from another
+/// meeting, owner or holder never matches.
+#[must_use]
+pub fn backup_possession_proof(
+    owner: AccountId,
+    holder: AccountId,
+    nonce: &[u8; 32],
+    file: &[u8],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BACKUP_POSSESSION_DOMAIN);
+    hasher.update(owner.as_bytes());
+    hasher.update(holder.as_bytes());
+    hasher.update(nonce);
+    hasher.update(file);
+    *hasher.finalize().as_bytes()
+}
+
+fn nested_unsigned<T: CanonicalBody>(unsigned: &T) -> Result<(), CanonicalShapeError> {
+    crate::codec::encode_canonical_body(unsigned).map_err(|error| match error {
+        crate::codec::CanonicalWireError::Unknown(part) => CanonicalShapeError::from_unknown(part),
+        _ => CanonicalShapeError::new("invalid nested backup statement"),
+    })?;
+    Ok(())
+}
+
+impl private::Sealed for BackupTrustUnsigned {}
+impl CanonicalBody for BackupTrustUnsigned {
+    const BODY_NAME: &'static str = "account-backup-trust-unsigned-v1";
+    const MAX_BODY_BYTES: usize = 512;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Ok(())
+    }
+}
+impl private::Sealed for SignedBackupTrust {}
+impl CanonicalBody for SignedBackupTrust {
+    const BODY_NAME: &'static str = "account-backup-trust-v1";
+    const MAX_BODY_BYTES: usize = 1024;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Self::validate_shape(self)
+    }
+}
+impl private::Sealed for BackupRetrieveUnsigned {}
+impl CanonicalBody for BackupRetrieveUnsigned {
+    const BODY_NAME: &'static str = "account-backup-retrieve-unsigned-v1";
+    const MAX_BODY_BYTES: usize = 512;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Ok(())
+    }
+}
+impl private::Sealed for SignedBackupRetrieve {}
+impl CanonicalBody for SignedBackupRetrieve {
+    const BODY_NAME: &'static str = "account-backup-retrieve-v1";
+    const MAX_BODY_BYTES: usize = 1024;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Self::validate_shape(self)
+    }
+}
+
+impl private::Sealed for BackupBuddyRequest {}
+impl CanonicalBody for BackupBuddyRequest {
+    const BODY_NAME: &'static str = "account-backup-buddy-request-v1";
+    const MAX_BODY_BYTES: usize = BACKUP_BUDDY_CONTROL_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let file = self.file_len as usize;
+        let shaped = match self.kind {
+            BackupBuddyRequestKind::MEET => {
+                self.trust.is_some() && file == 0 && self.retrieve.is_none()
+            }
+            BackupBuddyRequestKind::OFFER => {
+                self.trust.is_some()
+                    && (1..=MAX_ACCOUNT_BACKUP_BYTES).contains(&file)
+                    && self.retrieve.is_none()
+            }
+            BackupBuddyRequestKind::RETRIEVE => {
+                self.trust.is_none() && file == 0 && self.retrieve.is_some()
+            }
+            _ => false,
+        };
+        if !shaped || self.nonce == [0; 32] {
+            return Err(CanonicalShapeError::new("invalid backup buddy request"));
+        }
+        if let Some(trust) = &self.trust {
+            trust.validate_shape()?;
+        }
+        if let Some(retrieve) = &self.retrieve {
+            retrieve.validate_shape()?;
+            if retrieve.unsigned.nonce != self.nonce {
+                return Err(CanonicalShapeError::new("backup retrieve nonce mismatch"));
+            }
+        }
+        Ok(())
+    }
+}
+impl WireBody for BackupBuddyRequest {
+    const MESSAGE_TYPE: MessageType = MessageType::BackupBuddyRequest;
+}
+
+impl private::Sealed for BackupBuddyResponse {}
+impl CanonicalBody for BackupBuddyResponse {
+    const BODY_NAME: &'static str = "account-backup-buddy-response-v1";
+    const MAX_BODY_BYTES: usize = BACKUP_BUDDY_CONTROL_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let refused = self.outcome != BackupBuddyOutcome::OK;
+        if refused && (self.held.is_some() || self.file_len != 0)
+            || self.file_len as usize > MAX_ACCOUNT_BACKUP_BYTES
+        {
+            return Err(CanonicalShapeError::new("invalid backup buddy response"));
+        }
+        if self.file_len != 0 && self.held.is_none() {
+            return Err(CanonicalShapeError::new("backup file without its version"));
+        }
+        if let Some(trust) = &self.trust {
+            trust.validate_shape()?;
+        }
+        Ok(())
+    }
+}
+impl WireBody for BackupBuddyResponse {
+    const MESSAGE_TYPE: MessageType = MessageType::BackupBuddyResponse;
+}
+
+impl private::Sealed for BackupFileChunk {}
+impl CanonicalBody for BackupFileChunk {
+    const BODY_NAME: &'static str = "account-backup-file-chunk-v1";
+    const MAX_BODY_BYTES: usize = BACKUP_FILE_CHUNK_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.bytes.is_empty() {
+            return Err(CanonicalShapeError::new("empty backup file chunk"));
+        }
+        Ok(())
+    }
+}
+impl WireBody for BackupFileChunk {
+    const MESSAGE_TYPE: MessageType = MessageType::BackupFileChunk;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        codec::{decode_canonical_body, encode_canonical_body},
+        ids::DeviceId,
+    };
+
+    fn trust(sequence: u64, granted: bool) -> SignedBackupTrust {
+        SignedBackupTrust {
+            version: WireVersion::new(),
+            unsigned: BackupTrustUnsigned {
+                version: WireVersion::new(),
+                grantor: AccountId::from_bytes([1; 32]),
+                grantee: AccountId::from_bytes([2; 32]),
+                sequence,
+                granted,
+                ext: OpaqueExtensions::default(),
+            },
+            root_signature: Ed25519Signature::from_bytes([3; 64]),
+        }
+    }
+
+    #[test]
+    fn later_statements_stand_and_a_revocation_outranks_an_equal_grant() {
+        assert!(trust(2, true).precedence() > trust(1, false).precedence());
+        assert!(trust(2, false).precedence() > trust(2, true).precedence());
+        let mut own = trust(1, true);
+        own.unsigned.grantee = own.unsigned.grantor;
+        assert!(own.validate_shape().is_err());
+        assert!(trust(0, true).validate_shape().is_err());
+    }
+
+    #[test]
+    fn requests_carry_exactly_their_kind_fields_and_roundtrip() {
+        let meet = BackupBuddyRequest {
+            version: WireVersion::new(),
+            kind: BackupBuddyRequestKind::MEET,
+            trust: Some(trust(1, true)),
+            nonce: [4; 32],
+            file_len: 0,
+            retrieve: None,
+            ext: OpaqueExtensions::default(),
+        };
+        let bytes = encode_canonical_body(&meet).unwrap();
+        assert_eq!(
+            decode_canonical_body::<BackupBuddyRequest>(&bytes).unwrap(),
+            meet
+        );
+        let mut offer_without_file = meet.clone();
+        offer_without_file.kind = BackupBuddyRequestKind::OFFER;
+        assert!(encode_canonical_body(&offer_without_file).is_err());
+        let mut unchallenged = meet;
+        unchallenged.nonce = [0; 32];
+        assert!(encode_canonical_body(&unchallenged).is_err());
+        let refused_with_copy = BackupBuddyResponse {
+            version: WireVersion::new(),
+            outcome: BackupBuddyOutcome::NOT_TRUSTED,
+            trust: None,
+            held: Some(BackupHeldCopy {
+                backup_version: AccountBackupVersion {
+                    counter: 1,
+                    author_device_id: DeviceId::from_bytes([5; 32]),
+                },
+                ciphertext_hash: [6; 32],
+                proof: [7; 32],
+            }),
+            file_len: 0,
+            ext: OpaqueExtensions::default(),
+        };
+        assert!(encode_canonical_body(&refused_with_copy).is_err());
+        assert_eq!(backup_file_chunks(1), 1);
+        assert_eq!(backup_file_chunks(BACKUP_FILE_CHUNK_BYTES as u32), 1);
+        assert_eq!(backup_file_chunks(MAX_ACCOUNT_BACKUP_BYTES as u32), 4);
+        assert!(BACKUP_FILE_CHUNK_BODY_BYTES <= crate::limits::ABSOLUTE_FRAME_BODY_BYTES);
+        assert_eq!(BackupBuddyRequest::MESSAGE_TYPE.code(), 0x0028);
+        assert_eq!(BackupBuddyResponse::MESSAGE_TYPE.code(), 0x0029);
+        assert_eq!(BackupFileChunk::MESSAGE_TYPE.code(), 0x002a);
+        assert_eq!(crate::ALPN_ACCOUNT_BACKUP, b"/hub/account-backup/1");
+    }
+
+    #[test]
+    fn possession_proofs_bind_nonce_accounts_and_exact_bytes() {
+        let owner = AccountId::from_bytes([1; 32]);
+        let holder = AccountId::from_bytes([2; 32]);
+        let proof = backup_possession_proof(owner, holder, &[9; 32], b"file");
+        assert_eq!(
+            proof,
+            backup_possession_proof(owner, holder, &[9; 32], b"file")
+        );
+        assert_ne!(
+            proof,
+            backup_possession_proof(owner, holder, &[8; 32], b"file")
+        );
+        assert_ne!(
+            proof,
+            backup_possession_proof(holder, owner, &[9; 32], b"file")
+        );
+        assert_ne!(
+            proof,
+            backup_possession_proof(owner, holder, &[9; 32], b"filf")
+        );
+    }
+}

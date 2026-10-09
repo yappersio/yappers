@@ -1,7 +1,8 @@
 //! Root-signed encrypted account export vocabulary (P-ACCOUNT-BACKUP).
 //!
-//! This file format has no network message identifier or ALPN. Snapshot schema
-//! ownership and verified restore publication remain with App.
+//! The file itself has no network message identifier; backup buddies carry it whole in
+//! `account_backup_buddy` chunk frames. Snapshot schema ownership and verified adoption
+//! remain with App.
 use serde::{Deserialize, Serialize};
 
 use crate::{

@@ -7,8 +7,12 @@ use hub_core::{
         AccountBackupMetadata, AccountBackupUnsigned, AccountBackupVersion,
         account_backup_encoded_len, decode_account_backup, encode_account_backup,
     },
+    account_backup_buddy::{
+        BACKUP_RETRIEVE_SIGNATURE_DOMAIN, BACKUP_TRUST_SIGNATURE_DOMAIN, BackupRetrieveUnsigned,
+        BackupTrustUnsigned, SignedBackupRetrieve, SignedBackupTrust,
+    },
     codec::encode_canonical_body,
-    ids::AccountId,
+    ids::{AccountId, IrohEndpointId},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 use zeroize::Zeroizing;
@@ -32,6 +36,61 @@ pub(crate) fn account_backup_signing_bytes(
     let mut transcript = ACCOUNT_BACKUP_SIGNATURE_DOMAIN.to_vec();
     transcript.extend_from_slice(&bytes);
     Ok(transcript)
+}
+
+pub(crate) fn backup_trust_signing_bytes(
+    unsigned: &BackupTrustUnsigned,
+) -> Result<Vec<u8>, CryptoError> {
+    let bytes = encode_canonical_body(unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let mut transcript = BACKUP_TRUST_SIGNATURE_DOMAIN.to_vec();
+    transcript.extend_from_slice(&bytes);
+    Ok(transcript)
+}
+
+pub(crate) fn backup_retrieve_signing_bytes(
+    unsigned: &BackupRetrieveUnsigned,
+) -> Result<Vec<u8>, CryptoError> {
+    let bytes = encode_canonical_body(unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let mut transcript = BACKUP_RETRIEVE_SIGNATURE_DOMAIN.to_vec();
+    transcript.extend_from_slice(&bytes);
+    Ok(transcript)
+}
+
+/// The grantor's root signed this trust statement. Grants no permission by itself: trust is
+/// mutual only while the opposite standing statement grants it too.
+pub fn verify_backup_trust(trust: &SignedBackupTrust) -> Result<(), CryptoError> {
+    trust
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let transcript = backup_trust_signing_bytes(&trust.unsigned)?;
+    crate::provider::verify_strict(
+        Ed25519PublicKey::from_bytes(*trust.unsigned.grantor.as_bytes()),
+        &transcript,
+        trust.root_signature,
+    )
+}
+
+/// The owner's root signed this retrieve request for `authenticated_claimant`, the endpoint
+/// the request actually arrived from, addressed to the `holder` endpoint that received it.
+pub fn verify_backup_retrieve(
+    request: &SignedBackupRetrieve,
+    authenticated_claimant: IrohEndpointId,
+    holder: IrohEndpointId,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if request.unsigned.claimant_endpoint_id != authenticated_claimant
+        || request.unsigned.holder_endpoint_id != holder
+    {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let transcript = backup_retrieve_signing_bytes(&request.unsigned)?;
+    crate::provider::verify_strict(
+        Ed25519PublicKey::from_bytes(*request.unsigned.owner.as_bytes()),
+        &transcript,
+        request.root_signature,
+    )
 }
 
 fn account_backup_aad(metadata: &AccountBackupMetadata) -> Result<Vec<u8>, CryptoError> {

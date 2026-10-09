@@ -1179,6 +1179,10 @@ impl Store {
         let mut table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
         table.remove(KEY)?;
         drop(table);
+        // A backup file staged for this restore (P-ACCOUNT-BACKUP) goes in the same commit.
+        write
+            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
+            .remove(account.as_bytes().as_slice())?;
         write.commit()?;
         Ok(pending)
     }
@@ -2618,10 +2622,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let (pending, _, _) = staged_restore(&store, 41);
+        // A backup file staged for this restore (P-ACCOUNT-BACKUP) shares the journal's fate.
+        let account = pending.status().account_id;
+        let staged_file = |store: &Store| {
+            store
+                .database()
+                .begin_read()
+                .unwrap()
+                .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
+                .unwrap()
+                .get(account.as_bytes().as_slice())
+                .unwrap()
+                .is_some()
+        };
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
+            .unwrap()
+            .insert(account.as_bytes().as_slice(), &[1, 2, 3][..])
+            .unwrap();
+        write.commit().unwrap();
         FAIL_AFTER_ABANDON_VAULTS.with(|fail| fail.set(true));
         assert!(store.abandon_account_restore().is_err());
         drop(store);
         let reopened = Store::open(Some(dir.path())).unwrap();
+        assert!(staged_file(&reopened));
         let kept = reopened.pending_restore_material().unwrap().unwrap();
         assert_eq!(kept.nonce(), pending.nonce());
         assert!(
@@ -2641,6 +2666,7 @@ mod tests {
         let again = Store::open(Some(dir.path())).unwrap();
         assert!(again.pending_account_restore().unwrap().is_none());
         assert!(!again.vault().has_any_records().unwrap());
+        assert!(!staged_file(&again));
     }
 
     #[test]

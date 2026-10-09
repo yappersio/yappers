@@ -1,0 +1,246 @@
+use super::*;
+use crate::account_backup_test_vectors::{BASE, CONFLICT, NEXT, hex_blob, owner, owner_root};
+use hub_core::{
+    account_backup_buddy::BackupTrustUnsigned, codec::OpaqueExtensions, wire::WireVersion,
+};
+use hub_crypto::{AccountMnemonic, RootSigningKey};
+
+fn root(words: &str) -> RootSigningKey {
+    AccountMnemonic::import(words)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap()
+}
+
+/// The account holding the vectors' backups in these tests.
+fn holder_root() -> RootSigningKey {
+    root("legal winner thank year wave sausage worth useful legal winner thank yellow")
+}
+
+fn statement(
+    signer: &RootSigningKey,
+    grantee: AccountId,
+    sequence: u64,
+    granted: bool,
+) -> SignedBackupTrust {
+    signer
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: WireVersion::new(),
+            grantor: signer.account_id(),
+            grantee,
+            sequence,
+            granted,
+            ext: OpaqueExtensions::default(),
+        })
+        .unwrap()
+}
+
+fn mutual(store: &Store, local: &RootSigningKey) {
+    let owner_key = owner_root();
+    store
+        .backup_buddies()
+        .record_trust(local.account_id(), &statement(local, owner(), 1, true))
+        .unwrap();
+    store
+        .backup_buddies()
+        .record_trust(
+            local.account_id(),
+            &statement(&owner_key, local.account_id(), 1, true),
+        )
+        .unwrap();
+}
+
+#[test]
+fn copies_are_held_only_under_mutual_trust_and_a_revocation_drops_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let buddies = store.backup_buddies();
+    let base = hex_blob(BASE);
+    // One side's grant alone authorizes nothing.
+    buddies
+        .record_trust(local.account_id(), &statement(&local, owner(), 1, true))
+        .unwrap();
+    assert!(
+        !buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .mutual()
+    );
+    assert!(matches!(
+        buddies.hold(local.account_id(), owner(), &base, 10),
+        Err(BackupBuddyStoreError::NotTrusted)
+    ));
+    buddies
+        .record_trust(
+            local.account_id(),
+            &statement(&owner_root(), local.account_id(), 1, true),
+        )
+        .unwrap();
+    assert!(
+        buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .mutual()
+    );
+    assert_eq!(
+        buddies.hold(local.account_id(), owner(), &base, 10).unwrap(),
+        HoldOutcome::Installed
+    );
+    // A statement signed by anyone but its grantor is refused, as is one about strangers.
+    let mut forged = statement(&local, owner(), 2, false);
+    forged.unsigned.grantor = owner();
+    forged.unsigned.grantee = local.account_id();
+    assert!(matches!(
+        buddies.record_trust(local.account_id(), &forged),
+        Err(BackupBuddyStoreError::Unverified)
+    ));
+    let stranger = statement(&owner_root(), AccountId::from_bytes([9; 32]), 1, true);
+    assert!(matches!(
+        buddies.record_trust(local.account_id(), &stranger),
+        Err(BackupBuddyStoreError::NotInvolved)
+    ));
+    // An older statement never undoes a later one.
+    assert_eq!(
+        buddies
+            .record_trust(
+                local.account_id(),
+                &statement(&owner_root(), local.account_id(), 1, true)
+            )
+            .unwrap(),
+        BackupTrustRecordOutcome::AlreadyKnown
+    );
+    drop(store);
+    // The held copy survives a restart unchanged.
+    let store = Store::open(Some(dir.path())).unwrap();
+    let buddies = store.backup_buddies();
+    let (held, file) = buddies.held_file(owner()).unwrap().unwrap();
+    assert_eq!(file, base);
+    assert_eq!(held.file_len as usize, base.len());
+    // The owner revokes: trust ends and the holder drops the copy.
+    buddies
+        .record_trust(
+            local.account_id(),
+            &statement(&owner_root(), local.account_id(), 2, false),
+        )
+        .unwrap();
+    assert!(
+        !buddies
+            .trust(local.account_id(), owner())
+            .unwrap()
+            .mutual()
+    );
+    assert_eq!(buddies.held(owner()).unwrap(), None);
+    assert_eq!(buddies.held_file(owner()).unwrap(), None);
+}
+
+#[test]
+fn held_copies_only_move_forward_and_conflicts_keep_the_last_valid_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    mutual(&store, &local);
+    let buddies = store.backup_buddies();
+    let base = hex_blob(BASE);
+    let next = hex_blob(NEXT);
+    buddies.hold(local.account_id(), owner(), &next, 10).unwrap();
+    assert!(matches!(
+        buddies.hold(local.account_id(), owner(), &base, 11),
+        Err(BackupBuddyStoreError::Rollback)
+    ));
+    assert_eq!(
+        buddies.hold(local.account_id(), owner(), &next, 12).unwrap(),
+        HoldOutcome::AlreadyHeld
+    );
+    assert_eq!(buddies.held_file(owner()).unwrap().unwrap().1, next);
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let fresh = Store::open(Some(fresh_dir.path())).unwrap();
+    mutual(&fresh, &local);
+    fresh
+        .backup_buddies()
+        .hold(local.account_id(), owner(), &base, 10)
+        .unwrap();
+    assert!(matches!(
+        fresh
+            .backup_buddies()
+            .hold(local.account_id(), owner(), &hex_blob(CONFLICT), 11),
+        Err(BackupBuddyStoreError::Conflict)
+    ));
+    let mut tampered = base.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    assert!(matches!(
+        fresh
+            .backup_buddies()
+            .hold(local.account_id(), owner(), &tampered, 12),
+        Err(BackupBuddyStoreError::Unverified)
+    ));
+    assert!(matches!(
+        fresh.backup_buddies().hold(
+            local.account_id(),
+            owner(),
+            &vec![0; MAX_ACCOUNT_BACKUP_BYTES + 1],
+            13
+        ),
+        Err(BackupBuddyStoreError::TooLarge)
+    ));
+    assert_eq!(
+        fresh.backup_buddies().held_file(owner()).unwrap().unwrap().1,
+        base
+    );
+}
+
+#[test]
+fn any_number_of_friends_can_be_trusted_and_a_revocation_counts_as_standing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    let buddies = store.backup_buddies();
+    // No quota: well past the 3-5 buddies a typical account picks.
+    for friend in 1..=40_u8 {
+        buddies
+            .record_trust(
+                local.account_id(),
+                &statement(&local, AccountId::from_bytes([friend; 32]), 1, true),
+            )
+            .unwrap();
+    }
+    buddies
+        .record_trust(
+            local.account_id(),
+            &statement(&local, AccountId::from_bytes([1; 32]), 2, false),
+        )
+        .unwrap();
+    let standings = buddies.standings(local.account_id()).unwrap();
+    assert_eq!(standings.len(), 40);
+    assert_eq!(
+        standings
+            .iter()
+            .filter(|(_, standing)| standing.own_granted())
+            .count(),
+        39
+    );
+}
+
+#[test]
+fn holder_checks_keep_the_newest_verified_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let buddies = store.backup_buddies();
+    let holder = AccountId::from_bytes([4; 32]);
+    let version = |counter| AccountBackupVersion {
+        counter,
+        author_device_id: DeviceId::from_bytes([1; 32]),
+    };
+    let check = |counter, verified_at_ms| BackupHolderCheck {
+        holder,
+        backup_version: version(counter),
+        ciphertext_hash: [counter as u8; 32],
+        verified_at_ms,
+    };
+    buddies.record_holder_check(check(2, 100)).unwrap();
+    buddies.record_holder_check(check(1, 500)).unwrap();
+    assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 100)]);
+    buddies.record_holder_check(check(2, 300)).unwrap();
+    assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 300)]);
+}

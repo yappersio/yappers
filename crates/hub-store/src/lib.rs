@@ -6,6 +6,17 @@ extern crate self as hub_store;
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
+mod account_backup_adoption;
+pub use account_backup_adoption::{
+    AccountBackupAdoptionError, AccountBackupAdoptionRepository, PendingAccountBackupAdoption,
+};
+mod account_backup_buddies;
+pub use account_backup_buddies::{
+    BackupBuddyRepository, BackupBuddyStoreError, BackupHolderCheck, BackupTrustRecordOutcome,
+    BackupTrustStanding, HeldBackupMeta, HoldOutcome,
+};
+#[cfg(test)]
+mod account_backup_test_vectors;
 mod account_blocks;
 mod account_evidence;
 mod account_export_destination;
@@ -285,9 +296,9 @@ pub use outbox::{
     OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
 };
 pub use own_account_backup_versions::{
-    OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome, OwnAccountBackupSignedFloor,
-    OwnAccountBackupVersionError, OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
-    durable_account_export_replace,
+    OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome,
+    OwnAccountBackupPreparedPromotion, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
+    OwnAccountBackupVersionRepository, OwnAccountBackupVersionState, durable_account_export_replace,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{
