@@ -975,8 +975,10 @@ fn legacy_v1_reaction_remains_readable_and_next_winner_is_local_v2() {
     let table = read_tx
         .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
         .unwrap();
-    let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
-    let key = key.value().to_vec();
+    let key = {
+        let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
+        key.value().to_vec()
+    };
     drop(table);
     drop(read_tx);
     let legacy = super::super::reactions::legacy_v1_test_row(&device, &row, &mut TestEntropy(91));
@@ -1048,9 +1050,10 @@ fn pending_repair_preserves_exact_corrupt_original_and_conflict_rolls_back() {
     assert!(pending_bytes(&store).is_empty());
     let read = store.database().begin_read().unwrap();
     let table = read.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE).unwrap();
-    let (key, value) = table.iter().unwrap().next().unwrap().unwrap();
-    let key = key.value().to_vec();
-    let value = value.value().to_vec();
+    let (key, value) = {
+        let (key, value) = table.iter().unwrap().next().unwrap().unwrap();
+        (key.value().to_vec(), value.value().to_vec())
+    };
     let mut expected = vec![2];
     expected.extend_from_slice(&(original.0.len() as u32).to_be_bytes());
     expected.extend_from_slice(&original.0);
