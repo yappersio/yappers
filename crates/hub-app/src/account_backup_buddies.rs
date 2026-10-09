@@ -146,7 +146,10 @@ impl HubApp {
             status.buddies.push(BackupBuddy {
                 account,
                 trusted: standing.own_granted(),
-                trusts_back: standing.peer.as_ref().is_some_and(|peer| peer.unsigned.granted),
+                trusts_back: standing
+                    .peer
+                    .as_ref()
+                    .is_some_and(|peer| peer.unsigned.granted),
                 verified: checks.iter().find(|check| check.holder == account).copied(),
                 holding: held.iter().find(|copy| copy.owner == account).copied(),
             });
@@ -170,9 +173,7 @@ impl HubApp {
             .contacts
             .as_slice()
             .iter()
-            .any(|contact| {
-                contact.peer_account == peer && contact.state == ContactState::ACCEPTED
-            }))
+            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED))
     }
 }
 

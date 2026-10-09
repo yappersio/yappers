@@ -315,8 +315,8 @@ fn trust_statements_verify_only_under_the_grantors_root_and_exact_body() {
 fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
     use crate::account_backup::verify_backup_retrieve;
     use hub_core::{
-        account_backup_buddy::BackupRetrieveUnsigned, codec::OpaqueExtensions,
-        ids::IrohEndpointId, wire::WireVersion,
+        account_backup_buddy::BackupRetrieveUnsigned, codec::OpaqueExtensions, ids::IrohEndpointId,
+        wire::WireVersion,
     };
     let owner = session(WORDS);
     let holder = IrohEndpointId::from_bytes([2; 32]);
@@ -334,7 +334,9 @@ fn retrieve_requests_bind_the_owner_root_claimant_endpoint_and_holder() {
         .unwrap();
     verify_backup_retrieve(&request, claimant, holder).unwrap();
     assert!(verify_backup_retrieve(&request, IrohEndpointId::from_bytes([4; 32]), holder).is_err());
-    assert!(verify_backup_retrieve(&request, claimant, IrohEndpointId::from_bytes([4; 32])).is_err());
+    assert!(
+        verify_backup_retrieve(&request, claimant, IrohEndpointId::from_bytes([4; 32])).is_err()
+    );
     // Only the owner's own root asks for its backup.
     let other = session(OTHER_WORDS);
     let mut stolen = request.clone();

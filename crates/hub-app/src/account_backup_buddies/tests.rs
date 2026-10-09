@@ -84,11 +84,7 @@ fn trust_needs_the_unlocked_root_and_an_accepted_friend_but_revoking_never_does(
     let status = app.backup_buddies_status().unwrap();
     assert_eq!(status.buddies.len(), 1);
     assert!(!status.buddies[0].trusted && !status.buddies[0].trusts_back);
-    let standing = app
-        .store()
-        .backup_buddies()
-        .trust(local, stranger)
-        .unwrap();
+    let standing = app.store().backup_buddies().trust(local, stranger).unwrap();
     assert_eq!(standing.own.unwrap().unsigned.sequence, 1);
 }
 
@@ -351,7 +347,11 @@ async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_
         .await
     );
     assert_eq!(
-        owner.pending_account_backup_adoption().unwrap().unwrap().blob(),
+        owner
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .blob(),
         backup.bytes()
     );
     // A request signed for another claimant endpoint is refused.

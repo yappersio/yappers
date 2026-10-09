@@ -88,7 +88,8 @@ impl BackupBuddyHandler {
     async fn serve(&self, connection: HubConnection) -> Result<(), BackupExchangeError> {
         let remote = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
         let mut stream = connection.accept_bi().await?;
-        let request: BackupBuddyRequest = read_wire_body(stream.recv_mut(), CONTROL_TIMEOUT).await?;
+        let request: BackupBuddyRequest =
+            read_wire_body(stream.recv_mut(), CONTROL_TIMEOUT).await?;
         let file = match request.file_len {
             0 => None,
             length => Some(read_file(&mut stream, length).await?),
@@ -188,7 +189,10 @@ fn answer(
             .mark_challenged(requester, now_ms)
             .map_err(|_| BackupExchangeError::State)?;
     }
-    Ok((response(BackupBuddyOutcome::OK, standing.own, held, 0), None))
+    Ok((
+        response(BackupBuddyOutcome::OK, standing.own, held, 0),
+        None,
+    ))
 }
 
 fn held_copy(
@@ -244,17 +248,15 @@ pub(super) async fn meet(
         .own
         .ok_or(BackupExchangeError::Unauthorized)?;
     let reader = Arc::clone(app);
-    let own_copy = tokio::task::spawn_blocking(move || {
-        reader.store().backup_buddies().held_file(local)
-    })
-    .await
-    .map_err(|_| BackupExchangeError::State)?
-    .map_err(|_| BackupExchangeError::State)?;
+    let own_copy =
+        tokio::task::spawn_blocking(move || reader.store().backup_buddies().held_file(local))
+            .await
+            .map_err(|_| BackupExchangeError::State)?
+            .map_err(|_| BackupExchangeError::State)?;
     let providers = crate::profile_photo::participants(app, local, local_endpoint, peer, None)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
     for provider in providers {
-        let Ok(address) = crate::profile_photo::provider_address(app, local, peer, provider)
-        else {
+        let Ok(address) = crate::profile_photo::provider_address(app, local, peer, provider) else {
             continue;
         };
         let attempt = meet_device(app, endpoint, address, local, peer, &own, own_copy.as_ref());
@@ -291,7 +293,13 @@ async fn meet_device(
     let (response, _) = exchange(
         endpoint,
         address.clone(),
-        &request(BackupBuddyRequestKind::MEET, Some(own.clone()), nonce, 0, None),
+        &request(
+            BackupBuddyRequestKind::MEET,
+            Some(own.clone()),
+            nonce,
+            0,
+            None,
+        ),
         None,
     )
     .await?;
@@ -304,8 +312,7 @@ async fn meet_device(
             .record_trust(local, trust)
             .map_err(|_| BackupExchangeError::Invalid)?;
     }
-    let Some((held, file)) = own_copy.filter(|_| response.outcome == BackupBuddyOutcome::OK)
-    else {
+    let Some((held, file)) = own_copy.filter(|_| response.outcome == BackupBuddyOutcome::OK) else {
         return Ok(MeetOutcome::Exchanged);
     };
     if proves(response.held, held, local, peer, &nonce, file) {
@@ -372,13 +379,19 @@ pub(crate) async fn retrieve_backup_for_restore(
                 ext: OpaqueExtensions::default(),
             })
             .map_err(|_| BackupExchangeError::Invalid)?;
-        let retrieve = request(BackupBuddyRequestKind::RETRIEVE, None, nonce, 0, Some(retrieve));
+        let retrieve = request(
+            BackupBuddyRequestKind::RETRIEVE,
+            None,
+            nonce,
+            0,
+            Some(retrieve),
+        );
         let (response, file) = exchange(endpoint, candidate, &retrieve, None).await?;
         let (Some(held), Some(file)) = (response.held, file) else {
             return Ok(false);
         };
-        let verified = verify_account_backup(&file, owner)
-            .map_err(|_| BackupExchangeError::Invalid)?;
+        let verified =
+            verify_account_backup(&file, owner).map_err(|_| BackupExchangeError::Invalid)?;
         if verified.envelope().unsigned.metadata.backup_version != held.backup_version
             || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
         {

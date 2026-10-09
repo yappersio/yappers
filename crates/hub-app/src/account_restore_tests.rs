@@ -524,7 +524,10 @@ async fn joined_friend_restore_fixture_with(
         owner
             .profile_authoring()
             .set(
-                owner.unlock_local_device_windows().unwrap().signing_device(),
+                owner
+                    .unlock_local_device_windows()
+                    .unwrap()
+                    .signing_device(),
                 crate::ProfileUpdate {
                     display_name: hub_core::bounded::BoundedString::new(
                         "Restored from backup".to_owned(),
@@ -755,9 +758,7 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
             .frontier(identity.account_id())
             .unwrap();
         let root = restored.unlock_local_root_platform_user().await.unwrap();
-        let adoption = restored
-            .adopt_account_backup(Some(&root), &backup)
-            .unwrap();
+        let adoption = restored.adopt_account_backup(Some(&root), &backup).unwrap();
         assert_eq!(
             adoption.relation,
             crate::AccountBackupVersionRelation::NoKnownFloor

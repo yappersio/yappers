@@ -169,14 +169,14 @@ impl HubApp {
         }
         let account = match self.store().local_identity()? {
             Some(identity) => identity.account_id(),
-            None => self
-                .store()
-                .pending_account_restore()?
-                .ok_or(AccountBackupImportError::NoAccount)?
-                .account_id,
+            None => {
+                self.store()
+                    .pending_account_restore()?
+                    .ok_or(AccountBackupImportError::NoAccount)?
+                    .account_id
+            }
         };
-        let parts = decode_account_backup(blob)
-            .map_err(|_| AccountBackupImportError::Malformed)?;
+        let parts = decode_account_backup(blob).map_err(|_| AccountBackupImportError::Malformed)?;
         if parts.envelope.unsigned.metadata.owner != account {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
@@ -239,9 +239,7 @@ impl HubApp {
                 .own_account_backup_versions()
                 .observe_signed_floor(owner, &verified)?;
         }
-        self.store()
-            .account_backup_adoptions()
-            .begin(owner, blob)?;
+        self.store().account_backup_adoptions().begin(owner, blob)?;
         let evidence = self.backup_adoption_evidence(owner);
         let (account_records_merged, account_records_left) =
             self.merge_backup_account_records(identity, &snapshot, evidence.as_ref());
