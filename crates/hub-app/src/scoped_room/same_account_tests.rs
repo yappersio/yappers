@@ -2887,6 +2887,24 @@ async fn a_bundle_device_loss_uses_one_custody_chunk_and_a_reader_without_proof_
         .unwrap();
     import_room(&owner, &a, room, channel);
     import_room(&owner, reader, room, channel);
+    // Device-loss reconciliation states devices with an actual known Room
+    // chain. Being named only inside a private bundle is not such a chain.
+    // Register actual peer authorities and let b author signed Room work,
+    // then deliver that Original to a and the sealer before revocation.
+    register(&b, &owner, room);
+    for peer in &others {
+        register(&b, peer, room);
+    }
+    import_room(&owner, &b, room, channel);
+    send(
+        &b,
+        room,
+        channel,
+        "revoked device's actual pre-bundle chain",
+        base + 4500,
+    );
+    import_room(&b, &a, room, channel);
+    import_room(&b, &owner, room, channel);
     let authority = rooms.local_account_authority(room).unwrap();
     let prepared = rooms
         .author_channel_epoch_with_bundles(
