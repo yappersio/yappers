@@ -12,7 +12,6 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../../shared/ui/primitive/HubCallout";
-import { isAndroidRuntime, isMobileRuntime } from "../../../shared/platform/mobileRuntime";
 import { passwordProblem } from "../../lock/lockModel";
 import { NewPasswordFields } from "../../lock/PasswordFields";
 import { OnboardingCard, type OnboardingPath } from "../OnboardingCard";
@@ -33,7 +32,6 @@ export function PasswordStep({ path, onSubmit, onBack }: PasswordStepProps) {
   const { messages } = useI18n();
   const text = messages.lock;
   const copy = messages.onboarding;
-  const passwordRequired = isMobileRuntime() && !isAndroidRuntime();
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [touched, setTouched] = useState(false);
@@ -89,9 +87,9 @@ export function PasswordStep({ path, onSubmit, onBack }: PasswordStepProps) {
       title={text.onboarding.title}
       lead={
         <>
-          <p>{passwordRequired ? copy.mobilePasswordLead : text.onboarding.lead}</p>
+          <p>{text.onboarding.lead}</p>
           <p data-type="caption">
-            {passwordRequired ? copy.mobilePasswordLater : text.onboarding.laterNote}
+            {text.onboarding.laterNote}
           </p>
         </>
       }
@@ -109,11 +107,9 @@ export function PasswordStep({ path, onSubmit, onBack }: PasswordStepProps) {
       feedbackLines={2}
       actions={
         <>
-          {!passwordRequired ? (
-            <HubButton disabled={busy && pending !== "skip"} busy={pending === "skip"} onClick={() => void send(null)}>
-              {text.onboarding.skip}
-            </HubButton>
-          ) : null}
+          <HubButton disabled={busy && pending !== "skip"} busy={pending === "skip"} onClick={() => void send(null)}>
+            {text.onboarding.skip}
+          </HubButton>
           <HubButton
             type="submit"
             variant="primary"
