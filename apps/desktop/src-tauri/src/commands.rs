@@ -1948,3 +1948,15 @@ mod tests {
         }
     }
 }
+
+#[tauri::command]
+pub async fn send_dm_typing(
+    peer_account_id: String,
+    active: bool,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::DmTypingResponse, CommandError> {
+    state
+        .send_dm_typing(peer_account_id, active)
+        .await
+        .map_err(Into::into)
+}

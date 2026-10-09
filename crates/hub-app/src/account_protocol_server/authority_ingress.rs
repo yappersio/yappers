@@ -89,6 +89,14 @@ impl<S: FriendRequestService> FriendRequestService for Swappable<S> {
 }
 
 impl<S: FriendPacketService> FriendPacketService for Swappable<S> {
+    fn handle_typing(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: hub_core::dm_typing::DmTypingNotice,
+    ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
+        let service = self.current();
+        async move { service.handle_typing(peer, body).await }
+    }
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,

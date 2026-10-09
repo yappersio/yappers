@@ -53,6 +53,8 @@ mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
 mod dm_history;
+mod dm_typing;
+pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
 mod friend_ingress;
@@ -607,6 +609,7 @@ pub struct HubApp {
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active.
     friend_packet_connections: hub_net::ConnectionPool,
+    dm_typing: Arc<dm_typing::DmTypingRegistry>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     physical_blob_operations: tokio::sync::Mutex<()>,
@@ -760,6 +763,7 @@ impl HubApp {
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
+            dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations: tokio::sync::Mutex::new(()),

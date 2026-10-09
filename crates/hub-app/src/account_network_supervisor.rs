@@ -419,6 +419,11 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn dm_typing_sender(&self) -> Option<crate::DmTypingSender> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::dm_typing_sender)
+    }
     pub fn dm_history_snapshot(&self) -> Option<crate::dm_history::DmHistoryRuntimeSnapshot> {
         self.active_runtime()
             .ok()

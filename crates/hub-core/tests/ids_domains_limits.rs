@@ -91,6 +91,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::DmHistoryPage, 0x0024),
         (MessageType::ProfilePhotoRequest, 0x0025),
         (MessageType::ProfilePhotoResponse, 0x0026),
+        (MessageType::DmTyping, 0x0027),
     ];
 
     for (message_type, code) in registered {
@@ -98,10 +99,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0027), None);
+    assert_eq!(MessageType::from_code(0x0028), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x27];
+    let invalid_postcard_code = [0x28];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 

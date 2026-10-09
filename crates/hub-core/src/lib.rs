@@ -27,6 +27,7 @@ pub mod device_route_state;
 pub mod device_sync;
 pub mod direct_message;
 pub mod dm_history;
+pub mod dm_typing;
 pub mod document;
 pub mod domain;
 pub mod domains;

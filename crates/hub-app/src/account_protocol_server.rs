@@ -68,6 +68,7 @@ pub struct AccountProtocolServer {
     /// (`crate::dm_call`): first thing at shutdown, so no clone of the
     /// endpoint outlives it and the next start binds the same port.
     dm_call_network: DmCallNetwork,
+    dm_typing: crate::dm_typing::DmTypingRuntime,
 }
 
 impl AccountProtocolServer {
@@ -182,6 +183,12 @@ impl AccountProtocolServer {
             try_with_node_shutdown!(app.current_manifest_authority(identity.account_id()));
         let authority_manifest_id = authority.manifest().manifest_id;
         let device = node.shared_signing_device();
+        let dm_typing = try_with_node_shutdown!(crate::dm_typing::DmTypingRuntime::spawn(
+            &app,
+            identity,
+            &device,
+            node.endpoint().clone()
+        ));
         let ingress =
             try_with_node_shutdown!(AuthorityIngressServices::build(&app, &device, &authority))
                 .into_ingress();
@@ -417,6 +424,7 @@ impl AccountProtocolServer {
                 recovery,
                 friend_recovery,
                 dm_call_network,
+                dm_typing,
             },
             content_runtime,
         ))
@@ -517,7 +525,21 @@ impl AccountProtocolServer {
             .take()
     }
 
+    pub(crate) fn dm_typing_sender(&self) -> crate::DmTypingSender {
+        self.dm_typing.sender()
+    }
+    pub(crate) fn cancel_dm_typing(&self) {
+        self.dm_typing.cancel();
+    }
+    pub async fn send_dm_typing(
+        &self,
+        peer: hub_core::ids::AccountId,
+        active: bool,
+    ) -> Result<crate::DmTypingSendOutcome, crate::DmTypingError> {
+        self.dm_typing.sender().send(peer, active).await
+    }
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
+        self.dm_typing.shutdown().await;
         if let Some(discovery) = self.friend_recovery {
             discovery.shutdown().await;
         }
@@ -551,6 +573,8 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountProtocolServerError {
+    #[error(transparent)]
+    DmTyping(#[from] crate::DmTypingError),
     #[error("account network runtime failed to shut down")]
     RouterShutdown,
     #[error("bound endpoint does not match local identity")]

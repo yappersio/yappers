@@ -59,6 +59,9 @@ pub(crate) use joiner_pairing::{
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod dm_history_status;
+mod dm_typing;
+pub(crate) use dm_typing::spawn_typing_forwarder;
+pub use dm_typing::{DmTypingChangedResponse, DmTypingResponse};
 mod message;
 pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;

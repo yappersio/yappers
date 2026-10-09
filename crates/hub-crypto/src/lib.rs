@@ -25,6 +25,7 @@ mod provider;
 mod provider_tests;
 
 pub mod device;
+pub mod dm_typing;
 pub mod endpoint_secret;
 pub mod entropy;
 pub mod envelope;

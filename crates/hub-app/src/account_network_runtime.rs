@@ -1447,7 +1447,19 @@ impl AccountNetworkRuntime {
         })
     }
 
+    pub fn dm_typing_sender(&self) -> crate::DmTypingSender {
+        self.server.dm_typing_sender()
+    }
+    pub async fn send_dm_typing(
+        &self,
+        peer: hub_core::ids::AccountId,
+        active: bool,
+    ) -> Result<crate::DmTypingSendOutcome, crate::DmTypingError> {
+        self.server.send_dm_typing(peer, active).await
+    }
     pub async fn shutdown(self) -> Result<(), AccountNetworkRuntimeError> {
+        // Fence new typing actions before joining any other child runtime.
+        self.server.cancel_dm_typing();
         let Self {
             route_reconcile,
             delivery_retry,
