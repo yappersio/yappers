@@ -2092,7 +2092,10 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
         for chunk in kept.chunks(7) {
             pruned.insert(chunk.to_vec());
         }
-        assert_eq!(pruned.graph.totals, full.graph.totals);
+        assert_eq!(
+            pruned.cadence_totals_snapshot(),
+            full.cadence_totals_snapshot()
+        );
         assert!(full.checkpoint_authoring_ready(Some(channel)));
         assert!(
             !pruned.checkpoint_authoring_ready(Some(channel)),
@@ -2107,7 +2110,7 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
             .filter(|input| removed.contains(&input.operation.unsigned.operation_id))
             .cloned()
             .collect();
-        let counted_before = pruned.graph.totals.clone();
+        let counted_before = pruned.cadence_totals_snapshot();
         let report = pruned.insert(replay);
         assert_eq!(report.refused.len(), removed.len());
         assert!(
@@ -2117,7 +2120,8 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
                 .all(|(_, reason)| *reason == GovernanceRefusal::Settled)
         );
         assert_eq!(
-            pruned.graph.totals, counted_before,
+            pruned.cadence_totals_snapshot(),
+            counted_before,
             "signed original after stub is settled before graph counting"
         );
         assert_eq!(
@@ -2185,7 +2189,10 @@ fn stub_totals_do_not_follow_effective_to_held_verdict_changes() {
     pruned.insert(tail);
     assert_eq!(verdict(&full, renamed), GovernanceVerdict::Held);
     assert_eq!(verdict(&pruned, renamed), GovernanceVerdict::Held);
-    assert_eq!(pruned.graph.totals, full.graph.totals);
+    assert_eq!(
+        pruned.cadence_totals_snapshot(),
+        full.cadence_totals_snapshot()
+    );
     assert!(pruned.state().first_difference(&full.state()).is_none());
     assert!(!pruned.checkpoint_authoring_ready(Some(channel)));
 }
@@ -2222,7 +2229,7 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
     let mut foreign_seed = GovernanceEvaluator::new(story.room(), NOW_MS);
     foreign_seed.seed_stubs(BTreeMap::from([(renamed, foreign)]));
     assert!(
-        foreign_seed.graph.totals.is_empty(),
+        foreign_seed.cadence_totals_snapshot().is_empty(),
         "foreign-room metadata is not a local cadence proof"
     );
     let mut oversized = measured.clone();
@@ -2242,12 +2249,18 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
         Some(None),
         "known original record count is a cadence proof without inventing legacy bytes"
     );
-    assert!(pruned.graph.totals[&Some(channel)].1 < full.graph.totals[&Some(channel)].1);
+    assert!(
+        pruned.cadence_totals_snapshot()[&Some(channel)].1
+            < full.cadence_totals_snapshot()[&Some(channel)].1
+    );
     // Explicit metadata refinement adjusts its measurement, never its record count.
-    let records = pruned.graph.totals[&Some(channel)].0;
+    let records = pruned.cadence_totals_snapshot()[&Some(channel)].0;
     pruned.seed_stubs(BTreeMap::from([(renamed, measured)]));
-    assert_eq!(pruned.graph.totals[&Some(channel)].0, records);
-    assert_eq!(pruned.graph.totals, full.graph.totals);
+    assert_eq!(pruned.cadence_totals_snapshot()[&Some(channel)].0, records);
+    assert_eq!(
+        pruned.cadence_totals_snapshot(),
+        full.cadence_totals_snapshot()
+    );
     assert_eq!(
         pruned.checkpoint_due(Some(channel)),
         full.checkpoint_due(Some(channel))
