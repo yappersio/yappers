@@ -252,6 +252,15 @@ mod tests {
         write
             .delete_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)
             .unwrap();
+        // Schema 118 replaced the owner-locator table; a 116 store still has the old one.
+        write
+            .delete_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
+            .unwrap();
+        write
+            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+                "physical_owner_locators",
+            ))
+            .unwrap();
         write
             .open_table(schema::META)
             .unwrap()

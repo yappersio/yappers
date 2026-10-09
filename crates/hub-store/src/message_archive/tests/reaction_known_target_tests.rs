@@ -925,7 +925,7 @@ fn reaction_and_delete_share_exactly_1024_pending_sources() {
     );
 }
 #[test]
-fn malformed_reaction_pending_rolls_back_target_admission_preserving_original() {
+fn malformed_reaction_pending_stays_byte_exact_and_its_target_admits() {
     let (_dir, store, device, account, peer, _) = fixture();
     let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
     let row = prepared(
@@ -944,6 +944,7 @@ fn malformed_reaction_pending_rolls_back_target_admission_preserving_original() 
     let mut rows = pending_bytes(&store);
     let (key, value) = rows.iter_mut().find(|(key, _)| key[0] == 1).unwrap();
     *value.last_mut().unwrap() ^= 1;
+    let (key, value) = (key.clone(), value.clone());
     let write = store.database().begin_write().unwrap();
     write
         .open_table(schema::MESSAGE_ARCHIVE_PENDING)
@@ -951,21 +952,25 @@ fn malformed_reaction_pending_rolls_back_target_admission_preserving_original() 
         .insert(key.as_slice(), value.as_slice())
         .unwrap();
     write.commit().unwrap();
-    let before = pending_bytes(&store);
+    // A malformed pending reaction no longer blocks its target: admission proceeds, and the
+    // damaged row stays byte-exact where it was until the deferred repair quarantines it.
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &packet,
+        b"late",
+        20_000,
+    )
+    .unwrap();
     assert!(
-        insert(
-            &store,
-            &device,
-            account,
-            LocalMessageDirection::Outgoing,
-            &packet,
-            b"late",
-            20_000
-        )
-        .is_err()
+        pending_bytes(&store)
+            .iter()
+            .any(|(retained, bytes)| *retained == key && *bytes == value)
     );
-    assert_eq!(pending_bytes(&store), before);
 }
+
 #[test]
 fn legacy_v1_reaction_remains_readable_and_next_winner_is_local_v2() {
     let (_dir, store, device, account, peer, target) = fixture();
