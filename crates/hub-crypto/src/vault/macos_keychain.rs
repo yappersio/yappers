@@ -33,20 +33,28 @@ pub(super) trait MacOsDekStore: Send + Sync {
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError>;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) struct SystemMacOsDekStore;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl MacOsDekStore for SystemMacOsDekStore {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
         let account = locator_hex(locator);
         let dek = Zeroizing::new(*dek);
         tokio::task::spawn_blocking(move || {
-            let keychain = security_framework::os::macos::keychain::SecKeychain::default()
-                .map_err(|_| VaultError::ProtectorUnavailable)?;
-            keychain
-                .add_generic_password(SERVICE, &account, dek.as_slice())
-                .map_err(|error| map_add_generic_password_error(error.code()))
+            #[cfg(target_os = "macos")]
+            {
+                let keychain = security_framework::os::macos::keychain::SecKeychain::default()
+                    .map_err(|_| VaultError::ProtectorUnavailable)?;
+                keychain
+                    .add_generic_password(SERVICE, &account, dek.as_slice())
+                    .map_err(|error| map_add_generic_password_error(error.code()))
+            }
+            #[cfg(target_os = "ios")]
+            {
+                add_ios_device_only_password(&account, dek.as_slice())
+                    .map_err(|error| map_add_generic_password_error(error.code()))
+            }
         })
         .await
         .map_err(|_| VaultError::ProtectorUnavailable)?
@@ -64,7 +72,12 @@ impl MacOsDekStore for SystemMacOsDekStore {
     ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
         let account = locator_hex(locator);
         let dek = tokio::task::spawn_blocking(move || {
-            match security_framework::passwords::get_generic_password(SERVICE, &account) {
+            #[cfg(target_os = "macos")]
+            let result = security_framework::passwords::get_generic_password(SERVICE, &account);
+            #[cfg(target_os = "ios")]
+            let result =
+                security_framework::passwords::generic_password(ios_password_options(&account));
+            match result {
                 Ok(value) => Ok(Some(Zeroizing::new(value))),
                 Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
                 Err(_) => Err(VaultError::ProtectorUnavailable),
@@ -85,17 +98,59 @@ impl MacOsDekStore for SystemMacOsDekStore {
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
         let account = locator_hex(locator);
         tokio::task::spawn_blocking(move || {
-            security_framework::passwords::delete_generic_password(SERVICE, &account)
-                .or_else(|error| map_delete_generic_password_error(error.code()))
+            #[cfg(target_os = "macos")]
+            let result = security_framework::passwords::delete_generic_password(SERVICE, &account);
+            #[cfg(target_os = "ios")]
+            let result = security_framework::passwords::delete_generic_password_options(
+                ios_password_options(&account),
+            );
+            result.or_else(|error| map_delete_generic_password_error(error.code()))
         })
         .await
         .map_err(|_| VaultError::ProtectorUnavailable)?
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn locator_hex(locator: [u8; 16]) -> String {
     data_encoding::HEXLOWER.encode(&locator)
+}
+
+#[cfg(target_os = "ios")]
+fn ios_password_options(account: &str) -> security_framework::passwords::PasswordOptions {
+    let mut options =
+        security_framework::passwords::PasswordOptions::new_generic_password(SERVICE, account);
+    options.set_access_synchronized(Some(false));
+    options
+}
+
+#[cfg(target_os = "ios")]
+fn add_ios_device_only_password(account: &str, dek: &[u8]) -> security_framework::base::Result<()> {
+    use core_foundation::{
+        base::{CFType, TCFType},
+        data::CFData,
+        dictionary::CFDictionary,
+        string::CFString,
+    };
+    use security_framework::access_control::{ProtectionMode, SecAccessControl};
+    use security_framework_sys::item::kSecValueData;
+
+    let mut options = ios_password_options(account);
+    options.set_access_control(SecAccessControl::create_with_protection(
+        Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+        0,
+    )?);
+    // SecItemAdd keeps a duplicate locator from replacing its existing DEK.
+    #[allow(deprecated)]
+    {
+        options.query.push((
+            unsafe { CFString::wrap_under_get_rule(kSecValueData) },
+            CFData::from_buffer(dek).into_CFType(),
+        ));
+        security_framework::item::add_item(
+            CFDictionary::<CFString, CFType>::from_CFType_pairs(&options.query).into_untyped(),
+        )
+    }
 }
 
 #[cfg(test)]

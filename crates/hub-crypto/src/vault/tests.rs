@@ -563,6 +563,46 @@ struct MemoryMacOsDekStore {
     delete_error: Mutex<Option<VaultError>>,
 }
 
+#[tokio::test]
+async fn ios_device_keychain_reuses_record_format_and_missing_cleanup_is_idempotent() {
+    let store = MemoryMacOsDekStore::default();
+    let account = AccountId::from_bytes([201; 32]);
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(202)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([203; 32]);
+    let prepared = VaultRecord::prepare_device_macos_for_test(
+        account,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(204),
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.record().protector_kind(),
+        VaultProtectorKind::MacOsUserKeychain
+    );
+    let encoded = prepared.record().encode().unwrap();
+    let record = prepared.publish_macos_with(&store).await.unwrap().commit();
+    assert_eq!(record.encode().unwrap(), encoded);
+    let decoded = VaultRecord::decode(&encoded).unwrap();
+    let plaintext = decoded.unlock_macos_raw_with(&store).await.unwrap();
+    assert_eq!(
+        decode_device_session(&plaintext)
+            .unwrap()
+            .device()
+            .device_id(),
+        device.device_id()
+    );
+    decoded
+        .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+        .await
+        .unwrap();
+    decoded
+        .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+        .await
+        .unwrap();
+    assert!(store.values.lock().unwrap().is_empty());
+}
+
 impl MacOsDekStore for MemoryMacOsDekStore {
     async fn load_optional(
         &self,

@@ -4,7 +4,7 @@
 //! protection, unlock throttling state, and secret lifetimes.
 
 mod android_keystore;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "ios"))]
 mod macos_keychain;
 mod operations;
 mod password;
