@@ -1997,12 +1997,18 @@ impl RoomScopedFrameKind {
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
-                Self::OpsPush {
-                    ops: page.operations.clone(),
-                    objects: page.objects.clone(),
-                    ext: Default::default(),
+                // Apply the ordinary payload checks by reference. A history
+                // page can carry the whole frame budget; cloning it solely to
+                // validate would duplicate every operation body/ciphertext.
+                for operation in page.operations.as_slice() {
+                    operation
+                        .validate_integrity()
+                        .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
                 }
-                .validate_shape()
+                for object in page.objects.as_slice() {
+                    object.validate_shape()?;
+                }
+                Ok(())
             }
             Self::Heads {
                 scope,
