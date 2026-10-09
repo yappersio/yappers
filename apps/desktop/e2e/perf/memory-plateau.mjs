@@ -80,7 +80,7 @@ async function cycle(look) {
 async function checkpoint(final = false) {
   await navigate('/home');
   await page.evaluate(() => window.__HUB_PREVIEW__.setLook('sky-light'));
-  await page.evaluate(() => window.__HUB_PREVIEW__.whenSkyTexturesBaked());
+  await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(2000);
   const listeners = await listenerInventory(client);
   await client.send('HeapProfiler.collectGarbage');
@@ -109,7 +109,7 @@ async function checkpoint(final = false) {
     cycles, activeMs, errors, warmup, limits: PLATEAU_LIMITS, acceptance,
     configuration: { productionReact: true, HMR: false, viewport: '1440x900', dpr: 1,
       browser: 'headless Edge', mockIPC: true, clock: 'live', gc: 'two native collections before every full snapshot',
-      checkpoint: 'Home / Sky light, 2 s settle, completed Sky textures',
+      checkpoint: 'Home / Sky light, completed look switch, fonts ready, 2 s settle',
       snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
       instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
       concurrentOwnQA: false }, rows,
@@ -130,6 +130,8 @@ try {
   const production = await page.evaluate(() => window.__HUB_PREVIEW__.memoryInventory().production &&
     !window.__HUB_REACT_PROFILE__ && !performance.getEntriesByType('resource').some(entry => entry.name.includes('/@vite/client')));
   if (!production) throw new Error('Requires production React preview build without HMR/profiler');
+  await page.locator('.hub-scope-shell .hub-scope-space-composer textarea:visible').first()
+    .waitFor({ state: 'visible' });
   const loaded = await page.evaluate(({ spaceId, channelId }) =>
     window.__HUB_PREVIEW__.loadSoakMessages(spaceId, channelId), large);
   if (loaded !== 600) throw new Error(`Expected 600 canonical messages, loaded ${loaded}`);

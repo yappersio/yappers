@@ -10,7 +10,7 @@ import { trCatalog } from "../i18n/catalogs/tr";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
 import { productRouter } from "../app/router/router";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
-import { loadOlderScopedChannelMessages } from "../features/scopedSpaces/scopedChannelMessagesQuery";
+import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "../features/scopedSpaces/scopedChannelMessagesQuery";
 import { artworkSources } from "../shared/ui/art/artworkDecoder";
 import { productLocationState, readProductLocationAccount } from "../app/router/routeDescriptors";
 import { skyTextureKey, type SkyTextureKind } from "../shared/experiences/sky/portal/layers";
@@ -372,6 +372,7 @@ export function installPreviewControls(base: {
     navigate,
     async loadSoakMessages(spaceId, channelId) {
       const key = `messages:${spaceId}:${channelId}`;
+      await loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
       for (let page = 0; page < 20; page++) {
         const entry = scopedSpaceQueryStore.getState().entries[key];
         if (entry?.kind !== "messages") throw new Error("Soak message query is missing");
