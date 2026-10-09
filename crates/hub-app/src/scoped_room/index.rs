@@ -5051,14 +5051,17 @@ pub(super) fn history_channel_lanes(
     )?;
     let mut lanes = Vec::new();
     for (key, value) in rows {
-        if !value.is_empty() {
-            return Err(corrupt());
-        }
         let mut input = RowReader(&key);
         input.id()?;
         let account = AccountId::from_bytes(input.id()?);
         let membership = RoomOperationId::from_bytes(input.id()?);
         input.finish()?;
+        let expected = derive_room_scope_id(&super::authoring::writer_scope(
+            room_id, channel_id, account, membership,
+        ))?;
+        if value.as_slice() != expected.as_bytes().as_slice() {
+            return Err(corrupt());
+        }
         lanes.push((account, membership));
     }
     Ok(lanes)

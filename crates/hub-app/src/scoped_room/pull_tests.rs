@@ -3240,23 +3240,30 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
     // truncated final-floor claim or changing any signed message originals.
     let mut overfull = hub_store::RoomScopedIndexDelta::for_room(room_id);
     for marker in 30..39u8 {
-        let key = hub_store::lanes_key(
-            topic,
-            AccountId::from_bytes([marker; 32]),
-            RoomOperationId::from_bytes([marker + 100; 32]),
+        let account = AccountId::from_bytes([marker; 32]);
+        let membership = RoomOperationId::from_bytes([marker + 100; 32]);
+        let key = hub_store::lanes_key(topic, account, membership);
+        let scope = derive_room_scope_id(&authoring::writer_scope(
+            room_id, channel_id, account, membership,
+        ))
+        .unwrap();
+        overfull.put(
+            hub_store::RoomScopedIndexTable::Lanes,
+            &key,
+            scope.as_bytes(),
         );
-        overfull.put(hub_store::RoomScopedIndexTable::Lanes, &key, &[]);
     }
     owner
         .app
         .store()
         .commit_room_scoped_index(&overfull)
         .unwrap();
-    assert!(
-        fresh
-            .request(&owner.app, room_id, member.account_id(), &queue, pull)
-            .is_err()
-    );
+    assert!(matches!(
+        fresh.request(&owner.app, room_id, member.account_id(), &queue, pull),
+        Err(sync::ScopedSyncError::Protocol(
+            "history scope exceeds final floor bound"
+        ))
+    ));
     assert!(frames.try_recv().is_err());
     for operation in first.operations.as_slice() {
         let scope = derive_room_scope_id(&operation.unsigned.id_body.scope).unwrap();
