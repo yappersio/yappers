@@ -1193,6 +1193,18 @@ impl GovernanceState {
             .map(|(channel_id, channel)| (*channel_id, channel))
     }
 
+    /// Ascending channel point range, excluding an already inspected id.
+    /// Used by bounded local work continuations, never as an authority cache.
+    pub fn channels_after(
+        &self,
+        after: Option<RoomChannelId>,
+    ) -> impl Iterator<Item = (RoomChannelId, &ScopedSpaceChannel)> + '_ {
+        let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+        self.channels
+            .range((start, std::ops::Bound::Unbounded))
+            .map(|(id, channel)| (*id, channel))
+    }
+
     #[must_use]
     pub fn channel_type(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.channels

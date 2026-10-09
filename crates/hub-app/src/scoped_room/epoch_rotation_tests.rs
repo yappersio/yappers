@@ -929,6 +929,34 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         requested.try_recv().is_err(),
         "bad header must not authorize any chunk request"
     );
+    let due = probe
+        .next_due()
+        .expect("missing header must retain a retry deadline");
+    probe
+        .retry_due(
+            &reader.app,
+            room,
+            reader.device(),
+            &request_queue,
+            due - std::time::Duration::from_millis(1),
+        )
+        .unwrap();
+    assert!(
+        requested.try_recv().is_err(),
+        "retry must honor its deadline"
+    );
+    probe
+        .retry_due(&reader.app, room, reader.device(), &request_queue, due)
+        .unwrap();
+    let RoomScopedFrameKind::KeyBundleFetch {
+        hash: retried,
+        parts,
+    } = requested.try_recv().unwrap().frame.kind
+    else {
+        panic!("lost header retry");
+    };
+    assert_eq!(retried, hash);
+    assert_eq!(parts.as_slice(), &[0]);
     probe
         .receive(
             &reader.app,
@@ -948,6 +976,36 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         wanted.as_slice(),
         &[u16::try_from(header.chunk_for(reader.device().device_id()).unwrap() + 1).unwrap()]
     );
+    let due = probe.next_due().unwrap();
+    probe
+        .receive(
+            &reader.app,
+            room,
+            reader.device(),
+            &request_queue,
+            hash,
+            0,
+            &header_bytes,
+        )
+        .unwrap();
+    assert_eq!(
+        probe.next_due(),
+        Some(due),
+        "duplicate header must not extend an unavailable chunk's deadline"
+    );
+    assert!(requested.try_recv().is_err());
+    probe
+        .retry_due(&reader.app, room, reader.device(), &request_queue, due)
+        .unwrap();
+    let RoomScopedFrameKind::KeyBundleFetch {
+        hash: retried,
+        parts,
+    } = requested.try_recv().unwrap().frame.kind
+    else {
+        panic!("lost own chunk retry");
+    };
+    assert_eq!(retried, hash);
+    assert_eq!(parts.as_slice(), wanted.as_slice());
     super::sync::serve_bundle_parts_for_test(&custodian.app, &serve_queue, hash, wanted.as_slice())
         .unwrap();
     let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
@@ -966,6 +1024,10 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
             bytes.as_slice(),
         )
         .unwrap();
+    assert!(
+        probe.next_due().is_none(),
+        "verified completion cancels its deadline"
+    );
     let saved = reader
         .app
         .store()
@@ -1007,10 +1069,244 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
         governance::bundle_reader_owed(&reader.app, room, epoch, reader.account_id()).unwrap(),
         Some(standing.owed.contains(&reader.account_id()))
     );
+    // Actual 33 additional current roots exercise the pending cap and its
+    // continuation: a successful own-part admission immediately starts #33.
+    let mut extra_channels = Vec::new();
+    for ordinal in 0..33u64 {
+        let extra = rooms
+            .create_channel(
+                owner.device(),
+                room,
+                &format!("bundle-refill-{ordinal}"),
+                11000 + ordinal * 20,
+            )
+            .unwrap();
+        let current = governance::state(&owner.app, room).unwrap();
+        let auth = rooms.local_account_authority(room).unwrap();
+        let authored = rooms
+            .author_channel_epoch_with_bundles(
+                owner.device(),
+                &auth,
+                &current,
+                extra,
+                &[],
+                11001 + ordinal * 20,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            authored.operations.len(),
+            1,
+            "actual 65-device Root must be bundled"
+        );
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room, owner.account_id()), auth);
+        rooms
+            .commit_operations(
+                room,
+                authored.operations,
+                Vec::new(),
+                &authorities,
+                Vec::new(),
+            )
+            .unwrap();
+        extra_channels.push(extra);
+    }
+    import_scope(&owner, reader, room, authoring::space_scope(room));
+    for extra in extra_channels {
+        import_scope(&owner, reader, room, authoring::channel_scope(room, extra));
+    }
+    let (burst_queue, mut burst_requests) = super::sync::WriterQueue::new_for_test();
+    let mut burst_probe = super::sync::BundleReadProbe::new();
+    burst_probe
+        .request(&reader.app, room, &burst_queue)
+        .unwrap();
+    let mut first_round = BTreeSet::new();
+    while let Ok(request) = burst_requests.try_recv() {
+        let RoomScopedFrameKind::KeyBundleFetch { hash, parts } = request.frame.kind else {
+            panic!("bounded Root request");
+        };
+        assert_eq!(parts.as_slice(), &[0]);
+        assert!(first_round.insert(hash));
+    }
+    assert_eq!(
+        first_round.len(),
+        32,
+        "only32 current requests may enter the session"
+    );
+    let completed = *first_round.first().unwrap();
+    let bytes = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&completed, 0)
+        .unwrap()
+        .unwrap();
+    burst_probe
+        .receive(
+            &reader.app,
+            room,
+            reader.device(),
+            &burst_queue,
+            completed,
+            0,
+            &bytes,
+        )
+        .unwrap();
+    let RoomScopedFrameKind::KeyBundleFetch { hash, parts } =
+        burst_requests.try_recv().unwrap().frame.kind
+    else {
+        panic!("own chunk");
+    };
+    assert_eq!(hash, completed);
+    assert_eq!(parts.as_slice().len(), 1);
+    assert_ne!(parts.as_slice()[0], 0);
+    let part = parts.as_slice()[0];
+    let bytes = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&completed, part)
+        .unwrap()
+        .unwrap();
+    burst_probe
+        .receive(
+            &reader.app,
+            room,
+            reader.device(),
+            &burst_queue,
+            completed,
+            part,
+            &bytes,
+        )
+        .unwrap();
+    let RoomScopedFrameKind::KeyBundleFetch { hash, parts } =
+        burst_requests.try_recv().unwrap().frame.kind
+    else {
+        panic!("released slot refill");
+    };
+    assert!(
+        !first_round.contains(&hash),
+        "the previously capped33rd Root must receive the released slot"
+    );
+    assert_eq!(parts.as_slice(), &[0]);
+    assert!(burst_requests.try_recv().is_err());
+    let last_root = hash;
+    // Use the real charged writer queue, filled with a genuine custodian
+    // part. Refused initial requests must not consume a slot or skip the
+    // candidate; draining the writer resumes exactly the remaining roots.
+    let (full_queue, mut full_frames) = super::sync::WriterQueue::new_for_test();
+    let payload = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&completed, 1)
+        .unwrap()
+        .unwrap();
+    let frame = hub_core::room_scoped_session::RoomScopedFrame {
+        version: hub_core::wire::WireVersion::new(),
+        kind: RoomScopedFrameKind::KeyBundlePart {
+            hash: completed,
+            index: 1,
+            bytes: hub_core::room_scoped_session::RoomScopedKeyBundlePartBytes::new(payload)
+                .unwrap(),
+        },
+    };
+    let mut charged = 0;
+    while full_queue.enqueue_bulk(frame.clone()).unwrap() {
+        charged += 1;
+    }
+    let small = hub_core::room_scoped_session::RoomScopedFrame {
+        version: hub_core::wire::WireVersion::new(),
+        kind: RoomScopedFrameKind::KeyBundleFetch {
+            hash: completed,
+            parts: hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![0]).unwrap(),
+        },
+    };
+    while full_queue.enqueue_bulk(small.clone()).unwrap() {
+        charged += 1;
+    }
+    assert!(charged > 0);
+    let mut full_probe = super::sync::BundleReadProbe::new();
+    full_probe.request(&reader.app, room, &full_queue).unwrap();
+    assert_eq!(
+        full_probe.pending_count(),
+        0,
+        "refused requests cannot consume pending slots"
+    );
+    let due = full_probe
+        .next_due()
+        .expect("backpressure keeps a bounded continuation deadline");
+    let mut written = 0;
+    while let Ok(queued) = full_frames.try_recv() {
+        assert!(matches!(
+            full_queue.written_for_test(queued).kind,
+            RoomScopedFrameKind::KeyBundlePart { .. } | RoomScopedFrameKind::KeyBundleFetch { .. }
+        ));
+        written += 1;
+    }
+    assert_eq!(written, charged);
+    full_probe
+        .retry_due(&reader.app, room, reader.device(), &full_queue, due)
+        .unwrap();
+    let mut resumed = BTreeSet::new();
+    while let Ok(queued) = full_frames.try_recv() {
+        let RoomScopedFrameKind::KeyBundleFetch { hash, parts } =
+            full_queue.written_for_test(queued).kind
+        else {
+            panic!("writer drain must resume genuine Root header requests");
+        };
+        assert_eq!(parts.as_slice(), &[0]);
+        assert!(resumed.insert(hash));
+    }
+    let mut expected = first_round.clone();
+    expected.remove(&completed);
+    expected.insert(last_root);
+    assert_eq!(
+        resumed, expected,
+        "writer refusal must skip no Root and invent no request"
+    );
+    assert_eq!(full_probe.pending_count(), 32);
+    let denied = &members[63];
+    import_scope(
+        &owner,
+        denied,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    let (denied_queue, mut denied_requests) = super::sync::WriterQueue::new_for_test();
+    let mut denied_probe = super::sync::BundleReadProbe::new();
+    denied_probe
+        .request(&denied.app, room, &denied_queue)
+        .unwrap();
+    assert!(matches!(denied_requests.try_recv().unwrap().frame.kind,
+        RoomScopedFrameKind::KeyBundleFetch { hash,.. } if hash==commitment.hash));
+    let denied_due = denied_probe.next_due().unwrap();
     let lost = members[63].account_id();
     rooms
         .kick_member(owner.device(), room, lost, 15000)
         .unwrap();
+    import_scope(&owner, denied, room, authoring::space_scope(room));
+    assert!(
+        governance::state(&denied.app, room)
+            .unwrap()
+            .membership(lost)
+            .is_none()
+    );
+    denied_probe
+        .retry_due(
+            &denied.app,
+            room,
+            denied.device(),
+            &denied_queue,
+            denied_due,
+        )
+        .unwrap();
+    assert!(
+        denied_requests.try_recv().is_err(),
+        "fresh denial must prevent the pending header retry"
+    );
+    assert!(
+        denied_probe.next_due().is_none(),
+        "denied request releases its timer and slot"
+    );
     let after_loss = governance::state(&owner.app, room).unwrap();
     let rotated = after_loss.channel_key_epoch(channel).unwrap();
     assert_ne!(

@@ -1625,6 +1625,7 @@ enum LoopStep {
     WriterFailed(ScopedSyncError),
     Tick,
     OpeningRefresh,
+    BundleDue,
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
     /// `permit_commands` channel; `None` once every sender (every
@@ -1899,6 +1900,7 @@ async fn run_scoped_sync_loop_body(
         // for any reason, including one this module's author did not
         // anticipate -- surfaces as a typed `Protocol` error here, at this
         // exact step, instead of hanging the session silently.
+        let bundle_due = next_bundle_due(&peer);
         let step = tokio::time::timeout(SCOPED_SYNC_LOOP_STEP_TIMEOUT, async {
             tokio::select! {
                 biased;
@@ -1919,6 +1921,7 @@ async fn run_scoped_sync_loop_body(
                 work = async { tokio::select! {
                 _ = interval.tick() => LoopStep::Tick,
                 _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
+                _ = wait_bundle_due(bundle_due) => LoopStep::BundleDue,
                 next = frame_rx.recv() => LoopStep::Frame(next),
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
@@ -1965,6 +1968,16 @@ async fn run_scoped_sync_loop_body(
                         .runtime_events()
                         .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
                 }
+            }
+            LoopStep::BundleDue => {
+                drive_bundle_due(
+                    app,
+                    room_id,
+                    device,
+                    queue,
+                    &mut peer,
+                    tokio::time::Instant::now(),
+                )?;
             }
             LoopStep::Tick => {
                 answered_digests.clear();
@@ -6889,6 +6902,10 @@ struct PeerKnowledge {
     opening: Opening,
     history_served: BTreeMap<RoomScopeId, HistoryServe>,
     bundle_headers: super::key_bundle::Headers,
+    bundle_due: BTreeSet<(tokio::time::Instant, [u8; 32])>,
+    bundle_retries: BTreeMap<[u8; 32], (tokio::time::Instant, u8)>,
+    bundle_scan_after: Option<hub_core::ids::RoomChannelId>,
+    bundle_refill_due: Option<tokio::time::Instant>,
     /// Operations the peer named in its heads or announcements or sent in
     /// its pushes -- all of them admitted there, so their ancestors too --
     /// at most [`SCOPED_SYNC_PEER_HELD_CAPACITY`], the oldest leaving first.
@@ -8571,6 +8588,7 @@ fn ask_bundle_header(
                 header: None,
             },
         );
+        schedule_bundle_retry(peer, hash, tokio::time::Instant::now(), 0);
     }
     Ok(())
 }
@@ -8581,24 +8599,194 @@ fn request_current_bundle_headers(
     queue: &WriterQueue,
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
+    // A genuine session/opening event starts a bounded scan. Idle sessions
+    // never enumerate channels just to discover work.
+    peer.bundle_scan_after = None;
+    peer.bundle_refill_due = Some(tokio::time::Instant::now());
+    refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())
+}
+
+fn refill_bundle_headers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    now: tokio::time::Instant,
+) -> Result<(), ScopedSyncError> {
+    if peer.bundle_refill_due.is_none() || peer.bundle_headers.len() >= 32 {
+        return Ok(());
+    }
     let state = governance::state(app, room)?;
-    for (channel, _) in state.channels() {
-        let Some(epoch) = state.channel_key_epoch(channel) else {
+    let local = app.scoped_rooms().local_account_id()?;
+    let mut walked = 0;
+    let mut exhausted = true;
+    for (channel, _) in state.channels_after(peer.bundle_scan_after) {
+        if walked == 64 || peer.bundle_headers.len() >= 32 {
+            exhausted = false;
+            break;
+        }
+        walked += 1;
+        // Candidate advancement is safe for absent/ineligible records, but
+        // never for a request the writer refused: keep its exact position.
+        let Some(epoch) = state
+            .line_key_epoch(channel)
+            .or_else(|| state.channel_key_epoch(channel))
+        else {
+            peer.bundle_scan_after = Some(channel);
             continue;
         };
-        if app
-            .store()
-            .room_scoped_key_part(room, channel, epoch.epoch_id)
-            .map_err(ScopedRoomError::from)?
-            .is_some()
+        let line = epoch.epoch_id_body.channel_id;
+        let eligible = if state.is_space_line_epoch(epoch.epoch_id) {
+            state.membership(local)
+        } else {
+            state.channel_lane_basis(line, local)
+        };
+        if eligible.is_none()
+            || app
+                .store()
+                .room_scoped_key_part(room, line, epoch.epoch_id)
+                .map_err(ScopedRoomError::from)?
+                .is_some()
         {
+            peer.bundle_scan_after = Some(channel);
             continue;
         }
         if let Some((action, grantor)) = super::key_bundle::original(app, &state, epoch)? {
+            let hash = action
+                .ext
+                .key_bundle
+                .expect("original requires commitment")
+                .hash;
             ask_bundle_header(queue, peer, *epoch, action, grantor)?;
+            if !peer.bundle_headers.contains_key(&hash) {
+                peer.bundle_refill_due = Some(now + Duration::from_secs(1));
+                return Ok(());
+            }
+        }
+        peer.bundle_scan_after = Some(channel);
+    }
+    peer.bundle_refill_due = if exhausted {
+        None
+    } else {
+        Some(now + Duration::from_millis(1))
+    };
+    Ok(())
+}
+
+// At most 32 deadlines; one timer wakes at the earliest one. No per-pending
+// polling, dedicated channel scan on a tick, or wire-level timeout meaning.
+fn next_bundle_due(peer: &PeerKnowledge) -> Option<tokio::time::Instant> {
+    let retry = peer.bundle_due.first().map(|(due, _)| *due);
+    let refill = peer
+        .bundle_refill_due
+        .filter(|_| peer.bundle_headers.len() < 32);
+    retry.into_iter().chain(refill).min()
+}
+async fn wait_bundle_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+fn schedule_bundle_retry(
+    peer: &mut PeerKnowledge,
+    hash: [u8; 32],
+    now: tokio::time::Instant,
+    attempts: u8,
+) {
+    if let Some((due, _)) = peer.bundle_retries.remove(&hash) {
+        peer.bundle_due.remove(&(due, hash));
+    }
+    let due = now + Duration::from_secs(8u64 << attempts.min(3));
+    peer.bundle_retries.insert(hash, (due, attempts));
+    peer.bundle_due.insert((due, hash));
+}
+fn release_bundle_request(peer: &mut PeerKnowledge, hash: [u8; 32]) {
+    peer.bundle_headers.remove(&hash);
+    if let Some((due, _)) = peer.bundle_retries.remove(&hash) {
+        peer.bundle_due.remove(&(due, hash));
+    }
+}
+fn drive_bundle_due(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    device: &DeviceKeyBundle,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    now: tokio::time::Instant,
+) -> Result<(), ScopedSyncError> {
+    // Removing a pending item always removes its exact deadline as well.
+    // Fresh ORIGINAL, current membership and device authority are checked
+    // before every retry; transport metadata cannot extend entitlement.
+    for _ in 0..32 {
+        let Some((due, hash)) = peer
+            .bundle_due
+            .first()
+            .copied()
+            .filter(|(due, _)| *due <= now)
+        else {
+            break;
+        };
+        let attempts = peer.bundle_retries.get(&hash).map(|(_, n)| *n).unwrap_or(0);
+        let pending = peer
+            .bundle_headers
+            .get(&hash)
+            .expect("deadline has pending request");
+        let valid = super::key_bundle::pending_epoch(app, room, hash, pending)?;
+        let state = governance::state(app, room)?;
+        let local = app.scoped_rooms().local_account_id()?;
+        let line = pending.epoch.epoch_id_body.channel_id;
+        let member = if state.is_space_line_epoch(pending.epoch.epoch_id) {
+            state.membership(local)
+        } else {
+            state.channel_lane_basis(line, local)
+        };
+        let authority = app.scoped_rooms().local_account_authority(room);
+        let active = match authority {
+            Ok(authority) => hub_viewbase::served_devices(
+                authority.current_manifest(),
+                authority.governance_envelopes(),
+            )
+            .iter()
+            .any(|entry| {
+                entry.device_id == device.device_id()
+                    && entry.device_generation == device.generation()
+            }),
+            Err(ScopedRoomError::AuthorityUnavailable { .. }) => false,
+            Err(other) => return Err(other.into()),
+        };
+        if valid.is_none() || member.is_none() || !active || attempts >= 3 {
+            release_bundle_request(peer, hash);
+            continue;
+        }
+        let index = match pending.header.as_ref() {
+            None => 0,
+            Some(header) => match header.chunk_for(device.device_id()) {
+                Some(index) => u16::try_from(index + 1)
+                    .map_err(|_| ScopedSyncError::Protocol("bundle part index overflow"))?,
+                None => {
+                    release_bundle_request(peer, hash);
+                    continue;
+                }
+            },
+        };
+        let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![index])?;
+        let accepted = queue.enqueue_bulk(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
+        })?;
+        // A refused queue advances neither attempt nor request phase. Only
+        // its wake time moves, preventing a busy loop against backpressure.
+        peer.bundle_due.remove(&(due, hash));
+        if accepted {
+            schedule_bundle_retry(peer, hash, now, attempts + 1);
+        } else {
+            let due = now + Duration::from_secs(1);
+            peer.bundle_retries.insert(hash, (due, attempts));
+            peer.bundle_due.insert((due, hash));
         }
     }
-    Ok(())
+    refill_bundle_headers(app, room, queue, peer, now)
 }
 
 fn request_admitted_bundle_headers(
@@ -8615,6 +8803,8 @@ fn request_admitted_bundle_headers(
     {
         return Ok(());
     }
+    peer.bundle_scan_after = None;
+    peer.bundle_refill_due = Some(tokio::time::Instant::now());
     let state = governance::state(app, room)?;
     for admitted in &report.newly_admitted {
         if admitted.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY {
@@ -8660,10 +8850,20 @@ fn receive_own_bundle_part(
     let Some((epoch, action, grantor)) =
         super::key_bundle::pending_epoch(app, room, hash, pending)?
     else {
-        peer.bundle_headers.remove(&hash);
+        release_bundle_request(peer, hash);
+        refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())?;
         return Ok(());
     };
     if index == 0 {
+        // A repeated header is not progress and must not keep an unavailable
+        // chunk's slot alive forever by resetting its retry deadline.
+        if peer
+            .bundle_headers
+            .get(&hash)
+            .is_some_and(|pending| pending.header.is_some())
+        {
+            return Ok(());
+        }
         let Ok(header) = decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(bytes)
         else {
             return Ok(());
@@ -8672,7 +8872,8 @@ fn receive_own_bundle_part(
             return Ok(());
         }
         let Some(chunk) = header.chunk_for(device.device_id()) else {
-            peer.bundle_headers.remove(&hash);
+            release_bundle_request(peer, hash);
+            refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())?;
             return Ok(());
         };
         let part = u16::try_from(chunk + 1)
@@ -8684,6 +8885,7 @@ fn receive_own_bundle_part(
         })? {
             if let Some(pending) = peer.bundle_headers.get_mut(&hash) {
                 pending.header = Some(header);
+                schedule_bundle_retry(peer, hash, tokio::time::Instant::now(), 0);
             }
         }
         return Ok(());
@@ -8728,7 +8930,8 @@ fn receive_own_bundle_part(
     // HPKE and key commitment were checked against the effective ORIGINAL,
     // not merely a transport receipt. The resolver rechecks ORIGINAL before
     // any cached key is used; stored ciphertext also survives restart.
-    peer.bundle_headers.remove(&hash);
+    release_bundle_request(peer, hash);
+    refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())?;
     Ok(())
 }
 
@@ -8746,6 +8949,22 @@ impl BundleReadProbe {
         queue: &WriterQueue,
     ) -> Result<(), ScopedSyncError> {
         request_current_bundle_headers(app, room, queue, &mut self.0)
+    }
+    pub(super) fn retry_due(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        device: &DeviceKeyBundle,
+        queue: &WriterQueue,
+        now: tokio::time::Instant,
+    ) -> Result<(), ScopedSyncError> {
+        drive_bundle_due(app, room, device, queue, &mut self.0, now)
+    }
+    pub(super) fn next_due(&self) -> Option<tokio::time::Instant> {
+        next_bundle_due(&self.0)
+    }
+    pub(super) fn pending_count(&self) -> usize {
+        self.0.bundle_headers.len()
     }
     pub(super) fn receive(
         &mut self,
