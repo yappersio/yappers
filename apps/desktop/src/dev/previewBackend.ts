@@ -29,6 +29,7 @@ import { installPreviewControls } from "./previewControls";
 import { seedPreviewFullQuality, seedPreviewLook } from "./previewLook";
 import { seedMockupLocalState } from "./previewMockupSeed";
 import { parsePreviewUrl } from "./previewUrl";
+import { installReactTimingRetention } from "./reactTimingRetention";
 
 /**
  * The account activation navigates the product router to `/home` with the
@@ -118,6 +119,7 @@ async function runCatalogueSteps(
 
 /** Installs the preview; returns whether `main.tsx` should still mount the desktop app itself. */
 export function installPreview(root: HTMLElement): boolean {
+  installReactTimingRetention();
   const params = parsePreviewUrl(window.location.search);
 
   if (params.locale !== null) writeLocalePreference(params.locale);

@@ -3,14 +3,19 @@ import { chromium } from 'playwright-core';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-const out = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
-  '../preview/out/hardening-2026-10-08/image-release-canary');
+const argument = (key, fallback) => {
+  const index = process.argv.indexOf(key);
+  return index < 0 ? fallback : process.argv[index + 1];
+};
+const origin = `http://127.0.0.1:${argument('--port', '5175')}/`;
+const out = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../preview/out',
+  argument('--out', 'hardening-2026-10-08/image-release-canary'));
 await mkdir(out, { recursive: true });
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
 const context = await browser.newContext();
 const page = await context.newPage(), errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
-await page.route('http://127.0.0.1:5175/', (route) => route.fulfill({
+await page.route(origin, (route) => route.fulfill({
   contentType: 'text/html', body: '<!doctype html><title>Owned image release canary</title>' }));
 const client = await context.newCDPSession(page);
 await client.send('HeapProfiler.enable');
@@ -37,7 +42,7 @@ async function sample(name) {
   samples.push({ name, groups: counts, dom });
 }
 try {
-  await page.goto('http://127.0.0.1:5175/');
+  await page.goto(origin);
   await page.evaluate(() => {
     const ImageFactory = window.Image;
     window.__IMAGE_RELEASE__ = { phase: 'setup', weak: [] };
@@ -78,7 +83,7 @@ try {
   finally { client.off('HeapProfiler.addHeapSnapshotChunk', handle); }
   await writeFile(path.join(out, 'released-images.heapsnapshot'), chunks.join(''));
   await writeFile(path.join(out, 'report.json'), JSON.stringify({
-    source: 'immutable5175/7acb', actualProducers: ['decodeArtworkSource/release', 'rasterizeSvg/bitmap.close'],
+    source: argument('--source-hash', 'unspecified'), actualProducers: ['decodeArtworkSource/release', 'rasterizeSvg/bitmap.close'],
     perPhase: 20, samples, errors, scope: 'Owned blank browser page only; no hour or application instance mutated.',
     retainedInstrumentation: 'Only WeakRefs and numeric metadata; no strong image/bitmap references.'
   }, null, 2) + '\n');
