@@ -25,6 +25,7 @@ mod provider;
 mod provider_tests;
 
 pub mod device;
+pub mod dm_typing;
 pub mod endpoint_secret;
 pub mod entropy;
 pub mod envelope;
@@ -32,6 +33,7 @@ pub mod error;
 pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
+pub mod local_history;
 pub mod local_message;
 pub mod outbox_payload;
 pub mod pairing;

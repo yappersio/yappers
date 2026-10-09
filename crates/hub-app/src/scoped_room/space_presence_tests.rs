@@ -1600,3 +1600,83 @@ async fn presence_ignores_left_spaces_before_taking_thirty_two() {
     assert!(row.visibility_known, "the live Space is read");
     assert_eq!(row.last_seen_ms, Some(at));
 }
+
+/// A signed foreign state received during the cold answer window is retained,
+/// not forwarded. A later warm neighbour must learn it without a renewal or
+/// full snapshot request. This sparse topology has no source-to-late edge.
+#[tokio::test(start_paused = true)]
+async fn a_warm_new_neighbour_fetches_verified_foreign_presence_before_renewal() {
+    let relay = TestAccount::create("presence-catchup-relay").await;
+    let source = TestAccount::create("presence-catchup-source").await;
+    let late = TestAccount::create("presence-catchup-late").await;
+    let room_id = space_with_members(&relay, &[&source, &late], 1_000);
+    let network = MemoryNetwork::new();
+    let mut first = ManualPeer::connect(&network, &source, &relay, room_id, (31, 32)).await;
+    first.start(presence_request(room_id)).await;
+    assert!(
+        first
+            .next_frame(LIVE_BOUND, |frame| matches!(
+                frame,
+                RoomScopedFrameKind::PresenceRequest { .. }
+            )
+            .then_some(()))
+            .await
+            .is_some()
+    );
+    let original = signed_state(&source, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    first
+        .write(presence_states(room_id, vec![original.clone()]))
+        .await;
+    assert!(
+        eventually(LIVE_BOUND, || shows_online(
+            &relay,
+            room_id,
+            source.account_id()
+        ))
+        .await
+    );
+    let started = tokio::time::Instant::now();
+    let mut neighbour = ManualPeer::connect(&network, &late, &relay, room_id, (33, 34)).await;
+    let own = signed_state(&late, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    neighbour.start(presence_states(room_id, vec![own])).await;
+    let id = hub_core::presence_state::derive_presence_gossip_id(&original).unwrap();
+    let round = neighbour
+        .next_frame(LIVE_BOUND, |frame| match frame {
+            RoomScopedFrameKind::PresenceIHave { announcements, .. } => announcements
+                .as_slice()
+                .iter()
+                .find(|entry| entry.operation_id == id)
+                .map(|entry| entry.round),
+            _ => None,
+        })
+        .await
+        .expect("warm neighbour receives the foreign-state id before renewal");
+    neighbour
+        .write(RoomScopedFrameKind::PresenceGraft {
+            topic: space_topic(room_id),
+            state_id: Some(id),
+            round,
+        })
+        .await;
+    let fetched = neighbour
+        .next_frame(LIVE_BOUND, |frame| match frame {
+            RoomScopedFrameKind::PresencePush { entries, .. } => entries
+                .as_slice()
+                .iter()
+                .find(|entry| entry.state.unsigned.account_id == source.account_id())
+                .map(|entry| entry.state.clone()),
+            _ => None,
+        })
+        .await
+        .expect("the relay answers with the original signed foreign state");
+    assert_eq!(fetched, original);
+    hub_crypto::verify_presence_state_signature(source.device.signing_key().public_key(), &fetched)
+        .expect("the forwarded original verifies under the actual active source device key");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        fetched.unsigned.sequence, 1,
+        "no renewal can satisfy catch-up"
+    );
+    neighbour.stop().await;
+    first.stop().await;
+}

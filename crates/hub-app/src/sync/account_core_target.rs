@@ -53,6 +53,49 @@ impl AccountCoreTarget {
     }
 }
 
+/// Local refusal until higher-generation recovery and durable CAS are complete.
+/// This does not advertise AL6 or grant a staged candidate live authority.
+#[derive(Debug, thiserror::Error)]
+pub enum AccountCoreAuthoringError {
+    #[error("verified account-core target is unavailable")]
+    InvalidTarget,
+    #[error("account-core generation {generation} authoring is not activated")]
+    GenerationUnavailable { generation: u32 },
+    #[error("staged account-core evidence does not authorize a live write")]
+    StagedTarget,
+}
+
+impl AccountCoreTarget {
+    pub(crate) fn authoring_descriptor(
+        &self,
+    ) -> Result<AccountDocumentDescriptor, AccountCoreAuthoringError> {
+        if !matches!(
+            self.binding,
+            AccountCoreTargetBinding::AccountViewEvidence { .. }
+        ) {
+            return Err(AccountCoreAuthoringError::StagedTarget);
+        }
+        if self.generation() != 1 {
+            return Err(AccountCoreAuthoringError::GenerationUnavailable {
+                generation: self.generation(),
+            });
+        }
+        Ok(self.descriptor.clone())
+    }
+}
+
+impl PreparedAccountViewPublication {
+    pub(crate) fn core_authoring_target(
+        &self,
+    ) -> Result<AccountCoreTarget, AccountCoreAuthoringError> {
+        let target = self
+            .core_generation_target()
+            .map_err(|_| AccountCoreAuthoringError::InvalidTarget)?;
+        target.authoring_descriptor()?;
+        Ok(target)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AccountCoreTargetError {
     #[error(transparent)]
@@ -214,6 +257,50 @@ mod tests {
         let prepared = app.prepare_rebuilt_account_view(account).unwrap();
         let target = prepared.core_generation_target().unwrap();
         assert_eq!(target.generation(), 1);
+        assert_eq!(
+            prepared
+                .core_authoring_target()
+                .unwrap()
+                .authoring_descriptor()
+                .unwrap(),
+            *target.descriptor()
+        );
+        let before = app
+            .store()
+            .documents()
+            .get(account, target.descriptor().document_id)
+            .unwrap();
+        let mut higher = target.clone();
+        higher.descriptor = AccountDocumentDescriptor::account_core_generation(account, 3).unwrap();
+        assert!(matches!(
+            higher.authoring_descriptor(),
+            Err(AccountCoreAuthoringError::GenerationUnavailable { generation: 3 })
+        ));
+        assert!(matches!(
+            app.recover_local_account_core_target(initialized.identity(), &higher),
+            Err(crate::AccountCoreRecoveryError::CoreAuthoring(
+                AccountCoreAuthoringError::GenerationUnavailable { generation: 3 }
+            ))
+        ));
+        assert_eq!(
+            app.store()
+                .documents()
+                .get(account, target.descriptor().document_id)
+                .unwrap(),
+            before
+        );
+        assert!(
+            app.store()
+                .documents()
+                .get(account, higher.descriptor().document_id)
+                .unwrap()
+                .is_none()
+        );
+        higher.binding = AccountCoreTargetBinding::StagedContainer { heads: Vec::new() };
+        assert!(matches!(
+            higher.authoring_descriptor(),
+            Err(AccountCoreAuthoringError::StagedTarget)
+        ));
         assert_eq!(
             target.descriptor(),
             &AccountDocumentDescriptor::account_core(account).unwrap()

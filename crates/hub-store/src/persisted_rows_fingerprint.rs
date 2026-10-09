@@ -1,0 +1,354 @@
+//! Immutable diagnostic fingerprint of every persisted table row, not physical
+//! redb allocator/header bytes. No database handles, keys or values are exposed.
+use crate::{Store, StoreError, schema};
+use redb::{
+    Key, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
+    TableHandle, Value,
+};
+use std::collections::BTreeSet;
+
+const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
+// Explicit byte-family inventory. Schema additions/type changes must update this
+// diagnostic, and cannot be silently treated as absent or skipped tables.
+const BYTE_TABLE_NAMES: [&str; 187] = [
+    "account_blocks",
+    "account_verified_signatures",
+    "account_view_checkpoints",
+    "audio_sessions",
+    "checkpoints",
+    "content_lease_contents",
+    "content_lease_expiries",
+    "content_leases",
+    "content_pins",
+    "content_provider_books",
+    "content_quarantines",
+    "device_routes",
+    "document_account_state",
+    "document_origin_descriptors",
+    "documents",
+    "governance",
+    "governance_frontier",
+    "governance_referenced",
+    "hub_card_current",
+    "hub_cards",
+    "inbox",
+    "inbox_compaction",
+    "inbox_processing",
+    "inbox_receipts",
+    "inbox_retention",
+    "inbox_usage",
+    "local_diagnostic_allocators",
+    "local_diagnostics",
+    "local_mailbox_route_grace",
+    "local_mailbox_routes",
+    "local_packet_activity",
+    "local_source_heads",
+    "local_source_log",
+    "local_source_prune_cursors",
+    "local_source_usage",
+    "mailbox_receipt_obligation_due",
+    "mailbox_receipt_obligation_expiry",
+    "mailbox_receipt_obligation_senders",
+    "mailbox_receipt_obligation_usage",
+    "mailbox_receipt_obligations",
+    "mailbox_terminal",
+    "manifest_candidate_state",
+    "manifest_candidates",
+    "manifest_state",
+    "manifests",
+    "message_archive_attachments",
+    "message_archive_conversation_usage",
+    "message_archive_conversations",
+    "message_archive_copied_order",
+    "message_archive_copied_tombstones",
+    "message_archive_cursors",
+    "message_archive_deliveries",
+    "message_archive_edits",
+    "message_archive_incoming_tips",
+    "message_archive_log",
+    "message_archive_log_meta",
+    "message_archive_pending",
+    "message_archive_pending_cleanup",
+    "message_archive_quarantine",
+    "message_archive_reactions",
+    "message_archive_records",
+    "message_archive_timeline",
+    "message_archive_tombstones",
+    "message_archive_usage",
+    "mirror_content_interests",
+    "mirror_room_interests",
+    "mirror_room_progress",
+    "outbox",
+    "outbox_attempts",
+    "outbox_receipts",
+    "outbox_revisions",
+    "outbox_terminal_index",
+    "own_account_backup_versions",
+    "packet_allocators",
+    "packet_nonces",
+    "packet_sequences",
+    "pairing_bootstrap_state",
+    "pairing_bootstraps",
+    "pairing_catch_up",
+    "parked_unknown",
+    "peer_governance_directory_usage",
+    "peer_governance_evidence",
+    "peer_governance_frontier",
+    "peer_governance_refresh",
+    "peer_governance_staging",
+    "peer_governance_usage",
+    "peer_sync_states",
+    "pending_account_restore",
+    "physical_blob_gc_claims",
+    "physical_blob_leases",
+    "physical_blob_owners",
+    "physical_blob_records",
+    "physical_owner_locators",
+    "profile_cache",
+    "profile_card_publications",
+    "profile_search_index",
+    "receipt_allocators",
+    "relationship_directory_usage",
+    "relationship_event_publication",
+    "relationship_events",
+    "relationship_inbound_order",
+    "relationship_inbound_order_peers",
+    "relationship_lane_index",
+    "relationship_lane_quarantine",
+    "relationship_lane_reduction",
+    "relationship_peer_reservations",
+    "relationship_publication",
+    "relationship_quarantine_frontier",
+    "relationship_retirement_usage",
+    "relationship_retirements",
+    "relationship_selector_quarantine",
+    "relationship_staging",
+    "relationship_usage",
+    "replay",
+    "replay_bindings",
+    "replay_usage",
+    "room_scoped_admission_heads",
+    "room_scoped_admission_objects",
+    "room_scoped_admission_scopes",
+    "room_scoped_attachment_refs",
+    "room_scoped_author_chain_tips",
+    "room_scoped_backfill_cursors",
+    "room_scoped_chain_positions",
+    "room_scoped_chain_touches",
+    "room_scoped_chains",
+    "room_scoped_checkpoint_accepted",
+    "room_scoped_checkpoint_tips",
+    "room_scoped_content",
+    "room_scoped_decrypt_queue",
+    "room_scoped_delivery_watermarks",
+    "room_scoped_durable_document_index",
+    "room_scoped_durable_documents",
+    "room_scoped_durable_operations",
+    "room_scoped_epoch_content",
+    "room_scoped_fallout",
+    "room_scoped_fingerprints",
+    "room_scoped_gov_attestations",
+    "room_scoped_gov_chains",
+    "room_scoped_gov_checkpoints",
+    "room_scoped_gov_dependents",
+    "room_scoped_gov_frontiers",
+    "room_scoped_gov_member_counts",
+    "room_scoped_gov_positions",
+    "room_scoped_gov_records",
+    "room_scoped_gov_stubs",
+    "room_scoped_gov_subjects",
+    "room_scoped_held_chains",
+    "room_scoped_history_window",
+    "room_scoped_index_meta",
+    "room_scoped_join_requests",
+    "room_scoped_key_bundles",
+    "room_scoped_key_grants",
+    "room_scoped_key_history_grants",
+    "room_scoped_key_parts",
+    "room_scoped_lane_anchors",
+    "room_scoped_lane_floors",
+    "room_scoped_lanes",
+    "room_scoped_last_seen",
+    "room_scoped_late_unread",
+    "room_scoped_loss_snapshots",
+    "room_scoped_member_names",
+    "room_scoped_member_profiles",
+    "room_scoped_mentions",
+    "room_scoped_message_ids",
+    "room_scoped_message_payload_refs",
+    "room_scoped_messages",
+    "room_scoped_objectless",
+    "room_scoped_reaction_cache",
+    "room_scoped_reaction_chips",
+    "room_scoped_reaction_winners",
+    "room_scoped_read_markers",
+    "room_scoped_refusals",
+    "room_scoped_room_origin",
+    "room_scoped_seal_recipients",
+    "room_scoped_timeline",
+    "room_scoped_touches",
+    "room_scoped_unread_counters",
+    "room_support_documents",
+    "room_support_markers",
+    "room_support_operations",
+    "room_support_pages",
+    "room_support_selectors",
+    "room_support_tree_branches",
+    "room_support_tree_leaves",
+    "stream_resume_state",
+    "stream_resume_tickets",
+    "stream_sessions",
+];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersistedRowsFingerprint {
+    pub table_count: usize,
+    pub row_count: u64,
+    pub digest: [u8; 32],
+}
+impl Store {
+    /// O(total persisted bytes), diagnostic/test use only: not a hot-path read or
+    /// authority proof. One read transaction supplies the entire consistent view.
+    /// Inventory/type mismatch is an error, never a partial "unchanged" result.
+    pub fn persisted_rows_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
+        let read = self.database().begin_read()?;
+        let actual: BTreeSet<String> = read
+            .list_tables()?
+            .map(|table| table.name().to_owned())
+            .collect();
+        let expected: BTreeSet<String> = schema::TABLE_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        if actual != expected {
+            return Err(StoreError::Corrupt(
+                "persisted-row fingerprint table inventory differs",
+            ));
+        }
+        let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
+        hasher.update(&(actual.len() as u64).to_be_bytes());
+        let mut row_count = 0_u64;
+        for name in &actual {
+            let rows = match name.as_str() {
+                "content_pin_usage" | "meta" => hash_table::<&str, u64>(&read, &mut hasher, name)?,
+                "content_resource_policy" | "outbox_usage" | "packet_evidence_usage" => {
+                    hash_table::<&str, &[u8]>(&read, &mut hasher, name)?
+                }
+                "account_evidence_revision"
+                | "document_recovery"
+                | "message_archive_clear_through_ms"
+                | "message_archive_copied_counts"
+                | "message_archive_own_floors"
+                | "message_archive_read_cursors"
+                | "message_archive_read_through_ms"
+                | "outbox_pending_routes"
+                | "peer_governance_room_recency"
+                | "room_scoped_admission_revision"
+                | "room_scoped_scope_revision" => {
+                    hash_table::<&[u8], u64>(&read, &mut hasher, name)?
+                }
+                known if BYTE_TABLE_NAMES.contains(&known) => {
+                    hash_table::<&[u8], &[u8]>(&read, &mut hasher, name)?
+                }
+                _ => {
+                    return Err(StoreError::Corrupt(
+                        "persisted-row fingerprint table type is unregistered",
+                    ));
+                }
+            };
+            row_count = row_count.checked_add(rows).ok_or(StoreError::Corrupt(
+                "persisted-row fingerprint count overflow",
+            ))?;
+        }
+        hasher.update(&row_count.to_be_bytes());
+        Ok(PersistedRowsFingerprint {
+            table_count: actual.len(),
+            row_count,
+            digest: *hasher.finalize().as_bytes(),
+        })
+    }
+}
+fn hash_table<K: Key + 'static, V: Value + 'static>(
+    read: &ReadTransaction,
+    hasher: &mut blake3::Hasher,
+    name: &str,
+) -> Result<u64, StoreError> {
+    hash_bytes(hasher, name.as_bytes());
+    let table = read.open_table(TableDefinition::<K, V>::new(name))?;
+    let expected_count = table.len()?;
+    hasher.update(&expected_count.to_be_bytes());
+    let mut count = 0_u64;
+    for row in table.iter()? {
+        let (key, value) = row?;
+        let key_value = key.value();
+        let value_value = value.value();
+        let key_bytes = K::as_bytes(&key_value);
+        let value_bytes = V::as_bytes(&value_value);
+        hash_bytes(hasher, key_bytes.as_ref());
+        hash_bytes(hasher, value_bytes.as_ref());
+        count = count.checked_add(1).ok_or(StoreError::Corrupt(
+            "persisted-row fingerprint count overflow",
+        ))?;
+    }
+    if count != expected_count {
+        return Err(StoreError::Corrupt(
+            "persisted-row fingerprint row count differs",
+        ));
+    }
+    Ok(count)
+}
+fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fingerprint_covers_exact_schema_inventory_and_all_typed_families() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let first = store.persisted_rows_fingerprint().unwrap();
+        assert_eq!(first.table_count, 203);
+        assert_eq!(first.table_count, schema::TABLE_NAMES.len());
+        assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::CONTENT_PIN_USAGE)
+            .unwrap()
+            .insert("test", 11)
+            .unwrap();
+        write
+            .open_table(schema::OUTBOX_USAGE)
+            .unwrap()
+            .insert("test", b"value".as_slice())
+            .unwrap();
+        write
+            .open_table(schema::ACCOUNT_EVIDENCE_REVISION)
+            .unwrap()
+            .insert(b"test".as_slice(), 12)
+            .unwrap();
+        write
+            .open_table(schema::ACCOUNT_BLOCKS)
+            .unwrap()
+            .insert(b"test".as_slice(), b"value".as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        let changed = store.persisted_rows_fingerprint().unwrap();
+        assert_ne!(changed.digest, first.digest);
+        assert_eq!(changed.row_count, first.row_count + 4);
+    }
+    #[test]
+    fn unknown_table_is_refused_instead_of_silently_omitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new(
+                "unregistered_test_table",
+            ))
+            .unwrap();
+        write.commit().unwrap();
+        assert!(store.persisted_rows_fingerprint().is_err());
+    }
+}

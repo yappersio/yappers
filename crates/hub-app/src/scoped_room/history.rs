@@ -100,3 +100,36 @@ impl ScopedRoomUseCases {
         Ok(state.history_policy())
     }
 }
+
+impl ScopedRoomUseCases {
+    /// Local fetch preference only; an existing Space without a row is All.
+    pub fn device_history_window(
+        &self,
+        room_id: RoomId,
+    ) -> Result<hub_store::RoomScopedHistoryWindow, ScopedRoomError> {
+        let account = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(account) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: account,
+            });
+        }
+        Ok(self.app.store().room_scoped_history_window(room_id)?)
+    }
+    /// Explicit selection never changes authority/floors and never sends
+    /// a join request. FROM_GRANT entitlement remains a stricter fetch gate.
+    pub fn set_device_history_window(
+        &self,
+        room_id: RoomId,
+        choice: hub_store::RoomScopedHistoryChoice,
+        now_ms: u64,
+    ) -> Result<hub_store::RoomScopedHistoryWindow, ScopedRoomError> {
+        let _ = self.device_history_window(room_id)?;
+        let window = hub_store::RoomScopedHistoryWindow::at(choice, now_ms);
+        self.app
+            .store()
+            .put_room_scoped_history_window(room_id, window)?;
+        Ok(window)
+    }
+}

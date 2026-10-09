@@ -111,6 +111,29 @@ impl<K, V> Sharded<K, V> {
 }
 
 impl<K: ShardKey, V> Sharded<K, V> {
+    /// Ascending continuation without wrapping or walking entries before `after`.
+    /// Seek once within its shard, then inspect only the remaining shard headers.
+    pub(super) fn range_after(&self, after: Option<K>) -> impl Iterator<Item = (&K, &V)> + '_ {
+        use std::ops::Bound;
+        let index = after.as_ref().map_or(0, ShardKey::shard);
+        let first = self.shards[index]
+            .as_ref()
+            .map(|shard| {
+                shard.range((
+                    after.map_or(Bound::Unbounded, Bound::Excluded),
+                    Bound::Unbounded,
+                ))
+            })
+            .into_iter()
+            .flatten();
+        first.chain(
+            self.shards[index + 1..]
+                .iter()
+                .flatten()
+                .flat_map(|shard| shard.iter()),
+        )
+    }
+
     /// Starts at `start` inclusively, ascending, then wraps once to smaller keys. The limit
     /// counts examined entries before a caller filters them. Range seeks skip the prefix
     /// without visiting it; at most the fixed 64 shard headers are inspected.
@@ -251,6 +274,31 @@ mod tests {
         sorted.sort();
         assert_eq!(keys, sorted);
         assert_eq!(map.get(&id(3, 2)), Some(&2));
+        assert_eq!(
+            map.range_after(None)
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            sorted
+        );
+        for after in [
+            id(0, 7),
+            id(3, 2),
+            id(3, 5),
+            id(127, 255),
+            id(255, 0),
+            id(255, 1),
+        ] {
+            assert_eq!(
+                map.range_after(Some(after))
+                    .map(|(key, _)| *key)
+                    .collect::<Vec<_>>(),
+                sorted
+                    .iter()
+                    .copied()
+                    .filter(|key| *key > after)
+                    .collect::<Vec<_>>(),
+            );
+        }
     }
 
     #[test]

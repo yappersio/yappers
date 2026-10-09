@@ -450,8 +450,8 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             .unwrap()
             .is_none()
     );
-    // R1 knows the reaction wire but cannot yet archive it. The authenticated
-    // sibling path must fail explicitly and retain its current durable cursor.
+    // Known reactions now enter the archive atomically. Direct admission does
+    // not advance a page cursor, and replay does not replace the same winner.
     let context = fixture.apps[0]
         .authorize_sync_peer(
             fixture.account,
@@ -497,8 +497,20 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             None
         )
         .await,
-        Err(DmHistoryError::ReactionArchiveUnavailable)
+        Ok(true)
     ));
+    assert!(
+        !admission::apply(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &context,
+            &reaction,
+            None
+        )
+        .await
+        .unwrap()
+    );
     assert_eq!(
         fixture.apps[0]
             .store()
@@ -1347,4 +1359,1401 @@ async fn send_delete_from_authenticated_sibling(
     stream.finish_request().unwrap();
     stream.recv_mut().read_to_end(0).await.unwrap();
     router.shutdown().await.unwrap();
+}
+
+fn copied_reaction(
+    target: DeliveryId,
+    reactor: AccountId,
+    source: u8,
+    time: u64,
+    present: bool,
+) -> hub_core::dm_history::DmHistoryReaction {
+    hub_core::dm_history::DmHistoryReaction {
+        target,
+        reactor,
+        reaction_delivery_id: DeliveryId::from_bytes([source; 16]),
+        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present,
+        reacted_at_ms: time,
+        ext: Default::default(),
+    }
+}
+#[tokio::test]
+async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cursor() {
+    let fixture = Fixture::new().await;
+    let target = fixture.message(1, 117, LocalMessageDirection::Outgoing);
+    let added = copied_reaction(target, fixture.peer, 118, 4000, true);
+    assert!(
+        fixture.apps[1]
+            .store()
+            .message_archive()
+            .admit_copied_reaction(
+                &fixture.devices[1],
+                fixture.account,
+                fixture.peer,
+                &added,
+                5000,
+                &mut Entropy(121)
+            )
+            .unwrap()
+    );
+    let remote_log = fixture.apps[1]
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .0;
+    assert!(fixture.sync().await.converged);
+    let cursor = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    assert!(cursor > 0);
+    let page = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_page(fixture.account, 0, 64, usize::MAX)
+        .unwrap();
+    let reaction = page
+        .entries
+        .iter()
+        .find_map(|entry| {
+            if let hub_store::MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(reaction.open(&fixture.devices[0]).unwrap().present);
+    assert!(reaction.open(&fixture.devices[1]).is_err());
+    let opened = fixture.apps[0]
+        .message_history()
+        .page(&fixture.devices[0], fixture.account, fixture.peer, None, 64)
+        .unwrap();
+    let target_message = opened
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == target)
+        .unwrap();
+    assert_eq!(
+        target_message.reactions,
+        vec![crate::ConversationReaction {
+            emoji: "👍".to_owned(),
+            reactors: vec![fixture.peer],
+        }]
+    );
+
+    assert!(fixture.sync().await.converged);
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        cursor
+    );
+    let removed = copied_reaction(target, fixture.peer, 119, 4001, false);
+    assert!(
+        fixture.apps[1]
+            .store()
+            .message_archive()
+            .admit_copied_reaction(
+                &fixture.devices[1],
+                fixture.account,
+                fixture.peer,
+                &removed,
+                5001,
+                &mut Entropy(122)
+            )
+            .unwrap()
+    );
+    assert!(fixture.sync().await.converged);
+    let next = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    assert!(next > cursor);
+    let page = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_page(fixture.account, 0, 64, usize::MAX)
+        .unwrap();
+    let reactions = page
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if let hub_store::MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reactions.len(), 1);
+    assert!(!reactions[0].open(&fixture.devices[0]).unwrap().present);
+    let opened = fixture.apps[0]
+        .message_history()
+        .page(&fixture.devices[0], fixture.account, fixture.peer, None, 64)
+        .unwrap();
+    assert!(
+        opened
+            .messages
+            .iter()
+            .find(|message| message.delivery_id == target)
+            .unwrap()
+            .reactions
+            .is_empty(),
+        "the real sibling removal updates the opened conversation DTO"
+    );
+
+    let context = fixture.apps[0]
+        .authorize_sync_peer(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        )
+        .unwrap();
+    let outsider = AccountId::from_bytes([98; 32]);
+    assert_ne!(outsider, fixture.account);
+    assert_ne!(outsider, fixture.peer);
+    let invalid = hub_core::dm_history::DmHistoryEntry::encode(
+        next + 1,
+        fixture.peer,
+        &hub_core::dm_history::DecodedDmHistoryEntry::Reaction(copied_reaction(
+            target, outsider, 120, 4002, true,
+        )),
+    )
+    .unwrap();
+    assert!(matches!(
+        admission::apply(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &context,
+            &invalid,
+            None
+        )
+        .await,
+        Err(DmHistoryError::InvalidPage)
+    ));
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        next
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn reaction_ciphertext_failure_during_real_sync_preserves_cursor_and_committed_original() {
+    let fixture = Fixture::new().await;
+    let target = fixture.message(1, 117, LocalMessageDirection::Outgoing);
+    assert!(fixture.sync().await.converged);
+    let remote_log = fixture.apps[1]
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap()
+        .0;
+    let cursor = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            remote_log,
+        )
+        .unwrap();
+    let old = copied_reaction(target, fixture.peer, 118, 4000, true);
+    // Deliberately seed this repository with another device's sealed row. The
+    // receiver's current authorized device must refuse it before consuming a page.
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .admit_copied_reaction(
+            &fixture.devices[1],
+            fixture.account,
+            fixture.peer,
+            &old,
+            5000,
+            &mut Entropy(121),
+        )
+        .unwrap();
+    let newer = copied_reaction(target, fixture.peer, 119, 4001, false);
+    fixture.apps[1]
+        .store()
+        .message_archive()
+        .admit_copied_reaction(
+            &fixture.devices[1],
+            fixture.account,
+            fixture.peer,
+            &newer,
+            5001,
+            &mut Entropy(122),
+        )
+        .unwrap();
+    assert!(fixture.try_sync().await.is_err());
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                remote_log
+            )
+            .unwrap(),
+        cursor
+    );
+    let page = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_page(fixture.account, 0, 64, usize::MAX)
+        .unwrap();
+    let reaction = page
+        .entries
+        .iter()
+        .find_map(|entry| {
+            if let hub_store::MessageArchiveHistoryEntry::Reaction { reaction, .. } = entry {
+                Some(reaction)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(reaction.delivery_id(), old.reaction_delivery_id);
+    assert!(reaction.open(&fixture.devices[0]).is_err());
+    assert!(reaction.open(&fixture.devices[1]).unwrap().present);
+    fixture.router.shutdown().await.unwrap();
+}
+
+async fn send_unknown_history_page(
+    fixture: &Fixture,
+    entry: hub_core::dm_history::DmHistoryEntry,
+    log_id: [u8; 16],
+) {
+    use hub_core::{
+        bounded::BoundedVec,
+        dm_history::{DmHistoryHello, DmHistoryPage, DmHistoryWant},
+        message::MessageType,
+        wire::WireVersion,
+    };
+    use hub_net::{HubDialer, read_frame, write_wire_body};
+    let router = HubRouterBuilder::new(fixture.endpoints[0].clone())
+        .accept_handler(
+            HubProtocol::DmHistory,
+            DmHistoryHandler::new(
+                Arc::clone(&fixture.apps[0]),
+                fixture.identities[0],
+                Arc::clone(&fixture.devices[0]),
+                DmHistorySessionConfig::production(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DmHistory)
+        .connect(&fixture.endpoints[1], router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    let deadline = std::time::Duration::from_secs(10);
+    write_wire_body(
+        stream.send_mut(),
+        &DmHistoryHello {
+            version: WireVersion::new(),
+            log_id,
+            head_seq: entry.seq,
+            ext: Default::default(),
+        },
+        deadline,
+    )
+    .await
+    .unwrap();
+    let hello: DmHistoryHello =
+        read_frame(stream.recv_mut(), &[MessageType::DmHistoryHello], deadline)
+            .await
+            .unwrap()
+            .decode()
+            .unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DmHistoryWant {
+            version: WireVersion::new(),
+            log_id: hello.log_id,
+            after_seq: hello.head_seq,
+            max_entries: 64,
+            ext: Default::default(),
+        },
+        deadline,
+    )
+    .await
+    .unwrap();
+    let mut answered = false;
+    let mut received = false;
+    while !(answered && received) {
+        let frame = read_frame(
+            stream.recv_mut(),
+            &[MessageType::DmHistoryWant, MessageType::DmHistoryPage],
+            deadline,
+        )
+        .await
+        .unwrap();
+        match frame.header().message_type() {
+            MessageType::DmHistoryWant => {
+                let want: DmHistoryWant = frame.decode().unwrap();
+                assert_eq!(want.after_seq, 0);
+                write_wire_body(
+                    stream.send_mut(),
+                    &DmHistoryPage {
+                        version: WireVersion::new(),
+                        log_id,
+                        entries: BoundedVec::new(vec![entry.clone()]).unwrap(),
+                        next_seq: entry.seq,
+                        head_seq: entry.seq,
+                        ext: Default::default(),
+                    },
+                    deadline,
+                )
+                .await
+                .unwrap();
+                answered = true;
+            }
+            MessageType::DmHistoryPage => received = true,
+            _ => unreachable!(),
+        }
+    }
+    stream.finish_request().unwrap();
+    stream.recv_mut().read_to_end(0).await.unwrap();
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn real_unknown_history_page_parks_exact_sealed_bytes_then_restart_replays_legacy_known_kind()
+{
+    use hub_core::{
+        bounded::BoundedBytes,
+        dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryEntryKind},
+    };
+    use hub_crypto::local_history::{LocalHistoryScope, SealedLocalHistory};
+    use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
+    let fixture = Fixture::new().await;
+    let log = [211; 16];
+    let unknown = DmHistoryEntry {
+        seq: 1,
+        peer: fixture.peer,
+        kind: postcard::from_bytes::<DmHistoryEntryKind>(&[9]).unwrap(),
+        payload: BoundedBytes::new(b"future-history-payload-exact".to_vec()).unwrap(),
+    };
+    send_unknown_history_page(&fixture, unknown.clone(), log).await;
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(fixture.account, fixture.devices[1].device_id(), 1, log)
+            .unwrap(),
+        1
+    );
+    let rows = fixture.apps[0]
+        .store()
+        .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].format_level, hub_core::FORMAT_LEVEL);
+    assert!(
+        !rows[0]
+            .bytes
+            .windows(unknown.payload.as_slice().len())
+            .any(|bytes| bytes == unknown.payload.as_slice())
+    );
+    let sealed = SealedLocalHistory::decode(&rows[0].bytes).unwrap();
+    assert_eq!(sealed.open(&fixture.devices[0]).unwrap(), unknown);
+    assert!(sealed.open(&fixture.devices[1]).is_err());
+    // Simulate the real FORMAT1 -> FORMAT2 seam: the now-known kind six was
+    // encrypted by an older reader. No new kind or wire id is invented.
+    let target = fixture.message(0, 117, LocalMessageDirection::Outgoing);
+    let known = DmHistoryEntry::encode(
+        2,
+        fixture.peer,
+        &DecodedDmHistoryEntry::Reaction(copied_reaction(target, fixture.peer, 118, 4000, true)),
+    )
+    .unwrap();
+    let scope = LocalHistoryScope {
+        account: fixture.account,
+        local_device: fixture.devices[0].device_id(),
+        local_generation: 1,
+        sibling_device: fixture.devices[1].device_id(),
+        sibling_generation: 1,
+        sibling_endpoint: IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        log_id: log,
+        seq: 2,
+        peer: fixture.peer,
+    };
+    let prepared = PreparedParkedHistory::new(
+        &fixture.devices[0],
+        scope,
+        &known,
+        5000,
+        1,
+        &mut Entropy(221),
+    )
+    .unwrap();
+    let legacy_unknown = DmHistoryEntry {
+        seq: 3,
+        ..unknown.clone()
+    };
+    let prepared_unknown = PreparedParkedHistory::new(
+        &fixture.devices[0],
+        LocalHistoryScope { seq: 3, ..scope },
+        &legacy_unknown,
+        5001,
+        1,
+        &mut Entropy(222),
+    )
+    .unwrap();
+    fixture.apps[0]
+        .store()
+        .park_history_and_record_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            log,
+            3,
+            &fixture.identities[0],
+            &fixture.apps[0]
+                .validated_sync_frontier(
+                    &fixture.apps[0]
+                        .authorize_sync_peer(
+                            fixture.account,
+                            fixture.devices[1].device_id(),
+                            1,
+                            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+                        )
+                        .unwrap(),
+                )
+                .unwrap(),
+            vec![prepared, prepared_unknown],
+        )
+        .unwrap();
+    let mut expected_remaining = fixture.apps[0]
+        .store()
+        .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+        .unwrap()
+        .into_iter()
+        .filter(|row| SealedLocalHistory::decode(&row.bytes).unwrap().scope().seq != 2)
+        .collect::<Vec<_>>();
+    for row in &mut expected_remaining {
+        row.format_level = hub_core::FORMAT_LEVEL;
+    }
+    let Fixture {
+        _dirs: dirs,
+        router,
+        apps,
+        devices,
+        identities,
+        account,
+        peer,
+        ..
+    } = fixture;
+    router.shutdown().await.unwrap();
+    drop(apps);
+    let receiver = Arc::new(HubApp::open(Some(dirs[0].path())).unwrap());
+    let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
+    receiver
+        .rebuild_account(
+            account,
+            &[descriptor.body],
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    receiver.rebuild_account_view(account).unwrap();
+    super::parked::replay_parked_history(&receiver, identities[0], &devices[0])
+        .await
+        .unwrap();
+    let remaining = receiver
+        .store()
+        .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, peer)
+        .unwrap();
+    assert_eq!(
+        remaining, expected_remaining,
+        "current and older unknown ciphertexts remain byte-for-byte; only the older format is raised"
+    );
+    assert_eq!(
+        receiver
+            .store()
+            .message_archive()
+            .history_cursor(account, devices[1].device_id(), 1, log)
+            .unwrap(),
+        3
+    );
+    let opened = receiver
+        .message_history()
+        .page(&devices[0], account, peer, None, 64)
+        .unwrap();
+    assert_eq!(
+        opened
+            .messages
+            .iter()
+            .find(|m| m.delivery_id == target)
+            .unwrap()
+            .reactions,
+        vec![crate::ConversationReaction {
+            emoji: "👍".to_owned(),
+            reactors: vec![peer]
+        }]
+    );
+    let head = receiver.store().message_archive().history_log().unwrap();
+    super::parked::replay_parked_history(&receiver, identities[0], &devices[0])
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver.store().message_archive().history_log().unwrap(),
+        head,
+        "settled known entry never replays twice"
+    );
+    assert_eq!(
+        receiver
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, peer)
+            .unwrap(),
+        expected_remaining
+    );
+}
+
+#[tokio::test]
+async fn parked_history_refused_source_and_changed_device_preserve_original_and_cursor() {
+    use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryRead};
+    use hub_crypto::local_history::LocalHistoryScope;
+    use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
+    let fixture = Fixture::new().await;
+    let log = [222; 16];
+    let entry = DmHistoryEntry::encode(
+        1,
+        fixture.peer,
+        &DecodedDmHistoryEntry::Read(DmHistoryRead {
+            through_created_at_ms: 1000,
+            ext: Default::default(),
+        }),
+    )
+    .unwrap();
+    let scope = LocalHistoryScope {
+        account: fixture.account,
+        local_device: fixture.devices[0].device_id(),
+        local_generation: 1,
+        sibling_device: fixture.devices[1].device_id(),
+        sibling_generation: 2,
+        sibling_endpoint: IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        log_id: log,
+        seq: 1,
+        peer: fixture.peer,
+    };
+    let prepared = PreparedParkedHistory::new(
+        &fixture.devices[0],
+        scope,
+        &entry,
+        5000,
+        1,
+        &mut Entropy(222),
+    )
+    .unwrap();
+    fixture.apps[0]
+        .store()
+        .park_history_and_record_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            2,
+            log,
+            1,
+            &fixture.identities[0],
+            &fixture.apps[0]
+                .validated_sync_frontier(
+                    &fixture.apps[0]
+                        .authorize_sync_peer(
+                            fixture.account,
+                            fixture.devices[1].device_id(),
+                            1,
+                            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+                        )
+                        .unwrap(),
+                )
+                .unwrap(),
+            vec![prepared],
+        )
+        .unwrap();
+    let rows = fixture.apps[0]
+        .store()
+        .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+        .unwrap();
+    assert!(
+        super::parked::replay_parked_history(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0]
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        super::parked::replay_parked_history(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[1]
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap(),
+        rows
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(fixture.account, fixture.devices[1].device_id(), 2, log)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_log()
+            .unwrap()
+            .1,
+        0
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parked_history_owned_replay_cancellation_joins_held_delete_lock_without_settling_original()
+{
+    use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryEntry};
+    use hub_crypto::local_history::LocalHistoryScope;
+    use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
+    let fixture = Fixture::new().await;
+    let target = fixture.message(0, 117, LocalMessageDirection::Outgoing);
+    let log = [223; 16];
+    let entry = DmHistoryEntry::encode(
+        1,
+        fixture.peer,
+        &DecodedDmHistoryEntry::Delete(DmHistoryDelete {
+            target,
+            deleted_at_ms: 4000,
+            ext: Default::default(),
+        }),
+    )
+    .unwrap();
+    let scope = LocalHistoryScope {
+        account: fixture.account,
+        local_device: fixture.devices[0].device_id(),
+        local_generation: 1,
+        sibling_device: fixture.devices[1].device_id(),
+        sibling_generation: 1,
+        sibling_endpoint: IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+        log_id: log,
+        seq: 1,
+        peer: fixture.peer,
+    };
+    let prepared = PreparedParkedHistory::new(
+        &fixture.devices[0],
+        scope,
+        &entry,
+        5000,
+        1,
+        &mut Entropy(223),
+    )
+    .unwrap();
+    fixture.apps[0]
+        .store()
+        .park_history_and_record_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            log,
+            1,
+            &fixture.identities[0],
+            &fixture.apps[0]
+                .validated_sync_frontier(
+                    &fixture.apps[0]
+                        .authorize_sync_peer(
+                            fixture.account,
+                            fixture.devices[1].device_id(),
+                            1,
+                            IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+                        )
+                        .unwrap(),
+                )
+                .unwrap(),
+            vec![prepared],
+        )
+        .unwrap();
+    let original = fixture.apps[0]
+        .store()
+        .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+        .unwrap();
+    let delivery_lock = fixture.apps[0].delivery_lock(target).unwrap();
+    let held = delivery_lock.lock().await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let worker = {
+        let app = Arc::clone(&fixture.apps[0]);
+        let device = Arc::clone(&fixture.devices[0]);
+        let identity = fixture.identities[0];
+        let stopped = cancel.clone();
+        let ready = Arc::clone(&ready);
+        tokio::spawn(async move {
+            super::parked::replay_with_cancel(&app, identity, &device, stopped, Some(ready)).await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), ready.notified())
+        .await
+        .unwrap();
+    cancel.cancel();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), worker)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(DmHistoryError::Cancelled)
+    ));
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap(),
+        original
+    );
+    assert!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, target)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .history_cursor(fixture.account, fixture.devices[1].device_id(), 1, log)
+            .unwrap(),
+        1
+    );
+    drop(held);
+    super::parked::replay_parked_history(
+        &fixture.apps[0],
+        fixture.identities[0],
+        &fixture.devices[0],
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .message(fixture.account, target)
+            .unwrap()
+            .is_none()
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
+// Preparation and App revalidation succeed; a real independent mutation then
+// wins before the final Store writer. No page/ciphertext/cursor is consumed.
+#[tokio::test]
+async fn parked_unknown_final_writer_rejects_real_revocation_or_identity_replacement() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        dm_history::{DmHistoryEntry, DmHistoryEntryKind},
+    };
+    use hub_crypto::local_history::LocalHistoryScope;
+    use hub_store::{MessageArchiveStoreError, ParkedUnknownCategory, PreparedParkedHistory};
+    for mutation in 0..2 {
+        let fixture = Fixture::new().await;
+        let target = fixture.message(0, 117, LocalMessageDirection::Outgoing);
+        let context = fixture.apps[0]
+            .authorize_sync_peer(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+            )
+            .unwrap();
+        let guard = fixture.apps[0].validated_sync_frontier(&context).unwrap();
+        let log = [224; 16];
+        let scope = LocalHistoryScope {
+            account: fixture.account,
+            local_device: fixture.devices[0].device_id(),
+            local_generation: 1,
+            sibling_device: fixture.devices[1].device_id(),
+            sibling_generation: 1,
+            sibling_endpoint: IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+            log_id: log,
+            seq: 1,
+            peer: fixture.peer,
+        };
+        let entry = DmHistoryEntry {
+            seq: 1,
+            peer: fixture.peer,
+            kind: postcard::from_bytes::<DmHistoryEntryKind>(&[9]).unwrap(),
+            payload: BoundedBytes::new(b"exact unknown prior original".to_vec()).unwrap(),
+        };
+        let old = PreparedParkedHistory::new(
+            &fixture.devices[0],
+            scope,
+            &entry,
+            5000,
+            1,
+            &mut Entropy(224),
+        )
+        .unwrap();
+        fixture.apps[0]
+            .store()
+            .park_history_and_record_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                log,
+                1,
+                &fixture.identities[0],
+                &guard,
+                vec![old],
+            )
+            .unwrap();
+        let originals = fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap();
+        let entry = DmHistoryEntry { seq: 2, ..entry };
+        let next = PreparedParkedHistory::new(
+            &fixture.devices[0],
+            LocalHistoryScope { seq: 2, ..scope },
+            &entry,
+            5001,
+            2,
+            &mut Entropy(225),
+        )
+        .unwrap();
+        authorization::revalidate(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            &context,
+        )
+        .unwrap();
+        let guard = fixture.apps[0].validated_sync_frontier(&context).unwrap();
+        let marker_path = fixture._dirs[0].path().join("identity.current");
+        let original_marker = std::fs::read(&marker_path).unwrap();
+        if mutation == 0 {
+            let root = AccountMnemonic::import(MNEMONIC)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let frontier = fixture.apps[0]
+                .store()
+                .governance()
+                .frontier(fixture.account)
+                .unwrap();
+            let revoked = root
+                .revoke_device(
+                    fixture.devices[1].device_id(),
+                    1,
+                    0,
+                    None,
+                    GovernanceRefs::new(frontier.clone()).unwrap(),
+                    1,
+                )
+                .unwrap();
+            fixture.apps[0]
+                .store()
+                .governance()
+                .append(&revoked, &frontier)
+                .unwrap();
+        } else {
+            // Another real installed same-account device marker replaces this
+            // one after preparation. No fabricated selector or marker encoding.
+            let replacement =
+                std::fs::read(fixture._dirs[1].path().join("identity.current")).unwrap();
+            assert_ne!(replacement, original_marker);
+            std::fs::write(&marker_path, replacement).unwrap();
+        }
+        assert!(matches!(
+            fixture.apps[0].store().park_history_and_record_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                log,
+                2,
+                &fixture.identities[0],
+                &guard,
+                vec![next]
+            ),
+            Err(MessageArchiveStoreError::PreparedStateChanged)
+        ));
+        assert_eq!(
+            fixture.apps[0]
+                .store()
+                .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+                .unwrap(),
+            originals
+        );
+        assert_eq!(
+            fixture.apps[0]
+                .store()
+                .message_archive()
+                .history_cursor(fixture.account, fixture.devices[1].device_id(), 1, log)
+                .unwrap(),
+            1
+        );
+        assert!(
+            fixture.apps[0]
+                .store()
+                .message_archive()
+                .message(fixture.account, target)
+                .unwrap()
+                .is_some(),
+            "known rows committed before the page remain replayable"
+        );
+        if mutation == 1 {
+            std::fs::write(marker_path, original_marker).unwrap();
+        }
+        fixture.router.shutdown().await.unwrap();
+    }
+}
+
+/// Real signed sibling provenance is independently corroborated per retained row.
+#[tokio::test]
+async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling_after_restart() {
+    use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryEntry};
+    use hub_crypto::local_history::LocalHistoryScope;
+    use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
+    for corrupt in [false, true] {
+        let fixture = Fixture::new().await;
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let sibling = DeviceKeyBundle::generate(1, &mut Entropy(150)).unwrap();
+        let endpoint = IrohEndpointSecret::from_bytes([62; 32]).endpoint_id();
+        let frontier = fixture.apps[0]
+            .store()
+            .governance()
+            .frontier(fixture.account)
+            .unwrap();
+        let authorized = root
+            .authorize_device(
+                &sibling,
+                endpoint,
+                MailboxInboxId::from_bytes([70; 32]),
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                1,
+            )
+            .unwrap();
+        fixture.apps[0]
+            .store()
+            .governance()
+            .append(&authorized, &frontier)
+            .unwrap();
+        let descriptor = AccountDocumentDescriptor::account_core(fixture.account).unwrap();
+        fixture.apps[0]
+            .rebuild_account(
+                fixture.account,
+                &[descriptor.body],
+                &ExternalContactEvidenceCatalog::empty(),
+            )
+            .unwrap();
+        fixture.apps[0]
+            .rebuild_account_view(fixture.account)
+            .unwrap();
+        assert_ne!(sibling.device_id(), fixture.devices[1].device_id());
+        let target = fixture.message(0, 119, LocalMessageDirection::Outgoing);
+        let old_log = [230; 16];
+        let current_log = [231; 16];
+        for (source, source_endpoint, log, at, marker) in [
+            (
+                fixture.devices[1].device_id(),
+                IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
+                old_log,
+                5000,
+                120,
+            ),
+            (sibling.device_id(), endpoint, current_log, 5001, 121),
+        ] {
+            let entry = DmHistoryEntry::encode(
+                1,
+                fixture.peer,
+                &DecodedDmHistoryEntry::Reaction(copied_reaction(
+                    target,
+                    fixture.peer,
+                    marker,
+                    4000 + u64::from(marker),
+                    true,
+                )),
+            )
+            .unwrap();
+            let prepared = PreparedParkedHistory::new(
+                &fixture.devices[0],
+                LocalHistoryScope {
+                    account: fixture.account,
+                    local_device: fixture.devices[0].device_id(),
+                    local_generation: 1,
+                    sibling_device: source,
+                    sibling_generation: 1,
+                    sibling_endpoint: source_endpoint,
+                    log_id: log,
+                    seq: 1,
+                    peer: fixture.peer,
+                },
+                &entry,
+                at,
+                1,
+                &mut Entropy(marker),
+            )
+            .unwrap();
+            let context = fixture.apps[0]
+                .authorize_sync_peer(fixture.account, source, 1, source_endpoint)
+                .unwrap();
+            fixture.apps[0]
+                .store()
+                .park_history_and_record_cursor(
+                    fixture.account,
+                    source,
+                    1,
+                    log,
+                    1,
+                    &fixture.identities[0],
+                    &fixture.apps[0].validated_sync_frontier(&context).unwrap(),
+                    vec![prepared],
+                )
+                .unwrap();
+        }
+        let mut originals = fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap();
+        assert_eq!(originals.len(), 2);
+        assert_eq!(originals[0].key.parked_at_ms, 5000);
+        if !corrupt {
+            let frontier = fixture.apps[0]
+                .store()
+                .governance()
+                .frontier(fixture.account)
+                .unwrap();
+            let revoked = root
+                .revoke_device(
+                    fixture.devices[1].device_id(),
+                    1,
+                    0,
+                    None,
+                    GovernanceRefs::new(frontier.clone()).unwrap(),
+                    2,
+                )
+                .unwrap();
+            fixture.apps[0]
+                .store()
+                .governance()
+                .append(&revoked, &frontier)
+                .unwrap();
+        }
+        let Fixture {
+            _dirs: dirs,
+            router,
+            apps,
+            devices,
+            identities,
+            account,
+            peer,
+            ..
+        } = fixture;
+        router.shutdown().await.unwrap();
+        drop(apps);
+        if corrupt {
+            // Keep the complete bounded wrapper/scope and damage only AEAD.
+            *originals[0].bytes.last_mut().unwrap() ^= 1;
+            let row = &originals[0];
+            let key = [
+                vec![2],
+                peer.as_bytes().to_vec(),
+                row.key.parked_at_ms.to_be_bytes().to_vec(),
+                row.key.item.to_vec(),
+            ]
+            .concat();
+            let value = [row.format_level.to_be_bytes().to_vec(), row.bytes.clone()].concat();
+            let database = redb::Database::open(dirs[0].path().join("hub.redb")).unwrap();
+            let write = database.begin_write().unwrap();
+            write
+                .open_table(redb::TableDefinition::<&[u8], &[u8]>::new("parked_unknown"))
+                .unwrap()
+                .insert(key.as_slice(), value.as_slice())
+                .unwrap();
+            write.commit().unwrap();
+            drop(database);
+        }
+        for _restart in 0..2 {
+            let app = Arc::new(HubApp::open(Some(dirs[0].path())).unwrap());
+            let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
+            app.rebuild_account(
+                account,
+                &[descriptor.body],
+                &ExternalContactEvidenceCatalog::empty(),
+            )
+            .unwrap();
+            app.rebuild_account_view(account).unwrap();
+            super::parked::replay_parked_history(&app, identities[0], &devices[0])
+                .await
+                .unwrap();
+            assert_eq!(
+                app.store()
+                    .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, peer)
+                    .unwrap(),
+                vec![originals[0].clone()],
+                "refused/corrupt original and FORMAT1 survive; independent current row settles"
+            );
+            for (source, log) in [
+                (devices[1].device_id(), old_log),
+                (sibling.device_id(), current_log),
+            ] {
+                assert_eq!(
+                    app.store()
+                        .message_archive()
+                        .history_cursor(account, source, 1, log)
+                        .unwrap(),
+                    1
+                );
+            }
+            let opened = app
+                .message_history()
+                .page(&devices[0], account, peer, None, 64)
+                .unwrap();
+            assert_eq!(
+                opened
+                    .messages
+                    .iter()
+                    .find(|m| m.delivery_id == target)
+                    .unwrap()
+                    .reactions,
+                vec![crate::ConversationReaction {
+                    emoji: "👍".to_owned(),
+                    reactors: vec![peer]
+                }]
+            );
+            let head = app.store().message_archive().history_log().unwrap();
+            super::parked::replay_parked_history(&app, identities[0], &devices[0])
+                .await
+                .unwrap();
+            assert_eq!(
+                app.store().message_archive().history_log().unwrap(),
+                head,
+                "the later valid sibling row is applied only once"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn parked_history_committed_change_notifies_even_when_source_changes_before_settlement() {
+    use hub_core::dm_history::{DecodedDmHistoryEntry, DmHistoryEntry};
+    use hub_crypto::local_history::LocalHistoryScope;
+    use hub_store::{ParkedUnknownCategory, PreparedParkedHistory};
+    for change_source in [false, true] {
+        let fixture = Fixture::new().await;
+        let target = fixture.message(0, 122, LocalMessageDirection::Outgoing);
+        let log = [232; 16];
+        let endpoint = IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes());
+        let entry = DmHistoryEntry::encode(
+            1,
+            fixture.peer,
+            &DecodedDmHistoryEntry::Reaction(copied_reaction(
+                target,
+                fixture.peer,
+                123,
+                4000,
+                true,
+            )),
+        )
+        .unwrap();
+        let prepared = PreparedParkedHistory::new(
+            &fixture.devices[0],
+            LocalHistoryScope {
+                account: fixture.account,
+                local_device: fixture.devices[0].device_id(),
+                local_generation: 1,
+                sibling_device: fixture.devices[1].device_id(),
+                sibling_generation: 1,
+                sibling_endpoint: endpoint,
+                log_id: log,
+                seq: 1,
+                peer: fixture.peer,
+            },
+            &entry,
+            5000,
+            1,
+            &mut Entropy(233),
+        )
+        .unwrap();
+        let context = fixture.apps[0]
+            .authorize_sync_peer(fixture.account, fixture.devices[1].device_id(), 1, endpoint)
+            .unwrap();
+        fixture.apps[0]
+            .store()
+            .park_history_and_record_cursor(
+                fixture.account,
+                fixture.devices[1].device_id(),
+                1,
+                log,
+                1,
+                &fixture.identities[0],
+                &fixture.apps[0].validated_sync_frontier(&context).unwrap(),
+                vec![prepared],
+            )
+            .unwrap();
+        let originals = fixture.apps[0]
+            .store()
+            .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+            .unwrap();
+        let before = fixture.apps[0]
+            .state_invalidations
+            .current_sequence()
+            .unwrap();
+        let mut notices = fixture.apps[0].subscribe_state_invalidations();
+        let account = fixture.account;
+        let sibling = fixture.devices[1].device_id();
+        let after_apply = Arc::new(move |app: &HubApp| {
+            if change_source {
+                let root = AccountMnemonic::import(MNEMONIC)
+                    .unwrap()
+                    .derive_root_signing_key()
+                    .unwrap();
+                let frontier = app.store().governance().frontier(account).unwrap();
+                let revoked = root
+                    .revoke_device(
+                        sibling,
+                        1,
+                        0,
+                        None,
+                        GovernanceRefs::new(frontier.clone()).unwrap(),
+                        1,
+                    )
+                    .unwrap();
+                app.store()
+                    .governance()
+                    .append(&revoked, &frontier)
+                    .unwrap();
+            }
+        });
+        super::parked::replay_with_after_apply_hook(
+            &fixture.apps[0],
+            fixture.identities[0],
+            &fixture.devices[0],
+            after_apply,
+        )
+        .await
+        .unwrap();
+        let history = notices
+            .try_recv()
+            .expect("durably changed data wakes history before source/CAS checks");
+        assert_eq!(history.account_id, account);
+        assert_eq!(history.sequence, before + 1);
+        assert_eq!(
+            history.scopes.as_slice(),
+            &[crate::StateInvalidationScope::DmHistory]
+        );
+        let conversation = notices
+            .try_recv()
+            .expect("exact conversation and activity wake after commit");
+        assert_eq!(conversation.account_id, account);
+        assert_eq!(conversation.sequence, before + 2);
+        assert_eq!(
+            conversation.scopes.as_slice(),
+            &[
+                crate::StateInvalidationScope::Conversation {
+                    peer_account_id: fixture.peer
+                },
+                crate::StateInvalidationScope::Activity,
+            ]
+        );
+        assert!(
+            matches!(
+                notices.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ),
+            "full settlement success does not emit the moved nudge twice"
+        );
+        assert_eq!(
+            fixture.apps[0].state_invalidations.current_sequence(),
+            Some(before + 2)
+        );
+        assert_eq!(
+            fixture.apps[0]
+                .store()
+                .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, fixture.peer)
+                .unwrap(),
+            if change_source { originals } else { Vec::new() }
+        );
+        assert_eq!(
+            fixture.apps[0]
+                .store()
+                .message_archive()
+                .history_cursor(account, sibling, 1, log)
+                .unwrap(),
+            1
+        );
+        let opened = fixture.apps[0]
+            .message_history()
+            .page(&fixture.devices[0], account, fixture.peer, None, 64)
+            .unwrap();
+        assert_eq!(
+            opened
+                .messages
+                .iter()
+                .find(|message| message.delivery_id == target)
+                .unwrap()
+                .reactions,
+            vec![crate::ConversationReaction {
+                emoji: "👍".to_owned(),
+                reactors: vec![fixture.peer]
+            }]
+        );
+        fixture.router.shutdown().await.unwrap();
+    }
 }

@@ -1315,6 +1315,13 @@ enum Judging {
 /// batch's own writes. `super::derived` writes this device's derived rows
 /// through it, in the batch that changes what they derive from.
 pub(super) struct Rows<'a> {
+    mirror: Option<(
+        &'a hub_store::MirrorCustodySourceSnapshot,
+        u64,
+        &'a std::cell::Cell<usize>,
+    )>,
+    // Captured from the unchanged IndexBatch room; conversion cannot retag it.
+    room_id: RoomId,
     /// The store's committed index, `None` for a rebuild from the stored
     /// operations alone.
     index: Option<&'a Store>,
@@ -1327,8 +1334,10 @@ pub(super) struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(store: &'a Store) -> Self {
+    fn new(store: &'a Store, room_id: RoomId) -> Self {
         Self {
+            room_id,
+            mirror: None,
             index: Some(store),
             snapshots: store,
             writes: BTreeMap::new(),
@@ -1339,10 +1348,10 @@ impl<'a> Rows<'a> {
     /// The rows of a rebuild: none of the committed index but this
     /// device's loss snapshots. Used by the test-only whole-room [`rebuild`]
     /// and by [`ensure_index_ready`]'s own production rebuild alike.
-    fn rebuilding(store: &'a Store) -> Self {
+    fn rebuilding(store: &'a Store, room_id: RoomId) -> Self {
         Self {
             index: None,
-            ..Self::new(store)
+            ..Self::new(store, room_id)
         }
     }
 
@@ -1358,6 +1367,20 @@ impl<'a> Rows<'a> {
     pub(super) fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
         if let Some(written) = self.writes.get(&(table, key.to_vec())) {
             return Ok(written.clone());
+        }
+        if let Some((source, setting, used)) = self.mirror {
+            let budget =
+                hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                    .checked_sub(used.get())
+                    .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+            let value = self
+                .snapshots
+                .mirror_index_get_bounded(source, setting, table, key, budget)
+                .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+            if let Some(value) = &value {
+                used.set(used.get() + key.len() + value.len());
+            }
+            return Ok(value);
         }
         match self.base_store(table) {
             Some(store) => Ok(store.room_scoped_index_get(table, key)?),
@@ -1376,13 +1399,27 @@ impl<'a> Rows<'a> {
         end: &[u8],
         limit: usize,
     ) -> Result<KeyValueRows, ScopedRoomError> {
-        let mut rows: BTreeMap<Vec<u8>, Vec<u8>> = match self.base_store(table) {
-            Some(store) => store
-                .room_scoped_index_range(table, start, end, limit)?
-                .into_iter()
-                .collect(),
-            None => BTreeMap::new(),
-        };
+        let mut rows: BTreeMap<Vec<u8>, Vec<u8>> =
+            if let Some((source, setting, used)) = self.mirror {
+                let budget =
+                    hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                        .checked_sub(used.get())
+                        .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+                let values = self
+                    .snapshots
+                    .mirror_index_range_bounded(source, setting, table, start, end, limit, budget)
+                    .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+                used.set(used.get() + values.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>());
+                values.into_iter().collect()
+            } else {
+                match self.base_store(table) {
+                    Some(store) => store
+                        .room_scoped_index_range(table, start, end, limit)?
+                        .into_iter()
+                        .collect(),
+                    None => BTreeMap::new(),
+                }
+            };
         let from = (table, start.to_vec());
         let to = (table, end.to_vec());
         for ((_, key), value) in self.writes.range(from..=to) {
@@ -1398,6 +1435,61 @@ impl<'a> Rows<'a> {
         Ok(rows.into_iter().take(limit).collect())
     }
 
+    /// Highest row under this batch's puts/deletes. One reverse point read
+    /// in the ordinary case; a deleted top refills rather than hiding the
+    /// next committed anchor. Never reads the whole lane-anchor history.
+    fn last(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, ScopedRoomError> {
+        if start > end {
+            return Ok(None);
+        }
+        let from = (table, start.to_vec());
+        let to = (table, end.to_vec());
+        let overlay = self
+            .writes
+            .range(from..=to)
+            .rev()
+            .find_map(|((_, key), value)| value.as_ref().map(|value| (key.clone(), value.clone())));
+        let Some(store) = self.base_store(table) else {
+            return Ok(overlay);
+        };
+        let mut ceiling = end.to_vec();
+        while ceiling.as_slice() >= start {
+            let mut rows = store.room_scoped_index_range_reverse(table, start, &ceiling, 1)?;
+            let Some((key, value)) = rows.pop() else {
+                return Ok(overlay);
+            };
+            if overlay
+                .as_ref()
+                .is_some_and(|(overlay_key, _)| overlay_key >= &key)
+            {
+                return Ok(overlay);
+            }
+            if !self.writes.contains_key(&(table, key.clone())) {
+                return Ok(Some((key, value)));
+            }
+            ceiling = key;
+            let mut decremented = false;
+            for byte in ceiling.iter_mut().rev() {
+                if *byte != 0 {
+                    *byte -= 1;
+                    decremented = true;
+                    break;
+                } else {
+                    *byte = 255;
+                }
+            }
+            if !decremented {
+                break;
+            }
+        }
+        Ok(overlay)
+    }
+
     pub(super) fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
         self.writes.insert((table, key.to_vec()), Some(value));
         self.written += 1;
@@ -1409,7 +1501,7 @@ impl<'a> Rows<'a> {
     }
 
     fn into_delta(self) -> RoomScopedIndexDelta {
-        let mut delta = RoomScopedIndexDelta::default();
+        let mut delta = RoomScopedIndexDelta::for_room(self.room_id);
         for ((table, key), value) in self.writes {
             match value {
                 Some(value) => delta.put(table, &key, &value),
@@ -1639,7 +1731,7 @@ impl<'a> IndexBatch<'a> {
         Self {
             app,
             room_id,
-            rows: Rows::new(app.store()),
+            rows: Rows::new(app.store(), room_id),
             judging: Judging::Admission,
             state: None,
             chains: BTreeMap::new(),
@@ -1681,6 +1773,27 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
         if let Some(operation) = self.stored.get(&operation_id) {
             return Ok(Some(operation.clone()));
+        }
+        if let Some((source, setting, used)) = self.rows.mirror {
+            let budget =
+                hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+                    .checked_sub(used.get())
+                    .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+            let value = self
+                .app
+                .store()
+                .mirror_key_grant_source_operation(
+                    source,
+                    setting,
+                    lane_scope,
+                    operation_id,
+                    budget,
+                )
+                .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+            if let Some((_, bytes)) = &value {
+                used.set(used.get() + bytes);
+            }
+            return Ok(value.map(|(operation, _)| operation));
         }
         Ok(self
             .app
@@ -2073,11 +2186,7 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<RoomChannelId, ScopedRoomError> {
         let channel = chain.lane.channel_id;
         let (start, end) = chain.positions(0, seq);
-        let in_force = self
-            .rows
-            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
-            .into_iter()
-            .last();
+        let in_force = self.rows.last(Table::LaneAnchors, &start, &end)?;
         let Some((_, value)) = in_force else {
             return Ok(state.channel_line(channel).unwrap_or(channel));
         };
@@ -2113,11 +2222,7 @@ impl<'a> IndexBatch<'a> {
             return Ok(true);
         };
         let (start, end) = chain.positions(0, seq);
-        let in_force = self
-            .rows
-            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
-            .into_iter()
-            .last();
+        let in_force = self.rows.last(Table::LaneAnchors, &start, &end)?;
         let Some((_, value)) = in_force else {
             return Ok(false);
         };
@@ -3577,7 +3682,7 @@ impl<'a> IndexBatch<'a> {
 
     /// Why an operation this device authors, judged as `row`, would not be
     /// shown, as the refusal authoring reports (see [`require_content`]).
-    fn require_shown(
+    pub(super) fn require_shown(
         &mut self,
         operation: &SignedRoomScopedOperation,
         row: &ContentRow,
@@ -4301,7 +4406,6 @@ pub(super) enum SealedKeyGrant {
 
 impl SealedKeyGrant {
     /// The account that sealed the key.
-    #[cfg(test)]
     pub(super) fn grantor_account_id(&self) -> AccountId {
         match self {
             Self::V1(grant) => grant.unsigned.aad.grantor_account_id,
@@ -4333,6 +4437,117 @@ struct CountedKeyRow {
     target_account_id: AccountId,
     target_device_id: DeviceId,
     target_device_generation: u32,
+}
+
+/// Fixed raw row selects a source only after exact recipient/device filtering.
+/// No authority, signature or key operation happens during this discovery.
+pub(super) fn mirror_grant_source(
+    row: &hub_store::MirrorKeyGrantRow,
+    state: &GovernanceState,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+) -> Result<Option<(RoomScopeId, RoomOperationId)>, ScopedRoomError> {
+    let value = KeyGrantValue::decode(row.value())?;
+    let mut input = RowReader(row.key());
+    let found_epoch = ChannelKeyEpochId::from_bytes(input.id()?);
+    let target_device = DeviceId::from_bytes(input.id()?);
+    let seal = RoomOperationId::from_bytes(input.id()?);
+    input.take(2)?;
+    input.finish()?;
+    if found_epoch != epoch || target_device != device {
+        return Err(corrupt());
+    }
+    if !value.seal_effective
+        || value.target_account_id != account
+        || value.target_device_generation != generation
+        || !state.incarnation_effective(value.target_account_id, value.recipient)
+    {
+        return Ok(None);
+    }
+    Ok(Some((value.lane_scope, seal)))
+}
+
+/// Reuses the exact canonical seal decoder and corroborates EVERY raw selector.
+/// The operation is subsequently signature-verified against captured authority.
+pub(super) fn mirror_grant_from_source(
+    row: &hub_store::MirrorKeyGrantRow,
+    state: &GovernanceState,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+    channel: RoomChannelId,
+    operation: &SignedRoomScopedOperation,
+) -> Result<CountedKeyGrant, ScopedRoomError> {
+    let Some((scope, seal)) = mirror_grant_source(row, state, epoch, account, device, generation)?
+    else {
+        return Err(corrupt());
+    };
+    if operation.unsigned.operation_id != seal
+        || derive_room_scope_id(&operation.unsigned.id_body.scope)? != scope
+        || operation.unsigned.id_body.scope.room_id != state.room_id()
+        || operation.unsigned.id_body.scope.channel_id != Some(channel)
+        || operation.unsigned.id_body.scope.kind != hub_core::room_scope::RoomScopeKind::WRITER_LANE
+    {
+        return Err(corrupt());
+    }
+    let value = KeyGrantValue::decode(row.value())?;
+    let index = usize::from(u16::from_be_bytes(
+        row.key()[96..98].try_into().map_err(|_| corrupt())?,
+    ));
+    let (actual_epoch, selectors) = sealed_grants(operation)?;
+    let selected = selectors.get(index).ok_or_else(corrupt)?;
+    if actual_epoch != epoch
+        || selected.recipient != value.recipient
+        || selected.target_account_id != value.target_account_id
+        || selected.target_device_id != device
+        || selected.target_device_generation != generation
+    {
+        return Err(corrupt());
+    }
+    let grant = if room_scoped_writer_action_kind(operation)
+        == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
+    {
+        let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+        let (group, device) = action
+            .groups
+            .as_slice()
+            .iter()
+            .flat_map(|group| {
+                group
+                    .devices
+                    .as_slice()
+                    .iter()
+                    .map(move |device| (group, device))
+            })
+            .nth(index)
+            .ok_or_else(corrupt)?;
+        SealedKeyGrant::V2 {
+            epoch_id: action.epoch_id,
+            grantor: keys_sealed_v2_grantor(operation),
+            group: group.clone(),
+            device: device.clone(),
+        }
+    } else {
+        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
+        SealedKeyGrant::V1(
+            action
+                .grants
+                .as_slice()
+                .get(index)
+                .ok_or_else(corrupt)?
+                .clone(),
+        )
+    };
+    Ok(CountedKeyGrant {
+        key: row.key().to_vec(),
+        target_account_id: account,
+        target_device_id: device,
+        target_device_generation: generation,
+        grant,
+    })
 }
 
 /// Every key-grant row of `epoch_id` whose grant counts in `state`, the
@@ -4408,6 +4623,21 @@ pub(super) fn counted_key_holders(
             )
         })
         .collect())
+}
+
+/// One affected account/device generation only, from indexed grant rows.
+/// Holder checks never read/decode the signed seal carrying the ciphertext.
+pub(super) fn counted_account_device_holds(
+    store: &Store,
+    state: &GovernanceState,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+) -> Result<bool, ScopedRoomError> {
+    Ok(counted_key_rows(store, state, epoch, Some(device))?
+        .iter()
+        .any(|row| row.target_account_id == account && row.target_device_generation == generation))
 }
 
 /// Every grant of `epoch_id` that counts in `state`, the room's governance
@@ -4812,6 +5042,48 @@ pub(super) fn shows_marks_in_history(
         && history.is_none_or(|history| history.shows(listed.created_at_ms)))
 }
 
+pub(super) struct MirrorMessageSelection {
+    pub scope: RoomScopeId,
+    pub create: RoomOperationId,
+    pub revision: RoomOperationId,
+    pub created_at_ms: u64,
+}
+impl ScopedRoomUseCases {
+    pub(super) fn mirror_message_selection<'a>(
+        &'a self,
+        source: &'a hub_store::MirrorCustodySourceSnapshot,
+        setting: u64,
+        state: Arc<GovernanceState>,
+        used: &'a std::cell::Cell<usize>,
+    ) -> Result<Option<MirrorMessageSelection>, ScopedRoomError> {
+        let target = source.target();
+        let mut batch = IndexBatch {
+            state: Some(state),
+            ..IndexBatch::new(&self.app, target.room_id)
+        };
+        batch.rows.mirror = Some((source, setting, used));
+        let Some(create) = batch.content(target.create_operation_id)? else {
+            return Ok(None);
+        };
+        if create.kind != ContentKind::Create || create.chain.lane.channel_id != target.channel_id {
+            return Ok(None);
+        }
+        let listed = batch.listing(target.create_operation_id, &create)?;
+        if !listed.shown || listed.deleted {
+            return Ok(None);
+        }
+        let message = batch.message(target.create_operation_id, &create)?;
+        Ok(Some(MirrorMessageSelection {
+            scope: create.chain.lane_scope,
+            create: target.create_operation_id,
+            revision: message
+                .edit
+                .map_or(target.create_operation_id, |(_, id)| id),
+            created_at_ms: listed.created_at_ms,
+        }))
+    }
+}
+
 /// One attachment origin this device stores with effect (ADR 0055 plan
 /// slice S46f, design section 7 "Attachments"): the writer lane it lies in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4826,6 +5098,37 @@ pub(super) struct IndexedAttachment {
 /// S46f, `room_scoped_lanes`): the lanes a loss's record in the channel
 /// states, read without folding any of their content. One range read of the
 /// channel's lane rows.
+pub(super) fn history_channel_lanes(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    limit: usize,
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let rows = store.room_scoped_index_prefix_bounded(
+        Table::Lanes,
+        topic.as_bytes(),
+        limit,
+        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
+    )?;
+    let mut lanes = Vec::new();
+    for (key, value) in rows {
+        let mut input = RowReader(&key);
+        input.id()?;
+        let account = AccountId::from_bytes(input.id()?);
+        let membership = RoomOperationId::from_bytes(input.id()?);
+        input.finish()?;
+        let expected = derive_room_scope_id(&super::authoring::writer_scope(
+            room_id, channel_id, account, membership,
+        ))?;
+        if value.as_slice() != expected.as_bytes().as_slice() {
+            return Err(corrupt());
+        }
+        lanes.push((account, membership));
+    }
+    Ok(lanes)
+}
+
 pub(super) fn channel_lanes(
     store: &Store,
     room_id: RoomId,
@@ -4859,6 +5162,45 @@ pub(super) fn channel_lanes(
 /// The attachment origin `origin_operation_id`, when this device stores it
 /// with effect: one point read of its content row. `None` for any other
 /// operation.
+pub(super) fn mirror_indexed_attachment(
+    app: &HubApp,
+    state: Arc<GovernanceState>,
+    source: &hub_store::MirrorCustodySourceSnapshot,
+    setting: u64,
+    used: &std::cell::Cell<usize>,
+) -> Result<Option<IndexedAttachment>, ScopedRoomError> {
+    let target = source.target();
+    let mut batch = IndexBatch {
+        state: Some(Arc::clone(&state)),
+        ..IndexBatch::new(app, target.room_id)
+    };
+    batch.rows.mirror = Some((source, setting, used));
+    let Some(row) = batch.content(target.origin_operation_id)? else {
+        return Ok(None);
+    };
+    if row.kind != ContentKind::Attachment || row.chain.lane.channel_id != target.channel_id {
+        return Ok(None);
+    }
+    let chain = batch.chain_state(row.chain, &state)?;
+    if batch.standing(
+        &state,
+        row.chain,
+        &chain,
+        row.seq,
+        target.origin_operation_id,
+        row.kind,
+        row.epoch,
+    )? != ContentStanding::Effective
+    {
+        return Ok(None);
+    }
+    Ok(Some(IndexedAttachment {
+        channel_id: row.chain.lane.channel_id,
+        account_id: row.chain.lane.account_id,
+        membership_operation_id: row.chain.lane.membership,
+    }))
+}
+
 pub(super) fn indexed_attachment(
     store: &Store,
     origin_operation_id: RoomOperationId,
@@ -5027,6 +5369,18 @@ impl ContentPlace {
 
 /// Where the stored writer-lane operation `operation_id` lies: one point
 /// read of its content row, `None` for any other operation.
+/// The stored content row's time, before the local fetch-window clamp.
+/// This includes edits/reactions/tombstones/control/seals, unlike Timeline.
+pub(super) fn history_position_time(
+    store: &Store,
+    operation_id: RoomOperationId,
+) -> Result<Option<u64>, ScopedRoomError> {
+    store
+        .room_scoped_index_get(Table::Content, &content_key(operation_id))?
+        .map(|raw| ContentRow::decode(&raw).map(|row| row.created_at_ms))
+        .transpose()
+}
+
 pub(super) fn content_place(
     store: &Store,
     operation_id: RoomOperationId,
@@ -5068,6 +5422,37 @@ pub(super) struct LaneChainTip {
 
 /// Every chain of the writer lane `lane_scope` this device stores an
 /// operation of, with its tip: one range read of the lane's chain states.
+pub(super) fn history_lane_chain_tips(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    limit: usize,
+) -> Result<Vec<LaneChainTip>, ScopedRoomError> {
+    let rows = store.room_scoped_index_prefix_bounded(
+        Table::Chains,
+        lane_scope.as_bytes(),
+        limit,
+        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
+    )?;
+    // Empty/no-tip metadata also consumes the lookahead budget: do not scan
+    // arbitrarily many rows looking for a chain that happens to hold data.
+    if rows.len() == limit {
+        return Err(ScopedRoomError::ActionAdmissionUnavailable);
+    }
+    let mut tips = Vec::new();
+    for (key, value) in rows {
+        let (chain, state) = ChainState::decode(&key, &value)?;
+        if let Some((seq, operation_id)) = state.tip {
+            tips.push(LaneChainTip {
+                device_id: chain.lane.device_id,
+                device_generation: chain.lane.device_generation,
+                seq,
+                operation_id,
+            });
+        }
+    }
+    Ok(tips)
+}
+
 pub(super) fn lane_chain_tips(
     store: &Store,
     lane_scope: RoomScopeId,
@@ -5436,7 +5821,7 @@ fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoom
     });
 
     let mut batch = IndexBatch {
-        rows: Rows::rebuilding(store),
+        rows: Rows::rebuilding(store, room_id),
         judging: Judging::Rebuild,
         ..IndexBatch::new(app, room_id)
     };
@@ -5490,7 +5875,20 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
     ) -> Result<Option<ResolvedMessage>, ScopedRoomError> {
-        let mut batch = IndexBatch::new(&self.app, room_id);
+        self.resolve_message_in_state(room_id, channel_id, create_operation_id, None)
+    }
+
+    pub(super) fn resolve_message_in_state(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        state: Option<Arc<GovernanceState>>,
+    ) -> Result<Option<ResolvedMessage>, ScopedRoomError> {
+        let mut batch = IndexBatch {
+            state,
+            ..IndexBatch::new(&self.app, room_id)
+        };
         let Some(create_row) = batch.content(create_operation_id)? else {
             return Ok(None);
         };
@@ -5800,7 +6198,7 @@ pub(super) fn clear_late_unread(
     if rows.is_empty() {
         return Ok(());
     }
-    let mut delta = RoomScopedIndexDelta::default();
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
     for (key, _) in rows {
         delta.delete(Table::LateUnread, &key);
     }
@@ -6008,7 +6406,7 @@ impl IndexTestKnobs {
 #[cfg(test)]
 pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
-    let mut delta = RoomScopedIndexDelta::default();
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
     delta.put(
         Table::IndexMeta,
         &index_meta_key(room_id),
@@ -6064,7 +6462,7 @@ pub(super) fn index_rows(store: &Store) -> Result<IndexRowSnapshot, ScopedRoomEr
 pub(super) fn rebuild(app: &HubApp, room_id: RoomId) -> Result<IndexRowSnapshot, ScopedRoomError> {
     let store = app.store();
     let mut batch = IndexBatch {
-        rows: Rows::rebuilding(store),
+        rows: Rows::rebuilding(store, room_id),
         judging: Judging::Rebuild,
         ..IndexBatch::new(app, room_id)
     };
@@ -6161,4 +6559,38 @@ pub(super) fn fallout_empty(store: &Store, room_id: RoomId) -> Result<bool, Scop
     Ok(store
         .room_scoped_index_range(Table::Fallout, &start, &end, 1)?
         .is_empty())
+}
+
+#[cfg(test)]
+mod anchor_overlay_tests {
+    use super::*;
+    #[test]
+    fn reverse_anchor_point_read_respects_batch_puts_and_deleted_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let room = RoomId::from_bytes([0x61; 32]);
+        let mut delta = RoomScopedIndexDelta::for_room(room);
+        for key in [vec![1], vec![2], vec![3]] {
+            delta.put(Table::LaneAnchors, &key, &key);
+        }
+        store.commit_room_scoped_index(&delta).unwrap();
+        let mut rows = Rows::new(&store, room);
+        rows.delete(Table::LaneAnchors, &[3]);
+        assert_eq!(
+            rows.last(Table::LaneAnchors, &[0], &[255]).unwrap(),
+            Some((vec![2], vec![2]))
+        );
+        rows.put(Table::LaneAnchors, &[4], vec![9]);
+        assert_eq!(
+            rows.last(Table::LaneAnchors, &[0], &[255]).unwrap(),
+            Some((vec![4], vec![9]))
+        );
+        rows.delete(Table::LaneAnchors, &[4]);
+        rows.delete(Table::LaneAnchors, &[2]);
+        assert_eq!(
+            rows.last(Table::LaneAnchors, &[0], &[255]).unwrap(),
+            Some((vec![1], vec![1]))
+        );
+        assert!(rows.last(Table::LaneAnchors, &[5], &[4]).unwrap().is_none());
+    }
 }

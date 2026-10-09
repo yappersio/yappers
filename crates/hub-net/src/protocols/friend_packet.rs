@@ -118,6 +118,44 @@ impl FriendPacketClient {
         result
     }
 
+    /// One bounded one-way notice on an already-live pooled connection.
+    /// No dial, authority exchange, packet/receipt, or mailbox fallback occurs.
+    pub async fn send_typing_on_live_connection(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: crate::IrohEndpointId,
+        device: &hub_crypto::DeviceKeyBundle,
+        mut unsigned: hub_core::dm_typing::DmTypingUnsigned,
+    ) -> Result<FriendTypingSendOutcome, FriendTypingSendError> {
+        let Some(connection) =
+            self.connections
+                .checkout(endpoint.id(), destination, HubProtocol::FriendPacket)
+        else {
+            return Ok(FriendTypingSendOutcome::NoLiveConnection);
+        };
+        let result = timeout(Duration::from_secs(2), async {
+            unsigned.sequence = connection
+                .next_typing_sequence()
+                .ok_or(FriendTypingSendError::SequenceExhausted)?;
+            let secret = typing_exporter(&connection)?;
+            let notice = secret
+                .seal(device, unsigned)
+                .map_err(|_| FriendTypingSendError::Binding)?;
+            let mut stream = connection.open_bi().await?;
+            crate::write_wire_body(stream.send_mut(), &notice, Duration::from_secs(2)).await?;
+            stream.finish_request()?;
+            stream.require_response_end(Duration::from_secs(2)).await?;
+            Ok(FriendTypingSendOutcome::Written)
+        })
+        .await
+        .map_err(|_| FriendTypingSendError::Timeout)
+        .and_then(|r| r);
+        // An optional notice's stream error is not a reason to evict a healthy
+        // DM pool connection. A closed transport is removed by normal checkout.
+        connection.finish(true);
+        result
+    }
+
     /// A stream to `destination` on the pooled connection, or on a new one
     /// when none is pooled or the pooled one no longer opens streams.
     async fn open_stream(
@@ -246,6 +284,14 @@ pub enum FriendPacketClientError {
 }
 
 pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
+    /// Optional live-only one-way service. Never called for mailbox packets.
+    fn handle_typing(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _body: hub_core::dm_typing::DmTypingNotice,
+    ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
+        async { Ok(()) }
+    }
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -321,8 +367,9 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        let typing = TypingConnectionState::default();
         let mut exchanges = FuturesUnordered::new();
-        exchanges.push(self.serve(&connection, peer, first));
+        exchanges.push(self.serve(&connection, peer, first, &typing));
         loop {
             let next = if exchanges.is_empty() {
                 match timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
@@ -342,7 +389,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 }
             };
             match next {
-                Ok(stream) => exchanges.push(self.serve(&connection, peer, stream)),
+                Ok(stream) => exchanges.push(self.serve(&connection, peer, stream, &typing)),
                 // A stream past the limit was refused; the connection stays.
                 Err(HubStreamError::Resource(_)) => {}
                 Err(_) => return Ok(()),
@@ -358,6 +405,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         connection: &HubConnection,
         peer: AuthenticatedTransportPeer,
         mut stream: HubBiStream,
+        typing: &TypingConnectionState,
     ) -> Result<(), AcceptError> {
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
@@ -369,7 +417,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         );
         let frame = match read_frame_with_authority_exchange_budget(
             stream.recv_mut(),
-            &[MessageType::Packet],
+            &[MessageType::Packet, MessageType::DmTyping],
             first_request_deadline,
             deadline.hard_deadline(),
             deadline,
@@ -387,6 +435,33 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        if frame.header().message_type() == MessageType::DmTyping {
+            stream
+                .require_request_end(Duration::from_secs(2))
+                .await
+                .map_err(AcceptError::from_err)?;
+            if typing.ready.load(std::sync::atomic::Ordering::Acquire)
+                && let Ok(notice) = frame.decode::<hub_core::dm_typing::DmTypingNotice>()
+                && let Ok(secret) = typing_exporter(connection)
+                && secret.verify(&notice).is_ok()
+                && typing.last.fetch_max(
+                    notice.unsigned.sequence,
+                    std::sync::atomic::Ordering::AcqRel,
+                ) < notice.unsigned.sequence
+                && typing.admit_notice(notice.unsigned.active)
+            {
+                // Ignore a refused optional notice; no durable receipt is manufactured.
+                let _ = timeout(
+                    Duration::from_secs(2),
+                    self.service.handle_typing(peer, notice),
+                )
+                .await;
+            }
+            return stream
+                .finish_response(Duration::from_secs(2))
+                .await
+                .map_err(AcceptError::from_err);
+        }
         let byte_count = u64::try_from(frame.body().len()).unwrap_or(u64::MAX);
         let body: FriendPacketBody = match frame.decode() {
             Ok(body) => body,
@@ -472,10 +547,16 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         .await
         .map_err(AcceptError::from_err)?;
         let finish_timeout = response_deadline.saturating_duration_since(Instant::now());
-        timeout_at(response_deadline, stream.finish_response(finish_timeout))
+        let result = timeout_at(response_deadline, stream.finish_response(finish_timeout))
             .await
             .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
-            .map_err(AcceptError::from_err)
+            .map_err(AcceptError::from_err);
+        if result.is_ok() {
+            typing
+                .ready
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        result
     }
 }
 
@@ -727,4 +808,66 @@ mod outbound_authority_byte_tests {
         assert!(allowance > crate::AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT);
         assert!(allowance <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT);
     }
+}
+
+#[derive(Default)]
+struct TypingConnectionState {
+    ready: std::sync::atomic::AtomicBool,
+    last: std::sync::atomic::AtomicU64,
+    gate: std::sync::Mutex<Option<(Instant, bool)>>,
+}
+impl TypingConnectionState {
+    fn admit_notice(&self, active: bool) -> bool {
+        let mut gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        match *gate {
+            Some((last, true)) if !active => {
+                *gate = Some((last, false));
+                true
+            }
+            Some((last, _)) if now.saturating_duration_since(last) < Duration::from_secs(3) => {
+                false
+            }
+            _ if active => {
+                *gate = Some((now, true));
+                true
+            }
+            _ => false,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FriendTypingSendOutcome {
+    NoLiveConnection,
+    Written,
+}
+#[derive(Debug, thiserror::Error)]
+pub enum FriendTypingSendError {
+    #[error("typing sequence exhausted")]
+    SequenceExhausted,
+    #[error("typing connection binding unavailable")]
+    Binding,
+    #[error("live typing deadline elapsed")]
+    Timeout,
+    #[error(transparent)]
+    Stream(#[from] HubStreamError),
+    #[error(transparent)]
+    Frame(#[from] FrameIoError),
+}
+fn typing_exporter(
+    connection: &HubConnection,
+) -> Result<hub_crypto::dm_typing::DmTypingExporterSecret, FriendTypingSendError> {
+    let mut secret = zeroize::Zeroizing::new([0; 32]);
+    connection
+        .export_keying_material(
+            &mut secret[..],
+            hub_core::dm_typing::DM_TYPING_EXPORTER_LABEL,
+            b"friend-packet-live-only",
+        )
+        .map_err(|_| FriendTypingSendError::Binding)?;
+    hub_crypto::dm_typing::DmTypingExporterSecret::from_bytes(secret)
+        .map_err(|_| FriendTypingSendError::Binding)
 }

@@ -833,6 +833,7 @@ enum GossipEvent {
         from: AccountId,
         topic: RoomScopeId,
         operation: RoomOperationId,
+        reply: Option<tokio::sync::oneshot::Sender<bool>>,
     },
 }
 
@@ -2321,7 +2322,11 @@ impl GossipDriver {
                 from,
                 topic,
                 operation,
+                reply,
             } => {
+                if reply.as_ref().is_some_and(|reply| reply.is_closed()) {
+                    return;
+                }
                 // Deliberately request a held operation even on a leaf. The normal deferred
                 // path suppresses held ids, so this fixture uses the same real control queue.
                 let frame = gossip_frame(RoomScopedFrameKind::GossipGraft {
@@ -2342,6 +2347,9 @@ impl GossipDriver {
                         operation,
                         at: now,
                     });
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(queued);
                 }
                 return;
             }
@@ -3713,7 +3721,41 @@ impl super::ScopedRoomUseCases {
                 from: peer,
                 topic,
                 operation,
+                reply: None,
             })
             .is_ok())
+    }
+
+    /// Counter fixture admission only: confirm an actual writer accepted the
+    /// request, rather than mistaking the room event queue for a live writer.
+    pub(crate) async fn lab_request_graft_probe_confirmed(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        peer: AccountId,
+        operation: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let room = self
+            .app
+            .scoped_room_runtime
+            .gossip_room(&self.app, room_id)?;
+        let (reply, received) = tokio::sync::oneshot::channel();
+        if room
+            .events
+            .try_send(GossipEvent::LabGraftProbe {
+                from: peer,
+                topic,
+                operation,
+                reply: Some(reply),
+            })
+            .is_err()
+        {
+            return Ok(false);
+        }
+        Ok(tokio::time::timeout(Duration::from_secs(2), received)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false))
     }
 }

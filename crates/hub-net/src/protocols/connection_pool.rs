@@ -57,6 +57,7 @@ struct PooledConnection {
     connection: Arc<HubConnection>,
     last_used: Instant,
     in_flight: usize,
+    typing_sequence: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(Debug)]
@@ -77,6 +78,7 @@ pub(crate) struct PooledRequest {
     key: PoolKey,
     connection: Arc<HubConnection>,
     succeeded: bool,
+    typing_sequence: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Deref for PooledRequest {
     type Target = HubConnection;
@@ -85,6 +87,16 @@ impl Deref for PooledRequest {
     }
 }
 impl PooledRequest {
+    pub(crate) fn next_typing_sequence(&self) -> Option<u64> {
+        self.typing_sequence
+            .fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |seq| seq.checked_add(1),
+            )
+            .ok()
+            .map(|old| old + 1)
+    }
     pub(crate) fn finish(mut self, succeeded: bool) {
         self.succeeded = succeeded;
     }
@@ -195,6 +207,7 @@ impl ConnectionPool {
             pool: self.clone(),
             key: (local, destination, protocol),
             connection: Arc::clone(&entry.connection),
+            typing_sequence: Arc::clone(&entry.typing_sequence),
             succeeded: false,
         })
     }
@@ -210,6 +223,7 @@ impl ConnectionPool {
     ) -> PooledRequest {
         let key = (local, connection.remote_id(), protocol);
         let leased = Arc::clone(&connection);
+        let typing_sequence = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let watched = Arc::downgrade(&connection);
         {
             let mut pooled = self.lock();
@@ -228,6 +242,7 @@ impl ConnectionPool {
                     connection,
                     last_used: Instant::now(),
                     in_flight: 1,
+                    typing_sequence: Arc::clone(&typing_sequence),
                 },
             );
         }
@@ -236,6 +251,7 @@ impl ConnectionPool {
             pool: self.clone(),
             key,
             connection: leased,
+            typing_sequence,
             succeeded: false,
         }
     }

@@ -1,0 +1,769 @@
+//! Local account-state export only; no holder transport or restore adoption.
+use crate::{DeviceAuthorityStatus, HubApp};
+use hub_core::{
+    account_state_export::{
+        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportBlock, ExportContactReachability,
+        ExportOwnLane, ExportPreferences,
+    },
+    bounded::BoundedVec,
+    codec::{OpaqueExtensions, encode_canonical_body},
+    wire::WireVersion,
+};
+use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
+use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
+use hub_viewbase::{RelationshipLaneSelector, checkpoint::is_prunable_activity_operation};
+use std::{collections::BTreeMap, io::Write, path::Path};
+use zeroize::Zeroizing;
+
+/// A sealed snapshot with a durably recorded signed floor. It has NOT been saved
+/// to a file, sent to a friend, or adopted. Keep the prior exported file until save succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountStateExportSaveOutcome {
+    Saved,
+    PromotedDurabilityUnconfirmed,
+}
+pub struct PendingAccountStateExport {
+    bytes: Vec<u8>,
+    binding: hub_store::OwnAccountBackupExportBinding,
+}
+impl PendingAccountStateExport {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// Same-directory atomic replacement. Failed staging/promotion retains the prior file.
+    /// A successful return means file promotion succeeded; no backup-holder status is implied.
+    pub fn save(
+        &self,
+        app: &HubApp,
+        destination: &Path,
+    ) -> Result<AccountStateExportSaveOutcome, AccountStateExportError> {
+        let _operation = app
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = app
+            .store()
+            .local_identity()?
+            .ok_or(AccountStateExportError::Authority)?;
+        app.require_export_authority(identity)?;
+        let verified = verify_account_backup(&self.bytes, identity.account_id())?;
+        let floor = app
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())?
+            .signed_floor
+            .ok_or(AccountStateExportError::Stale)?;
+        if floor.version != verified.envelope().unsigned.metadata.backup_version
+            || floor.ciphertext_hash != verified.envelope().unsigned.ciphertext_hash
+        {
+            return Err(AccountStateExportError::Stale);
+        }
+        let admitted =
+            hub_store::admit_account_export_destination(app.store().data_dir(), destination)?;
+        let destination = admitted.path();
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+        staged.write_all(&self.bytes)?;
+        staged.as_file().sync_all()?;
+        let staged_path = staged.into_temp_path();
+        let durable = app
+            .store()
+            .own_account_backup_versions()
+            .promote_current_export(&self.binding, &verified, || {
+                admitted
+                    .revalidate(app.store().data_dir())
+                    .map_err(|error| {
+                        std::io::Error::new(std::io::ErrorKind::PermissionDenied, error)
+                    })?;
+                hub_store::durable_account_export_replace(&staged_path, destination)
+            })?;
+        Ok(if durable {
+            AccountStateExportSaveOutcome::Saved
+        } else {
+            AccountStateExportSaveOutcome::PromotedDurabilityUnconfirmed
+        })
+    }
+}
+#[derive(Debug, thiserror::Error)]
+pub enum AccountStateExportError {
+    #[error(transparent)]
+    Destination(#[from] hub_store::AccountExportDestinationError),
+    #[error("backup waiting for unlock")]
+    WaitingForUnlock,
+    #[error("account backup authority or identity does not match")]
+    Authority,
+    #[error("account backup source changed; retry with a fresh snapshot")]
+    Stale,
+    #[error("account backup relationship evidence is incomplete")]
+    Incomplete,
+    #[error("account backup exceeds the encoded blob limit")]
+    TooLarge,
+    #[error("account backup snapshot is invalid")]
+    Snapshot,
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Version(#[from] OwnAccountBackupVersionError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::account_backup::AccountBackupCryptoError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+impl HubApp {
+    /// An unlocked root is mandatory; no automatic password/platform unlock is performed.
+    /// Preferences must be captured by their desktop owner, with no missing-data defaults.
+    pub fn export_account_state(
+        &self,
+        root: Option<&RootVaultSession>,
+        preferences: ExportPreferences,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PendingAccountStateExport, AccountStateExportError> {
+        let root = root.ok_or(AccountStateExportError::WaitingForUnlock)?;
+        let _operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = self
+            .store()
+            .local_identity()?
+            .ok_or(AccountStateExportError::Authority)?;
+        if root.root().account_id() != identity.account_id() {
+            return Err(AccountStateExportError::Authority);
+        }
+        let binding = self
+            .store()
+            .own_account_backup_versions()
+            .prepare_export_binding(identity)?;
+        let revision = binding.evidence_revision();
+        self.require_export_authority(identity)?;
+        let prepared = self
+            .prepare_rebuilt_account_view(identity.account_id())
+            .map_err(|_| AccountStateExportError::Incomplete)?;
+        let body = &prepared.checkpoint.checkpoint().snapshot.id_body;
+        let local_governance = hub_viewbase::validate_complete_governance(
+            identity.account_id(),
+            prepared.evidence.governance(),
+        )
+        .map_err(|_| AccountStateExportError::Incomplete)?;
+        let mut local_manifests = hub_viewbase::ManifestCatalog::new();
+        for manifest in prepared.evidence.manifests() {
+            local_manifests
+                .validate_and_insert(manifest, prepared.evidence.governance())
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+        }
+        let mut own_lanes = Vec::new();
+        for head in body
+            .relationship_heads
+            .as_slice()
+            .iter()
+            .filter(|head| head.event_account == identity.account_id())
+        {
+            let selector = RelationshipLaneSelector {
+                event_account: head.event_account,
+                peer_account: head.peer_account,
+                device_id: head.device_id,
+                device_generation: head.device_generation,
+            };
+            let lane = self
+                .store()
+                .relationships()
+                .load_lane(identity.account_id(), selector)
+                .map_err(|_| AccountStateExportError::Incomplete)?
+                .ok_or(AccountStateExportError::Incomplete)?;
+            let descriptor = prepared
+                .evidence
+                .reservations()
+                .iter()
+                .find(|entry| entry.descriptor.peer_account == head.peer_account)
+                .ok_or(AccountStateExportError::Incomplete)?
+                .descriptor
+                .clone();
+            let mut openings = Vec::new();
+            for document in
+                prepared.evidence.documents().iter().filter(|document| {
+                    document.descriptor.relationship.as_ref() == Some(&descriptor)
+                })
+            {
+                let mut relationship =
+                    hub_viewbase::RelationshipDocument::load(descriptor.clone(), &document.bytes)
+                        .map_err(|_| AccountStateExportError::Incomplete)?;
+                for record in relationship
+                    .records()
+                    .map_err(|_| AccountStateExportError::Incomplete)?
+                {
+                    if record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::FREEZE_OPENING {
+                        let opening = hub_core::codec::decode_canonical_body::<hub_core::relationship_smt::RelationshipLaneFreezeOpening>(record.value.as_slice()).map_err(|_| AccountStateExportError::Incomplete)?;
+                        if opening.lane_head.account_id == head.event_account && opening.lane_head.peer_account == head.peer_account
+                            && opening.lane_head.device_id == head.device_id && opening.lane_head.device_generation == head.device_generation {
+                            openings.push(opening);
+                        }
+                    }
+                }
+            }
+            let reduced =
+                hub_viewbase::reduce_relationship_lane(hub_viewbase::RelationshipLaneInput {
+                    selector,
+                    governance: &local_governance,
+                    events: &lane.events,
+                    freeze_openings: &openings,
+                    manifests: &local_manifests,
+                    quarantine: hub_viewbase::RelationshipLaneQuarantine::default(),
+                })
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+            if reduced.accepted_head() != Some(head.event_id) {
+                return Err(AccountStateExportError::Incomplete);
+            }
+            let mut events = reduced.accepted().to_vec();
+            events.sort_by_key(|event| event.unsigned.id_body.lane_seq);
+            let verified_openings = reduced.verified_freeze_openings().to_vec();
+            let cut_floor = verified_openings
+                .iter()
+                .min_by_key(|opening| (opening.lane_head.lane_seq, opening.lane_head.event_id))
+                .map(|opening| opening.lane_head.clone());
+            let mut freeze_ids = reduced
+                .effective_freezes()
+                .iter()
+                .map(|freeze| freeze.governance_op_id)
+                .collect::<Vec<_>>();
+            freeze_ids.sort();
+            freeze_ids.dedup();
+            own_lanes.push(ExportOwnLane {
+                descriptor,
+                head: head.clone(),
+                governance_heads: BoundedVec::new(reduced.governance_heads().to_vec())
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+                freeze_governance_ids: BoundedVec::new(freeze_ids)
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+                freeze_openings: BoundedVec::new(verified_openings)
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+                cut_floor,
+                events: BoundedVec::new(events).map_err(|_| AccountStateExportError::Snapshot)?,
+            });
+        }
+        own_lanes.sort_by_key(|lane| {
+            (
+                lane.head.peer_account,
+                lane.head.device_id,
+                lane.head.device_generation,
+            )
+        });
+        let applied_checkpoint = prepared
+            .applied_checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.operation_id());
+        let mut carry = BTreeMap::new();
+        for source in &prepared.sources {
+            for accepted in source.accepted() {
+                let operation = accepted.operation();
+                if !is_prunable_activity_operation(operation)
+                    && !prepared
+                        .applied_checkpoint
+                        .as_ref()
+                        .is_some_and(|checkpoint| checkpoint.prunes(operation))
+                {
+                    carry.insert(operation.unsigned.operation_id, operation.clone());
+                }
+            }
+        }
+        let mut origin_map = BTreeMap::new();
+        for descriptor in prepared
+            .evidence
+            .origin_descriptors()
+            .iter()
+            .cloned()
+            .chain(
+                prepared
+                    .evidence
+                    .documents()
+                    .iter()
+                    .filter_map(|document| document.descriptor.account.clone()),
+            )
+        {
+            let id = hub_core::governance::derive_document_id(&descriptor)
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+            origin_map.insert(id, descriptor);
+        }
+        let origin_descriptors = origin_map.into_values().collect::<Vec<_>>();
+        let catalog =
+            hub_viewbase::DocumentCatalog::new(identity.account_id(), &origin_descriptors)
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+        // Applied checkpoint records can be carried in a rotated account document rather
+        // than accepted above the covered source head. Preserve original extracted bytes.
+        if let Some(id) = applied_checkpoint {
+            if !carry.contains_key(&id) {
+                for document in prepared
+                    .evidence
+                    .documents()
+                    .iter()
+                    .filter(|document| document.descriptor.account.is_some())
+                {
+                    let descriptor = crate::sync::AccountDocumentDescriptor::new(
+                        identity.account_id(),
+                        document.descriptor.account.clone().unwrap(),
+                    )
+                    .map_err(|_| AccountStateExportError::Incomplete)?;
+                    let (extracted, _) = hub_viewbase::account_document::extract_saved_account_document_with_catalog(&descriptor, &document.bytes, crate::sync::DocumentLimits::production(), &catalog)
+                        .map_err(|_| AccountStateExportError::Incomplete)?;
+                    if let Some(operation) = extracted
+                        .operations
+                        .into_iter()
+                        .find(|op| op.unsigned.operation_id == id)
+                    {
+                        let op_body = &operation.unsigned.id_body;
+                        let manifest = prepared
+                            .evidence
+                            .manifests()
+                            .iter()
+                            .find(|manifest| manifest.manifest_id == op_body.author_manifest_id)
+                            .ok_or(AccountStateExportError::Incomplete)?;
+                        let author = manifest
+                            .id_body
+                            .active_devices
+                            .as_slice()
+                            .iter()
+                            .find(|device| {
+                                device.device_id == op_body.author_device_id
+                                    && device.device_generation == op_body.author_device_generation
+                            })
+                            .ok_or(AccountStateExportError::Incomplete)?;
+                        hub_crypto::verify_device_operation(author.signing_public_key, &operation)
+                            .map_err(|_| AccountStateExportError::Incomplete)?;
+                        carry.insert(id, operation);
+                        break;
+                    }
+                }
+            }
+        }
+        let photo = match &body.profile {
+            Some(profile) => self
+                .profile_avatar_reference_for_operation(identity.account_id(), profile.operation_id)
+                .map_err(|_| AccountStateExportError::Incomplete)?
+                .ok_or(AccountStateExportError::Incomplete)?,
+            None => None,
+        };
+        let mut contact_reachability = Vec::new();
+        for contact in body.contacts.as_slice() {
+            let endpoints =
+                match prepared.evidence.peer_governance().iter().find(|peer| {
+                    peer.peer_account == contact.peer_account && peer.frontier.is_some()
+                }) {
+                    Some(peer) => current_peer_endpoints(peer.peer_account, &peer.operations)?,
+                    None => Vec::new(),
+                };
+            contact_reachability.push(ExportContactReachability {
+                account_id: contact.peer_account,
+                endpoints: BoundedVec::new(endpoints)
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+            });
+        }
+        let snapshot = AccountStateExport {
+            version: WireVersion::new(),
+            owner: identity.account_id(),
+            profile: body.profile.clone(),
+            photo,
+            contacts: body.contacts.clone(),
+            contact_reachability: BoundedVec::new(contact_reachability)
+                .map_err(|_| AccountStateExportError::Snapshot)?,
+            spaces: body.space_directory.clone(),
+            blocks: BoundedVec::new(
+                prepared
+                    .checkpoint
+                    .blocks()
+                    .iter()
+                    .map(|(account_id, operation_id)| ExportBlock {
+                        account_id: *account_id,
+                        operation_id: *operation_id,
+                    })
+                    .collect(),
+            )
+            .map_err(|_| AccountStateExportError::Snapshot)?,
+            preferences,
+            own_lanes: BoundedVec::new(own_lanes).map_err(|_| AccountStateExportError::Snapshot)?,
+            account_carry: BoundedVec::new(carry.into_values().collect())
+                .map_err(|_| AccountStateExportError::Snapshot)?,
+            applied_checkpoint,
+            origin_descriptors: BoundedVec::new(origin_descriptors)
+                .map_err(|_| AccountStateExportError::Snapshot)?,
+            ext: OpaqueExtensions::default(),
+        };
+        // Canonical encoder measures before allocating its large output; plaintext is zeroized.
+        let plaintext = Zeroizing::new(encode_canonical_body(&snapshot).map_err(
+            |error| match error {
+                hub_core::codec::CanonicalWireError::BodyTooLarge { .. } => {
+                    AccountStateExportError::TooLarge
+                }
+                _ => AccountStateExportError::Snapshot,
+            },
+        )?);
+        if self
+            .store()
+            .account_views()
+            .evidence_revision(identity.account_id())?
+            != revision
+            || self.store().local_identity()? != Some(identity)
+        {
+            return Err(AccountStateExportError::Stale);
+        }
+        self.require_export_authority(identity)?;
+        let version = self
+            .store()
+            .own_account_backup_versions()
+            .reserve_export(&binding)?;
+        let bytes =
+            root.seal_account_backup(version, ACCOUNT_STATE_EXPORT_SCHEMA, &plaintext, entropy)?;
+        let verified = verify_account_backup(&bytes, identity.account_id())?;
+        // CAS catches authority/source/frontier changes during sealing in one short writer.
+        self.store()
+            .own_account_backup_versions()
+            .observe_export_signed_floor(&binding, &verified)?;
+        Ok(PendingAccountStateExport { bytes, binding })
+    }
+    fn require_export_authority(
+        &self,
+        identity: LocalIdentity,
+    ) -> Result<(), AccountStateExportError> {
+        let devices = self
+            .devices()
+            .list_readonly()
+            .map_err(|_| AccountStateExportError::Authority)?;
+        if devices.account_id != identity.account_id()
+            || !devices.devices.iter().any(|device| {
+                device.is_local
+                    && device.device_id == identity.device_id()
+                    && device.device_generation == identity.device_generation()
+                    && device.status == DeviceAuthorityStatus::Active
+            })
+        {
+            return Err(AccountStateExportError::Authority);
+        }
+        Ok(())
+    }
+}
+
+fn current_peer_endpoints(
+    account: hub_core::ids::AccountId,
+    operations: &[hub_core::governance::RootGovernanceEnvelope],
+) -> Result<Vec<hub_core::ids::IrohEndpointId>, AccountStateExportError> {
+    let complete = hub_viewbase::validate_complete_governance(account, operations)
+        .map_err(|_| AccountStateExportError::Incomplete)?;
+    let authority = complete
+        .authority_snapshot()
+        .map_err(|_| AccountStateExportError::Incomplete)?;
+    Ok(authority
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .map(|device| device.iroh_endpoint_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InitialVaultProtector;
+    use hub_core::{bounded::BoundedString, codec::decode_canonical_body};
+    use hub_crypto::{OsEntropy, VaultPassword, VaultRecordKind};
+    use hub_store::VaultKey;
+    fn prefs() -> ExportPreferences {
+        ExportPreferences {
+            language: BoundedString::new("tr".to_owned()).unwrap(),
+            theme: BoundedString::new("dark".to_owned()).unwrap(),
+            requests_with_code: Some(true),
+            requests_from_spaces: Some(false),
+            protect_trusted_friends: None,
+            nicknames: BoundedVec::new(Vec::new()).unwrap(),
+            spaces: BoundedVec::new(Vec::new()).unwrap(),
+            desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+            ext: OpaqueExtensions::default(),
+        }
+    }
+    #[test]
+    fn root_export_roundtrip_keeps_identity_and_reserves_monotonic_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let password = VaultPassword::new("export-roundtrip-password");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1000,
+            )
+            .unwrap();
+        let first = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        let plaintext = root.open_account_backup(first.bytes()).unwrap();
+        let snapshot: AccountStateExport = decode_canonical_body(&plaintext).unwrap();
+        assert_eq!(snapshot.owner, identity.account_id());
+        assert_eq!(snapshot.preferences, prefs());
+        assert_eq!(app.store().local_identity().unwrap(), Some(identity));
+        let second = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        let first_version = verify_account_backup(first.bytes(), identity.account_id())
+            .unwrap()
+            .envelope()
+            .unsigned
+            .metadata
+            .backup_version;
+        let second_version = verify_account_backup(second.bytes(), identity.account_id())
+            .unwrap()
+            .envelope()
+            .unsigned
+            .metadata
+            .backup_version;
+        assert!(second_version > first_version);
+        let export_dir = tempfile::tempdir().unwrap();
+        let destination = export_dir.path().join("export.hubabk");
+        std::fs::write(&destination, b"last-valid-copy").unwrap();
+        assert!(matches!(
+            first.save(&app, &destination),
+            Err(AccountStateExportError::Stale)
+        ));
+        assert_eq!(std::fs::read(&destination).unwrap(), b"last-valid-copy");
+        second.save(&app, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), second.bytes());
+        assert!(matches!(
+            app.export_account_state(None, prefs(), &mut OsEntropy),
+            Err(AccountStateExportError::WaitingForUnlock)
+        ));
+        assert_eq!(std::fs::read(&destination).unwrap(), second.bytes());
+    }
+    #[test]
+    fn wrong_unlocked_root_never_reserves_or_replaces_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let other = HubApp::open(Some(other_dir.path())).unwrap();
+        let password = VaultPassword::new("export-authority-password");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        other
+            .create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let other_identity = other.store().local_identity().unwrap().unwrap();
+        let root = other
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(other_identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1000,
+            )
+            .unwrap();
+        let before = app
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap();
+        assert!(matches!(
+            app.export_account_state(Some(&root), prefs(), &mut OsEntropy),
+            Err(AccountStateExportError::Authority)
+        ));
+        assert_eq!(
+            app.store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .unwrap(),
+            before
+        );
+        assert_eq!(app.store().local_identity().unwrap(), Some(identity));
+    }
+
+    #[test]
+    fn real_source_publication_invalidates_pending_export_without_losing_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let password = VaultPassword::new("export-source-change-password");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1000,
+            )
+            .unwrap();
+        let pending = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let destination = export_dir.path().join("account.hubabk");
+        pending.save(&app, &destination).unwrap();
+        let prior = std::fs::read(&destination).unwrap();
+        let floor = app
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap();
+        let device = app.unlock_local_device_password(&password, 1001).unwrap();
+        app.profile_authoring()
+            .set(
+                device.signing_device(),
+                crate::ProfileUpdate {
+                    display_name: BoundedString::new("Updated profile".to_owned()).unwrap(),
+                    about: None,
+                    status: None,
+                    avatar: crate::ProfileAvatarUpdate::Remove,
+                    banner: crate::ProfileBannerUpdate::Remove,
+                },
+                1002,
+            )
+            .unwrap();
+        assert!(pending.save(&app, &destination).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), prior);
+        assert_eq!(
+            app.store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .unwrap(),
+            floor
+        );
+        let next = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        let plaintext = root.open_account_backup(next.bytes()).unwrap();
+        let snapshot: AccountStateExport = decode_canonical_body(&plaintext).unwrap();
+        assert_eq!(
+            snapshot.profile.unwrap().display_name.as_str(),
+            "Updated profile"
+        );
+        assert_eq!(app.store().local_identity().unwrap(), Some(identity));
+    }
+
+    #[test]
+    fn protected_destinations_do_not_replace_identity_database_or_prior_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let password = VaultPassword::new("protected-export-destination");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1000,
+            )
+            .unwrap();
+        let pending = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        let prior = export_dir.path().join("prior.hubabk");
+        pending.save(&app, &prior).unwrap();
+        let prior_bytes = std::fs::read(&prior).unwrap();
+        let floor = app
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())
+            .unwrap();
+        let persisted = app.store().persisted_rows_fingerprint().unwrap();
+        for target in [
+            dir.path().join("identity.current"),
+            dir.path().join("hub.redb"),
+        ] {
+            let original_identity = (target.file_name().unwrap() == "identity.current")
+                .then(|| std::fs::read(&target).unwrap());
+            assert!(matches!(
+                pending.save(&app, &target),
+                Err(AccountStateExportError::Destination(
+                    hub_store::AccountExportDestinationError::Protected
+                ))
+            ));
+            if let Some(original) = original_identity {
+                assert_eq!(std::fs::read(&target).unwrap(), original);
+            }
+            assert_eq!(app.store().persisted_rows_fingerprint().unwrap(), persisted);
+            assert_eq!(std::fs::read(&prior).unwrap(), prior_bytes);
+            assert_eq!(app.store().local_identity().unwrap(), Some(identity));
+            assert_eq!(
+                app.store()
+                    .own_account_backup_versions()
+                    .state(identity.account_id())
+                    .unwrap(),
+                floor
+            );
+        }
+        // Reopen the actual path too: a replacement must not hide behind the
+        // still-live database handle. Compare every persisted row after restart.
+        root.lock();
+        drop(pending);
+        drop(app);
+        let reopened = HubApp::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            reopened.store().persisted_rows_fingerprint().unwrap(),
+            persisted
+        );
+        assert_eq!(reopened.store().local_identity().unwrap(), Some(identity));
+        assert_eq!(
+            reopened
+                .store()
+                .own_account_backup_versions()
+                .state(identity.account_id())
+                .unwrap(),
+            floor
+        );
+        assert_eq!(std::fs::read(&prior).unwrap(), prior_bytes);
+    }
+    #[test]
+    fn reachability_uses_current_authority_after_a_real_device_generation_retires() {
+        use hub_core::{governance::GovernanceRefs, ids::MailboxInboxId};
+        let mnemonic = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+        let root = mnemonic.derive_root_signing_key().unwrap();
+        let old = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let current = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let old_endpoint = hub_crypto::IrohEndpointSecret::from_bytes([10; 32]).endpoint_id();
+        let current_endpoint = hub_crypto::IrohEndpointSecret::from_bytes([11; 32]).endpoint_id();
+        let first = root
+            .authorize_device(
+                &old,
+                old_endpoint,
+                MailboxInboxId::from_bytes([12; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let second = root
+            .authorize_device(
+                &current,
+                current_endpoint,
+                MailboxInboxId::from_bytes([12; 32]),
+                GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let retired = root
+            .revoke_device(
+                old.device_id(),
+                old.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![second.unsigned.governance_op_id]).unwrap(),
+                2,
+            )
+            .unwrap();
+        let ops = [first, second, retired];
+        let endpoints = current_peer_endpoints(root.account_id(), &ops).unwrap();
+        assert_eq!(endpoints, vec![current_endpoint]);
+        assert!(!endpoints.contains(&old_endpoint));
+    }
+}

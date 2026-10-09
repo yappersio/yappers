@@ -633,6 +633,15 @@ impl GovernanceEvaluator {
             .map_err(|_| GovernanceWait::Dependency)
     }
 
+    /// Test oracle for the exact scope -> (records, ORIGINAL bytes) map.
+    /// The reused scoped_space test module must not expose Graph internals.
+    #[cfg(test)]
+    pub(crate) fn cadence_totals_snapshot(
+        &self,
+    ) -> std::collections::BTreeMap<Option<hub_core::ids::RoomChannelId>, (u64, u64)> {
+        self.graph.totals.clone()
+    }
+
     #[doc(hidden)]
     pub fn member_count_frontier_is_cached(&self, operation: RoomOperationId) -> bool {
         self.graph

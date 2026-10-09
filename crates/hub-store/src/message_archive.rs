@@ -8,8 +8,10 @@ mod changes;
 mod codec;
 mod copied_tombstones;
 mod history;
+pub(crate) use history::record_cursor_in_write;
 mod keys;
 mod model;
+mod pending_cleanup;
 mod rebuild;
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
 #[allow(dead_code)]
@@ -18,6 +20,9 @@ mod repair;
 mod repository;
 mod sibling_changes;
 mod usage;
+
+pub use pending_cleanup::PendingArchiveCleanupProgress;
+pub use reactions::ArchivedReaction;
 
 pub use model::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
@@ -42,3 +47,10 @@ pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]
 mod tests;
+
+/// Same durable archive writer settings for category parking + cursor commits.
+pub(crate) fn durable_archive_write(
+    write: &mut redb::WriteTransaction,
+) -> Result<(), MessageArchiveStoreError> {
+    usage::durable_write(write)
+}

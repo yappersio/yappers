@@ -1978,3 +1978,312 @@ async fn an_optional_subsystem_failing_at_start_leaves_the_runtime_started_and_r
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+#[tokio::test]
+async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_database() {
+    use hub_core::{
+        friend::FriendPacketBody,
+        wire::{ContentType, WireVersion},
+    };
+    use hub_net::{FriendPacketClient, FriendTypingSendOutcome};
+    let sender = TestAccount::new();
+    let receiver = TestAccount::new();
+    let (mailbox, route) = mailbox(219).await;
+    let source = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&sender.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let target = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&receiver.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let requested = authored_request(&sender.app, &source, &receiver.app, 39);
+    let request_id = requested.request_id;
+    send_request(&source, target.endpoint_addr(), &requested).await;
+    crate::friend_request_outbound::send_friend_accept_on_endpoint(
+        &receiver.app,
+        target.identity(),
+        target.endpoint(),
+        &target.signing_device(),
+        request_id,
+        2000,
+    )
+    .await
+    .unwrap();
+    let peer = target.identity().account_id();
+    let local = source.identity().account_id();
+    sender.app.rebuild_account_view(local).unwrap();
+    receiver.app.rebuild_account_view(peer).unwrap();
+    // No normal packet connection exists yet. Typing neither dials nor writes.
+    let before_sender = sender.app.store().persisted_rows_fingerprint().unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
+    assert_eq!(
+        source.send_dm_typing(peer, true).await.unwrap(),
+        crate::DmTypingSendOutcome::NoLiveConnection
+    );
+    assert!(sender.app.friend_packet_connections.is_empty());
+    assert_eq!(
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
+        before_sender
+    );
+    assert_eq!(
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
+        before_receiver
+    );
+
+    // A real authenticated/receipted DM warms precisely the normal shared pool.
+    let device = source.signing_device();
+    let delivery = sender
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&device),
+            sender.app.current_manifest_authority(local).unwrap(),
+            peer,
+            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"real warm DM",
+            3000,
+            &mut PatternEntropy(231),
+        )
+        .unwrap();
+    let authority = sender
+        .app
+        .prepare_packet_authority(&delivery.envelope, &device)
+        .unwrap();
+    let client = FriendPacketClient::new()
+        .with_connection_pool(sender.app.friend_packet_connections.clone());
+    let receipt = client
+        .send(
+            source.endpoint(),
+            target.endpoint_addr(),
+            &FriendPacketBody {
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: delivery.envelope.clone(),
+            },
+            &authority.page_plan,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt.body.receipt.unsigned.packet_id,
+        delivery.envelope.packet_id
+    );
+    assert_eq!(sender.app.friend_packet_connections.len(), 1);
+    let before_sender = sender.app.store().persisted_rows_fingerprint().unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
+    let mut notices = receiver.app.subscribe_dm_typing(peer).unwrap();
+    assert_eq!(
+        source.send_dm_typing(peer, true).await.unwrap(),
+        crate::DmTypingSendOutcome::Written
+    );
+    let on = tokio::time::timeout(Duration::from_secs(10), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(on.account_id, peer);
+    assert_eq!(on.peer_account_id, local);
+    assert!(on.active);
+    assert!(receiver.app.dm_typing_active(peer, local));
+    assert_eq!(
+        source.send_dm_typing(peer, true).await.unwrap(),
+        crate::DmTypingSendOutcome::Coalesced
+    );
+    assert!(matches!(
+        notices.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    let off = tokio::time::timeout(Duration::from_secs(10), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !off.active,
+        "the real inbound state expires without another message"
+    );
+    assert_eq!(off.generation, on.generation);
+    assert!(!receiver.app.dm_typing_active(peer, local));
+    assert_eq!(
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
+        before_sender
+    );
+    assert_eq!(
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
+        before_receiver
+    );
+    assert_eq!(
+        sender.app.friend_packet_connections.len(),
+        1,
+        "typing reused one established connection"
+    );
+
+    // Bypass the honest App coalescer to model an accepted malicious sender.
+    // The receiver's connection/shared-device gates independently bound work,
+    // events, and renewed deadlines, while the real transport remains usable.
+    let make_notice = |active| hub_core::dm_typing::DmTypingUnsigned {
+        version: WireVersion::new(),
+        from_account: local,
+        to_account: peer,
+        from_device: device.device_id(),
+        device_generation: device.generation(),
+        sequence: 0,
+        active,
+        ext: Default::default(),
+    };
+    assert_eq!(
+        client
+            .send_typing_on_live_connection(
+                source.endpoint(),
+                target.endpoint().id(),
+                &device,
+                make_notice(true)
+            )
+            .await
+            .unwrap(),
+        FriendTypingSendOutcome::Written
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), notices.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .active
+    );
+    assert_eq!(
+        client
+            .send_typing_on_live_connection(
+                source.endpoint(),
+                target.endpoint().id(),
+                &device,
+                make_notice(false)
+            )
+            .await
+            .unwrap(),
+        FriendTypingSendOutcome::Written
+    );
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(10), notices.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .active
+    );
+    let observed = receiver.app.dm_typing_received_slots_for_test();
+    let mut attempts = 0;
+    let until = tokio::time::Instant::now() + Duration::from_millis(250);
+    while attempts < 16 && tokio::time::Instant::now() < until {
+        client
+            .send_typing_on_live_connection(
+                source.endpoint(),
+                target.endpoint().id(),
+                &device,
+                make_notice(attempts % 2 == 0),
+            )
+            .await
+            .unwrap();
+        attempts += 1;
+    }
+    assert!(attempts > 0);
+    assert!(!receiver.app.dm_typing_active(peer, local));
+    assert_eq!(
+        receiver.app.dm_typing_received_slots_for_test(),
+        observed,
+        "flooded seqs renew neither slots nor expiry"
+    );
+    assert!(matches!(
+        notices.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
+        before_sender
+    );
+    assert_eq!(
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
+        before_receiver
+    );
+
+    // Current accepted-contact authority is required again on every notice.
+    receiver
+        .app
+        .friend_private_decisions()
+        .remove_friend(&target.signing_device(), local, 9000)
+        .unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
+    let unsigned = hub_core::dm_typing::DmTypingUnsigned {
+        version: WireVersion::new(),
+        from_account: local,
+        to_account: peer,
+        from_device: device.device_id(),
+        device_generation: device.generation(),
+        sequence: 0,
+        active: true,
+        ext: Default::default(),
+    };
+    assert_eq!(
+        client
+            .send_typing_on_live_connection(
+                source.endpoint(),
+                target.endpoint().id(),
+                &device,
+                unsigned
+            )
+            .await
+            .unwrap(),
+        FriendTypingSendOutcome::Written
+    );
+    assert!(
+        !receiver.app.dm_typing_active(peer, local),
+        "a removed contact cannot revive typing"
+    );
+    assert_eq!(
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
+        before_receiver
+    );
+    source.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn live_dm_typing_lock_epoch_clears_and_closes_subscription_without_another_endpoint() {
+    let account = TestAccount::new();
+    let (mailbox, route) = mailbox(220).await;
+    let server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&account.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let identity = server.identity();
+    let endpoint = server.endpoint().id();
+    let mut events = account
+        .app
+        .subscribe_dm_typing(identity.account_id())
+        .unwrap();
+    server.cancel_dm_typing();
+    assert!(matches!(
+        events.recv().await,
+        Err(tokio::sync::broadcast::error::RecvError::Closed)
+    ));
+    assert!(matches!(
+        account.app.subscribe_dm_typing(identity.account_id()),
+        Err(crate::DmTypingError::Closed)
+    ));
+    assert!(matches!(
+        server
+            .send_dm_typing(hub_core::ids::AccountId::from_bytes([99; 32]), true)
+            .await,
+        Err(crate::DmTypingError::Closed)
+    ));
+    assert_eq!(server.endpoint().id(), endpoint);
+    server.shutdown().await.unwrap();
+    mailbox.close().await;
+}

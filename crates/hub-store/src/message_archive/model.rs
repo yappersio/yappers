@@ -324,6 +324,10 @@ pub struct AttachmentIndexBackfill {
 /// One row of this device's DM history log, with what it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MessageArchiveHistoryEntry {
+    Reaction {
+        history_seq: u64,
+        reaction: super::reactions::ArchivedReaction,
+    },
     /// A DM this device holds: its sealed record, which only this device's key opens.
     Message {
         history_seq: u64,
@@ -357,7 +361,8 @@ impl MessageArchiveHistoryEntry {
     #[must_use]
     pub const fn history_seq(&self) -> u64 {
         match self {
-            Self::Message { history_seq, .. }
+            Self::Reaction { history_seq, .. }
+            | Self::Message { history_seq, .. }
             | Self::Edit { history_seq, .. }
             | Self::Delete { history_seq, .. }
             | Self::Read { history_seq, .. }
@@ -474,6 +479,8 @@ pub(super) struct GlobalUsage {
 pub(crate) struct PreparedMessageArchiveInsert {
     kind: PreparedMessageArchiveInsertKind,
     digest: [u8; 32],
+    pending_reactions: Option<super::reactions::PreparedPendingReactions>,
+    pending_digest: Option<[u8; 32]>,
 }
 
 enum PreparedMessageArchiveInsertKind {
@@ -502,7 +509,12 @@ impl PreparedMessageArchiveInsert {
     pub(super) fn existing(message: ArchivedMessage, encoded: Vec<u8>) -> Self {
         let kind = PreparedMessageArchiveInsertKind::Existing { message, encoded };
         let digest = prepared_digest(&kind);
-        Self { kind, digest }
+        Self {
+            kind,
+            digest,
+            pending_reactions: None,
+            pending_digest: None,
+        }
     }
 
     pub(super) fn insert(
@@ -518,11 +530,40 @@ impl PreparedMessageArchiveInsert {
             attachments,
         };
         let digest = prepared_digest(&kind);
-        Self { kind, digest }
+        Self {
+            kind,
+            digest,
+            pending_reactions: None,
+            pending_digest: None,
+        }
+    }
+
+    pub(super) fn with_pending_reactions(
+        mut self,
+        plan: super::reactions::PreparedPendingReactions,
+    ) -> Result<Self, MessageArchiveStoreError> {
+        let message = match &self.kind {
+            PreparedMessageArchiveInsertKind::Existing { message, .. }
+            | PreparedMessageArchiveInsertKind::Insert { message, .. } => message,
+        };
+        if !plan.matches_record(message) {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+        self.pending_digest = Some(plan.fingerprint()?);
+        self.pending_reactions = Some(plan);
+        Ok(self)
+    }
+    pub(super) fn pending_reactions(&self) -> Option<&super::reactions::PreparedPendingReactions> {
+        self.pending_reactions.as_ref()
     }
 
     pub(super) fn is_valid(&self) -> bool {
         self.digest == prepared_digest(&self.kind)
+            && self
+                .pending_reactions
+                .as_ref()
+                .map(|plan| plan.fingerprint().ok())
+                == self.pending_digest.map(Some)
     }
 
     pub(super) fn existing_record(&self) -> Option<(&ArchivedMessage, &[u8])> {
@@ -654,6 +695,12 @@ impl GlobalUsage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageArchiveStoreError {
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
+    #[error("reaction target is unavailable in this conversation")]
+    ReactionTargetUnavailable,
+    #[error("twenty active emoji are already held for this actor and target")]
+    ReactionAtCapacity,
     #[error("message archive local clock precedes the Unix epoch")]
     Clock(#[from] std::time::SystemTimeError),
     #[error("message archive local clock does not fit milliseconds")]

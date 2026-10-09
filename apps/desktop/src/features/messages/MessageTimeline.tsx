@@ -1,4 +1,4 @@
-import { Ban, Copy, Pencil, Reply, RotateCcw, Trash2 } from "lucide-react";
+import { Ban, Copy, Pencil, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -19,11 +19,16 @@ import { conversationKey, conversationStore } from "./conversationStore";
 import {
   commandErrorCode,
   deleteDirectMessage,
+  setDirectMessageReaction,
   type ActivityItemSnapshot,
   type ConversationMessageSnapshot,
   type ConversationPlaceholderSnapshot,
   type PacketDeliveryResponse,
 } from "../../bridge/backend";
+import type { ScopedReaction } from "../../bridge/scopedMessageDto";
+import { ScopedReactionBar } from "../scopedSpaces/ScopedReactionBar";
+import { ScopedReactionPicker } from "../scopedSpaces/ScopedReactionPicker";
+import type { ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
 import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { packPalette } from "../../shared/theme/packRegistry";
@@ -104,6 +109,7 @@ import {
   type DirectMessageGroup,
 } from "./messagesTimelineAdapter";
 
+const NO_REACTIONS: readonly ScopedReaction[] = [];
 const NO_CALLS: readonly DmCallLogEntry[] = [];
 const NO_PLACEHOLDERS: readonly ConversationPlaceholderSnapshot[] = [];
 
@@ -603,6 +609,72 @@ const DirectMessageRow = memo(function DirectMessageRow({
     [message.createdAtMs, timeLabel],
   );
 
+  const reactable = pendingId === null;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [reactionBusy, setReactionBusy] = useState(false);
+  const [optimisticReactions, setOptimisticReactions] = useState<readonly ScopedReaction[] | null>(null);
+  const reactionFlight = useRef(false);
+  const rowRef = useRef<HTMLElement | null>(null);
+  const reactionScope = useRef(0);
+  useEffect(() => {
+    reactionScope.current += 1;
+    reactionFlight.current = false;
+    setReactionBusy(false);
+    setOptimisticReactions(null);
+    setPickerOpen(false);
+    return () => { reactionScope.current += 1; };
+  }, [accountId, message.deliveryId, message.peerAccountId]);
+  useEffect(() => { setOptimisticReactions(null); }, [message.reactions]);
+  const actualReactions = message.reactions ?? NO_REACTIONS;
+  const visibleReactions = optimisticReactions ?? actualReactions;
+  const reactionNaming = useMemo<ScopedAuthorNaming>(() => ({
+    localAccountId: accountId, localName: selfName, youLabel: messages.voice.you,
+    contacts: [], memberNames: new Map([[message.peerAccountId, peerName]]),
+  }), [accountId, selfName, messages.voice.you, message.peerAccountId, peerName]);
+  const localReactorsSummary = useCallback((reaction: ScopedReaction): readonly string[] => [
+    ...(reaction.reactedByMe ? [accountId] : []),
+    ...(reaction.count > (reaction.reactedByMe ? 1 : 0) ? [message.peerAccountId] : []),
+  ], [accountId, message.peerAccountId]);
+  const toggleReaction = useCallback(async (emoji: string, present: boolean) => {
+    if (!reactable || reactionFlight.current) return;
+    reactionFlight.current = true;
+    const scope = reactionScope.current;
+    setReactionBusy(true);
+    const existing = actualReactions.find((chip) => chip.emoji === emoji);
+    const remaining = actualReactions.filter((chip) => chip.emoji !== emoji);
+    const count = (existing?.count ?? 0) + (present ? (existing?.reactedByMe ? 0 : 1) : (existing?.reactedByMe ? -1 : 0));
+    const updated = { emoji, count, reactedByMe: present };
+    setOptimisticReactions(count <= 0 ? remaining : existing === undefined
+      ? [...actualReactions, updated]
+      : actualReactions.map((chip) => chip.emoji === emoji ? updated : chip));
+    try {
+      const response = await setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present);
+      if (scope !== reactionScope.current) return;
+      if (response.outboxPending) toast.show({ tone: "info", title: text.reactionQueued,
+        dedupeKey: `dm-reaction-queued:${message.deliveryId}` });
+    } catch (error) {
+      if (scope !== reactionScope.current) return;
+      toast.show({ tone: "danger", title: text.reactionFailed,
+        description: text.reactionError(commandErrorCode(error)), dedupeKey: `dm-reaction:${message.deliveryId}` });
+    } finally {
+      // Actual send/pending outcome ends the optimistic count; archived projection is authoritative.
+      if (scope === reactionScope.current) {
+        setOptimisticReactions(null);
+        setReactionBusy(false);
+        reactionFlight.current = false;
+        await conversationQueryAdapter.refreshReactionTarget(accountId, message.peerAccountId, message.deliveryId);
+      }
+    }
+  }, [accountId, actualReactions, message.deliveryId, message.peerAccountId, reactable, text]);
+  const reactionItems: HubToolbarItem[] = reactable ? [{
+    id: "react", disabled: reactionBusy,
+    content: <ScopedReactionPicker place="toolbar" onPick={(emoji) => void toggleReaction(emoji, true)}
+      onOpenChange={setPickerOpen} />,
+  }] : [];
+  const openReactionPicker = useCallback(() => {
+    window.requestAnimationFrame(() => rowRef.current?.querySelector<HTMLButtonElement>('[data-action="react"]')?.click());
+  }, []);
+
   const copyText = useCallback(() => {
     void navigator.clipboard.writeText(message.text).then(
       () => announceMessage(text.copied),
@@ -687,6 +759,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
   /** Built when the menu opens, from the actions the toolbar holds right then. */
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
+    if (reactable) {
+      items.push({ id: "react", label: messages.scopedSpaces.addReaction, icon: <SmilePlus aria-hidden="true" />,
+        disabled: reactionBusy, onSelect: openReactionPicker });
+    }
     if (replyable) {
       items.push({ id: "reply", label: composerText.reply, icon: <Reply aria-hidden="true" />, onSelect: startReply });
     }
@@ -727,7 +803,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     }
     return items;
   }
-  const hasMenu = message.text.trim().length > 0 || actionable || replyable || changeable;
+  const hasMenu = message.text.trim().length > 0 || actionable || replyable || changeable || reactable;
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
@@ -850,6 +926,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
     if (!hasMenu || hasTextSelection()) return;
     event.preventDefault();
+    rowRef.current = event.currentTarget;
     event.currentTarget.focus({ preventScroll: true });
     setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
   }
@@ -865,6 +942,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     if (event.target !== event.currentTarget) return;
     event.preventDefault();
+    rowRef.current = event.currentTarget;
     const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
   }
@@ -890,6 +968,12 @@ const DirectMessageRow = memo(function DirectMessageRow({
         mentioned={!own && (body.mentionsReader || message.replyTo?.mentionsReader === true)}
         metaPlacement={metaPlacement}
         tick={delivery === undefined ? undefined : <DeliveryIndicator state={delivery.tick} />}
+        actionsOpen={pickerOpen}
+        aria-busy={reactionBusy || undefined}
+        reactions={<ScopedReactionBar reactions={visibleReactions} naming={reactionNaming}
+          localReactorsSummary={localReactorsSummary}
+          onToggle={reactable && !reactionBusy ? (emoji, present) => void toggleReaction(emoji, present) : null}
+          onPickerOpenChange={setPickerOpen} />}
         toolbar={
           editing ? undefined : own && actionable ? (
             <DeliveryToolbar
@@ -899,11 +983,12 @@ const DirectMessageRow = memo(function DirectMessageRow({
               actionsRef={actions}
               onDeliveryChanged={onDeliveryChanged}
               onReply={replyable ? startReply : null}
-              changeItems={changeItems}
+              changeItems={[...reactionItems, ...changeItems]}
             />
-          ) : replyable || changeItems.length > 0 ? (
+          ) : replyable || changeItems.length > 0 || reactionItems.length > 0 ? (
             <HubToolbar
               items={[
+                ...reactionItems,
                 ...(replyable ? [replyToolbarItem(composerText.reply, startReply)] : []),
                 ...changeItems,
               ]}

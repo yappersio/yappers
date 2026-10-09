@@ -5,6 +5,7 @@ pub(crate) mod account_core_target;
 mod authorization;
 mod cache;
 mod catch_up;
+pub(crate) mod cpu_lane;
 mod document;
 mod network;
 mod publication;
@@ -17,12 +18,15 @@ pub(crate) mod rotation_preparation;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
+pub use account_core_target::AccountCoreAuthoringError;
 pub(crate) use authorization::AccountAuthorityOwner;
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 #[cfg(feature = "scale-lab")]
 pub use cache::DocumentSchemaCacheWork;
 pub(crate) use cache::VerifiedDocumentCache;
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
+#[cfg(feature = "scale-lab")]
+pub use cpu_lane::DocumentCpuWork;
 pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     DocumentMetrics, ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,

@@ -6,6 +6,7 @@ import { DeadhandGroups } from "../deadhand/DeadhandGroups";
 import { AppPasswordGroups } from "../lock/AppPasswordGroups";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
+import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
@@ -31,7 +32,12 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <SettingsPresenceGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
-      {!mobile ? <DeadhandGroups /> : (
+      {!mobile ? (
+        <>
+          <SettingsAccountBackupGroup accountId={accountId} />
+          <DeadhandGroups />
+        </>
+      ) : (
         <p data-scope="settings-page" data-part="note" data-type="caption"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
           {text.advancedSecurityDesktopOnly}

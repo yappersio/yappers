@@ -108,7 +108,6 @@ impl<'app> ProfileAuthoring<'app> {
             return Err(ProfileAuthoringError::LocalDeviceMismatch);
         }
         let account_id = identity.account_id();
-        let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
         let selector = SourceSelector {
             account_id,
             device_id: device.device_id(),
@@ -117,14 +116,18 @@ impl<'app> ProfileAuthoring<'app> {
         let actor = DocumentActor::new(device.device_id(), device.generation())?;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let reduction = self.app.rebuild_account_reduction(account_id)?;
+            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let target = prepared.core_authoring_target()?;
+            let descriptor = target.authoring_descriptor()?;
+            let reduction = &prepared.base;
             let manifest = &reduction.snapshot().id_body.manifest;
             validate_device(manifest, device)?;
             let expected_head = self.app.store().local_sources().head(selector)?;
             if reduction_source_head(&reduction, selector) != expected_head {
                 continue;
             }
-            self.app.recover_local_account_core_document(identity)?;
+            self.app
+                .recover_local_account_core_target(identity, &target)?;
             let small_avatar_ref = match &update.avatar {
                 ProfileAvatarUpdate::Set(avatar) => Some(crate::profile_photo::store_photo(
                     self.app, account_id, avatar,
@@ -193,7 +196,10 @@ impl<'app> ProfileAuthoring<'app> {
                 Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
                 Err(error) => {
                     if source_contains_operation(self.app, selector, &operation)? {
-                        match self.app.recover_local_account_core_document(identity) {
+                        match self
+                            .app
+                            .recover_local_account_core_target(identity, &target)
+                        {
                             Ok(()) => {
                                 let (profile, banner) = finish_committed(
                                     self.app,
@@ -456,6 +462,8 @@ pub enum ProfileAuthoringError {
     Source(#[from] SourceStoreError),
     #[error(transparent)]
     Document(#[from] DocumentError),
+    #[error(transparent)]
+    CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
     #[error(transparent)]
     Publication(Box<PublicationError>),
     #[error(transparent)]

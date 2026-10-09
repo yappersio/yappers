@@ -291,10 +291,16 @@ pub struct RoomScopedAuthorChainTip {
 /// list, in the same order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionOutcome {
+    mirror_governance_commit: Option<crate::MirrorGovernanceCommit>,
     pub revision: u64,
     pub operations: Vec<RoomScopedAdmissionItem>,
     pub objects: Vec<RoomScopedAdmissionItem>,
     pub heads: Vec<RoomScopedAdmissionScopeHeads>,
+}
+impl RoomScopedAdmissionOutcome {
+    pub fn mirror_governance_commit(&self) -> Option<crate::MirrorGovernanceCommit> {
+        self.mirror_governance_commit
+    }
 }
 
 // Variant order fixes the postcard enum discriminant; this is a hub-store
@@ -990,6 +996,94 @@ impl Store {
         commit_room_scoped_admission_inner(self, batch, work_limit, AdmissionFault::None)
     }
 
+    /// Local attachment-origin admission and its exact own custody commit in
+    /// one writer. The caller retains a verified filesystem TempTag throughout.
+    pub fn commit_room_scoped_attachment_origin(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        now_ms: u64,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        if batch.operations.len() != 1 || !batch.objects.is_empty() {
+            return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
+        }
+        let token = &batch.operations.as_slice()[0];
+        let operation = token.operation();
+        let authority = token.account_authority_commitment();
+        let publication =
+            hub_core::channel_publication::decode_scoped_channel_publication(operation)
+                .map_err(|_| RoomScopedAdmissionError::InvalidAttachmentCustody)?;
+        if publication.kind != hub_core::channel_publication::ChannelPublicationKind::ATTACHMENT {
+            return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
+        }
+        let binding = &publication.commitment.binding;
+        let _identity_guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = crate::identity_init::current_identity_marker(self)?
+            .ok_or(RoomScopedAdmissionError::InvalidAttachmentCustody)?;
+        let body = &operation.unsigned.id_body;
+        if identity.account_id() != body.author_account_id
+            || identity.device_id() != body.author_device_id
+            || identity.device_generation() != body.author_device_generation
+        {
+            return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
+        }
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        // The signature token proves its exact original; current authority
+        // must still match inside this owner-creating writer.
+        if authority.account_id != identity.account_id()
+            || body.author_manifest_id != authority.target_manifest_id
+            || crate::governance::persisted_frontier_in_write(&write, identity.account_id())?
+                .as_slice()
+                != authority.target_governance_heads.as_slice()
+        {
+            return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
+        }
+        let key = crate::PhysicalBlobKey::from_bytes(*binding.ciphertext_blob_hash.as_bytes());
+        // Staging already registered these exact imported bytes as unowned.
+        // Admission cannot create fictional custody from an original alone.
+        crate::physical_blobs::transaction::require_exact_record_in_write(
+            &write,
+            key,
+            binding.ciphertext_bytes,
+        )?;
+        let outcome = commit_batch_in_transaction(&write, batch, AdmissionFault::None)?;
+        let owner = crate::PhysicalBlobOwner {
+            kind: crate::PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id),
+        };
+        if outcome.operations.as_slice() == [RoomScopedAdmissionItem::Inserted] {
+            let (record, applied) = crate::physical_blobs::transaction::add_owner_in_write(
+                &write,
+                key,
+                binding.ciphertext_bytes,
+                owner,
+                now_ms,
+            )?;
+            if applied != crate::PhysicalBlobApply::Duplicate {
+                self.make_room_in_write(
+                    &write,
+                    binding.ciphertext_bytes,
+                    record.last_used_at_ms,
+                    Some(key),
+                    false,
+                )?;
+            }
+        } else {
+            if !crate::physical_blobs::transaction::has_exact_owner_in_write(&write, key, &owner)? {
+                // A duplicate can preserve exact existing custody, never
+                // resurrect it or bless missing/wrong-size physical metadata.
+                return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
+            }
+        }
+        commit_durable_write(self, write)?;
+        self.note_mirror_source_change(Some(batch.room_id));
+        Ok(outcome)
+    }
+
     /// [`Self::commit_room_scoped_admission`] for operations this device
     /// received from peers rather than authored (ADR 0055 plan slice P1),
     /// committed without waiting for the disk: every later read sees the
@@ -1017,6 +1111,15 @@ impl Store {
             Ok(outcome) => {
                 configure_deferred_write(&mut write)?;
                 commit_deferred_write(self, write)?;
+                if !batch.index.is_empty()
+                    || outcome
+                        .operations
+                        .iter()
+                        .chain(&outcome.objects)
+                        .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+                {
+                    self.note_mirror_source_change(Some(batch.room_id));
+                }
                 Ok(outcome)
             }
             Err(error) => {
@@ -1167,6 +1270,50 @@ impl Store {
             commitment: row.commitment,
             ciphertext: row.ciphertext.into_inner(),
         }))
+    }
+
+    /// Mirror proof read: source/setting checked in the same MVCC transaction;
+    /// raw size is bounded BEFORE object ciphertext is decoded or copied.
+    pub fn mirror_object_bounded(
+        &self,
+        source: &crate::MirrorCustodySourceSnapshot,
+        setting_epoch: u64,
+        object_id: ChannelObjectCommitmentDigest,
+        byte_budget: usize,
+    ) -> Result<Option<(RoomScopedAdmissionObject, usize)>, crate::MirrorBookkeepingError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        crate::mirror_bookkeeping::grant_page::check(&read, source, setting_epoch)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
+            .map_err(StoreError::from)?;
+        let Some(raw) = table
+            .get(object_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+        else {
+            return Ok(None);
+        };
+        let bytes = raw.value().len();
+        if bytes
+            > byte_budget
+                .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES)
+        {
+            return Err(crate::MirrorBookkeepingError::EvidenceLimit);
+        }
+        let row =
+            decode_object_row(raw.value()).map_err(|_| crate::MirrorBookkeepingError::Corrupt)?;
+        if derive_channel_object_commitment_digest(&row.commitment)
+            .map_err(|_| crate::MirrorBookkeepingError::Corrupt)?
+            != object_id
+        {
+            return Err(crate::MirrorBookkeepingError::Corrupt);
+        }
+        Ok(Some((
+            RoomScopedAdmissionObject {
+                commitment: row.commitment,
+                ciphertext: row.ciphertext.into_inner(),
+            },
+            bytes,
+        )))
     }
 
     /// Whether a durable channel object with this commitment digest exists,
@@ -1489,6 +1636,15 @@ fn commit_room_scoped_admission_inner(
     match commit_batch_in_transaction(&write, batch, fault) {
         Ok(outcome) => {
             commit_durable_write(store, write)?;
+            if !batch.index.is_empty()
+                || outcome
+                    .operations
+                    .iter()
+                    .chain(&outcome.objects)
+                    .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+            {
+                store.note_mirror_source_change(Some(batch.room_id));
+            }
             Ok(outcome)
         }
         Err(error) => {
@@ -1520,6 +1676,15 @@ fn commit_batch_in_transaction(
     batch: &RoomScopedAdmissionBatch,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+    if batch
+        .index
+        .room_context()
+        .is_some_and(|room| room != batch.room_id)
+    {
+        return Err(RoomScopedAdmissionError::WrongRoom);
+    }
+    let mirror_before =
+        crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
     let mut changed = false;
     let mut operation_outcomes = Vec::with_capacity(batch.operations.len());
     let mut heads_cache: BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>> =
@@ -1719,7 +1884,13 @@ fn commit_batch_in_transaction(
         current_revision
     };
 
+    let mirror_after =
+        crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
     Ok(RoomScopedAdmissionOutcome {
+        mirror_governance_commit: crate::mirror_bookkeeping::governance_fence::commit_witness(
+            mirror_before,
+            mirror_after,
+        ),
         revision,
         operations: operation_outcomes,
         objects: object_outcomes,
@@ -1789,6 +1960,12 @@ fn raise_author_chain_tips_in_write(
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedAdmissionError {
+    #[error("local attachment custody does not match a verified local origin")]
+    InvalidAttachmentCustody,
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
+    #[error(transparent)]
+    Physical(#[from] crate::PhysicalBlobStoreError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -3162,6 +3339,109 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mismatched_index_room_context_rejects_before_durable_admission() {
+        let (_dir, store, account) = heads_fixture();
+        let operation = account.message(ROOM, 1, None, 5);
+        let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);
+        let mut delta = crate::RoomScopedIndexDelta::for_room(RoomId::from_bytes([91; 32]));
+        delta.put(
+            crate::RoomScopedIndexTable::Content,
+            &crate::content_key(operation.unsigned.operation_id),
+            b"must-not-land",
+        );
+        batch.index = delta;
+        assert!(matches!(
+            store.commit_room_scoped_admission(&batch, 64),
+            Err(RoomScopedAdmissionError::WrongRoom)
+        ));
+        assert_eq!(store.room_scoped_revision(ROOM).unwrap(), 0);
+        assert_eq!(content_row_of(&store, &operation), None);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn sealed_commit_witness_covers_content_revision_and_intervening_external_governance() {
+        let (_dir, store, account) = heads_fixture();
+        store.begin_mirror_epoch(ROOM, 0, true).unwrap();
+        let cached = store.mirror_governance_stamp(ROOM).unwrap();
+        let first = account.message(ROOM, 1, None, 5);
+        let batch = batch_of(&account, ROOM, vec![first.clone()]);
+        let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+        let commit = outcome.mirror_governance_commit().unwrap();
+        assert_eq!(commit.before(), cached);
+        assert_eq!(commit.after().admission_revision(), outcome.revision);
+        assert_ne!(commit.after(), cached);
+        assert_eq!(commit.after(), store.mirror_governance_stamp(ROOM).unwrap());
+        let actor_old = commit.after();
+        let mut external = crate::RoomScopedIndexDelta::for_room(ROOM);
+        external.put(
+            crate::RoomScopedIndexTable::GovSubjects,
+            &[91; 64],
+            b"external-derived-change",
+        );
+        store.commit_room_scoped_index(&external).unwrap();
+        let second = account.message(ROOM, 2, Some(first.unsigned.operation_id), 6);
+        let outcome = store
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, vec![second]), 64)
+            .unwrap();
+        let commit = outcome.mirror_governance_commit().unwrap();
+        assert_ne!(commit.before(), actor_old);
+        assert_eq!(commit.after(), store.mirror_governance_stamp(ROOM).unwrap());
+    }
+
+    #[test]
+    fn corrupt_or_exhausted_governance_metadata_never_blocks_signed_admission() {
+        for raw in [b"malformed".to_vec(), {
+            // Existing key-bound row codec. MAX is valid before the write.
+            let mut key = b"gov-index/".to_vec();
+            key.extend_from_slice(ROOM.as_bytes());
+            let mut raw = postcard::to_allocvec(&u64::MAX).unwrap();
+            let mut hash = blake3::Hasher::new_derive_key("hub.mirror-bookkeeping-row.v1");
+            hash.update(&key);
+            hash.update(&raw);
+            raw.extend_from_slice(hash.finalize().as_bytes());
+            raw
+        }] {
+            let (_dir, store, account) = heads_fixture();
+            store.begin_mirror_epoch(ROOM, 0, true).unwrap();
+            let mut key = b"gov-index/".to_vec();
+            key.extend_from_slice(ROOM.as_bytes());
+            let write = store.database().begin_write().unwrap();
+            write
+                .open_table(schema::MIRROR_ROOM_PROGRESS)
+                .unwrap()
+                .insert(key.as_slice(), raw.as_slice())
+                .unwrap();
+            write.commit().unwrap();
+            let operation = account.message(ROOM, 1, None, 5);
+            let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);
+            batch.index = crate::RoomScopedIndexDelta::for_room(ROOM);
+            batch.index.put(
+                crate::RoomScopedIndexTable::GovSubjects,
+                &[91; 64],
+                b"ordinary",
+            );
+            let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+            assert!(outcome.mirror_governance_commit().is_none());
+            assert_eq!(outcome.revision, 1);
+            let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+            assert!(
+                store
+                    .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(store.mirror_governance_stamp(ROOM).is_err());
+        }
+    }
+
     /// Every byte-keyed table's rows, by table name.
     fn byte_table_rows(path: &std::path::Path) -> Vec<(String, Vec<(Vec<u8>, Vec<u8>)>)> {
         use redb::TableHandle;
@@ -3250,5 +3530,225 @@ mod tests {
                 .all(|(name, _)| !DROPPED.contains(&name.as_str()))
         );
         assert_eq!(after, before);
+    }
+    #[test]
+    fn duplicate_attachment_origin_requires_exact_existing_record_and_preserves_all_originals() {
+        use crate::{
+            PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError,
+        };
+        use hub_core::{
+            channel_object::{ChannelObjectIdentity, ChannelObjectKind},
+            channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+            ids::ChannelKeyEpochId,
+        };
+        use hub_crypto::{IrohEndpointSecret, VaultPassword, VaultRecord};
+        for missing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(dir.path())).unwrap();
+            let mut account = Account::new(FIRST_MNEMONIC, 71, 72);
+            let endpoint = IrohEndpointSecret::from_bytes([72; 32]);
+            let authorization = account
+                .root
+                .authorize_device(
+                    &account.device,
+                    endpoint.endpoint_id(),
+                    MailboxInboxId::from_bytes([73; 32]),
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap();
+            account.governance = vec![authorization.clone()];
+            account.manifest = hub_viewbase::validate_complete_governance(
+                account.root.account_id(),
+                &account.governance,
+            )
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+            let mnemonic = AccountMnemonic::import(FIRST_MNEMONIC).unwrap();
+            let password = VaultPassword::new("duplicate-origin-exact-record");
+            let root_vault =
+                VaultRecord::seal_root_password(&mnemonic, &password, &mut Entropy(74)).unwrap();
+            let device_vault = VaultRecord::seal_device_password(
+                account.root.account_id(),
+                &account.device,
+                &endpoint,
+                &password,
+                &mut Entropy(75),
+            )
+            .unwrap();
+            store
+                .install_initial_identity(
+                    &crate::InitialIdentity::new(root_vault, device_vault, authorization).unwrap(),
+                )
+                .unwrap();
+            let channel = RoomChannelId::from_bytes([76; 32]);
+            let membership = RoomOperationId::from_bytes([77; 32]);
+            let scope = RoomScopeIdBody {
+                version: WireVersion::new(),
+                kind: RoomScopeKind::WRITER_LANE,
+                room_id: ROOM,
+                channel_id: Some(channel),
+                subject_account_id: Some(account.root.account_id()),
+                authority_grant_id: Some(membership),
+            };
+            let identity = ChannelObjectIdentity {
+                version: WireVersion::new(),
+                scope,
+                kind: ChannelObjectKind::ATTACHMENT,
+                author_account_id: account.root.account_id(),
+                author_device_id: account.device.device_id(),
+                author_device_generation: 1,
+                object_nonce: [78; 32],
+                message: None,
+            };
+            let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+                &hub_crypto::ChannelEpochKey::try_from_bytes([79; 32]).unwrap(),
+                &identity,
+                b"real authenticated attachment original",
+                &mut Entropy(80),
+            )
+            .unwrap();
+            let publication = ChannelObjectPublication {
+                version: WireVersion::new(),
+                kind: ChannelPublicationKind::ATTACHMENT,
+                commitment: encrypted.commitment,
+                original_create_operation_id: None,
+                epoch_id: ChannelKeyEpochId::from_bytes([81; 32]),
+            };
+            let channel_scope = RoomScopeIdBody {
+                kind: RoomScopeKind::CHANNEL_AUTHORITY,
+                channel_id: Some(channel),
+                ..scope_log_scope(ROOM)
+            };
+            let mut operation_authority = scoped_operation_authority(ROOM);
+            operation_authority.channel_proof = Some(RoomScopeProofReference {
+                scope: channel_scope,
+                generation: RoomScopeGenerationIdBody {
+                    version: WireVersion::new(),
+                    scope_id: derive_room_scope_id(&channel_scope).unwrap(),
+                    frontier_commitment: [7; 32],
+                },
+            });
+            operation_authority.authorizing_grant = RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: Some(membership),
+            };
+            let body = RoomScopedOperationIdBody {
+                version: WireVersion::new(),
+                scope,
+                author_account_id: account.root.account_id(),
+                author_device_id: account.device.device_id(),
+                author_device_generation: 1,
+                author_manifest_id: account.manifest.manifest_id,
+                author_seq: 1,
+                previous_operation_id: None,
+                causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+                authority: operation_authority,
+                created_at_ms: 100,
+                operation_kind: RoomOperationKind::MESSAGE,
+                operation_body: BoundedBytes::new(encode_canonical_body(&publication).unwrap())
+                    .unwrap(),
+            };
+            let original = account
+                .device
+                .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                    version: WireVersion::new(),
+                    operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+                    id_body: body,
+                })
+                .unwrap();
+            let batch = batch_of(&account, ROOM, vec![original.clone()]);
+            // The ordinary verified original already exists; this helper may
+            // preserve its owner but must never repair arbitrary physical rows.
+            store.commit_room_scoped_admission(&batch, 64).unwrap();
+            let binding = &publication.commitment.binding;
+            let key = PhysicalBlobKey::from_bytes(*binding.ciphertext_blob_hash.as_bytes());
+            let owner = PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id),
+            };
+            let (mut record, _) = store
+                .physical_blobs()
+                .add_owner(key, binding.ciphertext_bytes, owner.clone(), 100)
+                .unwrap();
+            let write = store.database().begin_write().unwrap();
+            if missing {
+                write
+                    .open_table(crate::physical_blobs::RECORDS)
+                    .unwrap()
+                    .remove(key.as_bytes().as_slice())
+                    .unwrap();
+            } else {
+                record.exact_bytes += 1;
+                crate::physical_blobs::transaction::replace_record_for_test(&write, &record)
+                    .unwrap();
+            }
+            write.commit().unwrap();
+            let snapshot = || {
+                let read = store.database().begin_read().unwrap();
+                let record = read
+                    .open_table(crate::physical_blobs::RECORDS)
+                    .unwrap()
+                    .get(key.as_bytes().as_slice())
+                    .unwrap()
+                    .map(|v| v.value().to_vec());
+                let owners = read
+                    .open_table(crate::physical_blobs::OWNERS)
+                    .unwrap()
+                    .iter()
+                    .unwrap()
+                    .map(|row| {
+                        let (key, value) = row.unwrap();
+                        (key.value().to_vec(), value.value().to_vec())
+                    })
+                    .collect::<Vec<_>>();
+                (record, owners)
+            };
+            let before = snapshot();
+            let revision = store.room_scoped_revision(ROOM).unwrap();
+            let error = store
+                .commit_room_scoped_attachment_origin(&batch, 64, 200)
+                .unwrap_err();
+            if missing {
+                assert!(matches!(
+                    error,
+                    RoomScopedAdmissionError::Physical(PhysicalBlobStoreError::RecordMissing)
+                ));
+                assert!(matches!(
+                    store
+                        .physical_blobs()
+                        .has_exact_owner(key, binding.ciphertext_bytes, &owner),
+                    Err(PhysicalBlobStoreError::RecordMissing)
+                ));
+            } else {
+                assert!(matches!(
+                    error,
+                    RoomScopedAdmissionError::Physical(PhysicalBlobStoreError::HashSizeConflict)
+                ));
+                assert!(matches!(
+                    store
+                        .physical_blobs()
+                        .has_exact_owner(key, binding.ciphertext_bytes, &owner),
+                    Err(PhysicalBlobStoreError::HashSizeConflict)
+                ));
+            }
+            assert_eq!(
+                snapshot(),
+                before,
+                "missing/wrong-size record and exact owner originals are not rewritten"
+            );
+            assert_eq!(store.room_scoped_revision(ROOM).unwrap(), revision);
+            assert_eq!(
+                store
+                    .room_scoped_durable_operation(
+                        derive_room_scope_id(&scope).unwrap(),
+                        original.unsigned.operation_id
+                    )
+                    .unwrap(),
+                Some(original)
+            );
+        }
     }
 }

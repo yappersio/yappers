@@ -70,6 +70,9 @@ interface ConversationState {
     generation: number,
     page: ConversationAroundResponse,
   ): boolean;
+  applyReactionTarget(
+    key: string, expected: ConversationEntry, deliveryId: string, page: ConversationAroundResponse,
+  ): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
   cancelNewest(key: string): void;
   beginOlder(key: string, cursor: string): number | null;
@@ -281,6 +284,25 @@ export function createConversationStore(): ConversationStore {
           },
         },
       }));
+      return true;
+    },
+    applyReactionTarget: (key, expected, deliveryId, page) => {
+      const state = get();
+      const current = state.entries[key];
+      if (state.accountId === null || !key.startsWith(`${state.accountId}:`) || current === undefined ||
+          current.clear.status === "pending" || current.newestGeneration !== expected.newestGeneration ||
+          current.olderGeneration !== expected.olderGeneration || current.clearGeneration !== expected.clearGeneration ||
+          page.revision < current.revision || page.revision < expected.revision) return false;
+      const existing = current.messages.find((row) => row.deliveryId === deliveryId);
+      const fresh = page.messages.find((row) => row.deliveryId === deliveryId);
+      if (existing === undefined || fresh === undefined || existing.archiveSeq !== fresh.archiveSeq ||
+          existing.peerAccountId !== fresh.peerAccountId) return false;
+      const pages = current.window.pages.map((rows) => rows.map((row) => row.deliveryId === deliveryId
+        ? { ...row, reactions: fresh.reactions ?? [] } : row));
+      const window = { ...current.window, pages, messages: pages.flat() };
+      set({ entries: { ...state.entries, [key]: {
+        ...current, revision: Math.max(current.revision, page.revision), window, messages: window.messages,
+      } } });
       return true;
     },
     failNewest: (key, generation, code) => {

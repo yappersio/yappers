@@ -23,8 +23,213 @@ use super::{
 };
 use crate::{HubApp, RelationshipAccountCloseIntent, SyncAuthorityStateError};
 
+#[derive(Clone)]
+struct OwnedDocumentContext {
+    store: Arc<hub_store::Store>,
+    document_cache: Arc<super::VerifiedDocumentCache>,
+    document_owners: Arc<super::DocumentOwners>,
+    authority: Arc<
+        Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, crate::AccountAuthorityState>>,
+    >,
+    delivery: crate::RelationshipDeliveryCoordinator,
+    cpu_lane: Arc<super::cpu_lane::DocumentCpuLane>,
+}
+impl OwnedDocumentContext {
+    fn from_app(app: &HubApp) -> Self {
+        Self {
+            store: app.shared_store(),
+            document_cache: Arc::clone(&app.document_cache),
+            document_owners: Arc::clone(&app.document_owners),
+            authority: Arc::clone(&app.account_authority),
+            delivery: app.relationship_delivery.clone(),
+            cpu_lane: Arc::clone(&app.document_cpu_lane),
+        }
+    }
+    fn store(&self) -> &hub_store::Store {
+        &self.store
+    }
+    fn revalidate_sync_peer(
+        &self,
+        context: &AuthorizedPeerContext,
+    ) -> Result<(), SyncAuthorityStateError> {
+        self.validated_sync_frontier(context).map(drop)
+    }
+    fn validated_sync_frontier(
+        &self,
+        context: &AuthorizedPeerContext,
+    ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
+        crate::validated_sync_frontier_shared(&self.store, &self.authority, context)
+    }
+    fn relationship_delivery(&self) -> &crate::RelationshipDeliveryCoordinator {
+        &self.delivery
+    }
+}
+
 pub struct DocumentSyncSession<'app> {
-    app: &'app HubApp,
+    core: Option<OwnedDocumentSyncSession>,
+    last_progress: DocumentSyncProgress,
+    lifetime: std::marker::PhantomData<&'app HubApp>,
+}
+
+impl<'app> DocumentSyncSession<'app> {
+    pub(crate) fn open(
+        app: &'app HubApp,
+        context: AuthorizedPeerContext,
+        open: &SyncOpen,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        local_budget: SyncBudget,
+    ) -> Result<Self, DocumentSyncSessionError> {
+        let budget = app
+            .validate_sync_open(&context, open, &descriptor, local_budget)?
+            .get();
+        let core = OwnedDocumentSyncSession::open(
+            OwnedDocumentContext::from_app(app),
+            context,
+            descriptor,
+            actor,
+            limits,
+            budget,
+            Instant::now(),
+        )?;
+        let last_progress = core.progress();
+        Ok(Self {
+            core: Some(core),
+            last_progress,
+            lifetime: std::marker::PhantomData,
+        })
+    }
+
+    pub(crate) async fn open_on_cpu(
+        app: &'app HubApp,
+        context: AuthorizedPeerContext,
+        open: &SyncOpen,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        local_budget: SyncBudget,
+    ) -> Result<Self, DocumentSyncSessionError> {
+        let budget = app
+            .validate_sync_open(&context, open, &descriptor, local_budget)?
+            .get();
+        let started = Instant::now();
+        let deadline = started + std::time::Duration::from_millis(budget.max_session_duration_ms);
+        let shared = OwnedDocumentContext::from_app(app);
+        let admission = shared.cpu_lane.admit(deadline).await.map_err(cpu_error)?;
+        app.revalidate_sync_peer(&context)?;
+        let control = Arc::new(super::cpu_lane::JobControl::default());
+        let mut cancellation = super::cpu_lane::CallerCancellation::new(Arc::clone(&control));
+        let result = admission
+            .run_until(deadline, move || {
+                let mut core = OwnedDocumentSyncSession::open(
+                    shared, context, descriptor, actor, limits, budget, started,
+                )?;
+                core.worker_control = Some(control);
+                core.revalidate_turn()?;
+                core.worker_control = None;
+                Ok::<_, DocumentSyncSessionError>(core)
+            })
+            .await
+            .map_err(cpu_error)?;
+        let mut core = result?;
+        core.revalidate_turn()?;
+        cancellation.disarm();
+        let last_progress = core.progress();
+        Ok(Self {
+            core: Some(core),
+            last_progress,
+            lifetime: std::marker::PhantomData,
+        })
+    }
+
+    pub const fn progress(&self) -> DocumentSyncProgress {
+        self.last_progress
+    }
+    fn core_mut(&mut self) -> Result<&mut OwnedDocumentSyncSession, DocumentSyncSessionError> {
+        self.core
+            .as_mut()
+            .ok_or(DocumentSyncSessionError::SessionTerminated)
+    }
+    pub fn next_message(
+        &mut self,
+    ) -> Result<Option<AutomergeSyncMessage>, DocumentSyncSessionError> {
+        let result = self.core_mut()?.next_message();
+        self.last_progress = self.core.as_ref().unwrap().progress();
+        result
+    }
+    pub fn receive_message(
+        &mut self,
+        incoming: &AutomergeSyncMessage,
+    ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
+        let result = self.core_mut()?.receive_message(incoming);
+        self.last_progress = self.core.as_ref().unwrap().progress();
+        result
+    }
+    pub async fn next_message_on_cpu(
+        &mut self,
+    ) -> Result<Option<AutomergeSyncMessage>, DocumentSyncSessionError> {
+        self.run_on_cpu(|core| core.next_message()).await
+    }
+    pub async fn receive_message_on_cpu(
+        &mut self,
+        incoming: AutomergeSyncMessage,
+    ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
+        self.run_on_cpu(move |core| core.receive_message(&incoming))
+            .await
+    }
+    async fn run_on_cpu<R: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&mut OwnedDocumentSyncSession) -> Result<R, DocumentSyncSessionError>
+        + Send
+        + 'static,
+    ) -> Result<R, DocumentSyncSessionError> {
+        self.core_mut()?.revalidate_turn()?;
+        let core = self.core.as_ref().unwrap();
+        let deadline =
+            core.started_at + std::time::Duration::from_millis(core.budget.max_session_duration_ms);
+        let lane = Arc::clone(&core.app.cpu_lane);
+        let admission = lane.admit(deadline).await.map_err(cpu_error)?;
+        self.core_mut()?.revalidate_turn()?;
+        // No history/state clone or snapshot allocation occurred before admission.
+        let mut core = self.core.take().unwrap();
+        self.last_progress = core.progress();
+        let control = Arc::new(super::cpu_lane::JobControl::default());
+        core.worker_control = Some(Arc::clone(&control));
+        let mut cancellation = super::cpu_lane::CallerCancellation::new(control);
+        let (core, result) = admission
+            .run_until(deadline, move || {
+                let result = work(&mut core);
+                #[cfg(test)]
+                if let Some(pause) = core.before_owner.as_ref() {
+                    pause.finish();
+                }
+                core.worker_control = None;
+                (core, result)
+            })
+            .await
+            .map_err(cpu_error)?;
+        self.last_progress = core.progress();
+        self.core = Some(core);
+        cancellation.disarm();
+        // Sending/returning results also sees the fresh shared authority, not a
+        // schema-cache or worker-start grant. Durable writes already had their CAS.
+        match result {
+            Ok(value) => {
+                self.core_mut()?.revalidate_turn()?;
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn cpu_error(_: super::cpu_lane::CpuLaneError) -> DocumentSyncSessionError {
+    DocumentSyncSessionError::CpuUnavailable
+}
+
+struct OwnedDocumentSyncSession {
+    app: OwnedDocumentContext,
     context: AuthorizedPeerContext,
     descriptor: AccountDocumentDescriptor,
     actor: DocumentActor,
@@ -42,9 +247,12 @@ pub struct DocumentSyncSession<'app> {
     // Held for the session. If caller rebuilds after session drop, atomic
     // checkpoint invalidation keeps generic delivery closed in that gap.
     account_close_intent: Option<RelationshipAccountCloseIntent>,
+    worker_control: Option<Arc<super::cpu_lane::JobControl>>,
+    #[cfg(test)]
+    before_owner: Option<Arc<WorkerCommitPause>>,
 }
 
-impl<'app> DocumentSyncSession<'app> {
+impl OwnedDocumentSyncSession {
     pub(super) fn revalidate_turn(&mut self) -> Result<(), DocumentSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;
@@ -52,17 +260,14 @@ impl<'app> DocumentSyncSession<'app> {
         Ok(())
     }
     pub(crate) fn open(
-        app: &'app HubApp,
+        app: OwnedDocumentContext,
         context: AuthorizedPeerContext,
-        open: &SyncOpen,
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,
         limits: DocumentLimits,
-        local_budget: SyncBudget,
+        budget: SyncBudget,
+        started_at: Instant,
     ) -> Result<Self, DocumentSyncSessionError> {
-        let budget = app
-            .validate_sync_open(&context, open, &descriptor, local_budget)?
-            .get();
         let peer_key = PeerSyncKey::new(
             context.account_id(),
             descriptor.document_id,
@@ -101,12 +306,15 @@ impl<'app> DocumentSyncSession<'app> {
             peer_state,
             peer_state_revision,
             budget,
-            started_at: Instant::now(),
+            started_at,
             transferred_bytes: 0,
             processed_changes: 0,
             schema_rejected_messages: 0,
             terminal: false,
             account_close_intent: None,
+            worker_control: None,
+            #[cfg(test)]
+            before_owner: None,
         })
     }
 
@@ -283,6 +491,10 @@ impl<'app> DocumentSyncSession<'app> {
         &mut self,
         prepared: PreparedDocumentReceive,
     ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
+        #[cfg(test)]
+        if let Some(pause) = self.before_owner.as_ref() {
+            pause.wait();
+        }
         let owner = Arc::clone(&self.owner);
         let _guard = owner
             .lock()
@@ -290,6 +502,11 @@ impl<'app> DocumentSyncSession<'app> {
         self.revalidate_turn()?;
         let registry = DocumentRegistry::cached(self.app.store(), &self.app.document_cache);
         let expected_authority = self.app.validated_sync_frontier(&self.context)?;
+        let _commit_admission = self
+            .worker_control
+            .as_ref()
+            .map(|control| control.admit_commit().map_err(cpu_error))
+            .transpose()?;
         let PreparedDocumentReceive::Candidate {
             mut persisted,
             candidate,
@@ -468,6 +685,13 @@ impl<'app> DocumentSyncSession<'app> {
     }
 
     fn ensure_active(&self) -> Result<(), DocumentSyncSessionError> {
+        if self
+            .worker_control
+            .as_ref()
+            .is_some_and(|control| control.cancelled())
+        {
+            return Err(DocumentSyncSessionError::CpuUnavailable);
+        }
         if self.terminal {
             return Err(DocumentSyncSessionError::SessionTerminated);
         }
@@ -484,7 +708,7 @@ impl<'app> DocumentSyncSession<'app> {
 }
 
 fn begin_account_core_close(
-    app: &HubApp,
+    app: &OwnedDocumentContext,
     account_id: hub_core::ids::AccountId,
 ) -> RelationshipAccountCloseIntent {
     app.relationship_delivery()
@@ -554,6 +778,31 @@ fn validate_hashes(hashes: &[ChangeHash], limit: usize) -> Result<(), DocumentSy
     Ok(())
 }
 
+#[cfg(test)]
+struct WorkerCommitPause {
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    proceed: Mutex<std::sync::mpsc::Receiver<()>>,
+    finished: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+#[cfg(test)]
+impl WorkerCommitPause {
+    fn wait(&self) {
+        if let Some(signal) = self.entered.lock().unwrap().take() {
+            let _ = signal.send(());
+            self.proceed
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+    }
+    fn finish(&self) {
+        if let Some(signal) = self.finished.lock().unwrap().take() {
+            let _ = signal.send(());
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentSyncProgress {
     pub transferred_bytes: u64,
@@ -587,6 +836,8 @@ pub(super) enum PreparedDocumentReceive {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentSyncSessionError {
+    #[error("account document CPU work is temporarily unavailable")]
+    CpuUnavailable,
     #[error("document owner is unavailable")]
     DocumentOwnerUnavailable,
     #[error("persisted peer sync state is invalid or noncanonical")]
@@ -686,3 +937,7 @@ mod tests {
 #[cfg(test)]
 #[path = "session/lifecycle_tests.rs"]
 mod lifecycle_tests;
+
+#[cfg(test)]
+#[path = "session/worker_tests.rs"]
+mod worker_tests;

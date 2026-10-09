@@ -278,6 +278,16 @@ export const messagesMessages: MessageCatalog["messages"] = {
     }
   },
 
+  reactionFailed: "Tepki değiştirilemedi",
+  reactionQueued: "Tepki sıraya alındı",
+  reactionError: (code: string) => {
+    const vault = platformVaultErrorMessage(code);
+    if (vault !== null) return vault;
+    if (code === "direct_message_reaction_at_capacity") return "Bir mesajda en fazla 20 farklı emoji kullanabilirsin. Yenisi için birini kaldır.";
+    if (code === "direct_message_reaction_unavailable") return "Bu mesaj artık bu cihazda bulunmuyor.";
+    return "Birazdan yeniden dene.";
+  },
+
   // Composer.
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
   composerLabel: (name: string) => `${name} kişisine mesaj`,

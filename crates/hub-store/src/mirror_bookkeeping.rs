@@ -20,6 +20,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 const MAX_ROW_BYTES: usize = 256;
 const CONTROL: &[u8] = b"pending";
+pub(crate) const INTEREST_PROVENANCE_FORMAT: &[u8] = b"interest-provenance-format";
 const PAGE: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,11 +83,81 @@ struct StateRow {
     complete: bool,
     cursor: Option<([u8; 32], [u8; 32], [u8; 32])>,
 }
+/// Explicit LOCAL V2 codec; V1 tuple remains byte-identical and readable.
+/// Worst case: version1+epoch10+binding74+provenance128+checksum32=245 <=256.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorInterestProvenance {
+    pub account_id: hub_core::ids::AccountId,
+    pub channel_id: hub_core::ids::RoomChannelId,
+    pub create_operation_id: hub_core::ids::RoomOperationId,
+    pub origin_operation_id: hub_core::ids::RoomOperationId,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct InterestRow {
     version: u16,
     epoch: u64,
     binding: MirrorContentBinding,
+    provenance: Option<MirrorInterestProvenance>,
+}
+impl Serialize for InterestRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let mut tuple = serializer.serialize_tuple(if self.version == 1 { 3 } else { 4 })?;
+        tuple.serialize_element(&self.version)?;
+        tuple.serialize_element(&self.epoch)?;
+        tuple.serialize_element(&self.binding)?;
+        if self.version == 2 {
+            let provenance = self
+                .provenance
+                .as_ref()
+                .ok_or_else(|| serde::ser::Error::custom("missing local provenance"))?;
+            tuple.serialize_element(provenance)?;
+        }
+        tuple.end()
+    }
+}
+impl<'de> Deserialize<'de> for InterestRow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = InterestRow;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("local Mirror interest V1/V2")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let version: u16 = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::custom("missing version"))?;
+                if version != 1 && version != 2 {
+                    return Err(serde::de::Error::custom("unsupported local interest"));
+                }
+                let epoch = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::custom("missing epoch"))?;
+                let binding = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::custom("missing binding"))?;
+                let provenance = if version == 2 {
+                    Some(
+                        seq.next_element()?
+                            .ok_or_else(|| serde::de::Error::custom("missing provenance"))?,
+                    )
+                } else {
+                    None
+                };
+                Ok(InterestRow {
+                    version,
+                    epoch,
+                    binding,
+                    provenance,
+                })
+            }
+        }
+        deserializer.deserialize_tuple(4, Visitor)
+    }
 }
 
 impl InterestRow {
@@ -137,6 +208,10 @@ impl Store {
                 complete: false,
                 cursor: None,
             };
+            if old.epoch == 0 {
+                custody_guard::bootstrap_room_fence(&mut states, room)?;
+                governance_fence::bootstrap_in_table(&mut states, room)?;
+            }
             pending_transition(&mut states, old.pending(), next.pending())?;
             put_state(&mut states, room, &next)?;
             next
@@ -248,6 +323,27 @@ impl Store {
         expected: Option<MirrorInterestObservation>,
         binding: MirrorContentBinding,
     ) -> Result<(), MirrorBookkeepingError> {
+        self.put_mirror_interest_with_provenance_in_write(
+            write, room, epoch, expected, binding, None,
+        )
+    }
+    fn put_mirror_interest_with_provenance_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<MirrorInterestObservation>,
+        binding: MirrorContentBinding,
+        provenance: Option<MirrorInterestProvenance>,
+    ) -> Result<(), MirrorBookkeepingError> {
+        if provenance.is_some() {
+            let state = write
+                .open_table(schema::MIRROR_ROOM_PROGRESS)
+                .map_err(StoreError::from)?;
+            if get::<u64>(&state, INTEREST_PROVENANCE_FORMAT)? != Some(2) {
+                return Err(MirrorBookkeepingError::Corrupt);
+            }
+        }
         if binding.exact_bytes == 0 {
             return Err(MirrorBookkeepingError::Conflict);
         }
@@ -297,10 +393,13 @@ impl Store {
                     return Err(MirrorBookkeepingError::Conflict);
                 }
             }
+            let provenance =
+                provenance.or_else(|| old.as_ref().and_then(|row| row.provenance.clone()));
             let row = InterestRow {
-                version: 1,
+                version: if provenance.is_some() { 2 } else { 1 },
                 epoch,
                 binding,
+                provenance,
             };
             rooms
                 .insert(key.as_slice(), encode(&key, &row)?.as_slice())
@@ -347,6 +446,11 @@ impl Store {
             }
             if old.observation() != expected {
                 return Err(MirrorBookkeepingError::Conflict);
+            }
+            if current.enabled && old.version == 2 {
+                // The legacy observation omits V2 provenance. Enabled retirement
+                // requires the sealed FULL row input, never a partial old token.
+                return Err(MirrorBookkeepingError::Retained);
             }
             rooms.remove(key.as_slice()).map_err(StoreError::from)?;
             contents
@@ -469,10 +573,16 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
     states.insert(CONTROL, zero.as_slice())?;
     drop(states);
     custody_guard::initialize_fence_upgrade_in_write(write)?;
+    custody_guard::initialize_room_fence_format_in_write(write)?;
+    governance_fence::initialize_in_write(write)?;
     Ok(())
 }
 fn validate_interest(row: &InterestRow) -> Result<(), MirrorBookkeepingError> {
-    if row.version != 1 || row.epoch == 0 || row.binding.exact_bytes == 0 {
+    if !matches!(row.version, 1 | 2)
+        || row.epoch == 0
+        || row.binding.exact_bytes == 0
+        || (row.version == 1) != row.provenance.is_none()
+    {
         return Err(MirrorBookkeepingError::Corrupt);
     }
     Ok(())
@@ -590,6 +700,21 @@ fn increment(bytes: &mut [u8]) -> bool {
     }
     false
 }
+
+pub(crate) fn initialize_interest_provenance_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<(), crate::StoreError> {
+    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    // Marker116: bounded absent-only initialization. Unknown/malformed existing
+    // bytes remain sticky Mirror-only unavailable; ordinary Store open succeeds.
+    if table.get(INTEREST_PROVENANCE_FORMAT)?.is_none() {
+        let bytes = encode(INTEREST_PROVENANCE_FORMAT, &2u64)
+            .map_err(|_| crate::StoreError::Corrupt("Mirror format encoding"))?;
+        table.insert(INTEREST_PROVENANCE_FORMAT, bytes.as_slice())?;
+    }
+    Ok(())
+}
+
 fn get<T: serde::de::DeserializeOwned + Serialize>(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: &[u8],
@@ -639,8 +764,14 @@ fn durable(write: &mut redb::WriteTransaction) -> Result<(), MirrorBookkeepingEr
     write.set_quick_repair(true);
     Ok(())
 }
+mod cached_worker;
 pub(crate) mod custody_guard;
+pub(crate) mod governance_fence;
+pub(crate) mod grant_page;
+pub use cached_worker::{MirrorInterestReproofInput, MirrorProgressCursor, MirrorProgressPage};
 pub use custody_guard::{MirrorCustodySourceSnapshot, MirrorSourceTarget};
+pub use governance_fence::{MirrorGovernanceCommit, MirrorGovernanceStamp};
+pub use grant_page::{MirrorKeyGrantCursor, MirrorKeyGrantPage, MirrorKeyGrantRow};
 
 #[cfg(test)]
 mod tests;

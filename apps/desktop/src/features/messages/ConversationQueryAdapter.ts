@@ -1,6 +1,8 @@
 import {
   commandErrorCode,
   getConversationPage,
+  getConversationPageAround,
+  type ConversationAroundResponse,
   markConversationRead,
   type ConversationPageResponse,
   type MarkConversationReadResponse,
@@ -13,6 +15,7 @@ import {
 import { dmPlaceholderStore, loadDmPlaceholders } from "./dmPlaceholderStore";
 
 export interface ConversationBridge {
+  getAround?(peerAccountId: string, deliveryId: string): Promise<ConversationAroundResponse>;
   getPage(
     peerAccountId: string,
     beforeSeq: string | null,
@@ -25,6 +28,7 @@ export interface ConversationBridge {
 
 const backendBridge: ConversationBridge = {
   getPage: getConversationPage,
+  getAround: getConversationPageAround,
   markRead: markConversationRead,
 };
 
@@ -34,6 +38,7 @@ export class ConversationQueryAdapter {
     { accountId: string; peerAccountId: string }
   >();
   private readonly staleRevision = new Map<string, number>();
+  private readonly reactionRefreshes = new Map<string, object>();
   /** The newest-page load running per conversation. */
   private readonly running = new Map<string, Promise<boolean>>();
   /**
@@ -149,6 +154,26 @@ export class ConversationQueryAdapter {
     return current?.window.mode === "archive"
       ? this.returnToNewest(accountId, peerAccountId)
       : this.refreshNewest(accountId, peerAccountId);
+  }
+
+  /** Refresh one loaded reaction target without replacing its page or jumping to the tail. */
+  async refreshReactionTarget(accountId: string, peerAccountId: string, deliveryId: string): Promise<boolean> {
+    const state = this.store.getState();
+    const key = conversationKey(accountId, peerAccountId);
+    const expected = state.entries[key];
+    if (state.accountId !== accountId || expected === undefined || expected.clear.status === "pending" ||
+        !expected.messages.some((row) => row.deliveryId === deliveryId) || this.bridge.getAround === undefined) return false;
+    const targetKey = `${key}:${deliveryId}`;
+    const token = {};
+    this.reactionRefreshes.set(targetKey, token);
+    try {
+      const page = await this.bridge.getAround(peerAccountId, deliveryId);
+      if (this.reactionRefreshes.get(targetKey) !== token) return false;
+      return this.store.getState().applyReactionTarget(key, expected, deliveryId, page);
+    } catch { return false; }
+    finally {
+      if (this.reactionRefreshes.get(targetKey) === token) this.reactionRefreshes.delete(targetKey);
+    }
   }
 
   open(accountId: string, peerAccountId: string): Promise<boolean> {

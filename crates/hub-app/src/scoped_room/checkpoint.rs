@@ -196,7 +196,10 @@ impl ScopedRoomUseCases {
                 state_root: [0; 32],
                 stub_count: 0,
                 stub_root: [0; 32],
-                ext: Default::default(),
+                ext: hub_core::room_scoped_control::RoomGovernanceCheckpointExtensions {
+                    stub_entry_version: Some(2),
+                    ..Default::default()
+                },
             };
             let control = RoomScopedControlAction::governance_checkpoint(&placeholder)?;
             let signed =
@@ -240,7 +243,7 @@ impl ScopedRoomUseCases {
             device_id: device.device_id(),
             device_generation: device.generation(),
         })?;
-        let mut delta = RoomScopedIndexDelta::default();
+        let mut delta = RoomScopedIndexDelta::for_room(room_id);
         delta.put(
             Table::GovAttestations,
             &key,
@@ -309,7 +312,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(false);
         }
-        let mut delta = RoomScopedIndexDelta::default();
+        let mut delta = RoomScopedIndexDelta::for_room(room_id);
         delta.put(
             Table::GovAttestations,
             &key,

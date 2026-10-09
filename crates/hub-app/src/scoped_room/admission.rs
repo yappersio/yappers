@@ -2435,6 +2435,7 @@ impl ScopedRoomUseCases {
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDeferred);
             store.commit_room_scoped_relayed_admission(&batch, limit)?
         };
+        governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
             occupancy.committed(room_id, live);
         }

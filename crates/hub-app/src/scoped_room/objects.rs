@@ -106,7 +106,7 @@ pub(super) fn objectless_rows(
         .iter()
         .map(|operation| operation.unsigned.operation_id)
         .collect();
-    let mut delta = RoomScopedIndexDelta::default();
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
     for (operation_id, operation) in admitted {
         let Some((digest, topic)) = publication_object(operation) else {
             continue;

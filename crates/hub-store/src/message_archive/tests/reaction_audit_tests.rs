@@ -166,6 +166,13 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
     let (key, value) = raw_reaction(&store);
     let mut originals = Vec::new();
     let write = store.database().begin_write().unwrap();
+    // Keep the MD5 log consistent with this raw structural fixture mutation;
+    // overfull cardinality alone should make the first audit fail.
+    super::super::history::remove_log_subject_in_write(
+        &write,
+        super::super::reactions::log_subject(&key).unwrap(),
+    )
+    .unwrap();
     {
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
         table.remove(key.as_slice()).unwrap();
@@ -173,6 +180,11 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
             let mut key = key.clone();
             key[143] = marker;
             table.insert(key.as_slice(), value.as_slice()).unwrap();
+            super::super::history::append_log_in_write(
+                &write,
+                super::super::reactions::log_subject(&key).unwrap(),
+            )
+            .unwrap();
             originals.push((key, value.clone()));
         }
     }
@@ -231,6 +243,20 @@ fn reaction_structural_audit_is_not_a_crypto_or_emoji_index_authority_claim() {
     let checksum = super::super::codec::checksum("hub.message-archive-reaction.v1", &value[..end]);
     value[end..].copy_from_slice(checksum.as_bytes());
     replace_raw(&store, &old, &key, &value);
+    // Keep the independently derived log metadata consistent with this raw
+    // fixture mutation; the assertion still proves locked audit is not crypto authority.
+    let write = store.database().begin_write().unwrap();
+    super::super::history::remove_log_subject_in_write(
+        &write,
+        super::super::reactions::log_subject(&old).unwrap(),
+    )
+    .unwrap();
+    super::super::history::append_log_in_write(
+        &write,
+        super::super::reactions::log_subject(&key).unwrap(),
+    )
+    .unwrap();
+    write.commit().unwrap();
     assert!(audit(store.database()).is_ok());
     let body = DirectMessageReaction {
         version: WireVersion::new(),

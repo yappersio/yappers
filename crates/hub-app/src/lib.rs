@@ -2,6 +2,10 @@
 
 mod account_attachment_fetcher;
 mod account_backup;
+mod account_state_export;
+pub use account_state_export::{
+    AccountStateExportError, AccountStateExportSaveOutcome, PendingAccountStateExport,
+};
 mod account_checkpoint;
 mod account_core_recovery;
 mod account_friendship;
@@ -13,6 +17,7 @@ mod account_network_runtime;
 mod account_network_supervisor;
 mod account_packet;
 mod account_pairing_approval;
+mod account_pending_cleanup_runtime;
 mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
@@ -52,6 +57,8 @@ mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
 mod dm_history;
+mod dm_typing;
+pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
 mod friend_ingress;
@@ -351,9 +358,9 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationPlaceholder, ConversationReply, ConversationReplyState, DirectMessageDraft,
-    DirectMessageSharedContentPage, DirectMessageSharedEntry, DirectMessageSharedItem,
-    MessageHistoryError, MessageHistoryUseCases,
+    ConversationPlaceholder, ConversationReaction, ConversationReply, ConversationReplyState,
+    DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
+    DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -583,11 +590,12 @@ type FriendRequestLocks = Mutex<BTreeMap<FriendRequestLockKey, Weak<Mutex<()>>>>
 
 pub struct HubApp {
     store: Arc<Store>,
-    account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
+    account_authority: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     local_device_route_operations: Mutex<()>,
-    document_owners: sync::DocumentOwners,
-    document_cache: sync::VerifiedDocumentCache,
+    document_owners: Arc<sync::DocumentOwners>,
+    document_cache: Arc<sync::VerifiedDocumentCache>,
+    document_cpu_lane: Arc<sync::cpu_lane::DocumentCpuLane>,
     room_owners: sync::RoomOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
@@ -605,6 +613,7 @@ pub struct HubApp {
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active.
     friend_packet_connections: hub_net::ConnectionPool,
+    dm_typing: Arc<dm_typing::DmTypingRegistry>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     physical_blob_operations: tokio::sync::Mutex<()>,
@@ -677,6 +686,31 @@ struct AccountAuthorityState {
     authority: Arc<CurrentManifestAuthority>,
 }
 
+/// The same live authority map is used by async callers and owned CPU jobs.
+/// Schema/cache reuse never replaces before/owner/peer/after-frontier fences.
+pub(crate) fn validated_sync_frontier_shared(
+    store: &Store,
+    owners: &Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
+    context: &sync::AuthorizedPeerContext,
+) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
+    let account_id = context.account_id();
+    let before = store.governance().persisted_frontier_token(account_id)?;
+    {
+        let mut owners = owners
+            .lock()
+            .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+        let state = owners
+            .get_mut(&account_id)
+            .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+        state.owner.ensure_durable_frontier(&before)?;
+        state.owner.revalidate(context)?;
+    }
+    if store.governance().persisted_frontier_token(account_id)? != before {
+        return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+    }
+    Ok(hub_store::PeerCommitAuthority::new(before)?)
+}
+
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         let store = Store::open(data_dir)?;
@@ -711,11 +745,12 @@ impl HubApp {
         let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
         Self {
             store,
-            account_authority: Mutex::new(BTreeMap::new()),
+            account_authority: Arc::new(Mutex::new(BTreeMap::new())),
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             local_device_route_operations: Mutex::new(()),
-            document_owners: sync::DocumentOwners::default(),
-            document_cache: sync::VerifiedDocumentCache::default(),
+            document_owners: Arc::new(sync::DocumentOwners::default()),
+            document_cache: Arc::new(sync::VerifiedDocumentCache::default()),
+            document_cpu_lane: Arc::new(sync::cpu_lane::DocumentCpuLane::default()),
             room_owners: sync::RoomOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
@@ -732,6 +767,7 @@ impl HubApp {
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
+            dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations: tokio::sync::Mutex::new(()),
@@ -1254,24 +1290,7 @@ impl HubApp {
         &self,
         context: &sync::AuthorizedPeerContext,
     ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
-        let account_id = context.account_id();
-        let before = self
-            .store
-            .governance()
-            .persisted_frontier_token(account_id)?;
-        {
-            let mut owners = self
-                .account_authority
-                .lock()
-                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
-            let state = owners
-                .get_mut(&account_id)
-                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
-            state.owner.ensure_durable_frontier(&before)?;
-            state.owner.revalidate(context)?;
-        }
-        self.ensure_governance_stable(account_id, &before)?;
-        Ok(hub_store::PeerCommitAuthority::new(before)?)
+        validated_sync_frontier_shared(&self.store, &self.account_authority, context)
     }
 
     #[must_use]

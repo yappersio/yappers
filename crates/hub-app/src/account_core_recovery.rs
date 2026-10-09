@@ -18,7 +18,31 @@ impl HubApp {
         if self.store().local_identity()? != Some(identity) {
             return Err(AccountCoreRecoveryError::LocalIdentityMismatch);
         }
+        // Startup preserves its generation-one contract and does not scan history again.
         let descriptor = AccountDocumentDescriptor::account_core(identity.account_id())?;
+        self.recover_local_account_core_descriptor(identity, descriptor)
+    }
+
+    pub(crate) fn recover_local_account_core_target(
+        &self,
+        identity: LocalIdentity,
+        target: &crate::sync::account_core_target::AccountCoreTarget,
+    ) -> Result<(), AccountCoreRecoveryError> {
+        let descriptor = target.authoring_descriptor()?;
+        if descriptor.account_id != identity.account_id() {
+            return Err(AccountCoreRecoveryError::LocalIdentityMismatch);
+        }
+        self.recover_local_account_core_descriptor(identity, descriptor)
+    }
+
+    fn recover_local_account_core_descriptor(
+        &self,
+        identity: LocalIdentity,
+        descriptor: AccountDocumentDescriptor,
+    ) -> Result<(), AccountCoreRecoveryError> {
+        if self.store().local_identity()? != Some(identity) {
+            return Err(AccountCoreRecoveryError::LocalIdentityMismatch);
+        }
         let selector = SourceSelector {
             account_id: identity.account_id(),
             device_id: identity.device_id(),
@@ -143,6 +167,8 @@ pub enum AccountCoreRecoveryError {
     Source(#[from] SourceStoreError),
     #[error(transparent)]
     Document(#[from] DocumentError),
+    #[error(transparent)]
+    CoreAuthoring(#[from] crate::sync::AccountCoreAuthoringError),
     #[error(transparent)]
     Cursor(#[from] DocumentRecoveryStoreError),
     #[error("account-core publication recovery failed")]

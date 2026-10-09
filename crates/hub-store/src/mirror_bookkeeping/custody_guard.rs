@@ -6,9 +6,9 @@
 //! again. ALL account-authority inputs used by the ACL proof must be declared;
 //! this API does not discover them or turn raw rows into an accepted proof.
 //! Current local device/membership/history/ref/origin checks remain App-owned.
-//! The index fence is GLOBAL and conservative: unrelated index activity can
-//! invalidate a scan. This remains an inactive foundation with no completion SLA;
-//! do not activate a producer until its reconciliation is demonstrably viable.
+//! Known-room index writes advance that room's fence; unknown or mixed writers
+//! advance a global unknown fence. Both are captured. This remains an inactive
+//! foundation: actor/store proof parity is required before producer activation.
 //! No network GET or new byte ownership occurs here: promotion requires an
 //! existing exact Copy/Mirror/own-upload ledger owner and physical revision.
 use super::*;
@@ -26,6 +26,8 @@ use redb::{ReadTransaction, TableDefinition};
 
 pub(super) const INDEX_FENCE: &[u8] = b"scoped-index-fence";
 const POISON: &[u8] = b"invalid-mirror-fence";
+const ROOM_FORMAT: &[u8] = b"room-fence-format";
+const ROOM_PREFIX: &[u8] = b"room-index/";
 const INPUT_BYTES: usize = MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +77,32 @@ pub struct MirrorCustodySourceSnapshot {
     binding: MirrorContentBinding,
     room_revision: u64,
     index_fence: u64,
+    room_index_fence: u64,
+    governance_stamp: MirrorGovernanceStamp,
     rows: Vec<InputRow>,
 }
 impl MirrorCustodySourceSnapshot {
+    pub fn governance_stamp(&self) -> MirrorGovernanceStamp {
+        self.governance_stamp
+    }
+
+    /// Room-wide change parity for one completed cached pass. Not ACL.
+    pub fn same_room_context(&self, other: &Self) -> bool {
+        self.target.room_id == other.target.room_id
+            && self.target.local_account_id == other.target.local_account_id
+            && self.room_revision == other.room_revision
+            && self.index_fence == other.index_fence
+            && self.room_index_fence == other.room_index_fence
+            && self.governance_stamp == other.governance_stamp
+            && self
+                .rows
+                .iter()
+                .filter(|row| row.table == InputTable::LocalFrontier)
+                .eq(other
+                    .rows
+                    .iter()
+                    .filter(|row| row.table == InputTable::LocalFrontier))
+    }
     pub fn target(&self) -> MirrorSourceTarget {
         self.target
     }
@@ -85,7 +110,11 @@ impl MirrorCustodySourceSnapshot {
         self.binding
     }
 
-    fn check_in_write(&self, write: &redb::WriteTransaction) -> Result<(), MirrorBookkeepingError> {
+    pub(super) fn check_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+    ) -> Result<(), MirrorBookkeepingError> {
+        self.governance_stamp.check_in_write(write)?;
         let table = write
             .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
             .map_err(StoreError::from)?;
@@ -100,11 +129,78 @@ impl MirrorCustodySourceSnapshot {
         let state = write
             .open_table(schema::MIRROR_ROOM_PROGRESS)
             .map_err(StoreError::from)?;
-        if read_fence(&state)? != self.index_fence {
+        if read_fence(&state)? != self.index_fence
+            || read_room_fence(&state, self.target.room_id)? != self.room_index_fence
+        {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         for expected in &self.rows {
             let table = write
+                .open_table(expected.table.definition())
+                .map_err(StoreError::from)?;
+            let actual = table
+                .get(expected.key.as_slice())
+                .map_err(StoreError::from)?;
+            if actual.as_ref().map(|row| row.value()) != expected.value.as_deref() {
+                return Err(MirrorBookkeepingError::SourceChanged);
+            }
+        }
+        Ok(())
+    }
+
+    /// Equality of existing scoped/local inputs while peer declarations expand.
+    /// Change parity only, never ACL or an accepted grant.
+    pub fn same_scoped_inputs(&self, other: &Self) -> bool {
+        let scoped = |row: &&InputRow| {
+            !matches!(
+                row.table,
+                InputTable::PeerFrontier | InputTable::ManifestState
+            )
+        };
+        self.target == other.target
+            && self.binding == other.binding
+            && self.room_revision == other.room_revision
+            && self.index_fence == other.index_fence
+            && self.room_index_fence == other.room_index_fence
+            && self.governance_stamp == other.governance_stamp
+            && self
+                .rows
+                .iter()
+                .filter(scoped)
+                .eq(other.rows.iter().filter(scoped))
+    }
+    pub fn evidence_bytes(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| row.key.len() + row.value.as_ref().map_or(0, Vec::len))
+            .sum()
+    }
+
+    pub(super) fn check_in_read(
+        &self,
+        read: &ReadTransaction,
+    ) -> Result<(), MirrorBookkeepingError> {
+        let revisions = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
+            .map_err(StoreError::from)?;
+        let revision = revisions
+            .get(self.target.room_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|row| row.value())
+            .unwrap_or(0);
+        let states = read
+            .open_table(schema::MIRROR_ROOM_PROGRESS)
+            .map_err(StoreError::from)?;
+        if revision != self.room_revision
+            || read_fence(&states)? != self.index_fence
+            || read_room_fence(&states, self.target.room_id)? != self.room_index_fence
+            || governance_fence::capture_in_read(read, self.target.room_id)?
+                != self.governance_stamp
+        {
+            return Err(MirrorBookkeepingError::SourceChanged);
+        }
+        for expected in &self.rows {
+            let table = read
                 .open_table(expected.table.definition())
                 .map_err(StoreError::from)?;
             let actual = table
@@ -145,10 +241,21 @@ impl Store {
         binding: MirrorContentBinding,
         authority_accounts: &[AccountId],
     ) -> Result<MirrorCustodySourceSnapshot, MirrorBookkeepingError> {
+        self.capture_mirror_custody_source_bounded(target, binding, authority_accounts, INPUT_BYTES)
+    }
+
+    pub fn capture_mirror_custody_source_bounded(
+        &self,
+        target: MirrorSourceTarget,
+        binding: MirrorContentBinding,
+        authority_accounts: &[AccountId],
+        byte_budget: usize,
+    ) -> Result<MirrorCustodySourceSnapshot, MirrorBookkeepingError> {
+        let cap = byte_budget.min(INPUT_BYTES);
         if authority_accounts
             .len()
             .checked_mul(AccountId::BYTE_LEN)
-            .is_none_or(|bytes| bytes > INPUT_BYTES)
+            .is_none_or(|bytes| bytes > cap)
         {
             return Err(MirrorBookkeepingError::EvidenceLimit);
         }
@@ -173,6 +280,8 @@ impl Store {
             .open_table(schema::MIRROR_ROOM_PROGRESS)
             .map_err(StoreError::from)?;
         let index_fence = read_fence(&states)?;
+        let room_index_fence = read_room_fence(&states, target.room_id)?;
+        let governance_stamp = governance_fence::capture_in_read(&read, target.room_id)?;
         let mut rows = Vec::new();
         let mut bytes = 0usize;
         capture_row(
@@ -181,6 +290,7 @@ impl Store {
             target.local_account_id.as_bytes(),
             &mut rows,
             &mut bytes,
+            cap,
         )?;
         let mut accounts = authority_accounts.to_vec();
         accounts.sort_unstable();
@@ -195,6 +305,7 @@ impl Store {
                 &crate::peer_governance::frontier_key(target.local_account_id, account),
                 &mut rows,
                 &mut bytes,
+                cap,
             )?;
             capture_row(
                 &read,
@@ -202,6 +313,7 @@ impl Store {
                 account.as_bytes(),
                 &mut rows,
                 &mut bytes,
+                cap,
             )?;
         }
         for (table, key) in [
@@ -231,13 +343,15 @@ impl Store {
                 .to_vec(),
             ),
         ] {
-            capture_row(&read, table, &key, &mut rows, &mut bytes)?;
+            capture_row(&read, table, &key, &mut rows, &mut bytes, cap)?;
         }
         Ok(MirrorCustodySourceSnapshot {
             target,
             binding,
             room_revision: revision,
             index_fence,
+            room_index_fence,
+            governance_stamp,
             rows,
         })
     }
@@ -260,7 +374,19 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         durable(&mut write)?;
         source.check_in_write(&write)?;
-        self.put_mirror_interest_in_write(&write, room, epoch, expected, binding)?;
+        self.put_mirror_interest_with_provenance_in_write(
+            &write,
+            room,
+            epoch,
+            expected,
+            binding,
+            Some(MirrorInterestProvenance {
+                account_id: source.target.local_account_id,
+                channel_id: source.target.channel_id,
+                create_operation_id: source.target.create_operation_id,
+                origin_operation_id: source.target.origin_operation_id,
+            }),
+        )?;
         require_existing_custody(&write, binding, physical_revision, now_ms)?;
         let own = PhysicalBlobOwner {
             kind: PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id),
@@ -393,6 +519,7 @@ fn capture_row(
     key: &[u8],
     rows: &mut Vec<InputRow>,
     bytes: &mut usize,
+    cap: usize,
 ) -> Result<(), MirrorBookkeepingError> {
     let table = read
         .open_table(kind.definition())
@@ -401,7 +528,7 @@ fn capture_row(
     *bytes = bytes
         .checked_add(key.len())
         .and_then(|total| total.checked_add(value.as_ref().map_or(0, |row| row.value().len())))
-        .filter(|total| *total <= INPUT_BYTES)
+        .filter(|total| *total <= cap)
         .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
     rows.push(InputRow {
         table: kind,
@@ -471,21 +598,112 @@ pub(crate) fn initialize_fence_upgrade_in_write(
     Ok(())
 }
 
-/// O(1) fence update in the existing index transaction. A corrupt/exhausted
-/// auxiliary Mirror fence disables Mirror, NEVER ordinary room admission.
-/// No repair to zero can make an old captured fence current again.
-pub(crate) fn note_index_write_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
-    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let next = read_fence(&table)
+fn room_fence_key(room: RoomId) -> Vec<u8> {
+    let mut key = ROOM_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key
+}
+fn read_room_fence(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    room: RoomId,
+) -> Result<u64, MirrorBookkeepingError> {
+    if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
+        return Err(MirrorBookkeepingError::SourceChanged);
+    }
+    get::<u64>(table, &room_fence_key(room))?.ok_or(MirrorBookkeepingError::SourceChanged)
+}
+fn bump_fence(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Result<(), StoreError> {
+    let next = get::<u64>(table, key)
         .ok()
+        .flatten()
         .and_then(|value| value.checked_add(1));
     let bytes = match next {
-        Some(next) => encode(INDEX_FENCE, &next)
-            .map_err(|_| StoreError::Corrupt("mirror fence encoding failed"))?,
+        Some(next) => {
+            encode(key, &next).map_err(|_| StoreError::Corrupt("mirror fence encoding failed"))?
+        }
         None => POISON.to_vec(),
     };
-    table.insert(INDEX_FENCE, bytes.as_slice())?;
+    table.insert(key, bytes.as_slice())?;
     Ok(())
+}
+
+/// Schema112 marker only: no legacy room scan or counter repair.
+pub(crate) fn initialize_room_fence_format_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    if table.get(ROOM_FORMAT)?.is_none() {
+        let bytes = encode(ROOM_FORMAT, &1u64)
+            .map_err(|_| StoreError::Corrupt("mirror room fence format failed"))?;
+        table.insert(ROOM_FORMAT, bytes.as_slice())?;
+    }
+    Ok(())
+}
+
+/// Called only for a new room epoch or explicit exact-progress bootstrap.
+/// Missing is initialized with a simultaneous unknown-fence invalidation.
+/// Existing malformed bytes are sticky: ordinary writes never seed a counter.
+pub(super) fn bootstrap_room_fence(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    room: RoomId,
+) -> Result<bool, MirrorBookkeepingError> {
+    if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
+        return Err(MirrorBookkeepingError::SourceChanged);
+    }
+    let key = room_fence_key(room);
+    match get::<u64>(table, &key)? {
+        Some(_) => Ok(false),
+        None => {
+            bump_fence(table, INDEX_FENCE)?;
+            let bytes = encode(&key, &0u64)?;
+            table
+                .insert(key.as_slice(), bytes.as_slice())
+                .map_err(StoreError::from)?;
+            Ok(true)
+        }
+    }
+}
+
+impl Store {
+    /// Bounded legacy bootstrap with exact observed epoch/progress CAS.
+    /// Preserves cursor, interests, pending count and physical owners.
+    pub fn bootstrap_mirror_room_fence(
+        &self,
+        room: RoomId,
+        expected: &MirrorRoomProgress,
+    ) -> Result<(), MirrorBookkeepingError> {
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        durable(&mut write)?;
+        {
+            let mut states = write
+                .open_table(schema::MIRROR_ROOM_PROGRESS)
+                .map_err(StoreError::from)?;
+            if expected.epoch == 0 || state(&states, room)? != *expected {
+                return Err(MirrorBookkeepingError::Conflict);
+            }
+            bootstrap_room_fence(&mut states, room)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+}
+
+/// O(1) update in every existing index writer. Unknown, mixed, absent and
+/// malformed room context falls back to the global unknown fence. Ordinary
+/// admission never fails because auxiliary Mirror metadata is corrupt.
+pub(crate) fn note_index_write_in_write(
+    write: &redb::WriteTransaction,
+    room: Option<RoomId>,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    let key = room
+        .filter(|room| read_room_fence(&table, *room).is_ok())
+        .map(room_fence_key)
+        .unwrap_or_else(|| INDEX_FENCE.to_vec());
+    bump_fence(&mut table, &key)
 }
 
 #[cfg(test)]

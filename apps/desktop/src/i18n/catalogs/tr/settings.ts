@@ -2,6 +2,17 @@ import type { ContentResourceSettings } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
 export const settingsMessages: MessageCatalog["settings"] = {
+  accountBackupTitle: "Hesap yedeği",
+  accountBackupWarning: "Bu, verilerinize her zaman ulaşabileceğinizi garanti etmez. En iyi yedek, kendi kopyanızı saklamak (dışa aktarmak) veya hesabınızı başka bir cihazla eşitlemektir.",
+  accountBackupPassword: "Gerekiyorsa parola",
+  accountBackupPasswordHint: "Sistem anahtar deposunu kullanmak için boş bırakın. Yedek kurtarma sözcüklerinizle şifrelenir ve mesaj geçmişi içermez.",
+  accountBackupRevealPassword: "Parolayı göster",
+  accountBackupExport: "Hesap yedeğini dışa aktar",
+  accountBackupSaving: "Dışa aktarılıyor…",
+  accountBackupSaved: (destination: string) => `Hesap yedeği kaydedildi: ${destination}`,
+  accountBackupDurabilityUnconfirmed: (destination: string) => `Yedek yazıldı: ${destination}; diske kalıcı yazıldığı doğrulanamadı.`,
+  accountBackupFailed: (code: string) => code === "account_export_protected_path" ? "Uygulamanın veri klasörü dışında bir yedek dosyası seçin. Hesabınız ve önceki yedeğiniz korundu." : code === "account_export_root_unavailable" ? "Dışa aktarım için bu cihazda hesap yönetici erişimi gerekiyor. Cihazlar bölümünden açın veya yönetici cihazından dışa aktarın." : code === "account_export_unlock_unavailable" ? "Hesap anahtarının kilidi açılamadı. Bu cihazın anahtar deposunu kontrol edip yeniden deneyin." : code === "account_export_waiting_unlock" ? "Yedek için kilidin açılması bekleniyor. Uygulamanın kilidini açın ve gerekiyorsa parolanızı girin." : code === "account_export_stale" ? "Dışa aktarım sırasında hesabınız değişti. Yeniden deneyin." : code === "account_export_too_large" ? "Bu yedek teknik boyut sınırını aşıyor. Önceki yedeğiniz korundu." : code === "account_export_incomplete" ? "İlişki kanıtları eksik. Önceki yedeğiniz korundu." : "Hesap yedeği kaydedilemedi. Önceki yedeğiniz korundu.",
+
   routeTitle: "Ayarlar",
   mobileMediaTitle: "Medya indirmeleri",
   mobileCellularMedia: "Hücresel veride medya indir",

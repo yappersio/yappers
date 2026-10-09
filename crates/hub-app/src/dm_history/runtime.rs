@@ -316,6 +316,7 @@ fn publish(
 pub struct DmHistoryRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
+    parked: JoinHandle<()>,
     snapshots: watch::Receiver<DmHistoryRuntimeSnapshot>,
 }
 
@@ -330,6 +331,12 @@ impl DmHistoryRuntime {
         let cancel = CancellationToken::new();
         let cancellation = cancel.clone();
         let (snapshots, receiver) = watch::channel(DmHistoryRuntimeSnapshot::default());
+        let parked = tokio::spawn(super::parked::run_owned(
+            Arc::clone(&app),
+            identity,
+            Arc::clone(&device),
+            cancel.clone(),
+        ));
         let join = tokio::spawn(run(
             app,
             endpoint,
@@ -342,6 +349,7 @@ impl DmHistoryRuntime {
         Self {
             cancel,
             join,
+            parked,
             snapshots: receiver,
         }
     }
@@ -354,7 +362,10 @@ impl DmHistoryRuntime {
     }
     pub async fn shutdown(self) -> Result<(), tokio::task::JoinError> {
         self.cancel.cancel();
-        self.join.await
+        let history = self.join.await;
+        let parked = self.parked.await;
+        history?;
+        parked
     }
 }
 

@@ -610,6 +610,8 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::CheckpointAttestations { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
+        RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),
+        RoomScopedFrameKind::HistoryPage(page) => topics.contains(&page.topic),
         _ => false,
     }
 }
@@ -1232,4 +1234,38 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
 #[cfg(test)]
 pub(super) fn take_written_frames() -> WrittenFrames {
     WRITTEN_FRAMES.take()
+}
+
+#[cfg(test)]
+mod history_cut_tests {
+    use super::*;
+    use hub_core::room_scoped_session::{
+        RoomScopedHistoryPage, RoomScopedObjectBatch, RoomScopedOpsList,
+    };
+    #[test]
+    fn authority_loss_discards_waiting_history_pages_and_refuses_more() {
+        let topic = RoomScopeId::from_bytes([0x65; 32]);
+        let page = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
+                topic,
+                operations: RoomScopedOpsList::new(vec![]).unwrap(),
+                objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+                next: None,
+                floors: hub_core::bounded::BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            }),
+        };
+        let mut queue = QueueState::default();
+        assert!(queue.admit(
+            QueuedFrame::new(page.clone(), FrameClass::Bulk).unwrap(),
+            true
+        ));
+        queue.withhold(&[topic]);
+        assert!(
+            queue.take(Instant::now()).is_none(),
+            "lost reader must not receive queued history"
+        );
+        assert!(!queue.admit(QueuedFrame::new(page, FrameClass::Bulk).unwrap(), true));
+    }
 }

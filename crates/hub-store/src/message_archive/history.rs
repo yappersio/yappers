@@ -41,6 +41,7 @@ const EDIT_KIND: u8 = 2;
 const DELETE_KIND: u8 = 3;
 const CLEAR_KIND: u8 = 4;
 const READ_KIND: u8 = 5;
+const REACTION_KIND: u8 = 6;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 
 /// What one history log row is about. Its encoding is the row's value and, behind a tag, its
@@ -49,6 +50,13 @@ const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 /// at the peer, so its newer event replaces the older one per conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LogSubject {
+    Reaction {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+        reactor: AccountId,
+        index: [u8; 32],
+    },
     /// An admitted DM, by the delivery it is archived under.
     Message {
         account_id: AccountId,
@@ -81,7 +89,8 @@ pub(super) enum LogSubject {
 impl LogSubject {
     pub(super) const fn account_id(&self) -> AccountId {
         match self {
-            Self::Message { account_id, .. }
+            Self::Reaction { account_id, .. }
+            | Self::Message { account_id, .. }
             | Self::Edit { account_id, .. }
             | Self::Delete { account_id, .. }
             | Self::Clear { account_id, .. }
@@ -91,6 +100,12 @@ impl LogSubject {
 
     pub(super) fn encode(&self) -> Vec<u8> {
         let (kind, account_id, peer_account_id, delivery_id) = match *self {
+            Self::Reaction {
+                account_id,
+                peer_account_id,
+                target,
+                ..
+            } => (REACTION_KIND, account_id, peer_account_id, Some(target)),
             Self::Message {
                 account_id,
                 peer_account_id,
@@ -121,6 +136,10 @@ impl LogSubject {
         encoded.extend_from_slice(peer_account_id.as_bytes());
         if let Some(delivery_id) = delivery_id {
             encoded.extend_from_slice(delivery_id.as_bytes());
+        }
+        if let Self::Reaction { reactor, index, .. } = self {
+            encoded.extend_from_slice(reactor.as_bytes());
+            encoded.extend_from_slice(index);
         }
         encoded
     }
@@ -154,6 +173,37 @@ impl LogSubject {
                 }),
                 _ => Err(MessageArchiveStoreError::InvalidRecord),
             };
+        }
+        if encoded[0] == REACTION_KIND {
+            if encoded.len() != SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES + 32 {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            let target = DeliveryId::from_bytes(
+                encoded[SUBJECT_HEADER_BYTES..SUBJECT_HEADER_BYTES + DELIVERY_BYTES]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let reactor = AccountId::from_bytes(
+                encoded[SUBJECT_HEADER_BYTES + DELIVERY_BYTES
+                    ..SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let index = encoded[SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES..]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+            if (reactor != account_id && reactor != peer_account_id)
+                || target.as_bytes() == &[0; 16]
+            {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Self::Reaction {
+                account_id,
+                peer_account_id,
+                target,
+                reactor,
+                index,
+            });
         }
         let delivery_id = DeliveryId::from_bytes(
             encoded[SUBJECT_HEADER_BYTES..]
@@ -462,6 +512,9 @@ impl MessageArchiveRepository<'_> {
         let clear_watermarks = read
             .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
             .map_err(StoreError::from)?;
+        let reactions = read
+            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+            .map_err(StoreError::from)?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
         let mut consumed = after_seq;
@@ -483,6 +536,45 @@ impl MessageArchiveRepository<'_> {
                 continue;
             }
             let (entry, entry_bytes) = match subject {
+                LogSubject::Reaction {
+                    account_id,
+                    peer_account_id,
+                    target,
+                    reactor,
+                    index,
+                } => {
+                    let key = super::reactions::log_subject_key(
+                        account_id,
+                        peer_account_id,
+                        target,
+                        reactor,
+                        index,
+                    );
+                    let value = reactions
+                        .get(key.as_slice())
+                        .map_err(StoreError::from)?
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names a missing reaction",
+                        ))?;
+                    let subject = super::reactions::structural_subject(&key, value.value())?;
+                    if !super::reactions::subject_matches_target(
+                        subject,
+                        &records,
+                        &deliveries,
+                        &tombstones,
+                    )? {
+                        return Err(MessageArchiveStoreError::Corrupt(
+                            "history reaction target is not live",
+                        ));
+                    }
+                    (
+                        MessageArchiveHistoryEntry::Reaction {
+                            history_seq,
+                            reaction: super::reactions::archived_reaction(&key, value.value())?,
+                        },
+                        value.value().len(),
+                    )
+                }
                 LogSubject::Message {
                     account_id,
                     peer_account_id,
@@ -693,32 +785,14 @@ impl MessageArchiveRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        let key = history_cursor_key(account_id, device_id);
-        let mut cursors = write
-            .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
-            .map_err(StoreError::from)?;
-        let stored = cursors
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| decode_history_cursor(value.value()))
-            .transpose()?;
-        let seq = match stored {
-            Some(stored)
-                if stored.device_generation == device_generation && stored.log_id == log_id =>
-            {
-                stored.seq.max(seq)
-            }
-            _ => seq,
-        };
-        let cursor = StoredHistoryCursor {
+        let seq = record_cursor_in_write(
+            &write,
+            account_id,
+            device_id,
             device_generation,
             log_id,
             seq,
-        };
-        cursors
-            .insert(key.as_slice(), encode_history_cursor(cursor).as_slice())
-            .map_err(StoreError::from)?;
-        drop(cursors);
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(seq)
     }
@@ -732,4 +806,42 @@ fn validate_history_cursor(
         return Err(MessageArchiveStoreError::InvalidHistoryRequest);
     }
     Ok(())
+}
+
+pub(crate) fn record_cursor_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    log_id: DmHistoryLogId,
+    seq: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    validate_history_cursor(device_generation, log_id)?;
+    let key = history_cursor_key(account_id, device_id);
+    let mut cursors = write
+        .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
+        .map_err(StoreError::from)?;
+    let stored = cursors
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_history_cursor(value.value()))
+        .transpose()?;
+    let seq = match stored {
+        Some(stored)
+            if stored.device_generation == device_generation && stored.log_id == log_id =>
+        {
+            stored.seq.max(seq)
+        }
+        _ => seq,
+    };
+    let cursor = StoredHistoryCursor {
+        device_generation,
+        log_id,
+        seq,
+    };
+    cursors
+        .insert(key.as_slice(), encode_history_cursor(cursor).as_slice())
+        .map_err(StoreError::from)?;
+    drop(cursors);
+    Ok(seq)
 }

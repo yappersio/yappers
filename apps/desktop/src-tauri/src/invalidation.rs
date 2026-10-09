@@ -64,6 +64,7 @@ pub(crate) struct AppInvalidatedEvent {
 
 pub(crate) fn spawn(app: AppHandle) {
     crate::state::spawn_status_forwarder(app.clone());
+    crate::state::spawn_typing_forwarder(app.clone());
     spawn_device_revocations(app.clone());
     let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
     let network_refresh = spawn_network_refresh(app.clone());

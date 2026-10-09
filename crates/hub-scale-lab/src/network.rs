@@ -1023,12 +1023,8 @@ impl Run<'_> {
                 .lab("put the first Space on screen")?;
         }
         let started = Instant::now();
-        let mut warm_operation = None;
         for space in self.spaces {
-            let (operation, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
-            if space.room_id == on_screen.room_id {
-                warm_operation = Some(operation);
-            }
+            let (_, deliveries) = self.deliver(space, 0, "warm-up", SETTLE_BOUND).await?;
             if deliveries.iter().any(Option::is_none) {
                 return Err(LabError::new(format!(
                     "the session graph did not reach every device within {SETTLE_BOUND:?}"
@@ -1087,12 +1083,23 @@ impl Run<'_> {
             .collect();
         let mut probe_records = Vec::new();
         if graft_probe {
-            let operation =
-                warm_operation.ok_or_else(|| LabError::new("missing probe operation"))?;
+            // The warm-up predates presence/idle/measurement and can leave the
+            // 90-second duplicate-verdict window. Such an already-held push is
+            // intentionally silent. Probe the newest measured signed operation
+            // so the fixture requires a real nonempty answer and verdict.
+            let (author_index, operation) = sent
+                .last()
+                .copied()
+                .ok_or_else(|| LabError::new("missing measured probe operation"))?;
             // Ask the actual author, which necessarily holds the signed body and its object.
-            let peer = self.nodes[0].account_id();
+            let peer = self.nodes[author_index].account_id();
             let mut selected = None;
-            for (index, node) in self.nodes.iter().enumerate().skip(1) {
+            for (index, node) in self
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != author_index)
+            {
                 let app = node.app()?;
                 let scope = scope_of(app, on_screen.room_id, operation)?;
                 let signed = app
@@ -1108,25 +1115,25 @@ impl Run<'_> {
                 if hub_app::lab_support::graft_probe_peers(app, on_screen.room_id, topic)
                     .lab("find probe peer")?
                     .contains(&peer)
+                    && hub_app::lab_support::request_graft_probe_confirmed(
+                        app,
+                        on_screen.room_id,
+                        topic,
+                        peer,
+                        operation,
+                    )
+                    .await
+                    .lab("confirm actual graft writer")?
                 {
                     selected = Some((index, topic));
                     break;
                 }
             }
-            let (asker_index, topic) =
+            let (asker_index, _topic) =
                 selected.ok_or_else(|| LabError::new("no readable session to probe author"))?;
-            let asker = self.nodes[asker_index].app()?;
-            if !hub_app::lab_support::request_graft_probe(
-                asker,
-                on_screen.room_id,
-                topic,
-                peer,
-                operation,
-            )
-            .lab("send actual graft probe")?
-            {
-                return Err(LabError::new("probe gossip queue was full"));
-            }
+            // The selected candidate already queued one real control frame.
+            // A rotating/closed writer is tried on another node before this
+            // verdict timer begins; no synthetic answer or verdict is recorded.
             let until = Instant::now() + DELIVERY_BOUND;
             loop {
                 probe_records.extend(drain_counters_for(&counter_devices));
@@ -1136,7 +1143,29 @@ impl Run<'_> {
                     break;
                 }
                 if Instant::now() >= until {
-                    return Err(LabError::new("nonempty graft probe received no verdict"));
+                    let relevant: Vec<_> = probe_records
+                        .iter()
+                        .filter(|event| match event {
+                            LabCounterEvent::GraftSent {
+                                operation: found, ..
+                            }
+                            | LabCounterEvent::GraftAnswerAdmitted {
+                                operation: found, ..
+                            } => *found == operation,
+                            LabCounterEvent::GraftAnswered {
+                                operation: found, ..
+                            }
+                            | LabCounterEvent::GraftLost {
+                                operation: found, ..
+                            } => *found == Some(operation),
+                            _ => false,
+                        })
+                        .rev()
+                        .take(16)
+                        .collect();
+                    return Err(LabError::new(format!(
+                        "nonempty graft probe received no verdict; bounded actual trace: {relevant:?}"
+                    )));
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1704,10 +1733,19 @@ impl Run<'_> {
         }
         let (traces, evictions) = self.wire.presence_traces();
         eprintln!(
+            "presence-window process-wide event delta (parallel tests may contribute; diagnostic only)={:?}",
+            self.wire.presence_event_delta()
+        );
+        eprintln!(
             "presence failure: room={room_id:?}, immutable measured result=None, elapsed={elapsed:?}; actual missing-pair rows={missing:?}; signed wire retention evictions={evictions}"
         );
         for (receiver, peer, row) in missing {
             let node = &self.nodes[receiver];
+            eprintln!(
+                "presence cumulative pair: receiver={receiver}, author={peer:?}; {}",
+                self.wire
+                    .presence_pair_summary(node.identity.iroh_endpoint_id(), peer)
+            );
             let written: Vec<_> = traces
                 .iter()
                 .filter(|trace| {
@@ -2152,6 +2190,17 @@ struct WireState {
     presence_room: Option<RoomId>,
     presence_traces: VecDeque<PresenceWireTrace>,
     presence_evictions: u64,
+    // Cumulative per-reader/author evidence survives frame-ring evictions.
+    presence_pairs: BTreeMap<(IrohEndpointId, AccountId), PresencePairSummary>,
+    presence_pairs_overflow: u64,
+    presence_event_baseline: BTreeMap<String, u64>,
+}
+
+#[derive(Clone)]
+struct PresencePairSummary {
+    count: u64,
+    first: PresenceWireTrace,
+    last: PresenceWireTrace,
 }
 
 #[derive(Clone)]
@@ -2189,6 +2238,8 @@ impl PresenceWireTrace {
 fn record_presence_frame(
     traces: &mut VecDeque<PresenceWireTrace>,
     evictions: &mut u64,
+    pairs: &mut BTreeMap<(IrohEndpointId, AccountId), PresencePairSummary>,
+    overflow: &mut u64,
     room: RoomId,
     frame: &RoomScopedFrame,
     writer: IrohEndpointId,
@@ -2203,7 +2254,7 @@ fn record_presence_frame(
             traces.pop_front();
             *evictions = evictions.saturating_add(1);
         }
-        traces.push_back(PresenceWireTrace {
+        let trace = PresenceWireTrace {
             writer,
             reader,
             account: unsigned.account_id,
@@ -2215,7 +2266,24 @@ fn record_presence_frame(
             renewal_ms: unsigned.renewal_ms(),
             flags: unsigned.flags.bits(),
             written_at: Instant::now().into_std(),
-        });
+        };
+        let key = (reader, unsigned.account_id);
+        if let Some(pair) = pairs.get_mut(&key) {
+            pair.count = pair.count.saturating_add(1);
+            pair.last = trace.clone();
+        } else if pairs.len() < 4096 {
+            pairs.insert(
+                key,
+                PresencePairSummary {
+                    count: 1,
+                    first: trace.clone(),
+                    last: trace.clone(),
+                },
+            );
+        } else {
+            *overflow = overflow.saturating_add(1);
+        }
+        traces.push_back(trace);
     };
     match &frame.kind {
         hub_core::room_scoped_session::RoomScopedFrameKind::PresenceState { states, .. } => {
@@ -2255,6 +2323,8 @@ impl WireCount {
         let presence_room = state.presence_room;
         let presence_traces = &mut state.presence_traces;
         let presence_evictions = &mut state.presence_evictions;
+        let presence_pairs = &mut state.presence_pairs;
+        let presence_pairs_overflow = &mut state.presence_pairs_overflow;
         let cursor = state
             .cursors
             .entry((write.link, write.stream, write.writer))
@@ -2286,6 +2356,8 @@ impl WireCount {
                         record_presence_frame(
                             presence_traces,
                             presence_evictions,
+                            presence_pairs,
+                            presence_pairs_overflow,
                             room,
                             &frame,
                             write.writer,
@@ -2298,11 +2370,48 @@ impl WireCount {
     }
 
     fn begin_presence_trace(&self, room: RoomId) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .presence_room = Some(room);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.presence_room = Some(room);
+        state.presence_pairs.clear();
+        state.presence_pairs_overflow = 0;
+        state.presence_traces.clear();
+        state.presence_evictions = 0;
+        state.presence_event_baseline = session_events();
     }
+    fn presence_pair_summary(&self, reader: IrohEndpointId, author: AccountId) -> String {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match state.presence_pairs.get(&(reader, author)) {
+            Some(pair) => format!(
+                "signed writes={}, first=[{}], last=[{}], inventory overflow={}",
+                pair.count,
+                pair.first.summary(),
+                pair.last.summary(),
+                state.presence_pairs_overflow
+            ),
+            None => format!(
+                "no retained cumulative pair entry; inventory overflow={}",
+                state.presence_pairs_overflow
+            ),
+        }
+    }
+
+    fn presence_event_delta(&self) -> BTreeMap<String, u64> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        session_events()
+            .into_iter()
+            .filter_map(|(event, total)| {
+                let delta = total.saturating_sub(
+                    state
+                        .presence_event_baseline
+                        .get(&event)
+                        .copied()
+                        .unwrap_or(0),
+                );
+                (delta > 0).then_some((event, delta))
+            })
+            .collect()
+    }
+
     fn end_presence_trace(&self) {
         self.state
             .lock()
@@ -3031,5 +3140,83 @@ mod compact_dependency_metadata_tests {
             "abababab"
         );
         assert_eq!(short_operation(None), "none");
+    }
+}
+
+#[cfg(test)]
+mod presence_pair_retention_tests {
+    use super::*;
+    #[test]
+    fn cumulative_presence_counts_survive_ring_eviction() {
+        use hub_core::{
+            ids::DeviceId,
+            presence_state::*,
+            room_scoped_session::RoomScopedFrameKind,
+            wire::{Ed25519Signature, WireVersion},
+        };
+        let room = RoomId::from_bytes([41; 32]);
+        let writer = IrohEndpointId::from_bytes([42; 32]);
+        let reader = IrohEndpointId::from_bytes([43; 32]);
+        let author = AccountId::from_bytes([44; 32]);
+        let mut traces = VecDeque::new();
+        let mut evictions = 0;
+        let mut pairs = BTreeMap::new();
+        let mut overflow = 0;
+        for sequence in 1..=200 {
+            let state = SignedPresenceState {
+                version: WireVersion::new(),
+                unsigned: PresenceStateUnsigned {
+                    version: WireVersion::new(),
+                    room_id: room,
+                    account_id: author,
+                    device_id: DeviceId::from_bytes([45; 32]),
+                    device_generation: 1,
+                    incarnation: PresenceIncarnation::from_bytes([46; 16]),
+                    sequence,
+                    flags: PresenceFlags::NONE,
+                    created_at_ms: 1_000,
+                    ext: PresenceStateExt::default(),
+                },
+                device_signature: Ed25519Signature::from_bytes([47; 64]),
+            };
+            let frame = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::PresenceState {
+                    topic: hub_core::room_scope::derive_room_scope_id(
+                        &hub_core::room_scope::RoomScopeIdBody {
+                            version: WireVersion::new(),
+                            kind: hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE,
+                            room_id: room,
+                            channel_id: None,
+                            subject_account_id: None,
+                            authority_grant_id: None,
+                        },
+                    )
+                    .unwrap(),
+                    states: hub_core::room_scoped_session::RoomScopedPresenceStates::new(vec![
+                        state,
+                    ])
+                    .unwrap(),
+                },
+            };
+            record_presence_frame(
+                &mut traces,
+                &mut evictions,
+                &mut pairs,
+                &mut overflow,
+                room,
+                &frame,
+                writer,
+                reader,
+            );
+        }
+        assert_eq!(traces.len(), 128);
+        assert_eq!(evictions, 72);
+        let summary = &pairs[&(reader, author)];
+        assert_eq!(
+            (summary.count, summary.first.sequence, summary.last.sequence),
+            (200, 1, 200)
+        );
+        assert_eq!(overflow, 0);
     }
 }

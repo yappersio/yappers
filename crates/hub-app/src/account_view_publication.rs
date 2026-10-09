@@ -138,10 +138,21 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        Ok(self
+            .rebuild_account_view_preparation(account_id)?
+            .checkpoint
+            .checkpoint()
+            .clone())
+    }
+
+    /// Return the same rebuilt/published preparation for snapshot-bound authoring.
+    pub(crate) fn rebuild_account_view_preparation(
+        &self,
+        account_id: AccountId,
+    ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account_id)?;
         run_rebuilt_view_pre_publish_hook(self, account_id);
-        let published = self.publish_rebuilt_account_view(prepared)?;
-        Ok(published.checkpoint.checkpoint().clone())
+        self.publish_rebuilt_account_view(prepared)
     }
 
     /// Plan slice S47: `account_id`'s view as it stands now -- the stored

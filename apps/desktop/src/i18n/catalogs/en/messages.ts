@@ -268,6 +268,16 @@ export const messagesMessages = {
     }
   },
 
+  reactionFailed: "Couldn't change the reaction",
+  reactionQueued: "Reaction queued",
+  reactionError: (code: string) => {
+    const vault = platformVaultErrorMessage(code);
+    if (vault !== null) return vault;
+    if (code === "direct_message_reaction_at_capacity") return "You can use up to 20 different emoji on one message. Remove one to add another.";
+    if (code === "direct_message_reaction_unavailable") return "This message is no longer available on this device.";
+    return "Try again in a moment.";
+  },
+
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,
   composerLabel: (name: string) => `Message to ${name}`,

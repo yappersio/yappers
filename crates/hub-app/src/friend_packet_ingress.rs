@@ -40,6 +40,7 @@ pub struct FriendPacketIngress {
     recipient: Arc<DeviceKeyBundle>,
     recipient_manifest: DeviceManifest,
     clock: Clock,
+    typing_epoch: u64,
     #[cfg(test)]
     before_store_receive: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -113,6 +114,7 @@ impl FriendPacketIngress {
         }
         let recipient_manifest = manifest.clone();
         Ok(Self {
+            typing_epoch: app.dm_typing.epoch(),
             app,
             recipient,
             recipient_manifest,
@@ -354,7 +356,8 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageReply
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
-                    | SupportedFriendPacketContent::DirectMessageDelete => self
+                    | SupportedFriendPacketContent::DirectMessageDelete
+                    | SupportedFriendPacketContent::DirectMessageReaction => self
                         .app
                         .store()
                         .inbox()
@@ -522,7 +525,8 @@ impl FriendPacketIngress {
                 | SupportedFriendPacketContent::DirectMessageReply
                 | SupportedFriendPacketContent::DirectMessageAttachments
                 | SupportedFriendPacketContent::DirectMessageEdit
-                | SupportedFriendPacketContent::DirectMessageDelete => true,
+                | SupportedFriendPacketContent::DirectMessageDelete
+                | SupportedFriendPacketContent::DirectMessageReaction => true,
                 SupportedFriendPacketContent::Unknown => {
                     crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),
@@ -631,6 +635,42 @@ impl FriendPacketIngress {
 }
 
 impl FriendPacketService for FriendPacketIngress {
+    async fn handle_typing(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: hub_core::dm_typing::DmTypingNotice,
+    ) -> Result<(), FriendPacketServiceError> {
+        let at = tokio::time::Instant::now();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // The shared account CPU lane admits at most two running/four queued
+        // jobs BEFORE captures. Its permit moves INSIDE run_until's actual
+        // non-abortable closure and survives every caller timeout/cancellation.
+        let admission = self
+            .app
+            .document_cpu_lane
+            .admit(deadline)
+            .await
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("typing authority capacity unavailable")
+            })?;
+        let app = Arc::clone(&self.app);
+        let device = crate::dm_typing::LocalTypingBinding::from_device(&self.recipient);
+        let epoch = self.typing_epoch;
+        admission
+            .run_until(deadline, move || {
+                if std::time::Instant::now() >= deadline {
+                    return Err(crate::DmTypingError::Closed);
+                }
+                app.receive_dm_typing(epoch, device, peer.endpoint_id(), &body, at)
+            })
+            .await
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("typing authority work did not complete")
+            })?
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("typing contact or owner is no longer current")
+            })
+    }
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,

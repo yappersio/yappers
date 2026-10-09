@@ -221,6 +221,15 @@ pub(super) fn apply_reaction_in_write(
     if tombstone_in_write(write, row.account, row.target)?.is_some() {
         return Ok(ReactionOutcome::Tombstoned);
     }
+    if let Some(marker) =
+        super::sibling_changes::copied_tombstone_in_write(write, row.account, row.target)?
+    {
+        return Ok(if marker.peer_account_id == row.peer {
+            ReactionOutcome::Tombstoned
+        } else {
+            ReactionOutcome::WrongConversation
+        });
+    }
     let Some((message, _)) = record_in_write(write, row.account, row.target)? else {
         // No isolated pending table: edits/deletes/reactions must share 1,024 later.
         return Ok(ReactionOutcome::MissingTarget);
@@ -241,10 +250,13 @@ pub(super) fn apply_reaction_in_write(
     }
     if let Some(evicted) = &row.evicted {
         table.remove(evicted.as_slice()).map_err(StoreError::from)?;
+        remove_log_if_present(write, evicted)?;
     }
     table
         .insert(row_key.as_slice(), encode(row)?.as_slice())
         .map_err(StoreError::from)?;
+    drop(table);
+    super::history::append_log_in_write(write, log_subject(&row_key)?)?;
     Ok(ReactionOutcome::Applied)
 }
 
@@ -311,6 +323,7 @@ pub(super) fn remove_target_in_write(
     }
     for key in keys {
         table.remove(key.as_slice()).map_err(StoreError::from)?;
+        remove_log_if_present(write, &key)?;
     }
     Ok(())
 }
@@ -771,6 +784,15 @@ pub(super) fn queue_reaction_in_write(
     if tombstone_in_write(write, row.account, row.target)?.is_some() {
         return Ok(ReactionOutcome::Tombstoned);
     }
+    if let Some(marker) =
+        super::sibling_changes::copied_tombstone_in_write(write, row.account, row.target)?
+    {
+        return Ok(if marker.peer_account_id == row.peer {
+            ReactionOutcome::Tombstoned
+        } else {
+            ReactionOutcome::WrongConversation
+        });
+    }
     if let Some((target, _)) = record_in_write(write, row.account, row.target)? {
         return Ok(if target.peer_account_id == row.peer {
             ReactionOutcome::RetryPrepared
@@ -811,4 +833,786 @@ pub(super) fn legacy_v1_test_row(
     )
     .unwrap();
     encode(&legacy).unwrap()
+}
+
+struct PreparedReactionGroup {
+    prefix: Vec<u8>,
+    observed: Vec<(Vec<u8>, Vec<u8>)>,
+    winners: Vec<PreparedReaction>,
+}
+
+/// Opaque outside-writer plan. The exact matching pending originals and both
+/// participant groups are corroborated under the writer before any settlement.
+pub(super) struct PreparedPendingReactions {
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    pending: Vec<super::changes::PendingReactionSnapshot>,
+    groups: Vec<PreparedReactionGroup>,
+    suppression: Option<PreparedReactionSuppression>,
+    author: AccountId,
+    created_at_ms: u64,
+    admitted_at_ms: u64,
+}
+
+pub(super) fn prepare_pending_reactions(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    message: &super::model::ArchivedMessage,
+    apply_clear: bool,
+) -> Result<PreparedPendingReactions, MessageArchiveStoreError> {
+    let account = message.account_id;
+    let peer = message.peer_account_id;
+    let target = message.delivery_id;
+    let author = super::changes::author_of(message);
+    let created_at_ms = message.created_at_ms;
+    let admitted_at_ms = message.admitted_at_ms;
+    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let suppression = read_reaction_suppression(&read, message, apply_clear)?;
+    if suppression.is_some() {
+        return Ok(PreparedPendingReactions {
+            account,
+            peer,
+            target,
+            pending: Vec::new(),
+            groups: Vec::new(),
+            suppression,
+            author,
+            created_at_ms,
+            admitted_at_ms,
+        });
+    }
+    let pending = super::changes::pending_reactions_for_target(
+        &read
+            .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+            .map_err(StoreError::from)?,
+        account,
+        peer,
+        target,
+    )?;
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    let mut groups = Vec::new();
+    if !pending.is_empty() {
+        for reactor in [account, peer] {
+            let prefix = group(account, peer, target, reactor);
+            let observed = group_rows(&table, &prefix)?;
+            let mut winners = observed
+                .iter()
+                .map(|(key, value)| {
+                    decode(
+                        device,
+                        account,
+                        peer,
+                        target,
+                        reactor,
+                        stored_index(key)?,
+                        value,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut changes = Vec::new();
+            for source in pending
+                .iter()
+                .filter(|source| source.reaction.reactor == reactor)
+            {
+                let wrapper =
+                    decode_wrapper(account, peer, target, reactor, source.reaction.encoded())?;
+                let body = open_wrapper(device, account, peer, target, reactor, &wrapper)?;
+                let index = local_reaction_emoji_index(device, &body.emoji)
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+                if body.target != target {
+                    return Err(MessageArchiveStoreError::InvalidRecord);
+                }
+                changes.push(PreparedReaction {
+                    account,
+                    peer,
+                    reactor,
+                    target,
+                    emoji: body.emoji,
+                    index,
+                    device: wrapper.device,
+                    generation: wrapper.generation,
+                    direction: wrapper.direction,
+                    delivery: wrapper.delivery,
+                    binding: wrapper.binding,
+                    reacted_at_ms: wrapper.reacted_at_ms,
+                    admitted_at_ms: wrapper.admitted_at_ms,
+                    present: body.present,
+                    sealed: wrapper.sealed,
+                    observed_group: Vec::new(),
+                    decision: ReactionOutcome::Applied,
+                    evicted: None,
+                });
+            }
+            changes.sort_by_key(|row| (row.reacted_at_ms, row.delivery));
+            for row in changes {
+                if let Some(at) = winners.iter().position(|old| old.index == row.index) {
+                    if (winners[at].reacted_at_ms, winners[at].delivery)
+                        < (row.reacted_at_ms, row.delivery)
+                    {
+                        winners[at] = row;
+                    }
+                } else if winners.len() < MAX_EMOJI {
+                    winners.push(row);
+                } else if let Some(at) = winners
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, old)| !old.present)
+                    .min_by_key(|(_, old)| (old.reacted_at_ms, old.delivery, key(old)))
+                    .map(|(at, _)| at)
+                {
+                    winners[at] = row;
+                }
+            }
+            groups.push(PreparedReactionGroup {
+                prefix,
+                observed,
+                winners,
+            });
+        }
+    }
+    Ok(PreparedPendingReactions {
+        account,
+        peer,
+        target,
+        pending,
+        groups,
+        suppression: None,
+        author,
+        created_at_ms,
+        admitted_at_ms,
+    })
+}
+
+impl PreparedPendingReactions {
+    pub(super) fn matches_record(&self, message: &super::model::ArchivedMessage) -> bool {
+        self.account == message.account_id
+            && self.peer == message.peer_account_id
+            && self.target == message.delivery_id
+            && self.author == super::changes::author_of(message)
+            && self.created_at_ms == message.created_at_ms
+            && self.admitted_at_ms == message.admitted_at_ms
+    }
+    pub(super) fn fingerprint(&self) -> Result<[u8; 32], MessageArchiveStoreError> {
+        let mut hash =
+            blake3::Hasher::new_derive_key("hub.message-archive-pending-reaction-plan.v1");
+        for bytes in [
+            self.account.as_bytes().as_slice(),
+            self.peer.as_bytes().as_slice(),
+            self.target.as_bytes().as_slice(),
+        ] {
+            hash.update(bytes);
+        }
+        hash.update(self.author.as_bytes());
+        hash.update(&self.created_at_ms.to_be_bytes());
+        hash.update(&self.admitted_at_ms.to_be_bytes());
+        if let Some(proof) = &self.suppression {
+            proof.update_fingerprint(&mut hash);
+        }
+        for row in &self.pending {
+            for bytes in [&row.target_key, &row.target_value, &row.order_key] {
+                hash.update(&(bytes.len() as u64).to_be_bytes());
+                hash.update(bytes);
+            }
+        }
+        for group in &self.groups {
+            hash.update(&group.prefix);
+            hash.update(&(group.observed.len() as u64).to_be_bytes());
+            for (key, value) in &group.observed {
+                hash.update(key);
+                hash.update(&(value.len() as u64).to_be_bytes());
+                hash.update(value);
+            }
+            hash.update(&(group.winners.len() as u64).to_be_bytes());
+            for row in &group.winners {
+                let value = encode(row)?;
+                hash.update(&key(row));
+                hash.update(&(value.len() as u64).to_be_bytes());
+                hash.update(&value);
+            }
+        }
+        Ok(*hash.finalize().as_bytes())
+    }
+    pub(super) fn validate_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+    ) -> Result<(), MessageArchiveStoreError> {
+        self.validate_suppression_in_write(write)?;
+        if self.suppression.is_some() {
+            return Ok(());
+        }
+        let pending = super::changes::pending_reactions_for_target(
+            &write
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+                .map_err(StoreError::from)?,
+            self.account,
+            self.peer,
+            self.target,
+        )?;
+        if pending.len() != self.pending.len()
+            || pending.iter().zip(&self.pending).any(|(a, b)| {
+                a.target_key != b.target_key
+                    || a.target_value != b.target_value
+                    || a.order_key != b.order_key
+            })
+        {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+        let table = write
+            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+            .map_err(StoreError::from)?;
+        for group in &self.groups {
+            if group_rows(&table, &group.prefix)? != group.observed {
+                return Err(MessageArchiveStoreError::PreparedStateChanged);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn apply_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+    ) -> Result<(), MessageArchiveStoreError> {
+        self.validate_suppression_in_write(write)?;
+        if self.suppression.is_some() {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+        if tombstone_in_write(write, self.account, self.target)?.is_some() {
+            return Ok(());
+        }
+        let Some((message, _)) = record_in_write(write, self.account, self.target)? else {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        };
+        if message.peer_account_id != self.peer {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+        self.validate_in_write(write)?;
+        let mut table = write
+            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+            .map_err(StoreError::from)?;
+        for group in &self.groups {
+            for (key, _) in &group.observed {
+                table.remove(key.as_slice()).map_err(StoreError::from)?;
+                if !group.winners.iter().any(|row| self::key(row) == *key) {
+                    remove_log_if_present(write, key)?;
+                }
+            }
+            for row in &group.winners {
+                let key = key(row);
+                let value = encode(row)?;
+                table
+                    .insert(key.as_slice(), value.as_slice())
+                    .map_err(StoreError::from)?;
+                if !group
+                    .observed
+                    .iter()
+                    .any(|(old_key, old_value)| old_key == &key && old_value == &value)
+                {
+                    super::history::append_log_in_write(write, log_subject(&key)?)?;
+                }
+            }
+        }
+        drop(table);
+        super::changes::consume_pending_reaction_snapshots(write, &self.pending)?;
+        super::pending_cleanup::enqueue_in_write(write, self.account, self.target)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedReaction {
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    reactor: AccountId,
+    index: [u8; 32],
+    delivery: DeliveryId,
+    reacted_at_ms: u64,
+    encoded: Vec<u8>,
+}
+impl ArchivedReaction {
+    pub const fn peer_account_id(&self) -> AccountId {
+        self.peer
+    }
+    pub const fn target(&self) -> DeliveryId {
+        self.target
+    }
+    pub const fn reactor(&self) -> AccountId {
+        self.reactor
+    }
+    pub const fn delivery_id(&self) -> DeliveryId {
+        self.delivery
+    }
+    pub const fn reacted_at_ms(&self) -> u64 {
+        self.reacted_at_ms
+    }
+    pub fn open(
+        &self,
+        device: &DeviceKeyBundle,
+    ) -> Result<DirectMessageReaction, MessageArchiveStoreError> {
+        let row = decode(
+            device,
+            self.account,
+            self.peer,
+            self.target,
+            self.reactor,
+            &self.index,
+            &self.encoded,
+        )?;
+        open_reaction(device, &row)
+    }
+}
+pub(super) fn archived_reaction(
+    key: &[u8],
+    value: &[u8],
+) -> Result<ArchivedReaction, MessageArchiveStoreError> {
+    let subject = structural_subject(key, value)?;
+    let row = decode_wrapper(
+        subject.account,
+        subject.peer,
+        subject.target,
+        subject.reactor,
+        value,
+    )?;
+    Ok(ArchivedReaction {
+        account: subject.account,
+        peer: subject.peer,
+        target: subject.target,
+        reactor: subject.reactor,
+        index: *stored_index(key)?,
+        delivery: row.delivery,
+        reacted_at_ms: row.reacted_at_ms,
+        encoded: value.to_vec(),
+    })
+}
+pub(super) fn log_subject(
+    key: &[u8],
+) -> Result<super::history::LogSubject, MessageArchiveStoreError> {
+    if key.len() != KEY_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(super::history::LogSubject::Reaction {
+        account_id: AccountId::from_bytes(
+            key[..32]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        ),
+        peer_account_id: AccountId::from_bytes(
+            key[32..64]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        ),
+        target: DeliveryId::from_bytes(
+            key[64..80]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        ),
+        reactor: AccountId::from_bytes(
+            key[80..112]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        ),
+        index: *stored_index(key)?,
+    })
+}
+pub(super) fn log_subject_key(
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    reactor: AccountId,
+    index: [u8; 32],
+) -> Vec<u8> {
+    let mut key = group(account, peer, target, reactor);
+    key.extend_from_slice(&index);
+    key
+}
+impl super::model::MessageArchiveRepository<'_> {
+    /// Same-account history admission; plaintext is re-sealed for this device.
+    /// Caller supplies the already-authorized sibling and current device context.
+    pub fn admit_copied_reaction(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        peer: AccountId,
+        copied: &hub_core::dm_history::DmHistoryReaction,
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        copied
+            .validate_shape()
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        let body = DirectMessageReaction {
+            version: hub_core::wire::WireVersion::new(),
+            target: copied.target,
+            emoji: copied.emoji.clone(),
+            present: copied.present,
+            ext: copied.ext.clone(),
+        };
+        for attempt in 0..super::admission::MAX_COPIED_PREPARED_ATTEMPTS {
+            let row = prepare_reaction(
+                self.store,
+                device,
+                ReactionChange {
+                    account,
+                    peer,
+                    reactor: copied.reactor,
+                    delivery: copied.reaction_delivery_id,
+                    reacted_at_ms: copied.reacted_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )?;
+            let mut write = self
+                .store
+                .database()
+                .begin_write()
+                .map_err(StoreError::from)?;
+            super::usage::durable_write(&mut write)?;
+            let outcome = apply_reaction_in_write(&write, &row)?;
+            let changed = match outcome {
+                ReactionOutcome::Applied => true,
+                ReactionOutcome::MissingTarget => {
+                    let present = super::changes::pending_source_in_write(
+                        &write,
+                        account,
+                        copied.target,
+                        copied.reaction_delivery_id,
+                    )?;
+                    queue_reaction_in_write(&write, &row)?;
+                    !present
+                }
+                ReactionOutcome::RetryPrepared
+                    if attempt + 1 < super::admission::MAX_COPIED_PREPARED_ATTEMPTS =>
+                {
+                    drop(write);
+                    continue;
+                }
+                ReactionOutcome::RetryPrepared => {
+                    return Err(MessageArchiveStoreError::PreparedStateChanged);
+                }
+                _ => false,
+            };
+            write.commit().map_err(StoreError::from)?;
+            return Ok(changed);
+        }
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    }
+}
+
+pub(super) fn remove_log_if_present(
+    write: &redb::WriteTransaction,
+    key: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    let subject = log_subject(key)?;
+    let exists = write
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)
+        .map_err(StoreError::from)?
+        .get(super::keys::log_subject_key(&subject.encode()).as_slice())
+        .map_err(StoreError::from)?
+        .is_some();
+    // Older inactive rows and malformed originals may have no derived log yet.
+    if exists {
+        super::history::remove_log_subject_in_write(write, subject)?;
+    }
+    Ok(())
+}
+
+enum PreparedReactionSuppression {
+    Native(Vec<u8>),
+    Copied(Vec<u8>),
+    PendingDelete(super::changes::PendingAuthorDeleteSnapshot),
+    Clear(u64),
+}
+impl PreparedReactionSuppression {
+    fn update_fingerprint(&self, hash: &mut blake3::Hasher) {
+        match self {
+            Self::Native(bytes) => {
+                hash.update(&[1]);
+                hash.update(bytes);
+            }
+            Self::Copied(bytes) => {
+                hash.update(&[2]);
+                hash.update(bytes);
+            }
+            Self::PendingDelete(row) => {
+                hash.update(&[3]);
+                hash.update(&row.target_key);
+                hash.update(&row.target_value);
+                hash.update(&row.order_key);
+            }
+            Self::Clear(floor) => {
+                hash.update(&[4]);
+                hash.update(&floor.to_be_bytes());
+            }
+        }
+    }
+}
+fn read_reaction_suppression(
+    read: &redb::ReadTransaction,
+    message: &super::model::ArchivedMessage,
+    apply_clear: bool,
+) -> Result<Option<PreparedReactionSuppression>, MessageArchiveStoreError> {
+    let key = super::keys::delivery_index_key(message.account_id, message.delivery_id);
+    let native = read
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    if let Some(value) = native.get(key.as_slice()).map_err(StoreError::from)? {
+        let proof = super::changes::decode_tombstone(value.value())?;
+        if proof.peer_account_id != message.peer_account_id
+            || proof.author_account_id != super::changes::author_of(message)
+        {
+            return Err(MessageArchiveStoreError::DeliveryConflict);
+        }
+        return Ok(Some(PreparedReactionSuppression::Native(
+            value.value().to_vec(),
+        )));
+    }
+    let copied = read
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    if let Some(value) = copied.get(key.as_slice()).map_err(StoreError::from)? {
+        let proof = super::sibling_changes::decode_copied_tombstone(value.value())?;
+        if proof.peer_account_id != message.peer_account_id {
+            return Err(MessageArchiveStoreError::DeliveryConflict);
+        }
+        return Ok(Some(PreparedReactionSuppression::Copied(
+            value.value().to_vec(),
+        )));
+    }
+    if apply_clear {
+        let table = read
+            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+            .map_err(StoreError::from)?;
+        if let Some(value) = table
+            .get(
+                super::keys::conversation_key(message.account_id, message.peer_account_id)
+                    .as_slice(),
+            )
+            .map_err(StoreError::from)?
+        {
+            let floor = value.value();
+            if floor <= message.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+                && message.created_at_ms <= floor
+            {
+                return Ok(Some(PreparedReactionSuppression::Clear(floor)));
+            }
+        }
+    }
+    let pending = read
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    Ok(super::changes::pending_author_delete_snapshot(
+        &pending,
+        message.account_id,
+        message.peer_account_id,
+        message.delivery_id,
+        super::changes::author_of(message),
+    )?
+    .map(PreparedReactionSuppression::PendingDelete))
+}
+impl PreparedPendingReactions {
+    pub(super) fn is_suppressed(&self) -> bool {
+        self.suppression.is_some()
+    }
+    pub(super) fn validate_suppression_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+    ) -> Result<(), MessageArchiveStoreError> {
+        let Some(proof) = &self.suppression else {
+            return Ok(());
+        };
+        let key = super::keys::delivery_index_key(self.account, self.target);
+        let current = match proof {
+            PreparedReactionSuppression::Native(expected) => write
+                .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+                .map_err(StoreError::from)?
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .is_some_and(|value| value.value() == expected.as_slice()),
+            PreparedReactionSuppression::Copied(expected) => write
+                .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+                .map_err(StoreError::from)?
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .is_some_and(|value| value.value() == expected.as_slice()),
+            PreparedReactionSuppression::PendingDelete(expected) => {
+                let pending = write
+                    .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+                    .map_err(StoreError::from)?;
+                if pending
+                    .get(expected.target_key.as_slice())
+                    .map_err(StoreError::from)?
+                    .is_none_or(|value| value.value() != expected.target_value.as_slice())
+                    || pending
+                        .get(expected.order_key.as_slice())
+                        .map_err(StoreError::from)?
+                        .is_none_or(|value| value.value() != self.target.as_bytes())
+                {
+                    return Err(MessageArchiveStoreError::PreparedStateChanged);
+                }
+                super::changes::pending_author_delete_snapshot(
+                    &pending,
+                    self.account,
+                    self.peer,
+                    self.target,
+                    self.author,
+                )?
+                .as_ref()
+                    == Some(expected)
+            }
+            PreparedReactionSuppression::Clear(expected) => write
+                .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+                .map_err(StoreError::from)?
+                .get(super::keys::conversation_key(self.account, self.peer).as_slice())
+                .map_err(StoreError::from)?
+                .is_some_and(|value| value.value() == *expected),
+        };
+        if !current {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+        Ok(())
+    }
+    pub(super) fn suppress_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        message: &super::model::ArchivedMessage,
+    ) -> Result<(), MessageArchiveStoreError> {
+        self.validate_suppression_in_write(write)?;
+        match self.suppression.as_ref() {
+            Some(PreparedReactionSuppression::PendingDelete(proof)) => {
+                if record_in_write(write, self.account, self.target)?.is_some() {
+                    if super::changes::apply_delete_in_write(write, &proof.change)?
+                        != super::changes::ChangeOutcome::Applied
+                    {
+                        return Err(MessageArchiveStoreError::PreparedStateChanged);
+                    }
+                } else if !super::changes::settle_pending_in_write(write, message)?.deleted {
+                    return Err(MessageArchiveStoreError::PreparedStateChanged);
+                }
+            }
+            Some(_) => super::changes::discard_pending_in_write(
+                write,
+                self.account,
+                self.peer,
+                self.target,
+            )?,
+            None => return Err(MessageArchiveStoreError::PreparedStateChanged),
+        }
+        super::pending_cleanup::enqueue_in_write(write, self.account, self.target)?;
+        Ok(())
+    }
+}
+
+impl super::model::MessageArchiveRepository<'_> {
+    /// Sealed winners only, in two bounded participant groups. This read never
+    /// decrypts another conversation and admits lengths before copying.
+    pub fn reactions(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<Vec<ArchivedReaction>, MessageArchiveStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let records = read
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let deliveries = read
+            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+            .map_err(StoreError::from)?;
+        let tombstones = read
+            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let copied = read
+            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
+            .map_err(StoreError::from)?;
+        let target_key = super::keys::delivery_index_key(account, target);
+        let sequence = deliveries
+            .get(target_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| super::keys::decode_sequence(value.value()))
+            .transpose()?;
+        let message = if let Some(sequence) = sequence {
+            records
+                .get(super::keys::record_key(account, sequence).as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| super::codec::decode_record(account, sequence, value.value()))
+                .transpose()?
+        } else {
+            None
+        };
+        if message
+            .as_ref()
+            .is_some_and(|message| message.delivery_id != target || message.peer_account_id != peer)
+        {
+            return Err(MessageArchiveStoreError::ReactionTargetUnavailable);
+        }
+        if let Some(value) = tombstones
+            .get(target_key.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let proof = super::changes::decode_tombstone(value.value())?;
+            if proof.peer_account_id != peer
+                || (proof.author_account_id != account && proof.author_account_id != peer)
+                || message.as_ref().is_some_and(|message| {
+                    super::changes::author_of(message) != proof.author_account_id
+                })
+            {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Vec::new());
+        }
+        if let Some(value) = copied
+            .get(target_key.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let proof = super::sibling_changes::decode_copied_tombstone(value.value())?;
+            if proof.peer_account_id != peer {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Vec::new());
+        }
+        if message.is_none() {
+            return Ok(Vec::new());
+        }
+        let table = read
+            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+            .map_err(StoreError::from)?;
+        let mut result = Vec::new();
+        for reactor in [account, peer] {
+            for (key, value) in group_rows(&table, &group(account, peer, target, reactor))? {
+                result.push(archived_reaction(&key, &value)?);
+            }
+        }
+        Ok(result)
+    }
+}
+pub(super) fn apply_packet_reaction_in_write(
+    write: &redb::WriteTransaction,
+    row: &PreparedReaction,
+) -> Result<super::changes::ChangeOutcome, MessageArchiveStoreError> {
+    let outcome = apply_reaction_in_write(write, row)?;
+    if row.direction == LocalMessageDirection::Outgoing {
+        return match outcome {
+            ReactionOutcome::Applied | ReactionOutcome::Older => {
+                Ok(super::changes::ChangeOutcome::Applied)
+            }
+            ReactionOutcome::RetryPrepared => Err(MessageArchiveStoreError::PreparedStateChanged),
+            ReactionOutcome::AtCapacity => Err(MessageArchiveStoreError::ReactionAtCapacity),
+            _ => Err(MessageArchiveStoreError::ReactionTargetUnavailable),
+        };
+    }
+    match outcome {
+        ReactionOutcome::Applied => Ok(super::changes::ChangeOutcome::Applied),
+        ReactionOutcome::MissingTarget => {
+            queue_reaction_in_write(write, row)?;
+            Ok(super::changes::ChangeOutcome::Pending)
+        }
+        ReactionOutcome::RetryPrepared => Err(MessageArchiveStoreError::PreparedStateChanged),
+        _ => Ok(super::changes::ChangeOutcome::Dropped),
+    }
 }

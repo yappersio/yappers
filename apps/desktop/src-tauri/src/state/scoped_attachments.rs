@@ -599,15 +599,15 @@ impl DesktopState {
     /// staging directory, then the device unlock outside `operations`.
     ///
     /// Unlike the avatar's small, bounded image, attachments are then
-    /// staged -- encrypted, imported, pinned and owned, the part a large
+    /// staged -- encrypted, imported and temporarily held, the part a large
     /// file makes slow -- with `operations` still free, so no other command
     /// waits on them (ADR 0055 plan slice S23d). Only the commit takes
     /// `operations`: revalidate the device binding, open the writer lane if
     /// needed, then sign and commit. The commit reads the clock again, so
     /// it never predates an operation another command authored in the same
-    /// writer lane while the stage ran. A binding that went stale during
-    /// the stage, or a refused commit, leaves the staged ciphertexts pinned
-    /// and owned (see `hub_app`'s own attachment authoring module doc).
+    /// writer lane while the stage ran. A stale binding drops unsigned
+    /// temporary holds. After a commit attempt, the operation lock is released
+    /// before naming pins for any origins that actually committed.
     /// Once unlocked, the device is locked again on every path.
     async fn author_scoped_attachment_message(
         &self,
@@ -660,7 +660,7 @@ impl DesktopState {
         if let Some(gate) = stage_gate {
             gate.enter().await;
         }
-        let staged = match scoped
+        let mut staged = match scoped
             .stage_attachments(
                 device.signing_device(),
                 &blobs,
@@ -691,7 +691,7 @@ impl DesktopState {
             scoped
                 .commit_staged_attachments(
                     device.signing_device(),
-                    staged,
+                    &mut staged,
                     text,
                     reply_to,
                     commit_now,
@@ -699,7 +699,18 @@ impl DesktopState {
                 .map_err(map_scoped_room_error)
         })();
         device.lock();
-        result
+        drop(_operation);
+        let completed = scoped
+            .finish_staged_attachments(&blobs, staged)
+            .await
+            .map_err(map_scoped_room_error);
+        match result {
+            Ok(sent) => {
+                completed?;
+                Ok(sent)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Fetches a scoped attachment's ciphertext from a connected peer (ADR

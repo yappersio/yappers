@@ -8,6 +8,11 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_blocks;
 mod account_evidence;
+mod account_export_destination;
+pub use account_export_destination::{
+    AccountExportDestinationError, AdmittedAccountExportDestination,
+    admit_account_export_destination,
+};
 mod account_restore;
 mod account_verified_signatures;
 mod account_view;
@@ -36,9 +41,12 @@ mod manifest;
 mod manifest_adoption;
 mod message_archive;
 mod mirror_bookkeeping;
+mod mirror_source_changes;
 mod outbox;
 mod own_account_backup_versions;
 mod packet_persistence;
+mod persisted_rows_fingerprint;
+pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
 mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_destination;
@@ -109,9 +117,15 @@ mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
 };
+mod parked_history;
 mod parked_unknown;
+pub use parked_history::{ParkedHistoryCursor, ParkedHistoryPage, PreparedParkedHistory};
 pub use parked_unknown::{
     MAX_PARKED_UNKNOWN_PER_PEER, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey,
+};
+mod room_scoped_history_window;
+pub use room_scoped_history_window::{
+    RoomScopedBackfillCursor, RoomScopedHistoryChoice, RoomScopedHistoryWindow,
 };
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::RoomScopedLaneFloor;
@@ -251,14 +265,17 @@ pub use manifest_adoption::{
 };
 pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
-    ArchivedMessageBody, AttachmentIndexBackfill, CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE,
-    MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    ArchivedMessageBody, ArchivedReaction, AttachmentIndexBackfill, CopiedArchiveMessage,
+    MAX_MESSAGE_ARCHIVE_PAGE, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
+    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    PendingArchiveCleanupProgress,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
-    MirrorInterestObservation, MirrorInterestPage, MirrorRoomProgress, MirrorSourceTarget,
+    MirrorGovernanceCommit, MirrorGovernanceStamp, MirrorInterestObservation, MirrorInterestPage,
+    MirrorInterestReproofInput, MirrorKeyGrantCursor, MirrorKeyGrantPage, MirrorKeyGrantRow,
+    MirrorProgressCursor, MirrorProgressPage, MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
     AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
@@ -266,8 +283,9 @@ pub use outbox::{
     OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
 };
 pub use own_account_backup_versions::{
-    OwnAccountBackupObserveOutcome, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
-    OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
+    OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome, OwnAccountBackupSignedFloor,
+    OwnAccountBackupVersionError, OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
+    durable_account_export_replace,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{

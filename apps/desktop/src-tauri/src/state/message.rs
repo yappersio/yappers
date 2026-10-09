@@ -82,6 +82,15 @@ struct ConversationMessageSnapshot {
     edited_at_ms: Option<u64>,
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
+    reactions: Vec<ConversationReactionSnapshot>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationReactionSnapshot {
+    emoji: String,
+    count: usize,
+    reacted_by_me: bool,
 }
 
 /// The DM a reply answers (test round 1, T20), resolved from this device's
@@ -160,6 +169,7 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::MessageHistory);
         }
+        let local_account = device.identity().account_id();
         // R-DESK-1: a page opens and decrypts archived DMs on the store.
         let page = hub_app::run_store_work(|| {
             self.app.message_history().page(
@@ -183,6 +193,7 @@ impl DesktopState {
             self.revision(),
             page,
             &transfers,
+            local_account,
         ))
     }
 
@@ -204,6 +215,7 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::MessageHistory);
         }
+        let local_account = device.identity().account_id();
         let around = hub_app::run_store_work(|| {
             self.app.message_history().page_around(
                 device.signing_device(),
@@ -225,6 +237,7 @@ impl DesktopState {
             self.revision(),
             around,
             &transfers,
+            local_account,
         ))
     }
 
@@ -257,6 +270,46 @@ impl DesktopState {
                     MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
                     _ => DesktopStateError::MessageHistory,
                 })?
+        };
+        self.send_packet(
+            peer_account_id,
+            draft.content_type.as_str().to_owned(),
+            draft.payload,
+        )
+        .await
+    }
+
+    /// Build a local authenticated draft, then use the encrypted send/outbox path.
+    pub async fn react_to_direct_message(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        emoji: String,
+        present: bool,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.lock().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().reaction_draft(
+                    device.signing_device(),
+                    device.identity().account_id(),
+                    peer,
+                    target,
+                    &emoji,
+                    present,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
         };
         self.send_packet(
             peer_account_id,
@@ -472,13 +525,14 @@ impl ConversationPageResponse {
         revision: u64,
         page: ConversationHistoryPage,
         transfers: &DmAttachmentTransfers,
+        local_account: hub_core::ids::AccountId,
     ) -> Self {
         Self {
             revision,
             messages: page
                 .messages
                 .into_iter()
-                .map(|message| ConversationMessageSnapshot::new(message, transfers))
+                .map(|message| ConversationMessageSnapshot::new(message, transfers, local_account))
                 .collect(),
             next_before_seq: page.next_before,
             read_through_seq: page.read_through_seq.map(|value| value.to_string()),
@@ -492,8 +546,9 @@ impl ConversationAroundResponse {
         revision: u64,
         around: ConversationAroundPage,
         transfers: &DmAttachmentTransfers,
+        local_account: hub_core::ids::AccountId,
     ) -> Self {
-        let page = ConversationPageResponse::new(revision, around.page, transfers);
+        let page = ConversationPageResponse::new(revision, around.page, transfers, local_account);
         Self {
             revision,
             messages: page.messages,
@@ -512,6 +567,12 @@ fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
             DesktopStateError::DirectMessageChangeUnavailable
         }
         MessageHistoryError::EmptyEdit => DesktopStateError::DirectMessageEditEmpty,
+        MessageHistoryError::ReactionTargetUnavailable => {
+            DesktopStateError::DirectMessageReactionUnavailable
+        }
+        MessageHistoryError::ReactionAtCapacity => {
+            DesktopStateError::DirectMessageReactionAtCapacity
+        }
         MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
         _ => DesktopStateError::MessageHistory,
     }
@@ -520,7 +581,11 @@ fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
 impl ConversationMessageSnapshot {
     /// `transfers` tells a file this session is fetching, or failed to, from
     /// one it has not tried.
-    fn new(message: ConversationMessage, transfers: &DmAttachmentTransfers) -> Self {
+    fn new(
+        message: ConversationMessage,
+        transfers: &DmAttachmentTransfers,
+        local_account: hub_core::ids::AccountId,
+    ) -> Self {
         Self {
             direction: message.direction.into(),
             peer_account_id: encode_id(message.peer_account_id.as_bytes()),
@@ -532,6 +597,15 @@ impl ConversationMessageSnapshot {
             page_cursor: message.page_cursor,
             text: message.text,
             edited_at_ms: message.edited_at_ms,
+            reactions: message
+                .reactions
+                .into_iter()
+                .map(|reaction| ConversationReactionSnapshot {
+                    emoji: reaction.emoji,
+                    count: reaction.reactors.len(),
+                    reacted_by_me: reaction.reactors.contains(&local_account),
+                })
+                .collect(),
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             attachments: message
                 .attachments
@@ -610,6 +684,7 @@ mod tests {
             edited_at_ms: None,
             reply_to,
             attachments: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 
@@ -621,6 +696,7 @@ mod tests {
             serde_json::to_value(ConversationMessageSnapshot::new(
                 message(reply_to),
                 &DmAttachmentTransfers::default(),
+                AccountId::from_bytes([8; 32]),
             ))
             .unwrap()
         };
@@ -671,6 +747,7 @@ mod tests {
         let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
             with_files,
             &DmAttachmentTransfers::default(),
+            AccountId::from_bytes([8; 32]),
         ))
         .unwrap();
         assert_eq!(
@@ -688,6 +765,7 @@ mod tests {
         let plain = serde_json::to_value(ConversationMessageSnapshot::new(
             message(None),
             &DmAttachmentTransfers::default(),
+            AccountId::from_bytes([8; 32]),
         ))
         .unwrap();
         assert_eq!(plain["attachments"], serde_json::json!([]));

@@ -545,6 +545,12 @@ impl FriendRequestIngress {
         if let Err(error) = publication {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
+            // The durable ingest changed People/DM projections even while
+            // publication recovery is pending. This nudge grants no authority.
+            let _ = self.app.publish_state_invalidation(
+                envelope.to_account,
+                [crate::StateInvalidationScope::AccountProjection],
+            );
         }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
         let _ = self.app.publish_state_invalidation(

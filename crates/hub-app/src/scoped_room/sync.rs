@@ -1625,6 +1625,7 @@ enum LoopStep {
     WriterFailed(ScopedSyncError),
     Tick,
     OpeningRefresh,
+    BundleDue,
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
     /// `permit_commands` channel; `None` once every sender (every
@@ -1899,6 +1900,7 @@ async fn run_scoped_sync_loop_body(
         // for any reason, including one this module's author did not
         // anticipate -- surfaces as a typed `Protocol` error here, at this
         // exact step, instead of hanging the session silently.
+        let bundle_due = next_bundle_due(&peer);
         let step = tokio::time::timeout(SCOPED_SYNC_LOOP_STEP_TIMEOUT, async {
             tokio::select! {
                 biased;
@@ -1919,6 +1921,7 @@ async fn run_scoped_sync_loop_body(
                 work = async { tokio::select! {
                 _ = interval.tick() => LoopStep::Tick,
                 _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
+                _ = wait_bundle_due(bundle_due) => LoopStep::BundleDue,
                 next = frame_rx.recv() => LoopStep::Frame(next),
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
@@ -1965,6 +1968,16 @@ async fn run_scoped_sync_loop_body(
                         .runtime_events()
                         .publish(super::registry::ScopedRuntimeEvent::Room(room_id));
                 }
+            }
+            LoopStep::BundleDue => {
+                drive_bundle_due(
+                    app,
+                    room_id,
+                    device,
+                    queue,
+                    &mut peer,
+                    tokio::time::Instant::now(),
+                )?;
             }
             LoopStep::Tick => {
                 answered_digests.clear();
@@ -2299,6 +2312,7 @@ async fn handle_inbound_frame(
                     delivery,
                     gossip,
                     repair,
+                    peer,
                 )
                 .await?;
             }
@@ -2336,6 +2350,7 @@ async fn handle_inbound_frame(
                 objects.into_inner(),
                 chase_budget,
                 authority_relay,
+                peer,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -2509,9 +2524,35 @@ async fn handle_inbound_frame(
         }
         // P-KEY-BUNDLE: this device asks for no part until a rotation seals
         // by bundle (after P-KEY-BUNDLE KB2), so an unasked part is dropped.
-        RoomScopedFrameKind::KeyBundlePart { .. } => Ok(LoopControl::Continue),
+        RoomScopedFrameKind::KeyBundlePart { hash,index,bytes } => {
+            receive_own_bundle_part(app,room_id,device,queue,peer,hash,index,bytes.as_slice())?;
+            Ok(LoopControl::Continue)
+        },
         // P-SPACE-CHECKPOINTS SC4: a peer's checkpoint attestations, each
         // kept once it holds (`super::checkpoint`).
+        // SC4c carriers are known, but exact ORIGINAL ancestry is still
+        // required before import/serving from a pruned snapshot is enabled.
+        // Explicit Unsupported preserves the existing full-history fallback.
+        RoomScopedFrameKind::CheckpointPagesRequest(_) => {
+            let _queued = queue.enqueue_required(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unsupported { kind: 52 },
+            })?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::CheckpointPages(_) => Ok(LoopControl::Continue),
+        RoomScopedFrameKind::HistoryPull(pull) => {
+            if let Err(error) = serve_history_pull(app, room_id, peer_account_id, queue, peer, pull) {
+                tracing::debug!(?error, "history page unavailable; preserve full-history fallback");
+                let _queued = queue.enqueue_required(RoomScopedFrame {
+                    version: WireVersion::new(), kind: RoomScopedFrameKind::Unsupported { kind: 54 }
+                })?;
+            }
+            Ok(LoopControl::Continue)
+        }
+        // RH3b owns matching outstanding requests, admission and local floor
+        // installation. A reply alone cannot seed a floor or skip dependencies.
+        RoomScopedFrameKind::HistoryPage(_) => Ok(LoopControl::Continue),
         RoomScopedFrameKind::CheckpointAttestations { attestations, .. } => {
             let rooms = app.scoped_rooms();
             for attestation in attestations.as_slice() {
@@ -3106,6 +3147,7 @@ async fn readmit_after_authority(
     delivery: &delivery::SessionDelivery,
     gossip: &gossip::SessionGossip,
     repair: &RepairSession,
+    peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
     app.scoped_room_runtime.request_pending_sweep(room_id);
     let arrival = admission::ScopedArrival::Pulled {
@@ -3124,6 +3166,7 @@ async fn readmit_after_authority(
     .await?;
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
+    request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
     want_missing(app, gossip, repair, &outcome)?;
     for account_id in outcome.unknown_author_authorities {
         request_authority_if_needed(queue, account_id, authority_relay)?;
@@ -3406,6 +3449,7 @@ async fn send_opening(
     let space = authoring::space_scope(room_id);
     if governance.contains(&space) {
         send_attestations(app, room_id, space, queue)?;
+        request_current_bundle_headers(app, room_id, queue, peer)?;
     }
     send_heads_for_scopes(app.store(), &governance, queue).await
 }
@@ -6490,6 +6534,7 @@ async fn handle_ops_push(
     // pending or rejected here goes no further.
     gossip.settle(&[], Some(&outcome.report));
     send_ops_admitted(queue, delivery, &outcome.report)?;
+    request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
     if answers_nudge {
         let asked: Vec<RoomOperationId> = outcome
             .missing
@@ -6577,6 +6622,7 @@ async fn handle_gossip_push(
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
     authority_relay: &mut AuthorityRelayState,
+    peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
     if !gossip.peer_may_read(&topic) {
         return Ok(());
@@ -6616,6 +6662,7 @@ async fn handle_gossip_push(
         marks.settle(result.as_ref().ok().map(|outcome| &outcome.report));
         let outcome = result?;
         send_ops_admitted(queue, delivery, &outcome.report)?;
+        request_admitted_bundle_headers(app, room_id, queue, peer, &outcome.report)?;
         want_missing(app, gossip, repair, &outcome)?;
         // As in `handle_ops_push`: the peer that pushed them is the one to
         // ask.
@@ -6853,6 +6900,12 @@ pub(super) struct AuthorityRelayState {
 #[derive(Default)]
 struct PeerKnowledge {
     opening: Opening,
+    history_served: BTreeMap<RoomScopeId, HistoryServe>,
+    bundle_headers: super::key_bundle::Headers,
+    bundle_due: BTreeSet<(tokio::time::Instant, [u8; 32])>,
+    bundle_retries: BTreeMap<[u8; 32], (tokio::time::Instant, u8)>,
+    bundle_scan_after: Option<hub_core::ids::RoomChannelId>,
+    bundle_refill_due: Option<tokio::time::Instant>,
     /// Operations the peer named in its heads or announcements or sent in
     /// its pushes -- all of them admitted there, so their ancestors too --
     /// at most [`SCOPED_SYNC_PEER_HELD_CAPACITY`], the oldest leaving first.
@@ -8100,4 +8153,852 @@ fn close_code_for(error: &ScopedSyncError) -> Option<RoomScopedCloseCode> {
         | ScopedSyncError::TaskPanicked
         | ScopedSyncError::StopTimedOut => None,
     }
+}
+
+type HistoryPosition = (u64, RoomOperationId);
+type HistoryKey = (u64, RoomOperationId, PullChain);
+
+fn history_original_available(
+    store: &Store,
+    operation: &SignedRoomScopedOperation,
+) -> Result<bool, ScopedSyncError> {
+    let body = &operation.unsigned.id_body;
+    let scope = derive_room_scope_id(&body.scope)?;
+    let floor = store
+        .room_scoped_lane_floor(scope, body.author_device_id, body.author_device_generation)
+        .map_err(ScopedRoomError::from)?;
+    if floor.is_some_and(|floor| body.author_seq < floor.seq) {
+        return Ok(false);
+    }
+    Ok(store
+        .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
+        .map_err(ScopedRoomError::from)?
+        .as_ref()
+        == Some(operation))
+}
+
+#[derive(Clone)]
+struct HistoryChain {
+    chain: PullChain,
+    ceiling: Vec<u8>,
+    front: Option<(HistoryPosition, SignedRoomScopedOperation)>,
+    stopped: bool,
+}
+
+impl HistoryChain {
+    fn advance(
+        &mut self,
+        store: &Store,
+        since: u64,
+        before: Option<HistoryPosition>,
+        now_ms: u64,
+        work: &mut usize,
+    ) -> Result<(), ScopedSyncError> {
+        self.front = None;
+        let (scope, device, generation) = self.chain;
+        // A sender never reads or claims evidence below its existing local floor.
+        let floor = store
+            .room_scoped_lane_floor(scope, device, generation)
+            .map_err(ScopedRoomError::from)?
+            .map_or(1, |floor| floor.seq);
+        let start = hub_store::chain_positions_key(
+            scope,
+            device,
+            generation,
+            floor,
+            RoomOperationId::from_bytes([0; 32]),
+        );
+        while !self.stopped && self.ceiling.as_slice() >= start.as_slice() {
+            if *work == 0 {
+                return Err(ScopedSyncError::Protocol("bounded history seek exhausted"));
+            }
+            *work -= 1;
+            let mut rows = store
+                .room_scoped_index_range_reverse(
+                    RoomScopedIndexTable::ChainPositions,
+                    &start,
+                    &self.ceiling,
+                    1,
+                )
+                .map_err(ScopedRoomError::from)?;
+            let Some((key, _)) = rows.pop() else {
+                self.stopped = true;
+                return Ok(());
+            };
+            let id = RoomOperationId::from_bytes(
+                key.get(LANE_CHAIN_KEY_BYTES + 8..)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or(ScopedSyncError::Protocol("malformed history position"))?,
+            );
+            self.ceiling = key;
+            // Exclusive binary cursor preserves same-sequence sibling IDs.
+            for byte in self.ceiling.iter_mut().rev() {
+                if *byte != 0 {
+                    *byte -= 1;
+                    break;
+                } else {
+                    *byte = 255;
+                }
+            }
+            let operation = store
+                .room_scoped_durable_operation(scope, id)
+                .map_err(ScopedRoomError::from)?
+                .ok_or(ScopedSyncError::Protocol(
+                    "history position lacks ORIGINAL operation",
+                ))?;
+            let created = index::history_position_time(store, id)?
+                .ok_or(ScopedSyncError::Protocol(
+                    "history position lacks content row",
+                ))?
+                .min(now_ms);
+            // Approved Q-6b-3: accept a backdated edge until lane times are monotonic.
+            if created < since {
+                self.stopped = true;
+                return Ok(());
+            }
+            let position = (created, id);
+            if before.is_some_and(|before| position >= before) {
+                continue;
+            }
+            self.front = Some((position, operation));
+            return Ok(());
+        }
+        self.stopped = true;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct HistoryServe {
+    since: u64,
+    now_ms: u64,
+    expected: Option<HistoryPosition>,
+    last_request: Option<Option<HistoryPosition>>,
+    last_page: Option<hub_core::room_scoped_session::RoomScopedHistoryPage>,
+    chains: BTreeMap<PullChain, HistoryChain>,
+    heap: BinaryHeap<HistoryKey>,
+    lowest_sent: BTreeMap<ChainRef, hub_core::room_scoped_session::RoomScopedHistoryFloor>,
+}
+
+impl HistoryServe {
+    fn start(
+        store: &Store,
+        scopes: &[RoomScopeIdBody],
+        since: u64,
+        before: Option<HistoryPosition>,
+        now_ms: u64,
+    ) -> Result<Self, ScopedSyncError> {
+        let mut result = Self {
+            since,
+            now_ms,
+            expected: before,
+            last_request: None,
+            last_page: None,
+            chains: BTreeMap::new(),
+            heap: BinaryHeap::new(),
+            lowest_sent: BTreeMap::new(),
+        };
+        let mut work = 4096;
+        for scope in scopes {
+            let lane = derive_room_scope_id(scope)?;
+            for tip in index::history_lane_chain_tips(
+                store,
+                lane,
+                ROOM_SCOPED_SESSION_NOT_HELD_CHAINS.saturating_sub(result.chains.len()) + 1,
+            )? {
+                if result.chains.len() >= ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+                    return Err(ScopedSyncError::Protocol(
+                        "history final floor page exceeds approved bound",
+                    ));
+                }
+                let chain = (lane, tip.device_id, tip.device_generation);
+                let mut front = HistoryChain {
+                    chain,
+                    ceiling: hub_store::chain_positions_key(
+                        lane,
+                        tip.device_id,
+                        tip.device_generation,
+                        tip.seq,
+                        RoomOperationId::from_bytes([255; 32]),
+                    )
+                    .to_vec(),
+                    front: None,
+                    stopped: false,
+                };
+                front.advance(store, since, before, now_ms, &mut work)?;
+                if let Some((position, _)) = &front.front {
+                    result.heap.push((position.0, position.1, chain));
+                }
+                result.chains.insert(chain, front);
+            }
+        }
+        Ok(result)
+    }
+
+    fn take(
+        &mut self,
+        store: &Store,
+        limit: usize,
+    ) -> Result<(Vec<SignedRoomScopedOperation>, Option<HistoryPosition>), ScopedSyncError> {
+        let mut sent = Vec::new();
+        let mut last = None;
+        let mut work = 4096;
+        while sent.len() < limit {
+            let Some((created, id, chain)) = self.heap.pop() else {
+                break;
+            };
+            let front = self
+                .chains
+                .get_mut(&chain)
+                .ok_or(ScopedSyncError::Protocol("history merge lost chain"))?;
+            let (_, operation) = front
+                .front
+                .take()
+                .ok_or(ScopedSyncError::Protocol("history merge lost position"))?;
+            if !history_original_available(store, &operation)? {
+                return Err(ScopedSyncError::Protocol(
+                    "history ORIGINAL/floor changed during page",
+                ));
+            }
+            let body = &operation.unsigned.id_body;
+            let chain_ref = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+                &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+                    version: WireVersion::new(),
+                    scope: body.scope,
+                    account_id: body.author_account_id,
+                    device_id: body.author_device_id,
+                    device_generation: body.author_device_generation,
+                },
+            )?;
+            self.lowest_sent
+                .entry(chain_ref)
+                .and_modify(|floor| {
+                    if (body.author_seq, id) < (floor.seq, floor.operation_id) {
+                        floor.seq = body.author_seq;
+                        floor.operation_id = id;
+                    }
+                })
+                .or_insert(hub_core::room_scoped_session::RoomScopedHistoryFloor {
+                    chain: chain_ref,
+                    seq: body.author_seq,
+                    operation_id: id,
+                });
+            sent.push(operation);
+            last = Some((created, id));
+            front.advance(store, self.since, last, self.now_ms, &mut work)?;
+            if let Some((position, _)) = &front.front {
+                self.heap.push((position.0, position.1, chain));
+            }
+        }
+        let next = if self.heap.is_empty() { None } else { last };
+        self.expected = next;
+        Ok((sent, next))
+    }
+}
+
+fn serve_history_pull(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account: AccountId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<(), ScopedSyncError> {
+    // Resolve this topic by one durable point read; do not enumerate every
+    // channel/member lane in the room before checking the small-scope bound.
+    let channel_scope = app
+        .store()
+        .room_scoped_known_scope(room_id, pull.topic)
+        .map_err(ScopedRoomError::from)?
+        .filter(|scope| {
+            scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                && derive_room_scope_id(scope).ok() == Some(pull.topic)
+        })
+        .ok_or(ScopedSyncError::Protocol("unknown history channel topic"))?;
+    let channel = channel_scope
+        .channel_id
+        .ok_or(ScopedSyncError::Protocol("history channel missing"))?;
+    let state = governance::state(app, room_id)?;
+    if !lanes_visible(&state, channel, peer_account) {
+        return Err(ScopedSyncError::Protocol(
+            "history topic is not currently readable",
+        ));
+    }
+    let lanes = index::history_channel_lanes(
+        app.store(),
+        room_id,
+        channel,
+        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS + 1,
+    )?;
+    if lanes.len() > ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+        return Err(ScopedSyncError::Protocol(
+            "history scope exceeds final floor bound",
+        ));
+    }
+    let scopes: Vec<_> = lanes
+        .into_iter()
+        .map(|(account, membership)| authoring::writer_scope(room_id, channel, account, membership))
+        .collect();
+    let from = objects::channel_objects_from(app, room_id, peer_account, channel)?.ok_or(
+        ScopedSyncError::Protocol("history topic lacks read entitlement"),
+    )?;
+    let since = pull.since_ms.max(from);
+    let now_ms = system_now_ms()?;
+    let visible: BTreeSet<_> = scopes
+        .iter()
+        .map(derive_room_scope_id)
+        .collect::<Result<_, _>>()?;
+    let compatible = peer.history_served.get(&pull.topic).is_some_and(|served| {
+        served.since == since
+            && served.chains.keys().all(|chain| visible.contains(&chain.0))
+            && (served.expected == pull.before || served.last_request == Some(pull.before))
+    });
+    let mut served = if compatible {
+        peer.history_served[&pull.topic].clone()
+    } else {
+        if peer.history_served.len() >= SCOPED_SYNC_MAX_PULLS
+            && !peer.history_served.contains_key(&pull.topic)
+        {
+            return Err(ScopedSyncError::Protocol("too many served history topics"));
+        }
+        HistoryServe::start(app.store(), &scopes, since, pull.before, now_ms)?
+    };
+    if served.last_request == Some(pull.before)
+        && let Some(page) = &served.last_page
+    {
+        let mut entitlement = objects::ObjectEntitlement::new(peer_account);
+        let mut current_objects = Vec::new();
+        for operation in page.operations.as_slice() {
+            if !history_original_available(app.store(), operation)? {
+                return Err(ScopedSyncError::Protocol(
+                    "history replay no longer has ORIGINAL evidence",
+                ));
+            }
+            if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && entitlement.sends(app, room_id, operation)?
+                && let Some(object) = resolve_object_for_operation(app.store(), operation)?
+            {
+                current_objects.push(object);
+            }
+        }
+        if current_objects.as_slice() != page.objects.as_slice() {
+            return Err(ScopedSyncError::Protocol(
+                "history replay object entitlement or durable data changed",
+            ));
+        }
+        let _queued = queue.enqueue_bulk(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPage(page.clone()),
+        })?;
+        return Ok(());
+    }
+    let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
+    let (operations, next) = served.take(app.store(), limit)?;
+    let mut entitlement = objects::ObjectEntitlement::new(peer_account);
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+            && entitlement.sends(app, room_id, operation)?
+            && let Some(object) = resolve_object_for_operation(app.store(), operation)?
+        {
+            objects.push(object);
+        }
+    }
+    let page = hub_core::room_scoped_session::RoomScopedHistoryPage {
+        topic: pull.topic,
+        operations: RoomScopedOpsList::new(operations)?,
+        objects: RoomScopedObjectBatch::new(objects)?,
+        next,
+        floors: hub_core::bounded::BoundedVec::new(if next.is_none() {
+            served.lowest_sent.values().copied().collect()
+        } else {
+            Vec::new()
+        })?,
+        ext: Default::default(),
+    };
+    if queue.enqueue_bulk(RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::HistoryPage(page.clone()),
+    })? {
+        served.last_request = Some(pull.before);
+        served.last_page = Some(page);
+        peer.history_served.insert(pull.topic, served);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) struct HistoryServeProbe(PeerKnowledge);
+#[cfg(test)]
+impl HistoryServeProbe {
+    pub(super) fn new() -> Self {
+        Self(PeerKnowledge::default())
+    }
+    pub(super) fn lose_cached_objects(&mut self, topic: RoomScopeId) {
+        let page = self
+            .0
+            .history_served
+            .get_mut(&topic)
+            .unwrap()
+            .last_page
+            .as_mut()
+            .unwrap();
+        page.objects = RoomScopedObjectBatch::new(Vec::new()).unwrap();
+    }
+    pub(super) fn request(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        peer: AccountId,
+        queue: &WriterQueue,
+        pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+    ) -> Result<(), ScopedSyncError> {
+        serve_history_pull(app, room, peer, queue, &mut self.0, pull)
+    }
+}
+
+fn ask_bundle_header(
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    epoch: hub_room::ScopedChannelKeyEpoch,
+    action: hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction,
+    grantor: hub_core::channel_epoch_key_grant::KeyGrantor,
+) -> Result<(), ScopedSyncError> {
+    let hash = action
+        .ext
+        .key_bundle
+        .ok_or(ScopedSyncError::Protocol(
+            "bundle request lacks ORIGINAL commitment",
+        ))?
+        .hash;
+    if peer.bundle_headers.contains_key(&hash) || peer.bundle_headers.len() >= 32 {
+        return Ok(());
+    }
+    let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![0])?;
+    if queue.enqueue_bulk(RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
+    })? {
+        peer.bundle_headers.insert(
+            hash,
+            super::key_bundle::Pending {
+                epoch,
+                action,
+                grantor,
+                header: None,
+            },
+        );
+        schedule_bundle_retry(peer, hash, tokio::time::Instant::now(), 0);
+    }
+    Ok(())
+}
+
+fn request_current_bundle_headers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+) -> Result<(), ScopedSyncError> {
+    // A genuine session/opening event starts a bounded scan. Idle sessions
+    // never enumerate channels just to discover work.
+    peer.bundle_scan_after = None;
+    peer.bundle_refill_due = Some(tokio::time::Instant::now());
+    refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())
+}
+
+fn refill_bundle_headers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    now: tokio::time::Instant,
+) -> Result<(), ScopedSyncError> {
+    if peer.bundle_refill_due.is_none() || peer.bundle_headers.len() >= 32 {
+        return Ok(());
+    }
+    let state = governance::state(app, room)?;
+    let local = app.scoped_rooms().local_account_id()?;
+    let mut walked = 0;
+    let mut exhausted = true;
+    for (channel, _) in state.channels_after(peer.bundle_scan_after).take(64) {
+        if peer.bundle_headers.len() >= 32 {
+            exhausted = false;
+            break;
+        }
+        walked += 1;
+        // Candidate advancement is safe for absent/ineligible records, but
+        // never for a request the writer refused: keep its exact position.
+        let Some(epoch) = state
+            .line_key_epoch(channel)
+            .or_else(|| state.channel_key_epoch(channel))
+        else {
+            peer.bundle_scan_after = Some(channel);
+            continue;
+        };
+        let line = epoch.epoch_id_body.channel_id;
+        let eligible = if state.is_space_line_epoch(epoch.epoch_id) {
+            state.membership(local)
+        } else {
+            state.channel_lane_basis(line, local)
+        };
+        if eligible.is_none()
+            || app
+                .store()
+                .room_scoped_key_part(room, line, epoch.epoch_id)
+                .map_err(ScopedRoomError::from)?
+                .is_some()
+        {
+            peer.bundle_scan_after = Some(channel);
+            continue;
+        }
+        if let Some((action, grantor)) = super::key_bundle::original(app, &state, epoch)? {
+            let hash = action
+                .ext
+                .key_bundle
+                .expect("original requires commitment")
+                .hash;
+            ask_bundle_header(queue, peer, *epoch, action, grantor)?;
+            if !peer.bundle_headers.contains_key(&hash) {
+                peer.bundle_refill_due = Some(now + Duration::from_secs(1));
+                return Ok(());
+            }
+        }
+        peer.bundle_scan_after = Some(channel);
+    }
+    // A full bounded page needs another continuation even without looking at
+    // a 65th channel. One final empty seek is cheaper than skipping the tail.
+    peer.bundle_refill_due = if exhausted && walked < 64 {
+        None
+    } else {
+        Some(now + Duration::from_millis(1))
+    };
+    Ok(())
+}
+
+// At most 32 deadlines; one timer wakes at the earliest one. No per-pending
+// polling, dedicated channel scan on a tick, or wire-level timeout meaning.
+fn next_bundle_due(peer: &PeerKnowledge) -> Option<tokio::time::Instant> {
+    let retry = peer.bundle_due.first().map(|(due, _)| *due);
+    let refill = peer
+        .bundle_refill_due
+        .filter(|_| peer.bundle_headers.len() < 32);
+    retry.into_iter().chain(refill).min()
+}
+async fn wait_bundle_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+fn schedule_bundle_retry(
+    peer: &mut PeerKnowledge,
+    hash: [u8; 32],
+    now: tokio::time::Instant,
+    attempts: u8,
+) {
+    if let Some((due, _)) = peer.bundle_retries.remove(&hash) {
+        peer.bundle_due.remove(&(due, hash));
+    }
+    let due = now + Duration::from_secs(8u64 << attempts.min(3));
+    peer.bundle_retries.insert(hash, (due, attempts));
+    peer.bundle_due.insert((due, hash));
+}
+fn release_bundle_request(peer: &mut PeerKnowledge, hash: [u8; 32]) {
+    peer.bundle_headers.remove(&hash);
+    if let Some((due, _)) = peer.bundle_retries.remove(&hash) {
+        peer.bundle_due.remove(&(due, hash));
+    }
+}
+fn drive_bundle_due(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    device: &DeviceKeyBundle,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    now: tokio::time::Instant,
+) -> Result<(), ScopedSyncError> {
+    // Removing a pending item always removes its exact deadline as well.
+    // Fresh ORIGINAL, current membership and device authority are checked
+    // before every retry; transport metadata cannot extend entitlement.
+    for _ in 0..32 {
+        let Some((due, hash)) = peer
+            .bundle_due
+            .first()
+            .copied()
+            .filter(|(due, _)| *due <= now)
+        else {
+            break;
+        };
+        let attempts = peer.bundle_retries.get(&hash).map(|(_, n)| *n).unwrap_or(0);
+        let pending = peer
+            .bundle_headers
+            .get(&hash)
+            .expect("deadline has pending request");
+        let valid = super::key_bundle::pending_epoch(app, room, hash, pending)?;
+        let state = governance::state(app, room)?;
+        let local = app.scoped_rooms().local_account_id()?;
+        let line = pending.epoch.epoch_id_body.channel_id;
+        let member = if state.is_space_line_epoch(pending.epoch.epoch_id) {
+            state.membership(local)
+        } else {
+            state.channel_lane_basis(line, local)
+        };
+        let authority = app.scoped_rooms().local_account_authority(room);
+        let active = match authority {
+            Ok(authority) => hub_viewbase::served_devices(
+                authority.current_manifest(),
+                authority.governance_envelopes(),
+            )
+            .iter()
+            .any(|entry| {
+                entry.device_id == device.device_id()
+                    && entry.device_generation == device.generation()
+            }),
+            Err(ScopedRoomError::AuthorityUnavailable { .. }) => false,
+            Err(other) => return Err(other.into()),
+        };
+        if valid.is_none() || member.is_none() || !active || attempts >= 3 {
+            release_bundle_request(peer, hash);
+            continue;
+        }
+        let index = match pending.header.as_ref() {
+            None => 0,
+            Some(header) => match header.chunk_for(device.device_id()) {
+                Some(index) => u16::try_from(index + 1)
+                    .map_err(|_| ScopedSyncError::Protocol("bundle part index overflow"))?,
+                None => {
+                    release_bundle_request(peer, hash);
+                    continue;
+                }
+            },
+        };
+        let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![index])?;
+        let accepted = queue.enqueue_bulk(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
+        })?;
+        // A refused queue advances neither attempt nor request phase. Only
+        // its wake time moves, preventing a busy loop against backpressure.
+        peer.bundle_due.remove(&(due, hash));
+        if accepted {
+            schedule_bundle_retry(peer, hash, now, attempts + 1);
+        } else {
+            let due = now + Duration::from_secs(1);
+            peer.bundle_retries.insert(hash, (due, attempts));
+            peer.bundle_due.insert((due, hash));
+        }
+    }
+    refill_bundle_headers(app, room, queue, peer, now)
+}
+
+fn request_admitted_bundle_headers(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    report: &admission::ScopedAdmissionReport,
+) -> Result<(), ScopedSyncError> {
+    // A successfully committed source Original can resolve a previously
+    // missing loss body without changing its cached semantic state.
+    if report.newly_admitted.iter().any(|item| {
+        matches!(
+            item.scope.kind,
+            RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+        )
+    }) {
+        governance::forget_unavailable_device_exposure(app, room)?;
+    }
+    if !report
+        .newly_admitted
+        .iter()
+        .any(|item| item.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
+    {
+        return Ok(());
+    }
+    peer.bundle_scan_after = None;
+    peer.bundle_refill_due = Some(tokio::time::Instant::now());
+    let state = governance::state(app, room)?;
+    for admitted in &report.newly_admitted {
+        if admitted.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY {
+            continue;
+        }
+        let scope = derive_room_scope_id(&admitted.scope)?;
+        let Some(operation) = app
+            .store()
+            .room_scoped_durable_operation(scope, admitted.operation_id)
+            .map_err(ScopedRoomError::from)?
+        else {
+            continue;
+        };
+        if let Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelKeyEpoch(
+            action,
+        )) = hub_core::room_scoped_control::decode_room_scoped_control_action(&operation)
+            && action.ext.key_bundle.is_some()
+        {
+            let epoch_id = hub_core::channel_key_epoch::derive_channel_key_epoch_id(&action.epoch)?;
+            if let Some(epoch) = state.channel_key_epoch_by_id(action.epoch.channel_id, epoch_id)
+                && let Some((original, grantor)) = super::key_bundle::original(app, &state, epoch)?
+            {
+                ask_bundle_header(queue, peer, *epoch, original, grantor)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn receive_own_bundle_part(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    device: &DeviceKeyBundle,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    hash: [u8; 32],
+    index: u16,
+    bytes: &[u8],
+) -> Result<(), ScopedSyncError> {
+    let Some(pending) = peer.bundle_headers.get(&hash) else {
+        return Ok(());
+    };
+    let Some((epoch, action, grantor)) =
+        super::key_bundle::pending_epoch(app, room, hash, pending)?
+    else {
+        release_bundle_request(peer, hash);
+        refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())?;
+        return Ok(());
+    };
+    if index == 0 {
+        // A repeated header is not progress and must not keep an unavailable
+        // chunk's slot alive forever by resetting its retry deadline.
+        if peer
+            .bundle_headers
+            .get(&hash)
+            .is_some_and(|pending| pending.header.is_some())
+        {
+            return Ok(());
+        }
+        let Ok(header) = decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(bytes)
+        else {
+            return Ok(());
+        };
+        if !super::key_bundle::verified_header(&header, bytes, &epoch, &action, grantor) {
+            return Ok(());
+        }
+        let Some(chunk) = header.chunk_for(device.device_id()) else {
+            release_bundle_request(peer, hash);
+            refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())?;
+            return Ok(());
+        };
+        let part = u16::try_from(chunk + 1)
+            .map_err(|_| ScopedSyncError::Protocol("bundle part index overflow"))?;
+        let parts = hub_core::room_scoped_session::RoomScopedKeyBundleParts::new(vec![part])?;
+        if queue.enqueue_bulk(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
+        })? {
+            if let Some(pending) = peer.bundle_headers.get_mut(&hash) {
+                pending.header = Some(header);
+                schedule_bundle_retry(peer, hash, tokio::time::Instant::now(), 0);
+            }
+        }
+        return Ok(());
+    }
+    let Some(header) = peer
+        .bundle_headers
+        .get(&hash)
+        .and_then(|pending| pending.header.as_ref())
+    else {
+        return Ok(());
+    };
+    let chunk_index = usize::from(index - 1);
+    if header.chunk_for(device.device_id()) != Some(chunk_index) {
+        return Ok(());
+    }
+    let Ok(chunk) = decode_canonical_body::<hub_core::key_bundle::KeyBundleChunk>(bytes) else {
+        return Ok(());
+    };
+    let Some(part) =
+        super::key_bundle::own_part(header, &chunk, chunk_index, bytes, device.device_id())
+    else {
+        return Ok(());
+    };
+    let state = governance::state(app, room)?;
+    let Some(key) = super::key_bundle::open_part(app, device, &state, &epoch, &part)? else {
+        return Ok(());
+    };
+    super::key_bundle::note_verified_own_chunk(app, &state, &epoch, header, &chunk, bytes)?;
+    app.store()
+        .put_room_scoped_key_part(room, header.line_id, epoch.epoch_id, &part)
+        .map_err(ScopedRoomError::from)?;
+    app.scoped_room_runtime.note_seal_written(room);
+    app.scoped_room_runtime
+        .cache_channel_epoch_key(epoch.epoch_id, key);
+    let account = app.scoped_rooms().local_account_id()?;
+    let _ = app.publish_state_invalidation(
+        account,
+        [crate::StateInvalidationScope::SpaceChannel {
+            room_id: room,
+            channel_id: header.line_id,
+        }],
+    );
+    // HPKE and key commitment were checked against the effective ORIGINAL,
+    // not merely a transport receipt. The resolver rechecks ORIGINAL before
+    // any cached key is used; stored ciphertext also survives restart.
+    release_bundle_request(peer, hash);
+    refill_bundle_headers(app, room, queue, peer, tokio::time::Instant::now())?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) struct BundleReadProbe(PeerKnowledge);
+#[cfg(test)]
+impl BundleReadProbe {
+    pub(super) fn new() -> Self {
+        Self(PeerKnowledge::default())
+    }
+    pub(super) fn request(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        request_current_bundle_headers(app, room, queue, &mut self.0)
+    }
+    pub(super) fn retry_due(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        device: &DeviceKeyBundle,
+        queue: &WriterQueue,
+        now: tokio::time::Instant,
+    ) -> Result<(), ScopedSyncError> {
+        drive_bundle_due(app, room, device, queue, &mut self.0, now)
+    }
+    pub(super) fn next_due(&self) -> Option<tokio::time::Instant> {
+        next_bundle_due(&self.0)
+    }
+    pub(super) fn pending_count(&self) -> usize {
+        self.0.bundle_headers.len()
+    }
+    pub(super) fn receive(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        device: &DeviceKeyBundle,
+        queue: &WriterQueue,
+        hash: [u8; 32],
+        index: u16,
+        bytes: &[u8],
+    ) -> Result<(), ScopedSyncError> {
+        receive_own_bundle_part(app, room, device, queue, &mut self.0, hash, index, bytes)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn serve_bundle_parts_for_test(
+    app: &Arc<HubApp>,
+    queue: &WriterQueue,
+    hash: [u8; 32],
+    parts: &[u16],
+) -> Result<(), ScopedSyncError> {
+    serve_key_bundle_parts(app, queue, hash, parts)
 }

@@ -474,6 +474,69 @@ async fn the_one_call_slot_holds_a_space_voice_channel_or_a_dm_call() {
     assert_eq!(bob.app.dm_calls().join_space_voice(|| 11), Ok(11));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn crossed_calls_keep_lower_account_and_loser_finishing_cannot_clear_winning_call() {
+    let network = Arc::new(MemoryNetwork::default());
+    let lower = device(&network, 1, 91);
+    let higher = device(&network, 2, 11);
+    let (_lower_media, lower_io) = live_audio_media_channel();
+    let (_higher_media, higher_io) = live_audio_media_channel();
+    // Both outgoing slots are occupied before either dial task can run.
+    let winner = lower.app.dm_calls().start(account(2), lower_io).unwrap();
+    let loser = higher.app.dm_calls().start(account(1), higher_io).unwrap();
+    assert_ne!(winner.call_id, loser.call_id);
+    let incoming = view_until(&higher, |view| {
+        view.is_some_and(|view| {
+            view.call_id == winner.call_id && view.direction == DmCallDirection::Incoming
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(incoming.peer_account_id, account(1));
+    let loser_records = records_until(&higher, 1).await;
+    assert_eq!(loser_records[0].call_id, loser.call_id);
+    assert!(matches!(
+        loser_records[0].outcome,
+        DmCallOutcome::Cancelled | DmCallOutcome::Busy
+    ));
+    assert_eq!(
+        higher.app.dm_calls().current().unwrap().call_id,
+        winner.call_id
+    );
+    let (_accepted_media, accepted_io) = live_audio_media_channel();
+    higher
+        .app
+        .dm_calls()
+        .accept(winner.call_id, accepted_io)
+        .unwrap();
+    assert_eq!(
+        view_until(&lower, in_call).await.unwrap().call_id,
+        winner.call_id
+    );
+    assert_eq!(
+        view_until(&higher, in_call).await.unwrap().call_id,
+        winner.call_id
+    );
+    lower.app.dm_calls().hang_up();
+    view_until(&lower, idle).await;
+    view_until(&higher, idle).await;
+    let final_records = records_until(&higher, 2).await;
+    assert_eq!(
+        final_records
+            .iter()
+            .filter(|record| record.call_id == loser.call_id)
+            .count(),
+        1
+    );
+    assert_eq!(
+        final_records
+            .iter()
+            .filter(|record| record.call_id == winner.call_id)
+            .count(),
+        1
+    );
+}
+
 /// Test round 1, wave 3: a Space voice channel no longer makes a device busy.
 /// The ring reaches it and rings, accepting is refused while the channel is
 /// held (the UI leaves the channel first), and once it is left the accept goes

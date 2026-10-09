@@ -18,6 +18,8 @@ pub struct Store {
     database: redb::Database,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
+    pub(crate) mirror_source_observer:
+        Mutex<Option<std::sync::Weak<crate::mirror_source_changes::MirrorSourceObserver>>>,
     pub(crate) account_view_publications:
         Mutex<crate::account_view::publication_receipt::PublicationRegistry>,
     pub(crate) pairing_publications:
@@ -76,6 +78,7 @@ impl Store {
             database,
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
+            mirror_source_observer: Mutex::new(None),
             account_view_publications: Mutex::new(Default::default()),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             room_scoped_closure_cache: Mutex::new(RoomScopedClosureCache::default()),

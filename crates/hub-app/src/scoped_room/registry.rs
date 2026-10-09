@@ -472,6 +472,7 @@ struct CompleteChannelKeys {
 pub(crate) struct ScopedRoomRuntime {
     session_priorities: crate::scoped_session_priorities::ScopedSessionPriorityStore,
     runtime_events: ScopedRuntimeEvents,
+    cached_mirrors: Arc<super::cached_mirror_runtime::CachedMirrorBook>,
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
@@ -1637,6 +1638,12 @@ impl ScopedRoomRuntime {
                 channel_id: channel,
                 operation_id: operation,
             });
+    }
+    pub(crate) fn notify_cached_mirror_changed(&self, room: RoomId) {
+        self.cached_mirrors.changed(Some(room));
+    }
+    pub(super) fn cached_mirrors(&self) -> Arc<super::cached_mirror_runtime::CachedMirrorBook> {
+        Arc::clone(&self.cached_mirrors)
     }
     pub(super) const fn runtime_events(&self) -> &ScopedRuntimeEvents {
         &self.runtime_events

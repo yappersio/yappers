@@ -9,6 +9,7 @@ use crate::HubApp;
 
 mod admission;
 mod gate;
+mod parked;
 pub(crate) use gate::SessionAdmission;
 mod authorization;
 mod runtime;

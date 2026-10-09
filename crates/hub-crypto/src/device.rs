@@ -373,6 +373,16 @@ impl DeviceKeyBundle {
 
     /// Signs a typing signal as its author device (plan slice S44a); the
     /// signal must be well formed and name this device and generation.
+    pub fn sign_dm_typing_notice(
+        &self,
+        proof: [u8; 32],
+        unsigned: hub_core::dm_typing::DmTypingUnsigned,
+    ) -> Result<hub_core::dm_typing::DmTypingNotice, CryptoError> {
+        if unsigned.from_device != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::dm_typing::sign_notice(&self.signing_key.0, unsigned, proof)
+    }
     pub fn sign_typing_signal(
         &self,
         unsigned: hub_core::typing_signal::TypingSignalUnsigned,

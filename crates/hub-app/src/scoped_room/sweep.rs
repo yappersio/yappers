@@ -1193,7 +1193,8 @@ impl ScopedRoomUseCases {
         }
         // A rotation always commits: at least its announcement.
         if manages_channels
-            && epoch_rotation::epoch_refresh(store, &state, channel_id)? == EpochRefresh::Rotate
+            && epoch_rotation::epoch_refresh_with_bundles(&self.app, &state, channel_id)?
+                == EpochRefresh::Rotate
             && gate.acts(RankedSteps::ROTATE, || {
                 eligible_devices(store, &state, channel_id, true)
             })?
@@ -1210,7 +1211,7 @@ impl ScopedRoomUseCases {
         let unsealed = if complete {
             Vec::new()
         } else {
-            epoch_rotation::unsealed_readers(store, &state, channel_id)?
+            epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
         };
         if !unsealed.is_empty()
             && gate.acts(RankedSteps::RESEAL, || {
@@ -1224,7 +1225,12 @@ impl ScopedRoomUseCases {
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
         if !complete
-            && epoch_rotation::history_lacking(store, &state, channel_id, &recipients)?
+            && epoch_rotation::history_lacking_with_bundles(
+                &self.app,
+                &state,
+                channel_id,
+                &recipients,
+            )?
             && gate.acts(RankedSteps::HISTORY, || {
                 eligible_devices(store, &state, channel_id, false)
             })?
@@ -1285,13 +1291,16 @@ impl ScopedRoomUseCases {
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let mut holders =
             epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
-        let revoked = accounts.iter().any(|account| {
-            let devices = epoch_rotation::AccountDevices::of(account);
-            let account_id = account.account_id();
-            epoch_rotation::reached_revoked_device(
-                &state, channel_id, account_id, &devices, &holders,
-            )
-        });
+        let bundle_exposed =
+            super::key_bundle::current_device_exposure(&self.app, &state, channel_id)?.is_some();
+        let revoked = bundle_exposed
+            || accounts.iter().any(|account| {
+                let devices = epoch_rotation::AccountDevices::of(account);
+                let account_id = account.account_id();
+                epoch_rotation::reached_revoked_device(
+                    &state, channel_id, account_id, &devices, &holders,
+                )
+            });
         let store = self.app.store();
         if manages_channels
             && revoked

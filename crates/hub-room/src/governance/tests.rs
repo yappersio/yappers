@@ -2032,6 +2032,241 @@ fn a_pruned_record_settles_into_its_stub() {
     assert!(pruned.verdict(renamed).is_none());
 }
 
+/// Real signed channel history retains the same cadence after original bodies
+/// become stubs. This does not assert digest/fast-forward readiness or activate pruning.
+#[test]
+fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 90, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let mut superseded = Vec::new();
+    for _ in 0..254 {
+        superseded.push(story.rename_channel(0, channel, Vec::new()));
+    }
+    let before = evaluate(&story.inputs());
+    assert_eq!(before.checkpoint_due(Some(channel)), None);
+    story.rename_channel(0, channel, Vec::new());
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
+    let removed: BTreeSet<_> = superseded.into_iter().take(200).collect();
+    let stubs: BTreeMap<_, _> = removed
+        .iter()
+        .map(|id| (*id, full.stub(*id).unwrap()))
+        .collect();
+    for (id, stub) in &stubs {
+        let original = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == *id)
+            .unwrap();
+        assert_eq!(
+            stub.body_bytes,
+            Some(
+                original
+                    .operation
+                    .unsigned
+                    .id_body
+                    .operation_body
+                    .as_slice()
+                    .len() as u32
+            )
+        );
+        assert_eq!(
+            crate::GovernanceStub::from_bytes(&stub.to_bytes()),
+            Some(stub.clone())
+        );
+    }
+    for reverse in [false, true] {
+        let mut kept: Vec<_> = inputs
+            .iter()
+            .filter(|input| !removed.contains(&input.operation.unsigned.operation_id))
+            .cloned()
+            .collect();
+        if reverse {
+            kept.reverse();
+        }
+        let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+        pruned.seed_stubs(stubs.clone());
+        // The loader contract seeds before retained records. Duplicate load must not double count.
+        pruned.seed_stubs(stubs.clone());
+        for chunk in kept.chunks(7) {
+            pruned.insert(chunk.to_vec());
+        }
+        assert_eq!(
+            pruned.cadence_totals_snapshot(),
+            full.cadence_totals_snapshot()
+        );
+        assert!(full.checkpoint_authoring_ready(Some(channel)));
+        assert!(
+            !pruned.checkpoint_authoring_ready(Some(channel)),
+            "cadence is not digest-authoring readiness"
+        );
+        assert!(
+            pruned.checkpoint_authoring_ready(None),
+            "a channel stub does not block Space authoring"
+        );
+        let replay: Vec<_> = inputs
+            .iter()
+            .filter(|input| removed.contains(&input.operation.unsigned.operation_id))
+            .cloned()
+            .collect();
+        let counted_before = pruned.cadence_totals_snapshot();
+        let report = pruned.insert(replay);
+        assert_eq!(report.refused.len(), removed.len());
+        assert!(
+            report
+                .refused
+                .iter()
+                .all(|(_, reason)| *reason == GovernanceRefusal::Settled)
+        );
+        assert_eq!(
+            pruned.cadence_totals_snapshot(),
+            counted_before,
+            "signed original after stub is settled before graph counting"
+        );
+        assert_eq!(
+            pruned.checkpoint_due(Some(channel)),
+            full.checkpoint_due(Some(channel))
+        );
+        assert_eq!(pruned.checkpoint_due(None), full.checkpoint_due(None));
+        assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
+        assert_eq!(pruned.verdict(creation), full.verdict(creation));
+        for input in kept {
+            let id = input.operation.unsigned.operation_id;
+            assert_eq!(pruned.verdict(id), full.verdict(id), "{id:?}");
+            assert_eq!(pruned.newest_losses(id), full.newest_losses(id), "{id:?}");
+        }
+    }
+}
+
+#[test]
+fn stub_totals_do_not_follow_effective_to_held_verdict_changes() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 92, member_bits());
+    let (member, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member,
+        },
+        vec![creation],
+    );
+    let old = story.rename_channel(0, channel, vec![grant]);
+    story.rename_channel(0, channel, vec![old]);
+    let renamed = story.rename_channel(2, channel, vec![grant]);
+    let inputs = story.inputs();
+    let mut full = evaluate(&inputs);
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(old, full.stub(old).unwrap())]));
+    pruned.insert(
+        inputs
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != old)
+            .collect(),
+    );
+    assert_eq!(verdict(&full, renamed), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&pruned, renamed), GovernanceVerdict::Effective);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    story.record(3, channel, kick, MEMBER, vec![renamed]);
+    let tail: Vec<_> = story
+        .inputs()
+        .into_iter()
+        .filter(|input| {
+            let id = input.operation.unsigned.operation_id;
+            full.verdict(id).is_none()
+        })
+        .collect();
+    full.insert(tail.clone());
+    pruned.insert(tail);
+    assert_eq!(verdict(&full, renamed), GovernanceVerdict::Held);
+    assert_eq!(verdict(&pruned, renamed), GovernanceVerdict::Held);
+    assert_eq!(
+        pruned.cadence_totals_snapshot(),
+        full.cadence_totals_snapshot()
+    );
+    assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
+    assert!(!pruned.checkpoint_authoring_ready(Some(channel)));
+}
+
+#[test]
+fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 91, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    story.rename_channel(0, channel, vec![renamed]);
+    for _ in 0..253 {
+        story.rename_channel(0, channel, Vec::new());
+    }
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
+    let measured = full.stub(renamed).unwrap();
+    let mut legacy = measured.clone();
+    legacy.body_bytes = None;
+    let bytes = legacy.to_bytes();
+    assert_ne!(bytes.first(), Some(&0xFF));
+    assert_eq!(
+        crate::GovernanceStub::from_bytes(&bytes),
+        Some(legacy.clone())
+    );
+    assert!(crate::GovernanceStub::from_bytes(&[0xFF, 2]).is_none());
+    assert!(crate::GovernanceStub::from_bytes(&[0xFF, 1]).is_none());
+    let mut zero = measured.clone();
+    zero.body_bytes = Some(0);
+    assert!(crate::GovernanceStub::from_bytes(&zero.to_bytes()).is_none());
+    let mut foreign = measured.clone();
+    foreign.scope.room_id = RoomId::from_bytes([201; 32]);
+    let mut foreign_seed = GovernanceEvaluator::new(story.room(), NOW_MS);
+    foreign_seed.seed_stubs(BTreeMap::from([(renamed, foreign)]));
+    assert!(
+        foreign_seed.cadence_totals_snapshot().is_empty(),
+        "foreign-room metadata is not a local cadence proof"
+    );
+    let mut oversized = measured.clone();
+    oversized.body_bytes = Some(u32::MAX);
+    assert!(crate::GovernanceStub::from_bytes(&oversized.to_bytes()).is_none());
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(renamed, legacy)]));
+    pruned.insert(
+        inputs
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != renamed)
+            .collect(),
+    );
+    assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
+    assert_eq!(
+        pruned.checkpoint_due(Some(channel)),
+        Some(None),
+        "known original record count is a cadence proof without inventing legacy bytes"
+    );
+    assert!(
+        pruned.cadence_totals_snapshot()[&Some(channel)].1
+            < full.cadence_totals_snapshot()[&Some(channel)].1
+    );
+    // Explicit metadata refinement adjusts its measurement, never its record count.
+    let records = pruned.cadence_totals_snapshot()[&Some(channel)].0;
+    pruned.seed_stubs(BTreeMap::from([(renamed, measured)]));
+    assert_eq!(pruned.cadence_totals_snapshot()[&Some(channel)].0, records);
+    assert_eq!(
+        pruned.cadence_totals_snapshot(),
+        full.cadence_totals_snapshot()
+    );
+    assert_eq!(
+        pruned.checkpoint_due(Some(channel)),
+        full.checkpoint_due(Some(channel))
+    );
+}
+
 /// A role's look as a story's definition or update states it (test round 1,
 /// T10); the default is none of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -5945,4 +6180,387 @@ fn no_checkpoint_outside_rival_updates_a_count_through_unchanged_verdicts() {
     let full = evaluate_with_member_cap(&inputs, 4);
     assert_eq!(full.causal_member_count(candidate).unwrap(), Some(2));
     assert_eq!(full.state(), evaluator.state());
+}
+
+/// SC4b: unavailable ORIGINAL ancestry cannot become checkpoint authority;
+/// keeping the ORIGINAL signed body yields the full-history commitment.
+#[test]
+fn checkpoint_recomputation_through_a_stub_keeps_original_evidence_and_excludes_future() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 187, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let crowned = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let renamed_again = story.rename_channel(0, channel, vec![crowned]);
+    let head = story.set_channel_icon(0, channel, None, vec![renamed_again]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let expected = full.checkpoint_digest_at(story.space(), &[head]).unwrap();
+    let stub = full.stub(renamed).unwrap();
+    let kept: Vec<_> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != renamed)
+        .collect();
+    for reverse in [false, true] {
+        let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+        pruned.seed_stubs(BTreeMap::from([(renamed, stub.clone())]));
+        let mut arrival = kept.clone();
+        if reverse {
+            arrival.reverse();
+        }
+        for input in arrival {
+            pruned.insert(vec![input]);
+        }
+        assert_eq!(
+            pruned.checkpoint_digest_at(story.space(), &[head]),
+            None,
+            "stub depth/size do not prove exact ancestry; reverse={reverse}"
+        );
+        assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
+        for id in [creation, crowned, head, member, third] {
+            assert_eq!(pruned.verdict(id), full.verdict(id), "{id:?}");
+            assert_eq!(pruned.newest_losses(id), full.newest_losses(id), "{id:?}");
+        }
+    }
+    let mut original = evaluate(&story.inputs());
+    original.seed_stubs(BTreeMap::from([(renamed, stub)]));
+    assert_eq!(
+        original.checkpoint_digest_at(story.space(), &[head]),
+        Some(expected.clone())
+    );
+    let later = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![head],
+    );
+    let with_future = evaluate(&story.inputs());
+    assert_eq!(
+        with_future.checkpoint_digest_at(story.space(), &[head]),
+        Some(expected)
+    );
+    assert!(!with_future.anchor_holds(&[head], later));
+}
+
+/// A signed same-position sibling is not exact ancestry for a stub. The
+/// guarded checkpoint path cannot promote that sibling's unrelated parents.
+#[test]
+fn a_signed_same_sequence_fork_cannot_fill_a_stub_checkpoint_past() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 190, member_bits());
+    let (channel, creation) = story.create_channel_with_icon(0, None);
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    let crown = RoomIconId::new("crown".to_string()).unwrap();
+    let head = story.set_channel_icon(0, channel, Some(crown), vec![renamed]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let original = inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == renamed)
+        .unwrap();
+    let mut rng = SplitMix64(190);
+    let mut sibling = forked_copy(original, &mut rng, false);
+    sibling.operation = Arc::new(
+        cast[0]
+            .key
+            .sign_room_scoped_operation(sibling.operation.unsigned.clone())
+            .unwrap(),
+    );
+    assert_ne!(sibling.operation.unsigned.operation_id, renamed);
+    assert_eq!(
+        sibling.operation.unsigned.id_body.author_seq,
+        original.operation.unsigned.id_body.author_seq
+    );
+    let mut kept: Vec<_> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != renamed)
+        .collect();
+    kept.push(sibling);
+    for reverse in [false, true] {
+        let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+        pruned.seed_stubs(BTreeMap::from([(renamed, full.stub(renamed).unwrap())]));
+        let mut arrival = kept.clone();
+        if reverse {
+            arrival.reverse();
+        }
+        pruned.insert(arrival);
+        assert_eq!(pruned.checkpoint_digest_at(story.space(), &[head]), None);
+    }
+}
+
+/// Approved Q-6a-2(a): the ORIGINAL action selects the commitment codec;
+/// a v2 checkpoint cannot authenticate a legacy stub root by relabeling it.
+#[test]
+fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 188, member_bits());
+    // Both eligible versions must be in the checkpoint's SPACE_SCOPE;
+    // a Space invite head does not cover channel-authority updates.
+    let name_control = |name: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: RoomName::new(name.to_string()).unwrap(),
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    story.tick();
+    let renamed = story.space_record(0, &name_control("First Space name"), vec![story.genesis]);
+    story.tick();
+    let renamed_again = story.space_record(0, &name_control("Second Space name"), vec![renamed]);
+    let mut head = renamed_again;
+    for index in 1..=u8::MAX {
+        let mut target = [index; 32];
+        target[0] = 0xa1;
+        head = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let evaluator = evaluate(&story.inputs());
+    let legacy = evaluator
+        .checkpoint_digest_at(story.space(), &[head])
+        .unwrap();
+    let v2 = evaluator
+        .checkpoint_digest_at_version(story.space(), &[head], 2)
+        .unwrap();
+    assert_eq!(v2.covered_root, legacy.covered_root);
+    assert_eq!(v2.state_root, legacy.state_root);
+    assert_eq!(v2.stub_count, legacy.stub_count);
+    assert!(v2.stub_count > 0);
+    assert_ne!(v2.stub_root, legacy.stub_root);
+    assert!(
+        evaluator
+            .checkpoint_digest_at_version(story.space(), &[head], 3)
+            .is_none()
+    );
+    let original = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        previous: None,
+        covered_chains: v2.covered_chains,
+        covered_root: v2.covered_root,
+        state_rows: v2.state_rows,
+        state_root: v2.state_root,
+        stub_count: v2.stub_count,
+        stub_root: v2.stub_root,
+        ext: hub_core::room_scoped_control::RoomGovernanceCheckpointExtensions {
+            stub_entry_version: Some(2),
+            ..Default::default()
+        },
+    };
+    let control = RoomScopedControlAction::governance_checkpoint(&original).unwrap();
+    let checkpoint = story.space_record(0, &control, vec![head]);
+    let evaluator = assert_order_independent(&story, 188);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(evaluator.checkpoint_digest(checkpoint), Some(&v2));
+    // A cached verified digest is no substitute for missing ORIGINAL links.
+    // The v2 stub binds depth/bytes, but does not bind those causal links.
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, v2.clone())]));
+    pruned.seed_stubs(BTreeMap::from([(
+        renamed,
+        evaluator.stub(renamed).unwrap(),
+    )]));
+    pruned.insert(
+        story
+            .inputs()
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != renamed)
+            .collect(),
+    );
+    assert_eq!(
+        verdict(&pruned, checkpoint),
+        GovernanceVerdict::Pending(GovernanceWait::Missing(vec![renamed]))
+    );
+    // A second, separately signed action relabels the legacy commitment.
+    // Its actual causal past contains the good checkpoint; recompute that
+    // exact legacy frontier first, so only the codec selection is forged.
+    let digest = evaluator
+        .checkpoint_digest_at(story.space(), &[checkpoint])
+        .unwrap();
+    let relabeled = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+        covered_chains: digest.covered_chains,
+        covered_root: digest.covered_root,
+        state_rows: digest.state_rows,
+        state_root: digest.state_root,
+        stub_count: digest.stub_count,
+        stub_root: digest.stub_root,
+        ..original
+    };
+    let control = RoomScopedControlAction::governance_checkpoint(&relabeled).unwrap();
+    let invalid = story.space_record(0, &control, vec![checkpoint]);
+    let evaluator = assert_order_independent(&story, 189);
+    assert_eq!(
+        verdict(&evaluator, invalid),
+        no_effect(ScopedRejectReason::CheckpointMismatch)
+    );
+}
+
+/// Stubs retain structural/cadence evidence, not a fabricated ORIGINAL
+/// created_at/verdict history. Compare every committed current-state byte
+/// and every kept verdict/loss, while requiring removed metadata absent.
+fn assert_pruned_current_rows_and_kept_evidence(
+    full: &GovernanceEvaluator,
+    pruned: &GovernanceEvaluator,
+    channels: &[Option<RoomChannelId>],
+) {
+    use hub_core::governance_checkpoint::{CheckpointList, checkpoint_pages, checkpoint_root};
+    let full_state = full.state();
+    let pruned_state = pruned.state();
+    for channel in std::iter::once(None).chain(channels.iter().copied()) {
+        let expected = full_state.canonical_checkpoint_state_entries(channel);
+        let actual = pruned_state.canonical_checkpoint_state_entries(channel);
+        assert_eq!(
+            actual, expected,
+            "exact current-state entry bytes, channel={channel:?}"
+        );
+        assert_eq!(
+            checkpoint_root(CheckpointList::State, &checkpoint_pages(actual)),
+            checkpoint_root(CheckpointList::State, &checkpoint_pages(expected)),
+            "exact current-state root, channel={channel:?}"
+        );
+    }
+    let mut missing = 0;
+    for (id, verdict) in full.verdicts() {
+        if pruned.verdict(id).is_some() {
+            assert_eq!(pruned.verdict(id), Some(verdict), "kept verdict {id:?}");
+            assert_eq!(
+                pruned.newest_losses(id),
+                full.newest_losses(id),
+                "kept losses {id:?}"
+            );
+            assert_eq!(
+                pruned_state.created_at(id),
+                full_state.created_at(id),
+                "kept ORIGINAL time {id:?}"
+            );
+            assert_eq!(
+                pruned_state.is_admitted(id),
+                full_state.is_admitted(id),
+                "kept standing {id:?}"
+            );
+            assert_eq!(
+                pruned_state.ineffective_reason(id),
+                full_state.ineffective_reason(id),
+                "kept reason {id:?}"
+            );
+        } else {
+            missing += 1;
+            assert!(
+                full_state.created_at(id).is_some(),
+                "removed item really had an ORIGINAL time"
+            );
+            assert_eq!(
+                pruned_state.created_at(id),
+                None,
+                "no fabricated stub timestamp"
+            );
+            assert!(
+                !pruned_state.is_admitted(id),
+                "no fabricated ORIGINAL history standing"
+            );
+            assert_eq!(
+                pruned_state.ineffective_reason(id),
+                None,
+                "no fabricated ORIGINAL reason"
+            );
+        }
+    }
+    assert!(missing > 0, "fixture must really omit ORIGINAL bodies");
+}
+
+#[test]
+fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 913, member_bits());
+    let genesis = story.genesis;
+    // Consume each invite once. Distinct genuine invites to the same
+    // account allow effective alternate acceptance branches without
+    // changing the invite-race winner rule.
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let alternate_invite = story.invite(0, MEMBER, vec![invite]);
+    let first = story.accept(2, invite, vec![invite]);
+    let first_body = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == first)
+        .unwrap()
+        .unsigned
+        .id_body
+        .clone();
+    story.tick();
+    let requester = &cast[2];
+    let request = requester
+        .key
+        .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            version: WireVersion::new(),
+            room_id: story.room(),
+            invite_operation_id: alternate_invite,
+            requester_account_id: requester.account,
+            requester_device_id: requester.key.device_id(),
+            requester_device_generation: requester.key.generation(),
+            requester_manifest_id: requester.manifest,
+            request_nonce: story.builder.nonce(),
+            requested_at_ms: story.builder.clock(),
+        })
+        .unwrap();
+    let action = RoomTargetInviteAcceptanceAction {
+        version: WireVersion::new(),
+        invite_operation_id: alternate_invite,
+        target_account_id: MEMBER,
+        request,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let alternate = story.sign(
+        2,
+        draft,
+        vec![alternate_invite],
+        Some((first_body.author_seq, first_body.previous_operation_id)),
+    );
+    let (announcement, epoch) = space_line_epoch(&mut story, 0, vec![first]);
+    let inputs = story.inputs();
+    let evaluator = evaluate(&inputs);
+    let state = evaluator.state();
+    assert_eq!(
+        evaluator.verdict(first),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert_eq!(
+        evaluator.verdict(alternate),
+        Some(&GovernanceVerdict::Effective)
+    );
+    let alt = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == alternate)
+        .unwrap();
+    assert_eq!(alt.unsigned.id_body.author_seq, first_body.author_seq);
+    assert_eq!(
+        alt.unsigned.id_body.previous_operation_id,
+        first_body.previous_operation_id
+    );
+    assert_ne!(alternate, first);
+    assert_eq!(
+        state
+            .channel_key_epoch(state.space_line())
+            .unwrap()
+            .operation_id,
+        announcement
+    );
+    assert_eq!(
+        evaluator.bundle_membership_before(&state, epoch, MEMBER, first),
+        Some(true)
+    );
+    assert_eq!(
+        evaluator.bundle_membership_before(&state, epoch, MEMBER, alternate),
+        Some(false),
+        "same chain/sequence and a current membership row cannot replace the exact signed parent path"
+    );
 }

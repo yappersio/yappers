@@ -746,7 +746,7 @@ impl MessageArchiveRepository<'_> {
         if let Some(author_account_id) = known_author {
             // Preserve an actually known author using the existing native tombstone encoding.
             // This also keeps incoming/outgoing routing context available on later replays.
-            super::changes::discard_pending_in_write(write, account, body.target)?;
+            super::changes::discard_pending_in_write(write, account, peer, body.target)?;
             super::changes::write_tombstone_in_write(
                 write,
                 account,
@@ -771,7 +771,7 @@ impl MessageArchiveRepository<'_> {
                 .as_slice(),
             )
             .map_err(StoreError::from)?;
-        super::changes::discard_pending_in_write(&write, account, body.target)?;
+        super::changes::discard_pending_in_write(&write, account, peer, body.target)?;
         append_log_in_write(
             &write,
             LogSubject::Delete {

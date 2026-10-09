@@ -67,6 +67,9 @@ pub(crate) use joiner_pairing::{
 };
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod dm_history_status;
+mod dm_typing;
+pub(crate) use dm_typing::spawn_typing_forwarder;
+pub use dm_typing::{DmTypingChangedResponse, DmTypingResponse};
 mod message;
 pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
@@ -124,6 +127,7 @@ pub use dm_calls::{
     DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
     DmCallStateResponse,
 };
+pub(crate) mod account_state_export;
 mod device_unlock;
 mod dm_attachments;
 mod dm_fetch_cancellation;
@@ -715,6 +719,8 @@ pub enum DesktopStateError {
     DirectMessageChangeUnavailable,
     /// P-MULTI-DEVICE-DM, D4: an edit's text was blank.
     DirectMessageEditEmpty,
+    DirectMessageReactionUnavailable,
+    DirectMessageReactionAtCapacity,
     ContentResourcePolicy,
     ContentResourcePolicyStale,
     ContentResourcePolicyRefreshPending,

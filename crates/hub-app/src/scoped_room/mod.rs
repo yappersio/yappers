@@ -108,6 +108,7 @@ mod epoch_rotation_tests;
 mod g1_scenario_tests;
 #[cfg(test)]
 mod g2_scale_tests;
+mod key_bundle;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
@@ -116,9 +117,15 @@ mod gossip_tests;
 // ADR 0055 plan slice S46m: each room's governance through the subject-model
 // evaluator -- admission's stage 2, authoring's headers and every
 // governance read.
+mod cached_mirror_runtime;
 mod governance;
 #[cfg(test)]
 mod governance_tests;
+mod mirror_custody_proof;
+mod mirror_grants;
+pub(crate) use cached_mirror_runtime::CachedMirrorRuntime;
+pub(crate) use mirror_custody_proof::CachedMirrorRepository;
+
 // ADR 0055 plan slice S35: the Space's history policy for new members.
 mod history;
 #[cfg(test)]
@@ -1674,7 +1681,7 @@ impl ScopedRoomUseCases {
         let mut epoch_grants =
             self.seal_retained_epochs(device, &local_authority, &granted, channel_id, &whole)?;
         let recipients: Vec<(AccountId, RoomOperationId)> =
-            epoch_rotation::unsealed_readers(self.app.store(), &granted, channel_id)?
+            epoch_rotation::unsealed_readers_with_bundles(&self.app, &granted, channel_id)?
                 .into_iter()
                 .filter(|reader| !whole.contains(reader))
                 .collect();
@@ -1870,7 +1877,7 @@ impl ScopedRoomUseCases {
             let whole = epoch_rotation::reads_whole_history(&state, joiner_account_id, channel_id);
             let grants = if whole {
                 self.seal_retained_epochs(device, &local_authority, &state, channel_id, &joiner)?
-            } else if epoch_rotation::unsealed_readers(self.app.store(), &state, channel_id)?
+            } else if epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
                 .contains(&joiner[0])
             {
                 self.seal_current_epoch(device, &local_authority, &state, channel_id, &joiner)?
@@ -3618,6 +3625,14 @@ impl ScopedRoomUseCases {
         local_device: &DeviceKeyBundle,
         epoch_id: ChannelKeyEpochId,
     ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
+        // An old plaintext cache cannot bless a Pending/ineffective Root.
+        let state = governance::state(&self.app, room_id)?;
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
+            return Ok(None);
+        };
+        if key_bundle::epoch_original(&self.app, &state, &epoch)?.is_none() {
+            return Ok(None);
+        }
         if let Some(cached) = self
             .app
             .scoped_room_runtime
@@ -3625,10 +3640,6 @@ impl ScopedRoomUseCases {
         {
             return Ok(Some(cached));
         }
-        let state = governance::state(&self.app, room_id)?;
-        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
-            return Ok(None);
-        };
         let Some(epoch_key) = self.open_sealed_epoch_key(room_id, local_device, &state, &epoch)?
         else {
             return Ok(None);
@@ -3637,6 +3648,36 @@ impl ScopedRoomUseCases {
             self.app
                 .scoped_room_runtime
                 .cache_channel_epoch_key(epoch_id, epoch_key),
+        ))
+    }
+
+    /// Held actor read uses this exact Arc on cache misses too. The bounded
+    /// prepared-grant helper is a separate prerequisite before Mirror activation.
+    fn resolve_channel_epoch_key_in_state(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_device: &DeviceKeyBundle,
+        epoch_id: ChannelKeyEpochId,
+        state: &Arc<GovernanceState>,
+    ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
+            return Ok(None);
+        };
+        if let Some(cached) = self
+            .app
+            .scoped_room_runtime
+            .cached_channel_epoch_key(epoch_id)
+        {
+            return Ok(Some(cached));
+        }
+        let Some(key) = self.open_sealed_epoch_key(room_id, local_device, state, &epoch)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.app
+                .scoped_room_runtime
+                .cache_channel_epoch_key(epoch_id, key),
         ))
     }
 
@@ -4086,7 +4127,26 @@ impl ScopedRoomUseCases {
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations_with_custody(
+            room_id,
+            operations,
+            objects,
+            authorities,
+            invalidation_scopes,
+            None,
+        )
+    }
+
+    fn commit_operations_with_custody(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
         mut invalidation_scopes: Vec<StateInvalidationScope>,
+        attachment_custody_at_ms: Option<u64>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -4132,7 +4192,12 @@ impl ScopedRoomUseCases {
         }
         for operation in &content {
             match index_batch.judge(operation)? {
-                index::ContentJudgment::Store(row) => index_batch.store(operation, row)?,
+                index::ContentJudgment::Store(row) => {
+                    if attachment_custody_at_ms.is_some() {
+                        index_batch.require_shown(operation, &row)?;
+                    }
+                    index_batch.store(operation, row)?;
+                }
                 index::ContentJudgment::Pending(missing) => {
                     return Err(ScopedRoomError::Pending {
                         missing: missing.len(),
@@ -4178,9 +4243,26 @@ impl ScopedRoomUseCases {
         };
         let mut occupancy =
             membership.map(|_| self.app.action_slots.space_commit(author_account_id));
-        self.app
-            .store()
-            .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?;
+        let outcome = if let Some(now_ms) = attachment_custody_at_ms {
+            self.app
+                .store()
+                .commit_room_scoped_attachment_origin(
+                    &batch,
+                    authoring::SCOPED_ROOM_WORK_LIMIT,
+                    now_ms,
+                )
+                .map_err(|error| match error {
+                    hub_store::RoomScopedAdmissionError::Physical(error) => {
+                        ScopedRoomError::PhysicalBlob(error)
+                    }
+                    error => ScopedRoomError::Admission(error),
+                })?
+        } else {
+            self.app
+                .store()
+                .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?
+        };
+        governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
             occupancy.committed(room_id, live);
         }

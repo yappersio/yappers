@@ -94,10 +94,11 @@ enum Phase {
     SiblingClears,
     PruneCopiedTombstones,
     PruneReactions,
+    ReactionLogFill,
 }
 
 impl Phase {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -123,6 +124,7 @@ impl Phase {
         Self::SiblingClears,
         Self::PruneCopiedTombstones,
         Self::PruneReactions,
+        Self::ReactionLogFill,
     ];
 
     fn code(self) -> u8 {
@@ -141,7 +143,8 @@ impl Phase {
             Self::PrunePending => Self::SiblingCopiedDeletes,
             Self::SiblingClears => Self::PruneCopiedTombstones,
             Self::PruneCopiedTombstones => Self::PruneReactions,
-            Self::PruneReactions => Self::Done,
+            Self::PruneReactions => Self::ReactionLogFill,
+            Self::ReactionLogFill => Self::Done,
             Self::Done => Self::Done,
             _ => Self::from_code(self.code() + 1).unwrap_or(Self::Done),
         }
@@ -316,6 +319,7 @@ fn run_batch(
         Phase::SiblingClears => sibling_subjects(&write, cursor, 2)?,
         Phase::PruneCopiedTombstones => prune_copied_tombstones(&write, cursor)?,
         Phase::PruneReactions => prune_reactions(&write, cursor, &mut state)?,
+        Phase::ReactionLogFill => reaction_log_fill(&write, cursor)?,
     };
     match next {
         Some(cursor) => state.cursor = Some(cursor),
@@ -1111,6 +1115,47 @@ fn subject_held(
     subject: LogSubject,
 ) -> Result<bool, MessageArchiveStoreError> {
     Ok(match subject {
+        LogSubject::Reaction {
+            account_id,
+            peer_account_id,
+            target,
+            reactor,
+            index,
+        } => {
+            let key = super::reactions::log_subject_key(
+                account_id,
+                peer_account_id,
+                target,
+                reactor,
+                index,
+            );
+            let table = write
+                .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+                .map_err(StoreError::from)?;
+            if let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? {
+                if let Ok(subject) = super::reactions::structural_subject(&key, value.value()) {
+                    let records = write
+                        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+                        .map_err(StoreError::from)?;
+                    let deliveries = write
+                        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+                        .map_err(StoreError::from)?;
+                    let tombstones = write
+                        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+                        .map_err(StoreError::from)?;
+                    super::reactions::subject_matches_target(
+                        subject,
+                        &records,
+                        &deliveries,
+                        &tombstones,
+                    )?
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
         LogSubject::Message {
             account_id,
             peer_account_id,
@@ -1655,6 +1700,9 @@ fn prune_reactions(
         };
         if !keep {
             quarantine_reaction(write, key, value)?;
+            if key.len() == super::reactions::REACTION_KEY_BYTES {
+                super::reactions::remove_log_if_present(write, key)?;
+            }
             table.remove(key.as_slice()).map_err(StoreError::from)?;
             state.quarantined = state.quarantined.saturating_add(1);
         }
@@ -1663,4 +1711,36 @@ fn prune_reactions(
         &selected.last().unwrap().0,
         bad_group,
     )))
+}
+
+fn reaction_log_fill(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let table = write
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    let lower = cursor.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+    let mut rows = Vec::new();
+    for item in table
+        .range::<&[u8]>((lower, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = item.map_err(StoreError::from)?;
+        if key.value().len() != super::reactions::REACTION_KEY_BYTES
+            || value.value().len() > super::reactions::MAX_REACTION_VALUE_BYTES
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        super::reactions::structural_subject(key.value(), value.value())?;
+        rows.push((key.value().to_vec(), ()));
+        if rows.len() == batch_rows() {
+            break;
+        }
+    }
+    drop(table);
+    for (key, _) in &rows {
+        ensure_log_subject(write, super::reactions::log_subject(key)?)?;
+    }
+    Ok(resume_after(&rows))
 }

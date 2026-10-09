@@ -101,6 +101,9 @@ function dialog(context, value) {
 export function saveFileHandlers(context) {
   let cancelNext = false;
   let healthAttention = [];
+  const exportModes = ["saved", "waiting_unlock", "durability_unconfirmed", "cancelled", "stale", "too_large", "incomplete"];
+  const initialExportMode = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("accountExport");
+  let accountExportMode = exportModes.includes(initialExportMode) ? initialExportMode : "saved";
 
   function answer(fileName) {
     if (cancelNext) {
@@ -136,6 +139,26 @@ export function saveFileHandlers(context) {
     preview_set_app_health(args) {
       healthAttention = Array.isArray(args.attention) ? args.attention : [];
       return null;
+    },
+    // Preview-only: no root unlock, export Crypto, dialog or filesystem calls.
+    // Mode can be changed from __HUB_PREVIEW__.backend.invoke before clicking
+    // the actual Privacy export control, in either locale/appearance.
+    preview_set_account_export_mode(args) {
+      if (!exportModes.includes(args.mode)) throw { code: "account_export_preferences_invalid" };
+      accountExportMode = args.mode;
+      return null;
+    },
+    async export_account_backup(args) {
+      if (!args.input || typeof args.input.accountId !== "string" || !Array.isArray(args.input.documents)) {
+        throw { code: "account_export_preferences_invalid" };
+      }
+      // Password input is ignored and never retained by the mock.
+      if (["waiting_unlock", "stale", "too_large", "incomplete"].includes(accountExportMode)) {
+        throw { code: `account_export_${accountExportMode}` };
+      }
+      if (accountExportMode === "cancelled") return dialog(context, null);
+      await dialog(context, null);
+      return { destination: "/Preview/mock-account-backup.hubabk", durable: accountExportMode === "saved" };
     },
     save_logs(args) {
       if (typeof args.diagnostics !== "string") throw { code: "save_file_write_failed" };

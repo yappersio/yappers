@@ -869,9 +869,23 @@ impl ScopedRoomUseCases {
         revision: &SignedRoomScopedOperation,
         content: ScopedMessageContent,
     ) -> Result<(ScopedMessageContent, Option<ScopedMessageReview>), ScopedRoomError> {
+        self.filter_message_content_in_state(room_id, channel_id, revision, content, None)
+    }
+
+    pub(super) fn filter_message_content_in_state(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        revision: &SignedRoomScopedOperation,
+        content: ScopedMessageContent,
+        state: Option<&Arc<GovernanceState>>,
+    ) -> Result<(ScopedMessageContent, Option<ScopedMessageReview>), ScopedRoomError> {
         match content {
             ScopedMessageContent::Available { text, attachments } => {
-                let state = governance::state(&self.app, room_id)?;
+                let state = match state {
+                    Some(state) => Arc::clone(state),
+                    None => governance::state(&self.app, room_id)?,
+                };
                 let filtered = self.filter_revision(&state, channel_id, revision, text);
                 let content = ScopedMessageContent::Available {
                     text: filtered.text,

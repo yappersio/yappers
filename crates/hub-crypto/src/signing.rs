@@ -1329,7 +1329,7 @@ pub fn verify_receipt_for_manifest(
     Ok(VerifiedReceipt(receipt.clone()))
 }
 
-fn sign_canonical<T: CanonicalBody>(
+pub(crate) fn sign_canonical<T: CanonicalBody>(
     signing_key: &SigningSecret,
     domain: SignatureDomain,
     body: &T,
@@ -1338,7 +1338,7 @@ fn sign_canonical<T: CanonicalBody>(
     Ok(signing_key.sign(&preimage))
 }
 
-fn verify_canonical<T: CanonicalBody>(
+pub(crate) fn verify_canonical<T: CanonicalBody>(
     public_key: Ed25519PublicKey,
     domain: SignatureDomain,
     body: &T,

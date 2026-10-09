@@ -1,6 +1,17 @@
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
+  accountBackupTitle: "Account backup",
+  accountBackupWarning: "This does not guarantee you'll always be able to reach your data. The best backup is keeping your own copy (export) or syncing your account with another device.",
+  accountBackupPassword: "Password, if required",
+  accountBackupPasswordHint: "Leave this empty to use your system key store. The export is encrypted with your recovery words and contains no message history.",
+  accountBackupRevealPassword: "Show password",
+  accountBackupExport: "Export account backup",
+  accountBackupSaving: "Exporting…",
+  accountBackupSaved: (destination: string) => `Account backup saved to ${destination}`,
+  accountBackupDurabilityUnconfirmed: (destination: string) => `Backup written to ${destination}; disk durability could not be confirmed.`,
+  accountBackupFailed: (code: string) => code === "account_export_protected_path" ? "Choose a backup file outside the application’s data folder. Your account and previous export are unchanged." : code === "account_export_root_unavailable" ? "This device needs account-admin access to export. Enable it in Devices or export from an account-admin device." : code === "account_export_unlock_unavailable" ? "The account key could not be unlocked. Check this device’s key store and try again." : code === "account_export_waiting_unlock" ? "Backup waiting for unlock. Unlock the app and, if required, enter your password." : code === "account_export_stale" ? "Your account changed while exporting. Try again." : code === "account_export_too_large" ? "This backup exceeds the technical size limit. Your previous export is unchanged." : code === "account_export_incomplete" ? "Relationship evidence is incomplete. Your previous export is unchanged." : "The account backup could not be saved. Your previous export is unchanged.",
+
   routeTitle: "Settings",
   mobileMediaTitle: "Media downloads",
   mobileCellularMedia: "Download media on cellular data",

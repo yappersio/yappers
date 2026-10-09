@@ -73,34 +73,37 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     channel_object::ChannelObjectCommitment,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, WireBody,
-        encode_canonical_body, extensions, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
+        WireBody, encode_canonical_body, extensions, private,
     },
     content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
     governance::RootGovernanceEnvelope,
-    governance_checkpoint::SignedCheckpointAttestation,
+    governance_checkpoint::{
+        CHECKPOINT_PAGE_BYTES, CheckpointList, MAX_CHECKPOINT_PROOF_DEPTH,
+        SignedCheckpointAttestation, checkpoint_page_entries,
+    },
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomChannelId, RoomId,
         RoomOperationId, RoomScopeId,
     },
     limits::{
-        CHECKPOINT_ATTESTATIONS_KEPT, ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES,
-        ROOM_SCOPED_JOIN_LINK_NOTE_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_CHARS,
-        ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
-        ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
-        ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS,
-        ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
-        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
-        ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
-        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
-        ROOM_SCOPED_SESSION_VIEWERS, ROOM_SCOPED_SESSION_VOICE_STATES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        CHECKPOINT_ATTESTATIONS_KEPT, CHECKPOINT_STUB_DETAILS_PER_PAGE,
+        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
+        ROOM_SCOPED_JOIN_LINK_NOTE_CHARS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
+        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
+        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
+        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
+        ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS, ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES,
+        ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
+        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
+        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -1823,6 +1826,12 @@ pub enum RoomScopedFrameKind {
         topic: RoomScopeId,
         attestations: RoomScopedCheckpointAttestations,
     },
+    /// SC4c: request/answer carriers. Pages are bulk data; neither shape
+    /// validation nor a peer's claim authorizes importing their contents.
+    CheckpointPagesRequest(RoomScopedCheckpointPagesRequest),
+    CheckpointPages(RoomScopedCheckpointPages),
+    HistoryPull(RoomScopedHistoryPull),
+    HistoryPage(RoomScopedHistoryPage),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -1832,9 +1841,175 @@ pub enum RoomScopedFrameKind {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedCheckpointPagesRequest {
+    pub checkpoint: RoomOperationId,
+    pub list: u8,
+    pub page: u32,
+    pub ext: OpaqueExtensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedCheckpointStubDetail {
+    pub operation: RoomOperationId,
+    pub scope: RoomScopeIdBody,
+    pub account: AccountId,
+    pub device: DeviceId,
+    pub generation: u32,
+    pub depth: u32,
+    pub body_bytes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedCheckpointPages {
+    pub checkpoint: RoomOperationId,
+    pub list: u8,
+    pub page: u32,
+    pub page_count: u32,
+    pub page_bytes: BoundedBytes<CHECKPOINT_PAGE_BYTES>,
+    pub proof: BoundedVec<[u8; 32], MAX_CHECKPOINT_PROOF_DEPTH>,
+    pub stub_details: BoundedVec<RoomScopedCheckpointStubDetail, CHECKPOINT_STUB_DETAILS_PER_PAGE>,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomScopedCheckpointPagesRequest {
+    fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if all_zero(self.checkpoint.as_bytes()) || CheckpointList::from_code(self.list).is_none() {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+        Ok(())
+    }
+}
+
+impl RoomScopedCheckpointPages {
+    fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        RoomScopedCheckpointPagesRequest {
+            checkpoint: self.checkpoint,
+            list: self.list,
+            page: self.page,
+            ext: Default::default(),
+        }
+        .validate_shape()?;
+        if self.page_count == 0 || self.page >= self.page_count || self.page_bytes.is_empty() {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+        let entries = checkpoint_page_entries(self.page_bytes.as_slice())
+            .ok_or(RoomScopedSessionShapeError::InvalidSelector)?;
+        if entries.is_empty()
+            || entries.iter().any(|entry| entry.is_empty())
+            || entries.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+        if self.list == CheckpointList::Stubs.code() {
+            if entries.len() != self.stub_details.len()
+                || self
+                    .stub_details
+                    .as_slice()
+                    .windows(2)
+                    .any(|pair| pair[0].operation >= pair[1].operation)
+            {
+                return Err(RoomScopedSessionShapeError::InvalidSelector);
+            }
+            for detail in self.stub_details.as_slice() {
+                if detail.scope.validate_shape().is_err()
+                    || !matches!(
+                        detail.scope.kind,
+                        RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+                    )
+                    || all_zero(detail.operation.as_bytes())
+                    || all_zero(detail.account.as_bytes())
+                    || all_zero(detail.device.as_bytes())
+                    || detail.generation == 0
+                    || detail.body_bytes == 0
+                    || u64::from(detail.body_bytes)
+                        > crate::limits::ROOM_OPERATION_BODY_BYTES as u64
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+            }
+        } else if !self.stub_details.is_empty() {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedHistoryPull {
+    pub topic: RoomScopeId,
+    pub since_ms: u64,
+    pub before: Option<(u64, RoomOperationId)>,
+    pub max_ops: u16,
+    pub ext: OpaqueExtensions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedHistoryFloor {
+    pub chain: crate::ids::ChainRef,
+    pub seq: u64,
+    pub operation_id: RoomOperationId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedHistoryPage {
+    pub topic: RoomScopeId,
+    pub operations: RoomScopedOpsList,
+    pub objects: RoomScopedObjectBatch,
+    pub next: Option<(u64, RoomOperationId)>,
+    pub floors: BoundedVec<RoomScopedHistoryFloor, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS>,
+    pub ext: OpaqueExtensions,
+}
+
 impl RoomScopedFrameKind {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
         match self {
+            Self::CheckpointPagesRequest(request) => request.validate_shape(),
+            Self::CheckpointPages(response) => response.validate_shape(),
+            Self::HistoryPull(pull) => {
+                validate_gossip_topic(&pull.topic)?;
+                if pull.max_ops == 0
+                    || usize::from(pull.max_ops) > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
+                    || pull.before.is_some_and(|(_, id)| all_zero(id.as_bytes()))
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::HistoryPage(page) => {
+                validate_gossip_topic(&page.topic)?;
+                if page.next.is_some_and(|(_, id)| all_zero(id.as_bytes()))
+                    || page.operations.as_slice().iter().any(|operation| {
+                        let scope = &operation.unsigned.id_body.scope;
+                        scope.kind != RoomScopeKind::WRITER_LANE
+                            || derive_room_scoped_gossip_topic(scope).ok() != Some(Some(page.topic))
+                    })
+                    || page
+                        .floors
+                        .as_slice()
+                        .windows(2)
+                        .any(|pair| pair[0].chain >= pair[1].chain)
+                    || page.floors.as_slice().iter().any(|floor| {
+                        floor.seq == 0
+                            || all_zero(floor.chain.as_bytes())
+                            || all_zero(floor.operation_id.as_bytes())
+                    })
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                // Apply the ordinary payload checks by reference. A history
+                // page can carry the whole frame budget; cloning it solely to
+                // validate would duplicate every operation body/ciphertext.
+                for operation in page.operations.as_slice() {
+                    operation
+                        .validate_integrity()
+                        .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+                }
+                for object in page.objects.as_slice() {
+                    object.validate_shape()?;
+                }
+                Ok(())
+            }
             Self::Heads {
                 scope,
                 generation,
@@ -2305,6 +2480,10 @@ impl RoomScopedFrameKind {
         match self {
             Self::JoinLinkRequest { ext, .. } => Some(ext),
             Self::OpsPush { ext, .. } => Some(ext),
+            Self::CheckpointPagesRequest(request) => Some(&request.ext),
+            Self::CheckpointPages(response) => Some(&response.ext),
+            Self::HistoryPull(pull) => Some(&pull.ext),
+            Self::HistoryPage(page) => Some(&page.ext),
             _ => None,
         }
     }
@@ -2733,6 +2912,34 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&51_u16)?;
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(attestations)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::CheckpointPagesRequest(request) => {
+                tuple.serialize_element(&52_u16)?;
+                tuple.serialize_element(request)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::CheckpointPages(response) => {
+                tuple.serialize_element(&53_u16)?;
+                tuple.serialize_element(response)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::HistoryPull(pull) => {
+                tuple.serialize_element(&54_u16)?;
+                tuple.serialize_element(pull)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::HistoryPage(page) => {
+                tuple.serialize_element(&55_u16)?;
+                tuple.serialize_element(page)?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -3550,6 +3757,50 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             attestations,
                         }
                     }
+                    52 => {
+                        let request = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::CheckpointPagesRequest(request)
+                    }
+                    53 => {
+                        let response = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::CheckpointPages(response)
+                    }
+                    54 => {
+                        let pull = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::HistoryPull(pull)
+                    }
+                    55 => {
+                        let page = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::HistoryPage(page)
+                    }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.
                     tag => RoomScopedFrameKind::Unknown { tag },
@@ -3818,4 +4069,154 @@ pub enum RoomScopedSessionShapeError {
     UnknownFrameKind(u16),
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
+}
+
+#[cfg(test)]
+mod checkpoint_page_carrier_tests {
+    use super::*;
+    use crate::codec::{decode_canonical_body, encode_canonical_body};
+
+    fn golden(value: &str) -> Vec<u8> {
+        let value = value.trim();
+        (0..value.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&value[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn checkpoint_page_carriers_have_frozen_goldens_and_bounded_shapes() {
+        let request = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::CheckpointPagesRequest(RoomScopedCheckpointPagesRequest {
+                checkpoint: RoomOperationId::from_bytes([0x44; 32]),
+                list: 1,
+                page: 0,
+                ext: Default::default(),
+            }),
+        };
+        let bytes = encode_canonical_body(&request).unwrap();
+        assert_eq!(
+            bytes,
+            golden(include_str!(
+                "../../../testdata/wire-v1/governance-checkpoint-pages-request.hex"
+            ))
+        );
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
+            request
+        );
+        let response = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::CheckpointPages(RoomScopedCheckpointPages {
+                checkpoint: RoomOperationId::from_bytes([0x44; 32]),
+                list: 2,
+                page: 0,
+                page_count: 1,
+                page_bytes: BoundedBytes::new(vec![0, 0, 0, 1, 7]).unwrap(),
+                proof: BoundedVec::new(vec![]).unwrap(),
+                stub_details: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            }),
+        };
+        let bytes = encode_canonical_body(&response).unwrap();
+        assert_eq!(
+            bytes,
+            golden(include_str!(
+                "../../../testdata/wire-v1/governance-checkpoint-pages-response.hex"
+            ))
+        );
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
+            response
+        );
+        if let RoomScopedFrameKind::CheckpointPages(mut malformed) = response.kind {
+            malformed.page = malformed.page_count;
+            assert!(malformed.validate_shape().is_err());
+            malformed.page = 0;
+            malformed.list = CheckpointList::Stubs.code();
+            assert!(
+                malformed.validate_shape().is_err(),
+                "one stub entry must carry exactly one detail"
+            );
+        }
+        assert!(
+            BoundedBytes::<CHECKPOINT_PAGE_BYTES>::new(vec![0; CHECKPOINT_PAGE_BYTES + 1]).is_err()
+        );
+        assert!(
+            BoundedVec::<[u8; 32], MAX_CHECKPOINT_PROOF_DEPTH>::new(vec![
+                [0; 32];
+                MAX_CHECKPOINT_PROOF_DEPTH
+                    + 1
+            ])
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod history_carrier_tests {
+    use super::*;
+    use crate::codec::{decode_canonical_body, encode_canonical_body};
+    fn bytes(value: &str) -> Vec<u8> {
+        let value = value.trim();
+        (0..value.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&value[at..at + 2], 16).unwrap())
+            .collect()
+    }
+    #[test]
+    fn history_pull_and_final_empty_page_goldens_are_canonical() {
+        let pull = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
+                topic: RoomScopeId::from_bytes([0x66; 32]),
+                since_ms: 30,
+                before: None,
+                max_ops: 8,
+                ext: Default::default(),
+            }),
+        };
+        let encoded = encode_canonical_body(&pull).unwrap();
+        assert_eq!(
+            encoded,
+            bytes(include_str!(
+                "../../../testdata/wire-v1/space-history-pull.hex"
+            ))
+        );
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            pull
+        );
+        let page = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
+                topic: RoomScopeId::from_bytes([0x66; 32]),
+                operations: RoomScopedOpsList::new(vec![]).unwrap(),
+                objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+                next: None,
+                floors: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            }),
+        };
+        let encoded = encode_canonical_body(&page).unwrap();
+        assert_eq!(
+            encoded,
+            bytes(include_str!(
+                "../../../testdata/wire-v1/space-history-page-empty.hex"
+            ))
+        );
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            page
+        );
+        if let RoomScopedFrameKind::HistoryPull(mut malformed) = pull.kind {
+            malformed.max_ops = 0;
+            assert!(
+                RoomScopedFrameKind::HistoryPull(malformed)
+                    .validate_shape()
+                    .is_err()
+            );
+        }
+    }
 }

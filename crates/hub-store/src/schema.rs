@@ -471,7 +471,12 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_copied_counts");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
+//114: derived pending cleanup jobs and bounded discovery cursor; never authority.
+pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_pending_cleanup");
+
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
+    MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -510,7 +515,13 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 200] = [
+pub(crate) const ROOM_SCOPED_HISTORY_WINDOW: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_history_window");
+pub(crate) const ROOM_SCOPED_BACKFILL_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_backfill_cursors");
+
+pub(crate) const TABLE_NAMES: [&str; 203] = [
+    "message_archive_pending_cleanup",
     "physical_owner_locators",
     "mirror_room_progress",
     "mirror_room_interests",
@@ -711,6 +722,8 @@ pub(crate) const TABLE_NAMES: [&str; 200] = [
     "room_scoped_gov_stubs",
     "account_blocks",
     "room_scoped_lane_floors",
+    "room_scoped_history_window",
+    "room_scoped_backfill_cursors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

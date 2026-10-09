@@ -205,7 +205,7 @@ impl Fixture {
         payload: &[u8],
         marker: u8,
         now_ms: u64,
-    ) {
+    ) -> hub_core::ids::PacketId {
         let packet = encrypt_packet(
             &sender.device,
             &sender.manifest,
@@ -225,6 +225,7 @@ impl Fixture {
             &mut PatternEntropy(marker.wrapping_add(40)),
         )
         .unwrap();
+        let packet_id = packet.packet_id;
         let (authority, authority_plan) = content_friend::packet_authority(sender, &packet);
         let body = FriendPacketBody {
             version: WireVersion::new(),
@@ -242,6 +243,7 @@ impl Fixture {
         .unwrap()
         .receive_with_finalized_authority(live.peer(), body, &evidence)
         .unwrap();
+        packet_id
     }
 }
 
@@ -1367,4 +1369,498 @@ fn proof_bytes(account: &LocalAccount) -> ManifestProofBytes {
 
 fn receive_time() -> u64 {
     3_000
+}
+
+#[tokio::test]
+async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_open_two_actors() {
+    use hub_core::{
+        channel_reaction::ChannelReactionEmoji,
+        direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
+    };
+    let fixture = Fixture::new().await;
+    fixture.send_outgoing(b"outgoing", 2000, 91);
+    fixture.receive_incoming(b"incoming", 80, 2100).await;
+    let targets = conversation(&fixture)
+        .iter()
+        .map(|message| message.delivery_id)
+        .collect::<Vec<_>>();
+    assert_eq!(targets.len(), 2);
+    for (i, target) in targets.iter().copied().enumerate() {
+        let draft = fixture
+            .app
+            .message_history()
+            .reaction_draft(
+                &fixture.local.device,
+                fixture.local_account_id(),
+                fixture.peer_account_id(),
+                target,
+                "👍",
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            draft.content_type.as_str(),
+            DIRECT_MESSAGE_REACTION_CONTENT_TYPE
+        );
+        fixture.send_outgoing_as(
+            draft.content_type.as_str(),
+            &draft.payload,
+            3000 + i as u64,
+            101 + i as u8,
+        );
+        let body = DirectMessageReaction {
+            version: WireVersion::new(),
+            target,
+            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+            present: true,
+            ext: Default::default(),
+        };
+        let packet_id = fixture
+            .receive_from(
+                &fixture.peer,
+                DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+                &encode_canonical_body(&body).unwrap(),
+                110 + i as u8,
+                4000 + i as u64,
+            )
+            .await;
+        assert!(
+            fixture
+                .app
+                .store()
+                .inbox()
+                .lookup_receipt(packet_id)
+                .unwrap()
+                .is_some(),
+            "a supported reaction persists its real peer receipt"
+        );
+    }
+    let messages = conversation(&fixture);
+    for message in &messages {
+        assert_eq!(message.reactions.len(), 1);
+        assert_eq!(message.reactions[0].emoji, "👍");
+        let expected = BTreeSet::from([fixture.local_account_id(), fixture.peer_account_id()]);
+        assert_eq!(
+            message.reactions[0]
+                .reactors
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+    }
+    assert!(
+        fixture
+            .app
+            .store()
+            .parked_unknown(
+                ParkedUnknownCategory::DirectMessageContent,
+                fixture.peer_account_id()
+            )
+            .unwrap()
+            .is_empty(),
+        "supported reactions are not parked placeholders"
+    );
+    let target = targets[0];
+    let remove = fixture
+        .app
+        .message_history()
+        .reaction_draft(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            target,
+            "👍",
+            false,
+        )
+        .unwrap();
+    fixture.send_outgoing_as(remove.content_type.as_str(), &remove.payload, 5000, 121);
+    let opened = conversation(&fixture);
+    assert_eq!(
+        opened
+            .iter()
+            .find(|message| message.delivery_id == target)
+            .unwrap()
+            .reactions[0]
+            .reactors,
+        vec![fixture.peer_account_id()]
+    );
+    // A valid own event older than the retained removal is sent as a no-op.
+    // It must not report that the still-visible target disappeared.
+    let stale = DirectMessageReaction {
+        version: WireVersion::new(),
+        target,
+        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    fixture.send_outgoing_as(
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        &encode_canonical_body(&stale).unwrap(),
+        2500,
+        122,
+    );
+    let retained = conversation(&fixture);
+    assert_eq!(
+        retained
+            .iter()
+            .find(|message| message.delivery_id == target)
+            .unwrap()
+            .reactions[0]
+            .reactors,
+        vec![fixture.peer_account_id()]
+    );
+    assert!(matches!(
+        fixture.app.message_history().reaction_draft(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            AccountId::from_bytes([99; 32]),
+            target,
+            "👍",
+            true
+        ),
+        Err(MessageHistoryError::ReactionTargetUnavailable)
+    ));
+}
+#[tokio::test]
+async fn reaction_sender_cap_is_atomic_even_when_raw_authoring_bypasses_draft() {
+    use hub_core::{
+        channel_reaction::ChannelReactionEmoji,
+        direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
+    };
+    let fixture = Fixture::new().await;
+    fixture.receive_incoming(b"target", 80, 2000).await;
+    let target = DeliveryId::from_bytes([80; 16]);
+    let emoji = [
+        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
+        "😘", "😗", "😚", "😙", "🥲", "😋",
+    ];
+    for (i, emoji) in emoji[..20].iter().enumerate() {
+        let draft = fixture
+            .app
+            .message_history()
+            .reaction_draft(
+                &fixture.local.device,
+                fixture.local_account_id(),
+                fixture.peer_account_id(),
+                target,
+                emoji,
+                true,
+            )
+            .unwrap();
+        fixture.send_outgoing_as(
+            draft.content_type.as_str(),
+            &draft.payload,
+            3000 + i as u64,
+            101 + i as u8,
+        );
+    }
+    let before = pending_identity_set(&fixture.app);
+    assert!(matches!(
+        fixture.app.message_history().reaction_draft(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            target,
+            emoji[20],
+            true
+        ),
+        Err(MessageHistoryError::ReactionAtCapacity)
+    ));
+    let body = DirectMessageReaction {
+        version: WireVersion::new(),
+        target,
+        emoji: ChannelReactionEmoji::new(emoji[20].to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    assert!(
+        fixture
+            .app
+            .friend_packet_authoring()
+            .enqueue(
+                Arc::clone(&fixture.local.device),
+                proof_bytes(&fixture.local),
+                fixture.peer_account_id(),
+                ContentType::new(DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned()).unwrap(),
+                &encode_canonical_body(&body).unwrap(),
+                4000,
+                &mut PatternEntropy(131)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        pending_identity_set(&fixture.app),
+        before,
+        "refusal commits no outbox allocation or packet"
+    );
+    assert_eq!(conversation(&fixture)[0].reactions.len(), 20);
+}
+
+#[tokio::test]
+async fn reaction_wrong_payload_class_is_refused_before_receipt_or_archive_mutation() {
+    use hub_core::{
+        channel_reaction::ChannelReactionEmoji,
+        direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
+    };
+    let fixture = Fixture::new().await;
+    fixture.receive_incoming(b"target", 80, 2000).await;
+    let body = DirectMessageReaction {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([80; 16]),
+        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    let packet = encrypt_packet(
+        &fixture.peer.device,
+        &fixture.peer.manifest,
+        &fixture.local.manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([120; 16]),
+            delivery_revision: 0,
+            packet_seq: 120,
+            created_at_ms: 3000,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::CONTENT_REF,
+        },
+        &encode_canonical_body(&body).unwrap(),
+        &mut PatternEntropy(160),
+    )
+    .unwrap();
+    let packet_id = packet.packet_id;
+    let (authority, plan) = content_friend::packet_authority(&fixture.peer, &packet);
+    let evidence = content_friend::finalize_authority(&authority, &plan);
+    let wire = FriendPacketBody {
+        version: WireVersion::new(),
+        authority,
+        packet,
+    };
+    let live = support::live_authenticated_peer(fixture.peer.endpoint_secret.clone()).await;
+    let before = conversation(&fixture);
+    assert!(matches!(
+        FriendPacketIngress::with_clock(
+            Arc::clone(&fixture.app),
+            Arc::clone(&fixture.local.device),
+            proof_bytes(&fixture.local),
+            receive_time
+        )
+        .unwrap()
+        .receive_with_finalized_authority(live.peer(), wire, &evidence),
+        Err(hub_app::FriendPacketIngressError::Outer(
+            hub_core::friend::FriendCarrierError::PacketRoleMismatch
+        ))
+    ));
+    assert!(
+        fixture
+            .app
+            .store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .app
+            .store()
+            .parked_unknown(
+                ParkedUnknownCategory::DirectMessageContent,
+                fixture.peer_account_id()
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert!(conversation(&fixture) == before);
+}
+#[tokio::test]
+async fn format_one_parked_reaction_replays_once_at_real_account_network_start() {
+    use hub_core::{
+        channel_reaction::ChannelReactionEmoji,
+        direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
+    };
+    use redb::ReadableTable;
+    let fixture = Fixture::new().await;
+    fixture.receive_incoming(b"target", 80, 2000).await;
+    let body = DirectMessageReaction {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([80; 16]),
+        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    let payload = encode_canonical_body(&body).unwrap();
+    let packet_id = fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+            &payload,
+            119,
+            3000,
+        )
+        .await;
+    let packet = encrypt_packet(
+        &fixture.peer.device,
+        &fixture.peer.manifest,
+        &fixture.local.manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([119; 16]),
+            delivery_revision: 0,
+            packet_seq: 119,
+            created_at_ms: 3000,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &payload,
+        &mut PatternEntropy(159),
+    )
+    .unwrap();
+    assert_eq!(packet.packet_id, packet_id);
+    assert!(
+        fixture
+            .app
+            .store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_some()
+    );
+    let database_path = fixture.app.store().database_path();
+    let Fixture {
+        _directory,
+        app,
+        local,
+        peer,
+    } = fixture;
+    drop(app);
+    // Persist the state an older build kept: the real encrypted, receipted
+    // envelope, with no reaction materialization and format-level1.
+    let database = redb::Database::open(database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut reactions = write
+            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+                "message_archive_reactions",
+            ))
+            .unwrap();
+        let keys = reactions
+            .iter()
+            .unwrap()
+            .map(|row| row.unwrap().0.value().to_vec())
+            .collect::<Vec<_>>();
+        for key in keys {
+            reactions.remove(key.as_slice()).unwrap();
+        }
+        let mut log = write
+            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+                "message_archive_log",
+            ))
+            .unwrap();
+        let keys = log
+            .iter()
+            .unwrap()
+            .filter_map(|row| {
+                let (key, value) = row.unwrap();
+                ((key.value()[0] == 1 && value.value().first() == Some(&6))
+                    || (key.value()[0] == 2 && key.value().get(1) == Some(&6)))
+                .then(|| key.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        for key in keys {
+            log.remove(key.as_slice()).unwrap();
+        }
+        let mut key = vec![1];
+        key.extend_from_slice(peer.root.account_id().as_bytes());
+        key.extend_from_slice(&3000_u64.to_be_bytes());
+        key.extend_from_slice(packet_id.as_bytes());
+        let mut value = 1_u32.to_be_bytes().to_vec();
+        value.extend_from_slice(&encode_canonical_body(&packet).unwrap());
+        write
+            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new("parked_unknown"))
+            .unwrap()
+            .insert(key.as_slice(), value.as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+    let app = Arc::new(HubApp::open(Some(_directory.path())).unwrap());
+    app.unlock_app_password(VaultPassword::new("message-history-test"), 4000)
+        .await
+        .unwrap();
+    let mailbox_dir = tempfile::tempdir().unwrap();
+    let mailbox = hub_mailbox::MailboxService::start(
+        hub_mailbox::MailboxServiceConfig::load_or_create(
+            Some(mailbox_dir.path()),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let network = hub_app::AccountNetworkRuntime::start(
+        Arc::clone(&app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    assert!(
+        app.store()
+            .parked_unknown(
+                ParkedUnknownCategory::DirectMessageContent,
+                peer.root.account_id()
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        app.store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_some(),
+        "the original receipt survives replay"
+    );
+    let page = app
+        .message_history()
+        .page(
+            &local.device,
+            local.root.account_id(),
+            peer.root.account_id(),
+            None,
+            64,
+        )
+        .unwrap();
+    let target = page
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == body.target)
+        .unwrap();
+    assert_eq!(target.reactions.len(), 1);
+    assert_eq!(target.reactions[0].reactors, vec![peer.root.account_id()]);
+    let head = app.store().message_archive().history_log().unwrap().1;
+    network.shutdown().await.unwrap();
+    let network = hub_app::AccountNetworkRuntime::start(
+        Arc::clone(&app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        app.store().message_archive().history_log().unwrap().1,
+        head,
+        "the same parked reaction is applied only once"
+    );
+    network.shutdown().await.unwrap();
+    mailbox.shutdown().await.unwrap();
 }

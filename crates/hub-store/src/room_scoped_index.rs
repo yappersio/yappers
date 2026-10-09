@@ -917,7 +917,7 @@ pub enum RoomScopedIndexTable {
 }
 
 impl RoomScopedIndexTable {
-    fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
+    pub(crate) fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
         match self {
             Self::ChainPositions => CHAIN_POSITIONS,
             Self::LaneAnchors => LANE_ANCHORS,
@@ -967,6 +967,7 @@ impl RoomScopedIndexTable {
 /// S46d). A later write of one (table, key) replaces an earlier one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomScopedIndexDelta {
+    room_context: Option<RoomId>,
     /// By table, then key: the value for a put, `None` for a delete. A
     /// table is present only once it has a write, so an empty delta has no
     /// tables at all.
@@ -974,6 +975,19 @@ pub struct RoomScopedIndexDelta {
 }
 
 impl RoomScopedIndexDelta {
+    /// Caller supplies the unchanged room context of its index batch.
+    /// Mixed or unannotated deltas retain conservative global invalidation.
+    pub fn for_room(room: RoomId) -> Self {
+        Self {
+            room_context: Some(room),
+            ..Self::default()
+        }
+    }
+
+    pub fn room_context(&self) -> Option<RoomId> {
+        self.room_context
+    }
+
     pub fn put(&mut self, table: RoomScopedIndexTable, key: &[u8], value: &[u8]) {
         self.tables
             .entry(table)
@@ -1006,6 +1020,15 @@ impl RoomScopedIndexDelta {
     /// Every write of `other`, each replacing this delta's write of the same
     /// row.
     pub fn extend(&mut self, other: RoomScopedIndexDelta) {
+        if !other.is_empty() {
+            self.room_context = if self.is_empty() {
+                other.room_context
+            } else if self.room_context == other.room_context {
+                self.room_context
+            } else {
+                None
+            };
+        }
         for (table, rows) in other.tables {
             self.tables.entry(table).or_default().extend(rows);
         }
@@ -1031,7 +1054,13 @@ pub(crate) fn apply_index_delta_in_write(
     delta: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
     if !delta.is_empty() {
-        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(write)?;
+        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(
+            write,
+            delta.room_context(),
+        )?;
+        crate::mirror_bookkeeping::governance_fence::note_governance_index_write_in_write(
+            write, delta,
+        )?;
     }
     // A bounded batch may replace a retained record with its stub. Only that
     // same-write replacement keeps the derived summary when the record goes.
@@ -1191,6 +1220,48 @@ impl Store {
             .map(|value| value.value().to_vec()))
     }
 
+    /// A raw prefix page with at most65 rows and a cumulative authority-input
+    /// byte budget. Check raw key/value lengths before allocating either copy.
+    /// The caller includes its lookahead in `limit`; oversized/corrupt metadata
+    /// is an error, never a false exhausted prefix.
+    pub fn room_scoped_index_prefix_bounded(
+        &self,
+        table: RoomScopedIndexTable,
+        prefix: &[u8],
+        limit: usize,
+        byte_budget: usize,
+    ) -> Result<IndexRows, RoomScopedAdmissionError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = limit.min(65);
+        let byte_budget = byte_budget
+            .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let rows = read
+            .open_table(table.definition())
+            .map_err(StoreError::from)?;
+        let mut found = Vec::new();
+        let mut used = 0usize;
+        for entry in rows.range(prefix..).map_err(StoreError::from)?.take(limit) {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            used = key
+                .value()
+                .len()
+                .checked_add(value.value().len())
+                .and_then(|bytes| used.checked_add(bytes))
+                .filter(|bytes| *bytes <= byte_budget)
+                .ok_or(StoreError::Corrupt(
+                    "scoped index prefix exceeds read budget",
+                ))?;
+            found.push((key.value().to_vec(), value.value().to_vec()));
+        }
+        Ok(found)
+    }
+
     /// Every row of `table` whose key k has start <= k <= end (byte order),
     /// ascending, at most `limit` of them.
     pub fn room_scoped_index_range(
@@ -1261,7 +1332,11 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         match apply_index_delta_in_write(&write, delta) {
-            Ok(()) => commit_durable_write(self, write),
+            Ok(()) => {
+                commit_durable_write(self, write)?;
+                self.note_mirror_source_change(delta.room_context());
+                Ok(())
+            }
             Err(error) => {
                 write.abort().map_err(StoreError::from)?;
                 Err(error)
@@ -1287,7 +1362,11 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_deferred_write(&mut write)?;
         match apply_index_delta_in_write(&write, delta) {
-            Ok(()) => commit_deferred_write(self, write),
+            Ok(()) => {
+                commit_deferred_write(self, write)?;
+                self.note_mirror_source_change(delta.room_context());
+                Ok(())
+            }
             Err(error) => {
                 write.abort().map_err(StoreError::from)?;
                 Err(error)

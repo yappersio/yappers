@@ -1,0 +1,954 @@
+//! One owned live-DM typing epoch; only memory and monotonic deadlines.
+//! No inbox/outbox/receipt/archive/mailbox/source-log writer is called here.
+use crate::{HubApp, StateInvalidationScope};
+use hub_core::{
+    dm_typing::DmTypingUnsigned,
+    ids::{AccountId, IrohEndpointId},
+    wire::WireVersion,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::{FriendPacketClient, FriendTypingSendOutcome, IrohEndpoint};
+use hub_store::{DeviceRouteSelector, LocalIdentity};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, broadcast},
+    task::JoinHandle,
+    time::Instant,
+};
+use tokio_util::sync::CancellationToken;
+
+const SEND_INTERVAL: Duration = Duration::from_secs(3);
+const EXPIRES: Duration = Duration::from_secs(6);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmTypingEvent {
+    pub account_id: AccountId,
+    pub peer_account_id: AccountId,
+    pub active: bool,
+    pub generation: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmTypingSendOutcome {
+    Written,
+    Coalesced,
+    NoLiveConnection,
+}
+#[derive(Debug, thiserror::Error)]
+pub enum DmTypingError {
+    #[error("live DM typing owner is closed or replaced")]
+    Closed,
+    #[error("current accepted contact or device authority is unavailable")]
+    Authority,
+    #[error("typing owner sequence exhausted")]
+    Exhausted,
+    #[error(transparent)]
+    Network(#[from] hub_net::FriendTypingSendError),
+}
+struct Seen {
+    at: Instant,
+    active: bool,
+}
+struct Received {
+    at: Instant,
+    active: bool,
+    generation: u32,
+    endpoint: IrohEndpointId,
+    last_on: Option<Instant>,
+}
+#[derive(Default)]
+struct PeerReceived {
+    devices: BTreeMap<hub_core::ids::DeviceId, Received>,
+}
+impl PeerReceived {
+    fn visible(&self, now: Instant) -> bool {
+        self.devices
+            .values()
+            .any(|s| s.active && s.at + EXPIRES > now)
+    }
+    fn active(&self) -> bool {
+        self.devices.values().any(|s| s.active)
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ExpiryKey {
+    Sent(AccountId),
+    Received(AccountId, hub_core::ids::DeviceId),
+}
+struct Owner {
+    identity: LocalIdentity,
+    generation: u64,
+    sent: BTreeMap<AccountId, Seen>,
+    received: BTreeMap<AccountId, PeerReceived>,
+    expiry: BTreeMap<(Instant, ExpiryKey), ()>,
+    events: broadcast::Sender<DmTypingEvent>,
+    #[cfg(test)]
+    work: usize,
+}
+#[derive(Default)]
+struct State {
+    next: u64,
+    owner: Option<Owner>,
+}
+#[derive(Default)]
+pub(crate) struct DmTypingRegistry {
+    state: Mutex<State>,
+    changed: Notify,
+}
+impl DmTypingRegistry {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owner
+            .as_ref()
+            .map_or(0, |o| o.generation)
+    }
+    fn current(&self, epoch: u64, identity: LocalIdentity) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.generation == epoch && o.identity == identity)
+    }
+    fn emit(owner: &Owner, peer: AccountId, active: bool) {
+        let _ = owner.events.send(DmTypingEvent {
+            account_id: owner.identity.account_id(),
+            peer_account_id: peer,
+            active,
+            generation: owner.generation,
+        });
+    }
+    fn clear(owner: &mut Owner) {
+        for (peer, state) in &owner.received {
+            if state.active() {
+                Self::emit(owner, *peer, false);
+            }
+        }
+        owner.received.clear();
+        owner.sent.clear();
+        owner.expiry.clear();
+    }
+    pub(crate) fn cancel(&self, epoch: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.owner.as_ref().is_some_and(|o| o.generation == epoch) {
+            if let Some(mut o) = state.owner.take() {
+                Self::clear(&mut o);
+            }
+        }
+        self.changed.notify_one();
+    }
+    fn clear_current(&self, epoch: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(o) = state.owner.as_mut().filter(|o| o.generation == epoch) {
+            Self::clear(o);
+        }
+        self.changed.notify_one();
+    }
+    fn receive(
+        &self,
+        epoch: u64,
+        identity: LocalIdentity,
+        peer: AccountId,
+        device: hub_core::ids::DeviceId,
+        generation: u32,
+        endpoint: IrohEndpointId,
+        active: bool,
+        at: Instant,
+        roster: &[(hub_core::ids::DeviceId, u32, IrohEndpointId)],
+    ) -> Result<(), DmTypingError> {
+        let now = Instant::now();
+        if now.saturating_duration_since(at) >= Duration::from_secs(2) {
+            return Err(DmTypingError::Closed);
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owner = state
+            .owner
+            .as_mut()
+            .filter(|o| o.generation == epoch && o.identity == identity)
+            .ok_or(DmTypingError::Closed)?;
+        let peer_state = owner.received.entry(peer).or_default();
+        #[cfg(test)]
+        {
+            owner.work += peer_state.devices.len() * 3 + 1;
+        }
+        let before = peer_state.visible(now);
+        // Only this peer's protocol-bounded current device roster is visited.
+        let stale = peer_state
+            .devices
+            .iter()
+            .filter(|(d, s)| !roster.contains(&(**d, s.generation, s.endpoint)))
+            .map(|(d, _)| *d)
+            .collect::<Vec<_>>();
+        for d in stale {
+            if let Some(old) = peer_state.devices.remove(&d) {
+                owner
+                    .expiry
+                    .remove(&(old.at + EXPIRES, ExpiryKey::Received(peer, d)));
+            }
+        }
+        let ignored = peer_state.devices.get(&device).is_some_and(|old| {
+            old.at >= at
+                || active
+                    && old
+                        .last_on
+                        .is_some_and(|on| at.saturating_duration_since(on) < SEND_INTERVAL)
+                || !active && !old.active
+        });
+        if !ignored {
+            let old = peer_state.devices.remove(&device);
+            if let Some(old) = &old {
+                owner
+                    .expiry
+                    .remove(&(old.at + EXPIRES, ExpiryKey::Received(peer, device)));
+            }
+            let last_on = if active {
+                Some(at)
+            } else {
+                old.and_then(|s| s.last_on)
+            };
+            peer_state.devices.insert(
+                device,
+                Received {
+                    at,
+                    active,
+                    generation,
+                    endpoint,
+                    last_on,
+                },
+            );
+            owner
+                .expiry
+                .insert((at + EXPIRES, ExpiryKey::Received(peer, device)), ());
+        }
+        let after = peer_state.visible(now);
+        if before != after {
+            Self::emit(owner, peer, after);
+        }
+        self.changed.notify_one();
+        Ok(())
+    }
+    fn reserve_send(
+        &self,
+        epoch: u64,
+        identity: LocalIdentity,
+        peer: AccountId,
+        active: bool,
+        at: Instant,
+    ) -> Result<bool, DmTypingError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owner = state
+            .owner
+            .as_mut()
+            .filter(|o| o.generation == epoch && o.identity == identity)
+            .ok_or(DmTypingError::Closed)?;
+        #[cfg(test)]
+        {
+            owner.work += 1;
+        }
+        if owner.sent.get(&peer).is_some_and(|old| {
+            at.saturating_duration_since(old.at) < SEND_INTERVAL && (old.active == active || active)
+        }) {
+            return Ok(false);
+        }
+        if let Some(old) = owner.sent.remove(&peer) {
+            owner
+                .expiry
+                .remove(&(old.at + SEND_INTERVAL, ExpiryKey::Sent(peer)));
+        }
+        owner.sent.insert(peer, Seen { at, active });
+        owner
+            .expiry
+            .insert((at + SEND_INTERVAL, ExpiryKey::Sent(peer)), ());
+        self.changed.notify_one();
+        Ok(true)
+    }
+    fn release_unsent(&self, epoch: u64, peer: AccountId, at: Instant) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(owner) = state.owner.as_mut().filter(|o| o.generation == epoch)
+            && owner.sent.get(&peer).is_some_and(|s| s.at == at)
+        {
+            owner.sent.remove(&peer);
+            owner
+                .expiry
+                .remove(&(at + SEND_INTERVAL, ExpiryKey::Sent(peer)));
+        }
+    }
+    /// At most64 ordered due entries, no scan of other peers or future timers.
+    fn tick(&self, epoch: u64) -> Option<(Option<Instant>, bool)> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owner = state.owner.as_mut().filter(|o| o.generation == epoch)?;
+        let now = Instant::now();
+        for _ in 0..64 {
+            let Some((&(at, key), _)) = owner.expiry.first_key_value() else {
+                break;
+            };
+            if at > now {
+                break;
+            }
+            owner.expiry.remove(&(at, key));
+            #[cfg(test)]
+            {
+                owner.work += 1;
+            }
+            match key {
+                ExpiryKey::Sent(peer) => {
+                    owner.sent.remove(&peer);
+                }
+                ExpiryKey::Received(peer, device) => {
+                    let mut emit = false;
+                    let mut empty = false;
+                    if let Some(state) = owner.received.get_mut(&peer) {
+                        let before = state.active();
+                        state.devices.remove(&device);
+                        emit = before && !state.active();
+                        empty = state.devices.is_empty();
+                        #[cfg(test)]
+                        {
+                            owner.work += state.devices.len() + 1;
+                        }
+                    }
+                    if empty {
+                        owner.received.remove(&peer);
+                    }
+                    if emit {
+                        Self::emit(owner, peer, false);
+                    }
+                }
+            }
+        }
+        let next = owner.expiry.first_key_value().map(|((at, _), _)| *at);
+        Some((next, next.is_some_and(|at| at <= now)))
+    }
+}
+struct SenderContext {
+    app: Weak<HubApp>,
+    device: Weak<DeviceKeyBundle>,
+    identity: LocalIdentity,
+    epoch: u64,
+    endpoint: IrohEndpoint,
+    cancel: CancellationToken,
+}
+/// Opaque lease of the current network owner; it exposes no credentials or endpoint.
+#[derive(Clone)]
+pub struct DmTypingSender(Weak<SenderContext>);
+impl DmTypingSender {
+    pub async fn send(
+        &self,
+        peer: AccountId,
+        active: bool,
+    ) -> Result<DmTypingSendOutcome, DmTypingError> {
+        let context = self.0.upgrade().ok_or(DmTypingError::Closed)?;
+        let app = context.app.upgrade().ok_or(DmTypingError::Closed)?;
+        let device = context.device.upgrade().ok_or(DmTypingError::Closed)?;
+        tokio::select! {
+            biased;
+            _=context.cancel.cancelled()=>Err(DmTypingError::Closed),
+            result=send(&app,context.epoch,&device,context.identity,&context.endpoint,peer,active)=>result,
+        }
+    }
+}
+pub(crate) struct DmTypingRuntime {
+    sender: Arc<SenderContext>,
+    registry: Arc<DmTypingRegistry>,
+    epoch: u64,
+    cancel: CancellationToken,
+    join: Option<JoinHandle<()>>,
+}
+impl DmTypingRuntime {
+    pub(crate) fn spawn(
+        app: &Arc<HubApp>,
+        identity: LocalIdentity,
+        device: &Arc<DeviceKeyBundle>,
+        endpoint: IrohEndpoint,
+    ) -> Result<Self, DmTypingError> {
+        let registry = Arc::clone(&app.dm_typing);
+        let epoch = {
+            let mut state = registry
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.next = state.next.checked_add(1).ok_or(DmTypingError::Exhausted)?;
+            if let Some(mut old) = state.owner.take() {
+                DmTypingRegistry::clear(&mut old);
+            }
+            let (events, _) = broadcast::channel(128);
+            let epoch = state.next;
+            state.owner = Some(Owner {
+                identity,
+                generation: epoch,
+                sent: BTreeMap::new(),
+                received: BTreeMap::new(),
+                expiry: BTreeMap::new(),
+                #[cfg(test)]
+                work: 0,
+                events,
+            });
+            epoch
+        };
+        let cancel = CancellationToken::new();
+        let stopped = cancel.clone();
+        let weak = Arc::downgrade(&registry);
+        let mut events = app.subscribe_state_invalidations();
+        let join = tokio::spawn(async move {
+            loop {
+                let Some(registry) = Weak::upgrade(&weak) else {
+                    break;
+                };
+                let Some((deadline, more)) = registry.tick(epoch) else {
+                    break;
+                };
+                if more {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                let wait = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _=stopped.cancelled()=>break,
+                    _=registry.changed.notified()=>{},
+                    _=wait=>{},
+                    notice=events.recv()=>match notice {
+                        Ok(n) if n.account_id==identity.account_id()&&n.scopes.as_slice().iter().any(|s|matches!(s,StateInvalidationScope::AccountProjection|StateInvalidationScope::NetworkRoutes))=>registry.clear_current(epoch),
+                        Err(broadcast::error::RecvError::Lagged(_))=>registry.clear_current(epoch),
+                        Err(broadcast::error::RecvError::Closed)=>break,
+                        _=>{},
+                    }
+                }
+            }
+            if let Some(registry) = Weak::upgrade(&weak) {
+                registry.cancel(epoch);
+            }
+        });
+        let sender = Arc::new(SenderContext {
+            app: Arc::downgrade(app),
+            device: Arc::downgrade(device),
+            identity,
+            epoch,
+            endpoint,
+            cancel: cancel.clone(),
+        });
+        Ok(Self {
+            sender,
+            registry,
+            epoch,
+            cancel,
+            join: Some(join),
+        })
+    }
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub(crate) fn sender(&self) -> DmTypingSender {
+        DmTypingSender(Arc::downgrade(&self.sender))
+    }
+    pub(crate) fn cancel(&self) {
+        self.registry.cancel(self.epoch);
+        self.cancel.cancel();
+    }
+    pub(crate) async fn shutdown(mut self) {
+        self.cancel();
+        if let Some(join) = self.join.take() {
+            let _ = join.await;
+        }
+    }
+}
+impl Drop for DmTypingRuntime {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LocalTypingBinding {
+    device: hub_core::ids::DeviceId,
+    generation: u32,
+    signing: hub_core::wire::Ed25519PublicKey,
+    encryption: hub_core::wire::X25519PublicKey,
+}
+impl LocalTypingBinding {
+    pub(crate) fn from_device(device: &DeviceKeyBundle) -> Self {
+        Self {
+            device: device.device_id(),
+            generation: device.generation(),
+            signing: device.signing_key().public_key(),
+            encryption: device.encryption_key().public_key(),
+        }
+    }
+}
+fn validate_local(
+    app: &HubApp,
+    epoch: u64,
+    device: LocalTypingBinding,
+    identity: LocalIdentity,
+) -> Result<(), DmTypingError> {
+    if !app.dm_typing.current(epoch, identity)
+        || app
+            .store()
+            .local_identity()
+            .map_err(|_| DmTypingError::Authority)?
+            != Some(identity)
+    {
+        return Err(DmTypingError::Closed);
+    }
+    let authority = app
+        .current_manifest_authority(identity.account_id())
+        .map_err(|_| DmTypingError::Authority)?;
+    // Same trusted manifest/frontier/key checks as validate_local_device, using
+    // only public selectors so a read-only CPU job retains no private credentials.
+    let manifest = authority.manifest();
+    let trusted = app
+        .store()
+        .manifests()
+        .get_trusted(identity.account_id(), manifest.manifest_id)
+        .map_err(|_| DmTypingError::Authority)?;
+    let frontier = app
+        .store()
+        .governance()
+        .frontier(identity.account_id())
+        .map_err(|_| DmTypingError::Authority)?;
+    if trusted.as_ref() != Some(manifest)
+        || frontier != manifest.id_body.governance_heads.as_slice()
+    {
+        return Err(DmTypingError::Authority);
+    }
+    if !authority
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|d| {
+            d.device_id == device.device
+                && d.device_generation == device.generation
+                && d.iroh_endpoint_id == identity.iroh_endpoint_id()
+                && d.signing_public_key == device.signing
+                && d.encryption_public_key == device.encryption
+        })
+    {
+        return Err(DmTypingError::Authority);
+    }
+    Ok(())
+}
+impl HubApp {
+    #[cfg(test)]
+    pub(crate) fn dm_typing_received_slots_for_test(
+        &self,
+    ) -> Vec<(AccountId, hub_core::ids::DeviceId, u32, Instant, bool)> {
+        let state = self
+            .dm_typing
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.owner.as_ref().map_or(Vec::new(), |o| {
+            o.received
+                .iter()
+                .flat_map(|(p, state)| {
+                    state
+                        .devices
+                        .iter()
+                        .map(move |(d, s)| (*p, *d, s.generation, s.at, s.active))
+                })
+                .collect()
+        })
+    }
+    pub fn dm_typing_generation(&self, account: AccountId) -> Option<u64> {
+        let state = self
+            .dm_typing
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .owner
+            .as_ref()
+            .filter(|o| o.identity.account_id() == account)
+            .map(|o| o.generation)
+    }
+    pub fn subscribe_dm_typing(
+        &self,
+        account: AccountId,
+    ) -> Result<broadcast::Receiver<DmTypingEvent>, DmTypingError> {
+        let identity = self
+            .store()
+            .local_identity()
+            .map_err(|_| DmTypingError::Closed)?
+            .ok_or(DmTypingError::Closed)?;
+        if identity.account_id() != account {
+            return Err(DmTypingError::Closed);
+        }
+        let state = self
+            .dm_typing
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(state
+            .owner
+            .as_ref()
+            .filter(|o| o.identity == identity)
+            .ok_or(DmTypingError::Closed)?
+            .events
+            .subscribe())
+    }
+    pub fn dm_typing_active(&self, account: AccountId, peer: AccountId) -> bool {
+        let Ok(Some(identity)) = self.store().local_identity() else {
+            return false;
+        };
+        if identity.account_id() != account {
+            return false;
+        }
+        if crate::friend_packet_authoring::require_accepted_contact(self, account, peer).is_err() {
+            return false;
+        }
+        let state = self
+            .dm_typing
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .owner
+            .as_ref()
+            .filter(|o| o.identity == identity)
+            .is_some_and(|o| {
+                o.received
+                    .get(&peer)
+                    .is_some_and(|state| state.visible(Instant::now()))
+            })
+    }
+    pub(crate) fn receive_dm_typing(
+        &self,
+        epoch: u64,
+        device: LocalTypingBinding,
+        endpoint: IrohEndpointId,
+        notice: &hub_core::dm_typing::DmTypingNotice,
+        at: Instant,
+    ) -> Result<(), DmTypingError> {
+        let body = &notice.unsigned;
+        let identity = self
+            .store()
+            .local_identity()
+            .map_err(|_| DmTypingError::Authority)?
+            .ok_or(DmTypingError::Closed)?;
+        if body.to_account != identity.account_id() {
+            return Err(DmTypingError::Authority);
+        }
+        validate_local(self, epoch, device, identity)?;
+        crate::friend_packet_authoring::require_accepted_contact(
+            self,
+            identity.account_id(),
+            body.from_account,
+        )
+        .map_err(|_| DmTypingError::Authority)?;
+        let authority = self
+            .store()
+            .peer_destinations()
+            .prepare_current_device(
+                identity.account_id(),
+                body.from_account,
+                DeviceRouteSelector {
+                    account_id: body.from_account,
+                    device_id: body.from_device,
+                    device_generation: body.device_generation,
+                },
+            )
+            .map_err(|_| DmTypingError::Authority)?;
+        if authority.stable_endpoint() != endpoint {
+            return Err(DmTypingError::Authority);
+        }
+        let entry = authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|d| {
+                d.device_id == body.from_device && d.device_generation == body.device_generation
+            })
+            .ok_or(DmTypingError::Authority)?;
+        hub_crypto::dm_typing::verify_dm_typing_signature(notice, entry.signing_public_key)
+            .map_err(|_| DmTypingError::Authority)?;
+        self.store()
+            .peer_destinations()
+            .revalidate(&authority)
+            .map_err(|_| DmTypingError::Authority)?;
+        validate_local(self, epoch, device, identity)?;
+        crate::friend_packet_authoring::require_accepted_contact(
+            self,
+            identity.account_id(),
+            body.from_account,
+        )
+        .map_err(|_| DmTypingError::Authority)?;
+        let roster = authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .map(|d| (d.device_id, d.device_generation, d.iroh_endpoint_id))
+            .collect::<Vec<_>>();
+        self.dm_typing.receive(
+            epoch,
+            identity,
+            body.from_account,
+            body.from_device,
+            body.device_generation,
+            endpoint,
+            body.active,
+            at,
+            &roster,
+        )
+    }
+}
+
+pub(crate) async fn send(
+    app: &Arc<HubApp>,
+    epoch: u64,
+    device: &Arc<DeviceKeyBundle>,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    peer: AccountId,
+    active: bool,
+) -> Result<DmTypingSendOutcome, DmTypingError> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let admission = app
+        .document_cpu_lane
+        .admit(deadline)
+        .await
+        .map_err(|_| DmTypingError::Closed)?;
+    let app_job = Arc::clone(app);
+    let binding = LocalTypingBinding::from_device(device);
+    // Only public selectors enter the CPU job; cancellation cannot retain
+    // credentials or an endpoint in detached authority work.
+    let prepared = admission
+        .run_until(deadline, move || {
+            if std::time::Instant::now() >= deadline {
+                return Err(DmTypingError::Closed);
+            }
+            validate_local(&app_job, epoch, binding, identity)?;
+            crate::friend_packet_authoring::require_accepted_contact(
+                &app_job,
+                identity.account_id(),
+                peer,
+            )
+            .map_err(|_| DmTypingError::Authority)?;
+            // A typing notice never dials or learns a route. Delivery routing's
+            // failover resolver writes recency metadata even without a connection;
+            // freeze only the current authenticated stable endpoint read-only.
+            let authority = app_job
+                .store()
+                .peer_destinations()
+                .prepare_current(identity.account_id(), peer, None)
+                .map_err(|_| DmTypingError::Authority)?;
+            let destination = authority.stable_endpoint();
+            app_job
+                .store()
+                .peer_destinations()
+                .revalidate(&authority)
+                .map_err(|_| DmTypingError::Authority)?;
+            validate_local(&app_job, epoch, binding, identity)?;
+            crate::friend_packet_authoring::require_accepted_contact(
+                &app_job,
+                identity.account_id(),
+                peer,
+            )
+            .map_err(|_| DmTypingError::Authority)?;
+            let at = Instant::now();
+            if std::time::Instant::now() >= deadline {
+                return Err(DmTypingError::Closed);
+            }
+            if !app_job
+                .dm_typing
+                .reserve_send(epoch, identity, peer, active, at)?
+            {
+                return Ok(None);
+            }
+            Ok(Some((
+                iroh::EndpointId::from_bytes(destination.as_bytes())
+                    .map_err(|_| DmTypingError::Authority)?,
+                at,
+            )))
+        })
+        .await
+        .map_err(|_| DmTypingError::Closed)??;
+    let Some((destination, at)) = prepared else {
+        return Ok(DmTypingSendOutcome::Coalesced);
+    };
+    if !app.dm_typing.current(epoch, identity) {
+        return Err(DmTypingError::Closed);
+    }
+    let client =
+        FriendPacketClient::new().with_connection_pool(app.friend_packet_connections.clone());
+    let body = DmTypingUnsigned {
+        version: WireVersion::new(),
+        from_account: identity.account_id(),
+        to_account: peer,
+        from_device: device.device_id(),
+        device_generation: device.generation(),
+        sequence: 0,
+        active,
+        ext: Default::default(),
+    };
+    let result = client
+        .send_typing_on_live_connection(endpoint, destination, device, body)
+        .await;
+    if !app.dm_typing.current(epoch, identity) {
+        return Err(DmTypingError::Closed);
+    }
+    match result {
+        Ok(FriendTypingSendOutcome::Written) => Ok(DmTypingSendOutcome::Written),
+        Ok(FriendTypingSendOutcome::NoLiveConnection) => {
+            app.dm_typing.release_unsent(epoch, peer, at);
+            Ok(DmTypingSendOutcome::NoLiveConnection)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod bounded_work_tests {
+    use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn multi_peer_notice_and_ordered_expiry_visit_only_one_peer_and64_due_entries() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let identity = fixture.app.store().local_identity().unwrap().unwrap();
+        let registry = DmTypingRegistry::default();
+        let (events, _) = broadcast::channel(128);
+        registry.state.lock().unwrap().owner = Some(Owner {
+            identity,
+            generation: 1,
+            sent: BTreeMap::new(),
+            received: BTreeMap::new(),
+            expiry: BTreeMap::new(),
+            events,
+            work: 0,
+        });
+        let device = fixture.peer.device(0);
+        let endpoint = fixture.peer.endpoint_id(0);
+        let roster = [(device.device_id(), device.generation(), endpoint)];
+        let peer_at = Instant::now();
+        let peer = |n: u64| {
+            let mut bytes = [17u8; 32];
+            bytes[..8].copy_from_slice(&n.to_be_bytes());
+            AccountId::from_bytes(bytes)
+        };
+        for n in 1..=1024 {
+            registry
+                .receive(
+                    1,
+                    identity,
+                    peer(n),
+                    device.device_id(),
+                    device.generation(),
+                    endpoint,
+                    true,
+                    peer_at,
+                    &roster,
+                )
+                .unwrap();
+            registry
+                .reserve_send(1, identity, peer(n), true, peer_at)
+                .unwrap();
+        }
+        {
+            let mut state = registry.state.lock().unwrap();
+            let owner = state.owner.as_mut().unwrap();
+            assert_eq!(owner.received.len(), 1024);
+            assert_eq!(owner.expiry.len(), 2048);
+            owner.work = 0;
+        }
+        // Updating one peer cannot scan the other1,023 peers/sender entries.
+        tokio::time::advance(Duration::from_millis(1)).await;
+        registry
+            .receive(
+                1,
+                identity,
+                peer(512),
+                device.device_id(),
+                device.generation(),
+                endpoint,
+                false,
+                Instant::now(),
+                &roster,
+            )
+            .unwrap();
+        registry
+            .reserve_send(1, identity, peer(512), false, Instant::now())
+            .unwrap();
+        {
+            let state = registry.state.lock().unwrap();
+            let owner = state.owner.as_ref().unwrap();
+            assert!(
+                owner.work <= 8,
+                "only the addressed bounded device roster and sender row are visited"
+            );
+            assert_eq!(
+                owner.expiry.len(),
+                2048,
+                "timer replacement cannot accumulate stale heap entries"
+            );
+        }
+        tokio::time::advance(Duration::from_secs(3)).await;
+        {
+            let mut state = registry.state.lock().unwrap();
+            state.owner.as_mut().unwrap().work = 0;
+        }
+        let (_, more) = registry.tick(1).unwrap();
+        assert!(more);
+        {
+            let state = registry.state.lock().unwrap();
+            let owner = state.owner.as_ref().unwrap();
+            assert_eq!(owner.work, 64);
+            assert_eq!(owner.sent.len(), 960, "exactly one bounded due batch");
+            assert_eq!(
+                owner.received.len(),
+                1024,
+                "future receiver timers were not scanned or expired"
+            );
+        }
+        while registry.tick(1).unwrap().1 {}
+        tokio::time::advance(Duration::from_secs(3)).await;
+        {
+            let mut state = registry.state.lock().unwrap();
+            state.owner.as_mut().unwrap().work = 0;
+        }
+        let (_, more) = registry.tick(1).unwrap();
+        assert!(more);
+        {
+            let state = registry.state.lock().unwrap();
+            let owner = state.owner.as_ref().unwrap();
+            assert!(owner.work <= 128);
+            assert_eq!(owner.received.len(), 960);
+        }
+        while registry.tick(1).unwrap().1 {}
+        let state = registry.state.lock().unwrap();
+        let owner = state.owner.as_ref().unwrap();
+        assert!(owner.received.is_empty());
+        assert!(owner.sent.is_empty());
+        assert!(owner.expiry.is_empty());
+    }
+}

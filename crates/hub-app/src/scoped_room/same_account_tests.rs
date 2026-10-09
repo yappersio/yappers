@@ -2855,3 +2855,343 @@ async fn member_keeps_a_deleted_space_until_it_leaves() {
 }
 
 mod own_read_through_tests;
+
+/// Real 66-device bundle, a real account revocation and its signed Space
+/// loss: local custody proves exposure, a reader retaining only its own
+/// part freezes instead of inferring the old served-device subset.
+#[tokio::test(start_paused = true)]
+async fn a_bundle_device_loss_uses_one_custody_chunk_and_a_reader_without_proof_cannot_author() {
+    use hub_core::{
+        codec::decode_canonical_body,
+        key_bundle::{KeyBundle, KeyBundleChunk, KeyBundleHeader},
+        room_scoped_session::RoomScopedFrameKind,
+    };
+    use std::collections::BTreeMap;
+    let seed = fresh_seed();
+    let owner = Device::create("kb4-device-custody-owner").await;
+    let a = Device::import("kb4-device-custody-a", &seed).await;
+    let b = Device::import("kb4-device-custody-b", &seed).await;
+    pair(&a, &b);
+    let mut others = Vec::new();
+    for index in 0..63 {
+        others.push(Device::create(&format!("kb4-device-reader-{index}")).await);
+    }
+    let mut joiners: Vec<&Device> = others.iter().collect();
+    joiners.push(&a);
+    let base = test_now_ms();
+    let (room, channel, _) = room_with_members(&owner, &joiners, base);
+    let reader = &others[0];
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .appoint_admin(&owner.device, room, reader.account_id(), base + 4000)
+        .unwrap();
+    import_room(&owner, &a, room, channel);
+    import_room(&owner, reader, room, channel);
+    // Device-loss reconciliation states devices with an actual known Room
+    // chain. Being named only inside a private bundle is not such a chain.
+    // Register actual peer authorities and let b author signed Room work,
+    // then deliver that Original to a and the sealer before revocation.
+    register(&b, &owner, room);
+    for peer in &others {
+        register(&b, peer, room);
+    }
+    import_room(&owner, &b, room, channel);
+    send(
+        &b,
+        room,
+        channel,
+        "revoked device's actual pre-bundle chain",
+        base + 4500,
+    );
+    import_room(&b, &a, room, channel);
+    import_room(&b, &owner, room, channel);
+    let authority = rooms.local_account_authority(room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            &owner.device,
+            &authority,
+            &space_state(&owner, room),
+            channel,
+            &[],
+            base + 5000,
+            true,
+        )
+        .unwrap();
+    assert_eq!(prepared.operations.len(), 1);
+    let epoch = prepared.epoch_id;
+    assert!(
+        matches!(
+            super::epoch_rotation::epoch_refresh_with_bundles(
+                &owner.app,
+                &space_state(&owner, room),
+                channel
+            ),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "metadata-only prepared Root cannot fall back to legacy inline"
+    );
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(action) =
+        decode_room_scoped_control_action(&prepared.operations[0]).unwrap()
+    else {
+        panic!("bundle announcement");
+    };
+    let hash = action.ext.key_bundle.unwrap().hash;
+    let mut authorities = BTreeMap::new();
+    authorities.insert((room, owner.account_id()), authority);
+    rooms
+        .commit_operations(
+            room,
+            prepared.operations,
+            Vec::new(),
+            &authorities,
+            Vec::new(),
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .cache_channel_epoch_key(epoch, prepared.epoch_key);
+    import_room(&owner, &a, room, channel);
+    import_room(&owner, reader, room, channel);
+    let header_bytes = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&hash, 0)
+        .unwrap()
+        .unwrap();
+    let header = decode_canonical_body::<KeyBundleHeader>(&header_bytes).unwrap();
+    assert_eq!(header.entry_count, 66);
+    let index = header.chunk_for(reader.device_id()).unwrap();
+    let chunk_bytes = owner
+        .app
+        .store()
+        .room_scoped_key_bundle_part(&hash, u16::try_from(index + 1).unwrap())
+        .unwrap()
+        .unwrap();
+    let chunk = decode_canonical_body::<KeyBundleChunk>(&chunk_bytes).unwrap();
+    assert!(chunk.matches(&header, index, &chunk_bytes));
+    let shadow = &others[1];
+    import_room(&owner, shadow, room, channel);
+    let chunks = (1..=header.chunks.len())
+        .map(|part| {
+            owner
+                .app
+                .store()
+                .room_scoped_key_bundle_part(&hash, u16::try_from(part).unwrap())
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    shadow
+        .app
+        .store()
+        .put_room_scoped_key_bundle(
+            room,
+            channel,
+            &KeyBundle {
+                header: header.clone(),
+                header_bytes: header_bytes.clone(),
+                chunks,
+            },
+            u64::from(action.epoch.epoch),
+        )
+        .unwrap();
+    let (queue, mut requests) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::BundleReadProbe::new();
+    probe.request(&reader.app, room, &queue).unwrap();
+    let RoomScopedFrameKind::KeyBundleFetch { parts, .. } =
+        queue.written_for_test(requests.try_recv().unwrap()).kind
+    else {
+        panic!("header request");
+    };
+    assert_eq!(parts.as_slice(), &[0]);
+    probe
+        .receive(
+            &reader.app,
+            room,
+            &reader.device,
+            &queue,
+            hash,
+            0,
+            &header_bytes,
+        )
+        .unwrap();
+    let RoomScopedFrameKind::KeyBundleFetch { parts, .. } =
+        queue.written_for_test(requests.try_recv().unwrap()).kind
+    else {
+        panic!("own chunk request");
+    };
+    assert_eq!(parts.as_slice(), &[u16::try_from(index + 1).unwrap()]);
+    probe
+        .receive(
+            &reader.app,
+            room,
+            &reader.device,
+            &queue,
+            hash,
+            parts.as_slice()[0],
+            &chunk_bytes,
+        )
+        .unwrap();
+    let own = reader
+        .app
+        .store()
+        .room_scoped_key_part(room, channel, epoch)
+        .unwrap()
+        .unwrap();
+    assert_eq!(own.group.devices.len(), 1);
+    assert!(
+        reader
+            .app
+            .store()
+            .room_scoped_key_bundle_part(&hash, 0)
+            .unwrap()
+            .is_none(),
+        "a reader must not retain another device's custody header/chunk"
+    );
+    let root_scope = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+    let root_id = space_state(reader, room)
+        .channel_key_epoch(channel)
+        .unwrap()
+        .operation_id;
+    let original = reader
+        .app
+        .store()
+        .room_scoped_durable_operation(root_scope, root_id)
+        .unwrap()
+        .unwrap();
+    let replay_before = channel_operations(reader, room, channel);
+    import_room(&owner, reader, room, channel);
+    assert_eq!(
+        reader
+            .app
+            .store()
+            .room_scoped_durable_operation(root_scope, root_id)
+            .unwrap(),
+        Some(original)
+    );
+    assert_eq!(
+        channel_operations(reader, room, channel),
+        replay_before,
+        "actual duplicate Root replay authors or stores no extra operation"
+    );
+    assert_eq!(
+        super::epoch_rotation::epoch_refresh_with_bundles(
+            &reader.app,
+            &space_state(reader, room),
+            channel
+        )
+        .unwrap(),
+        super::epoch_rotation::EpochRefresh::Fresh,
+        "duplicate signed Root preserves fresh bundle standing"
+    );
+    send(reader, room, channel, "before device loss", base + 6000);
+    revoke(&a, &b);
+    register(&owner, &a, room);
+    register(reader, &a, room);
+    assert!(
+        catch_up(&a, room, base + 7000),
+        "real account revocation must author its signed device loss"
+    );
+    import_room(&a, &owner, room, channel);
+    import_room(&a, reader, room, channel);
+    let state = space_state(&owner, room);
+    let (loss_id, loss) = state
+        .device_losses()
+        .find(|(_, loss)| loss.device_id == b.device_id())
+        .unwrap();
+    assert_eq!(loss.subject_account_id, a.account_id());
+    assert_eq!(loss.device_generation, b.device.generation());
+    register(shadow, &a, room);
+    let space = derive_room_scope_id(&authoring::space_scope(room)).unwrap();
+    let signed_loss = owner
+        .app
+        .store()
+        .room_scoped_durable_operation(space, loss_id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        shadow
+            .app
+            .store()
+            .room_scoped_durable_operation(space, loss_id)
+            .unwrap()
+            .is_none()
+    );
+    let _staged =
+        governance::admit(&shadow.app, room, vec![signed_loss], &BTreeMap::new()).unwrap();
+    assert!(
+        space_state(shadow, room).device_loss(loss_id).is_some(),
+        "actual signed loss may be staged before its durable commit"
+    );
+    assert!(
+        matches!(
+            super::key_bundle::current_device_exposure(
+                &shadow.app,
+                &space_state(shadow, room),
+                channel
+            ),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "real custody plus cache-only loss must not produce exposure authority"
+    );
+    assert_eq!(
+        super::key_bundle::current_device_exposure(&owner.app, &state, channel).unwrap(),
+        Some(loss_id),
+        "exact signed Root plus stored target chunk establishes the revoked device's exposure"
+    );
+    let before = channel_operations(reader, room, channel);
+    let outcome = reader.app.scoped_rooms().send_text(
+        &reader.device,
+        room,
+        channel,
+        "must freeze",
+        base + 8000,
+    );
+    assert!(
+        matches!(outcome, Err(super::ScopedRoomError::Pending { .. })),
+        "only-own-part reader must not infer the historical served subset: {outcome:?}"
+    );
+    assert_eq!(
+        space_state(reader, room)
+            .channel_key_epoch(channel)
+            .unwrap()
+            .epoch_id,
+        epoch
+    );
+    assert_eq!(
+        channel_operations(reader, room, channel),
+        before,
+        "proof unavailable authors no epoch"
+    );
+    let target = SweepTarget {
+        channels: SweptChannels::Every,
+        losses: Some(BTreeSet::new()),
+        accounts: Some(BTreeSet::from([a.account_id()])),
+        seal_others: true,
+    };
+    rooms
+        .sweep_channels(&owner.device, room, &target, base + 9000)
+        .unwrap();
+    let replacement = space_state(&owner, room)
+        .channel_key_epoch(channel)
+        .unwrap()
+        .epoch_id;
+    assert_ne!(
+        replacement, epoch,
+        "custody-backed device exposure rotates through the actual sweep"
+    );
+    assert!(
+        !current_epoch_devices(&owner, room, channel).contains(&b.device_id()),
+        "revoked device receives no replacement key"
+    );
+    import_room(&owner, reader, room, channel);
+    send(
+        reader,
+        room,
+        channel,
+        "after custody rotation",
+        base + 10000,
+    );
+    assert!(shows_text(reader, room, channel, "after custody rotation"));
+}

@@ -17,7 +17,7 @@ pub use device_catalog::{
 };
 pub use friend_packet::{
     FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
-    FriendPacketServiceError,
+    FriendPacketServiceError, FriendTypingSendError, FriendTypingSendOutcome,
 };
 pub use friend_request::{
     FriendControlBody, FriendReceipt, FriendRequestClient, FriendRequestClientError,

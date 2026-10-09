@@ -692,9 +692,18 @@ impl ScopedRoomUseCases {
                 if epoch_rotation::reads_whole_history(granted, subject_account_id, channel_id) {
                     self.seal_retained_epochs(device, author, granted, channel_id, &recipients)?
                 } else {
-                    let unsealed =
-                        epoch_rotation::unsealed_readers(self.app.store(), granted, channel_id)?;
-                    if !unsealed.contains(&recipients[0]) {
+                    let Some(epoch) = granted.channel_key_epoch(channel_id) else {
+                        return Ok(Vec::new());
+                    };
+                    // A role delta asks only about this affected account.
+                    // No all-member holder query is added to the role path.
+                    if !epoch_rotation::reader_needs_epoch_key(
+                        &self.app,
+                        granted,
+                        channel_id,
+                        epoch.epoch_id,
+                        subject_account_id,
+                    )? {
                         return Ok(Vec::new());
                     }
                     self.seal_current_epoch(device, author, granted, channel_id, &recipients)?

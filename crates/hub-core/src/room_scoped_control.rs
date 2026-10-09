@@ -1333,6 +1333,15 @@ impl RoomWordFilterEntriesSetAction {
     }
 }
 
+extensions! {
+    /// Checkpoint-local commitment selection (approved Q-6a-2(a)).
+    pub struct RoomGovernanceCheckpointExtensions {
+        /// Ignorable to older readers: absent/1 uses legacy entries; 2
+        /// binds each stub's ORIGINAL depth and canonical body-byte count.
+        2 => stub_entry_version: u8,
+    }
+}
+
 /// A semantic checkpoint of the governance scope it is written in
 /// (P-SPACE-CHECKPOINTS section 2): its record's causal past there is the
 /// covered set, and it commits to the covered frontier -- every chain with
@@ -1352,10 +1361,14 @@ pub struct RoomGovernanceCheckpointAction {
     pub state_root: [u8; 32],
     pub stub_count: u32,
     pub stub_root: [u8; 32],
-    pub ext: OpaqueExtensions,
+    pub ext: RoomGovernanceCheckpointExtensions,
 }
 
 impl RoomGovernanceCheckpointAction {
+    #[must_use]
+    pub fn stub_entry_version(&self) -> u8 {
+        self.ext.stub_entry_version.unwrap_or(1)
+    }
     /// The previous checkpoint is nonzero, and a checkpoint covers a chain
     /// and holds a row: the scope's genesis at least.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
@@ -1367,6 +1380,11 @@ impl RoomGovernanceCheckpointAction {
         }
         if self.covered_chains == 0 || self.state_rows == 0 {
             return Err(RoomScopedControlShapeError::EmptyCheckpoint);
+        }
+        if !matches!(self.stub_entry_version(), 1 | 2) {
+            return Err(RoomScopedControlShapeError::UnknownKind(u16::from(
+                self.stub_entry_version(),
+            )));
         }
         Ok(())
     }

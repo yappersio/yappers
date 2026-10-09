@@ -314,7 +314,7 @@ fn additive_migration_preserves_existing_rows_and_retries_an_uncommitted_step() 
     crate::schema_init::fail_next_migration();
     assert!(Store::open(Some(dir.path())).is_err());
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 111);
+    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 117);
     assert_eq!(
         store.own_account_backup_versions().state(owner()).unwrap(),
         OwnAccountBackupVersionState::default()
@@ -337,5 +337,225 @@ fn additive_migration_preserves_existing_rows_and_retries_an_uncommitted_step() 
             .unwrap()
             .value(),
         crate::CURRENT_SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn stale_snapshot_never_advances_floor_or_calls_file_promoter() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let bytes = hex_blob(BASE);
+    let verified = verify_account_backup(&bytes, owner()).unwrap();
+    let binding = export_binding(&store);
+    let write = store.database().begin_write().unwrap();
+    crate::account_evidence::touch_in_write(&write, owner()).unwrap();
+    write.commit().unwrap();
+    let before = store.own_account_backup_versions().state(owner()).unwrap();
+    assert!(matches!(
+        store
+            .own_account_backup_versions()
+            .observe_export_signed_floor(&binding, &verified),
+        Err(OwnAccountBackupVersionError::StaleSnapshot)
+    ));
+    assert_eq!(
+        store.own_account_backup_versions().state(owner()).unwrap(),
+        before
+    );
+    let called = std::cell::Cell::new(false);
+    assert!(matches!(
+        store
+            .own_account_backup_versions()
+            .promote_current_export(&binding, &verified, || {
+                called.set(true);
+                Ok(())
+            }),
+        Err(OwnAccountBackupVersionError::StaleSnapshot)
+    ));
+    assert!(!called.get());
+}
+
+#[test]
+fn file_promotion_requires_exact_current_signed_copy_and_preserves_floor_on_io_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let base_bytes = hex_blob(BASE);
+    let base = verify_account_backup(&base_bytes, owner()).unwrap();
+    let binding = export_binding(&store);
+    store
+        .own_account_backup_versions()
+        .observe_export_signed_floor(&binding, &base)
+        .unwrap();
+    let before = store.own_account_backup_versions().state(owner()).unwrap();
+    assert!(matches!(
+        store.own_account_backup_versions().promote_current_export(
+            &binding,
+            &base,
+            || Err::<(), _>(std::io::Error::other("staging failure"))
+        ),
+        Err(OwnAccountBackupVersionError::Promotion(_))
+    ));
+    assert_eq!(
+        store.own_account_backup_versions().state(owner()).unwrap(),
+        before
+    );
+    observe(&store, NEXT).unwrap();
+    let called = std::cell::Cell::new(false);
+    assert!(matches!(
+        store
+            .own_account_backup_versions()
+            .promote_current_export(&binding, &base, || {
+                called.set(true);
+                Ok(())
+            }),
+        Err(OwnAccountBackupVersionError::StaleSnapshot)
+    ));
+    assert!(!called.get());
+}
+
+fn export_binding(store: &Store) -> OwnAccountBackupExportBinding {
+    export_binding_seed(store, 30)
+}
+fn export_binding_seed(store: &Store, seed: u8) -> OwnAccountBackupExportBinding {
+    struct Pattern(u8);
+    impl hub_crypto::EntropySource for Pattern {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            bytes.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+    let mnemonic = AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+    let root = mnemonic.derive_root_signing_key().unwrap();
+    let mut entropy = Pattern(seed);
+    let device = hub_crypto::DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let endpoint = hub_crypto::IrohEndpointSecret::from_bytes([31; 32]);
+    let authorization = root
+        .authorize_device(
+            &device,
+            endpoint.endpoint_id(),
+            hub_core::ids::MailboxInboxId::from_bytes([32; 32]),
+            hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let password = hub_crypto::VaultPassword::new("export-binding-fixture");
+    let root_vault =
+        hub_crypto::VaultRecord::seal_root_password(&mnemonic, &password, &mut entropy).unwrap();
+    let device_vault = hub_crypto::VaultRecord::seal_device_password(
+        owner(),
+        &device,
+        &endpoint,
+        &password,
+        &mut entropy,
+    )
+    .unwrap();
+    store
+        .install_initial_identity(
+            &crate::InitialIdentity::new(root_vault, device_vault, authorization).unwrap(),
+        )
+        .unwrap();
+    store
+        .own_account_backup_versions()
+        .prepare_export_binding(store.local_identity().unwrap().unwrap())
+        .unwrap()
+}
+
+#[test]
+fn exact_installed_identity_guard_prevents_reservation_floor_and_file_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let other = Store::open(Some(other_dir.path())).unwrap();
+    let binding = export_binding(&store);
+    let _other_binding = export_binding_seed(&other, 40);
+    let bytes = hex_blob(BASE);
+    let verified = verify_account_backup(&bytes, owner()).unwrap();
+    store
+        .own_account_backup_versions()
+        .observe_export_signed_floor(&binding, &verified)
+        .unwrap();
+    let before = store.own_account_backup_versions().state(owner()).unwrap();
+    // An actual different installed device marker, with a valid encoding, changes
+    // identity without touching this database evidence revision.
+    std::fs::copy(
+        other_dir.path().join("identity.current"),
+        dir.path().join("identity.current"),
+    )
+    .unwrap();
+    assert!(
+        store
+            .own_account_backup_versions()
+            .reserve_export(&binding)
+            .is_err()
+    );
+    assert!(
+        store
+            .own_account_backup_versions()
+            .observe_export_signed_floor(&binding, &verified)
+            .is_err()
+    );
+    let called = std::cell::Cell::new(false);
+    assert!(
+        store
+            .own_account_backup_versions()
+            .promote_current_export(&binding, &verified, || {
+                called.set(true);
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!called.get());
+    assert_eq!(
+        store.own_account_backup_versions().state(owner()).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn changed_authority_frontier_with_unchanged_revision_never_reserves_or_promotes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let binding = export_binding(&store);
+    let bytes = hex_blob(BASE);
+    let verified = verify_account_backup(&bytes, owner()).unwrap();
+    let before = store.own_account_backup_versions().state(owner()).unwrap();
+    let revision = store.account_views().evidence_revision(owner()).unwrap();
+    let write = store.database().begin_write().unwrap();
+    let mut changed = vec![0, 1, 0, 1];
+    changed.extend_from_slice(&[99; 32]);
+    write
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .unwrap()
+        .insert(owner().as_bytes().as_slice(), changed.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert_eq!(
+        store.account_views().evidence_revision(owner()).unwrap(),
+        revision
+    );
+    assert!(matches!(
+        store.own_account_backup_versions().reserve_export(&binding),
+        Err(OwnAccountBackupVersionError::StaleSnapshot)
+    ));
+    assert!(matches!(
+        store
+            .own_account_backup_versions()
+            .observe_export_signed_floor(&binding, &verified),
+        Err(OwnAccountBackupVersionError::StaleSnapshot)
+    ));
+    let called = std::cell::Cell::new(false);
+    assert!(matches!(
+        store
+            .own_account_backup_versions()
+            .promote_current_export(&binding, &verified, || {
+                called.set(true);
+                Ok(())
+            }),
+        Err(OwnAccountBackupVersionError::StaleSnapshot)
+    ));
+    assert!(!called.get());
+    assert_eq!(
+        store.own_account_backup_versions().state(owner()).unwrap(),
+        before
     );
 }

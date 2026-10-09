@@ -3046,3 +3046,235 @@ async fn a_lane_gap_closed_by_reordering_asks_nobody() {
     );
     drop(lone);
 }
+
+/// RH3a: real durable ChainPositions, objects and WriterQueue. A retry
+/// returns the same page; its continuation returns older lane positions,
+/// and unreadable topics never yield a history page.
+#[tokio::test]
+async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gates() {
+    use hub_core::room_scoped_session::{RoomScopedHistoryPage, RoomScopedHistoryPull};
+    let owner = TestAccount::create("rh3a-owner").await;
+    let member = TestAccount::create("rh3a-member").await;
+    let outsider = TestAccount::create("rh3a-outsider").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1000);
+    for index in 0..6 {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("history {index}"),
+                3000 + index,
+            )
+            .unwrap();
+    }
+    let topic = channel_topic(room_id, channel_id);
+    let pull = RoomScopedHistoryPull {
+        topic,
+        since_ms: 3000,
+        before: None,
+        max_ops: 2,
+        ext: Default::default(),
+    };
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut probe = sync::HistoryServeProbe::new();
+    probe
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            pull.clone(),
+        )
+        .unwrap();
+    let first: RoomScopedHistoryPage = match frames.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::HistoryPage(page) => page,
+        other => panic!("expected history page, got {other:?}"),
+    };
+    assert_eq!(
+        first
+            .operations
+            .as_slice()
+            .iter()
+            .map(|operation| operation.unsigned.id_body.created_at_ms)
+            .collect::<Vec<_>>(),
+        vec![3005, 3004]
+    );
+    assert_eq!(first.objects.len(), 2);
+    assert!(first.floors.is_empty());
+    probe
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            pull.clone(),
+        )
+        .unwrap();
+    match frames.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::HistoryPage(replay) => assert_eq!(replay, first),
+        other => panic!("expected replay, got {other:?}"),
+    }
+    let mut continuation = pull.clone();
+    continuation.before = first.next;
+    probe
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            continuation.clone(),
+        )
+        .unwrap();
+    let second = match frames.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::HistoryPage(page) => page,
+        other => panic!("expected second page, got {other:?}"),
+    };
+    assert_eq!(
+        second
+            .operations
+            .as_slice()
+            .iter()
+            .map(|operation| operation.unsigned.id_body.created_at_ms)
+            .collect::<Vec<_>>(),
+        vec![3003, 3002]
+    );
+    continuation.before = second.next;
+    probe
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            continuation.clone(),
+        )
+        .unwrap();
+    match frames.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::HistoryPage(final_page) => {
+            assert_eq!(
+                final_page
+                    .operations
+                    .as_slice()
+                    .iter()
+                    .map(|operation| operation.unsigned.id_body.created_at_ms)
+                    .collect::<Vec<_>>(),
+                vec![3001, 3000]
+            );
+            assert!(final_page.next.is_none());
+            assert_eq!(final_page.floors.len(), 1);
+            let lowest = final_page.operations.as_slice().last().unwrap();
+            assert_eq!(
+                final_page.floors.as_slice()[0].operation_id,
+                lowest.unsigned.operation_id
+            );
+        }
+        other => panic!("expected final page, got {other:?}"),
+    }
+    // Cached envelope objects are not authority or current availability:
+    // make the cached page older than the actual durable object view.
+    probe.lose_cached_objects(topic);
+    assert!(
+        probe
+            .request(
+                &owner.app,
+                room_id,
+                member.account_id(),
+                &queue,
+                continuation
+            )
+            .is_err()
+    );
+    assert!(
+        frames.try_recv().is_err(),
+        "a stale-object replay must enqueue no page"
+    );
+    assert!(
+        probe
+            .request(
+                &owner.app,
+                room_id,
+                outsider.account_id(),
+                &queue,
+                pull.clone()
+            )
+            .is_err()
+    );
+    assert!(frames.try_recv().is_err());
+
+    // The selected channel never scans another readable channel's member lanes.
+    // A malformed oversized raw row there would make the former whole-room
+    // visible_scopes_for_peer traversal fail (and allocate before its bound).
+    let other_channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "unrelated", 4000)
+        .unwrap();
+    let other_topic = channel_topic(room_id, other_channel);
+    let mut poison = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    let mut malformed = other_topic.as_bytes().to_vec();
+    malformed.push(1);
+    poison.put(
+        hub_store::RoomScopedIndexTable::Lanes,
+        &malformed,
+        &vec![0; hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES + 1],
+    );
+    owner.app.store().commit_room_scoped_index(&poison).unwrap();
+    let mut fresh = sync::HistoryServeProbe::new();
+    fresh
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            pull.clone(),
+        )
+        .unwrap();
+    assert!(matches!(
+        frames.try_recv().unwrap().frame.kind,
+        RoomScopedFrameKind::HistoryPage(_)
+    ));
+
+    // Nine selected lanes hit the bounded lookahead and refuse WITHOUT a
+    // truncated final-floor claim or changing any signed message originals.
+    let mut overfull = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    for marker in 30..39u8 {
+        let account = AccountId::from_bytes([marker; 32]);
+        let membership = RoomOperationId::from_bytes([marker + 100; 32]);
+        let key = hub_store::lanes_key(topic, account, membership);
+        let scope = derive_room_scope_id(&authoring::writer_scope(
+            room_id, channel_id, account, membership,
+        ))
+        .unwrap();
+        overfull.put(
+            hub_store::RoomScopedIndexTable::Lanes,
+            &key,
+            scope.as_bytes(),
+        );
+    }
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&overfull)
+        .unwrap();
+    assert!(matches!(
+        fresh.request(&owner.app, room_id, member.account_id(), &queue, pull),
+        Err(sync::ScopedSyncError::Protocol(
+            "history scope exceeds final floor bound"
+        ))
+    ));
+    assert!(frames.try_recv().is_err());
+    for operation in first.operations.as_slice() {
+        let scope = derive_room_scope_id(&operation.unsigned.id_body.scope).unwrap();
+        assert_eq!(
+            owner
+                .app
+                .store()
+                .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
+                .unwrap()
+                .as_ref(),
+            Some(operation)
+        );
+    }
+}

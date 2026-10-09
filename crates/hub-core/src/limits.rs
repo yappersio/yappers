@@ -6,7 +6,7 @@ pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
 /// field an older one parked as unknown, so the parked rows run again once at startup.
-pub const FORMAT_LEVEL: u32 = 1;
+pub const FORMAT_LEVEL: u32 = 2;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a
@@ -780,12 +780,29 @@ const _: () = assert!(
 /// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,
 /// whose own ceilings are all far smaller), plus slack for the manual
 /// tag/padding framing shared by every variant.
-pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
-    .checked_add(256)
-    .expect("room scoped frame-kind byte budget overflowed");
+/// RH1's final page includes full operation/object bounds, its own
+/// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
+pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
+    + ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES
+    + ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES
+    + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * (32 + 10 + 32)
+    + 128;
+pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
+    (if ROOM_SCOPED_SESSION_OPS_PUSH_BYTES > ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES {
+        ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
+    } else {
+        ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES
+    }) + 256;
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
+/// Minimum framed legacy stub entry is 4 + 77 bytes. A v2 page fits fewer.
+pub const CHECKPOINT_STUB_DETAILS_PER_PAGE: usize = 64 * 1024 / 81;
+const _: () = assert!(
+    64 * 1024 + 32 * 32 + CHECKPOINT_STUB_DETAILS_PER_PAGE * 256 + 128
+        <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
+    "checkpoint pages and their bounded stub details must fit a scoped frame"
+);
 /// P-KEY-BUNDLE: the most bytes one `KeyBundlePart` carries: a whole header, the largest part,
 /// with its extension region.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES: usize =
@@ -1542,6 +1559,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DmHistoryWant => DM_HISTORY_WANT_BODY_BYTES,
         MessageType::DmHistoryPage => DM_HISTORY_PAGE_BODY_BYTES,
         MessageType::ProfilePhotoRequest => crate::profile_photo::PROFILE_PHOTO_REQUEST_BODY_BYTES,
+        MessageType::DmTyping => crate::dm_typing::DM_TYPING_BODY_BYTES,
         MessageType::ProfilePhotoResponse => {
             crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
         }

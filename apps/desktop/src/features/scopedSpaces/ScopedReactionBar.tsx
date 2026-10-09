@@ -31,12 +31,15 @@ export function ScopedReactionBar({
   naming,
   onToggle,
   onPickerOpenChange,
+  localReactorsSummary,
 }: {
-  target: ScopedReactionTarget;
+  target?: ScopedReactionTarget;
   reactions: readonly ScopedReaction[];
   naming: ScopedAuthorNaming;
   onToggle: ((emoji: string, present: boolean) => void) | null;
   onPickerOpenChange(open: boolean): void;
+  /** DM participant projection; default Space callers keep their fetch path. */
+  localReactorsSummary?(reaction: ScopedReaction): readonly string[];
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -49,7 +52,7 @@ export function ScopedReactionBar({
         <HubTooltip
           key={reaction.emoji}
           kind="description"
-          content={<ReactorsSummary target={target} reaction={reaction} naming={naming} />}
+          content={<ReactorsSummary target={target} reaction={reaction} naming={naming} localReactorsSummary={localReactorsSummary} />}
         >
           <button
             type="button"
@@ -96,21 +99,33 @@ function ReactorsSummary({
   target,
   reaction,
   naming,
+  localReactorsSummary,
 }: {
-  target: ScopedReactionTarget;
+  target?: ScopedReactionTarget;
   reaction: ScopedReaction;
   naming: ScopedAuthorNaming;
+  localReactorsSummary?(reaction: ScopedReaction): readonly string[];
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const [state, setState] = useState<ReactorsState>({ status: "loading" });
-  const { spaceId, channelId, messageId } = target;
+  const spaceId = target?.spaceId;
+  const channelId = target?.channelId;
+  const messageId = target?.messageId;
   const { emoji, count, reactedByMe } = reaction;
   useEffect(() => {
     let live = true;
     setState({ status: "loading" });
     // One more than the names shown: the reader may be among them and is named apart.
     const limit = SCOPED_REACTORS_SHOWN + 1;
+    if (localReactorsSummary !== undefined) {
+      setState({ status: "ready", accountIds: [...localReactorsSummary({ emoji, count, reactedByMe })] });
+      return () => { live = false; };
+    }
+    if (spaceId === undefined || channelId === undefined || messageId === undefined) {
+      setState({ status: "failed" });
+      return () => { live = false; };
+    }
     void scopedMessageReactors(spaceId, channelId, messageId, emoji, limit).then(
       (response) => {
         if (live) setState({ status: "ready", accountIds: response.accountIds });
@@ -122,7 +137,7 @@ function ReactorsSummary({
     return () => {
       live = false;
     };
-  }, [channelId, count, emoji, messageId, spaceId]);
+  }, [channelId, count, emoji, messageId, spaceId, reactedByMe, localReactorsSummary]);
 
   if (state.status === "loading") return <>{text.reactorsLoading}</>;
   if (state.status === "failed") return <>{text.reactorsFailed}</>;

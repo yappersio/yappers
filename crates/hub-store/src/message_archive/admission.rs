@@ -1,11 +1,16 @@
 use std::borrow::Cow;
 
+// Re-preparation releases the writer; concurrent archive allocation cannot turn
+// an otherwise idempotent copied message into a one-shot session failure.
+pub(super) const MAX_COPIED_PREPARED_ATTEMPTS: usize = 8;
+
 use hub_core::{
     codec::decode_canonical_body,
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
-        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
-        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessageReply,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageAttachments, DirectMessageDelete,
+        DirectMessageEdit, DirectMessageReaction, DirectMessageReply,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -104,30 +109,42 @@ impl MessageArchiveRepository<'_> {
             packet_id: copied.packet_id,
             created_at_ms: copied.created_at_ms,
         };
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
-        let outcome = insert_validated_in_write(
-            &write,
-            device,
-            account_id,
-            identity,
-            &body,
-            admitted_at_ms,
-            true,
-            entropy,
-        )?;
-        if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }) {
-            crate::local_packet_activity::insert_in_write(
-                &write,
-                &copied_activity(account_id, &copied)?,
+        for attempt in 0..MAX_COPIED_PREPARED_ATTEMPTS {
+            let prepared = prepare_validated_record(
+                self.store,
+                device,
+                account_id,
+                identity,
+                &body,
+                admitted_at_ms,
+                true,
+                entropy,
             )?;
+            let mut write = self
+                .store
+                .database()
+                .begin_write()
+                .map_err(StoreError::from)?;
+            durable_write(&mut write)?;
+            let outcome = match apply_prepared_in_write(&write, &prepared, true) {
+                Err(MessageArchiveStoreError::PreparedStateChanged)
+                    if attempt + 1 < MAX_COPIED_PREPARED_ATTEMPTS =>
+                {
+                    drop(write);
+                    continue;
+                }
+                result => result?,
+            };
+            if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }) {
+                crate::local_packet_activity::insert_in_write(
+                    &write,
+                    &copied_activity(account_id, &copied)?,
+                )?;
+            }
+            write.commit().map_err(StoreError::from)?;
+            return Ok(outcome);
         }
-        write.commit().map_err(StoreError::from)?;
-        Ok(outcome)
+        Err(MessageArchiveStoreError::PreparedStateChanged)
     }
 }
 
@@ -160,6 +177,7 @@ fn copied_activity(
 /// What one DM packet does to the archive, prepared outside the write: archives a message, or
 /// edits or deletes one (P-MULTI-DEVICE-DM, D4).
 pub(crate) enum PreparedDirectMessage {
+    Reaction(super::reactions::PreparedReaction),
     Message(PreparedMessageArchiveInsert),
     Edit(PreparedEdit),
     Delete(DeleteChange),
@@ -181,6 +199,7 @@ pub(crate) fn prepare_direct_message(
     let content_type = envelope.content_type.as_str();
     if content_type != DIRECT_MESSAGE_EDIT_CONTENT_TYPE
         && content_type != DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+        && content_type != DIRECT_MESSAGE_REACTION_CONTENT_TYPE
     {
         return prepare_insert(
             store,
@@ -200,6 +219,25 @@ pub(crate) fn prepare_direct_message(
         LocalMessageDirection::Outgoing => account_id,
         LocalMessageDirection::Incoming => peer_account_id,
     };
+    if content_type == DIRECT_MESSAGE_REACTION_CONTENT_TYPE {
+        let body = decode_canonical_body::<DirectMessageReaction>(plaintext)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        return super::reactions::prepare_reaction(
+            store,
+            device,
+            super::reactions::ReactionChange {
+                account: account_id,
+                peer: peer_account_id,
+                reactor: author_account_id,
+                delivery: envelope.delivery_id,
+                reacted_at_ms: envelope.created_at_ms,
+                body: &body,
+            },
+            admitted_at_ms,
+            entropy,
+        )
+        .map(PreparedDirectMessage::Reaction);
+    }
     if content_type == DIRECT_MESSAGE_EDIT_CONTENT_TYPE {
         let edit = decode_canonical_body::<DirectMessageEdit>(plaintext)
             .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
@@ -238,6 +276,9 @@ pub(crate) fn apply_prepared_direct_message_in_write(
     prepared: &PreparedDirectMessage,
 ) -> Result<ChangeOutcome, MessageArchiveStoreError> {
     match prepared {
+        PreparedDirectMessage::Reaction(row) => {
+            super::reactions::apply_packet_reaction_in_write(write, row)
+        }
         PreparedDirectMessage::Message(prepared) => {
             Ok(match apply_prepared_in_write_default(write, prepared)? {
                 MessageArchiveInsertOutcome::Deleted => ChangeOutcome::Dropped,
@@ -270,6 +311,28 @@ pub(crate) fn prepare_insert(
         admitted_at_ms,
     )?;
     let identity = ArchiveIdentity::of_envelope(peer_account_id, direction, envelope);
+    prepare_validated_record(
+        store,
+        device,
+        account_id,
+        identity,
+        &body,
+        admitted_at_ms,
+        direction != LocalMessageDirection::Outgoing,
+        entropy,
+    )
+}
+
+fn prepare_validated_record(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    identity: ArchiveIdentity,
+    body: &ArchiveBody<'_>,
+    admitted_at_ms: u64,
+    apply_clear: bool,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
     let global = {
         let read = store.database().begin_read().map_err(StoreError::from)?;
         let existing = existing_record(
@@ -284,7 +347,10 @@ pub(crate) fn prepare_insert(
         )?;
         if let Some((existing, encoded)) = existing {
             require_same_message(device, identity, &body, &existing)?;
-            return Ok(PreparedMessageArchiveInsert::existing(existing, encoded));
+            let pending =
+                super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
+            return PreparedMessageArchiveInsert::existing(existing, encoded)
+                .with_pending_reactions(pending);
         }
         load_global_usage_in_read(&read)?
     };
@@ -297,12 +363,10 @@ pub(crate) fn prepare_insert(
         admitted_at_ms,
         entropy,
     )?;
-    Ok(PreparedMessageArchiveInsert::insert(
-        global,
-        message,
-        encoded,
-        body.attachments,
-    ))
+    let pending =
+        super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
+    PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
+        .with_pending_reactions(pending)
 }
 
 /// Writes a prepared admission: every DM is kept (R-STORE-1), so this is a fixed number of
@@ -324,8 +388,22 @@ fn apply_prepared_in_write(
     if !prepared.is_valid() {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     }
+    if let Some(plan) = prepared.pending_reactions() {
+        plan.validate_suppression_in_write(write)?;
+    }
     if let Some((message, encoded)) = prepared.existing_record() {
-        return apply_prepared_existing_in_write(write, message, encoded);
+        let outcome = apply_prepared_existing_in_write(write, message, encoded)?;
+        if let Some(plan) = prepared
+            .pending_reactions()
+            .filter(|plan| plan.is_suppressed())
+        {
+            plan.suppress_in_write(write, message)?;
+            return Ok(MessageArchiveInsertOutcome::Deleted);
+        }
+        if let Some(plan) = prepared.pending_reactions() {
+            plan.apply_in_write(write)?;
+        }
+        return Ok(outcome);
     }
     let Some(PreparedRecord {
         expected_global,
@@ -336,6 +414,13 @@ fn apply_prepared_in_write(
     else {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     };
+    if let Some(plan) = prepared
+        .pending_reactions()
+        .filter(|plan| plan.is_suppressed())
+    {
+        plan.suppress_in_write(write, message)?;
+        return Ok(MessageArchiveInsertOutcome::Deleted);
+    }
     let encoded_bytes = u64::try_from(encoded.len())
         .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
     let mut global = load_global_usage_in_write(write)?;
@@ -351,7 +436,16 @@ fn apply_prepared_in_write(
         message.admitted_at_ms,
         copied || message.direction != LocalMessageDirection::Outgoing,
     )? {
+        super::changes::discard_pending_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.delivery_id,
+        )?;
         return Ok(MessageArchiveInsertOutcome::Deleted);
+    }
+    if let Some(plan) = prepared.pending_reactions() {
+        plan.validate_in_write(write)?;
     }
     let settled = settle_pending_in_write(write, message)?;
     if settled.deleted {
@@ -451,6 +545,10 @@ fn apply_prepared_in_write(
     if let Some(edit) = settled.edit {
         write_overlay_in_write(write, &edit)?;
     }
+    if let Some(plan) = prepared.pending_reactions() {
+        plan.apply_in_write(write)?;
+    }
+    super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
     })
@@ -589,6 +687,7 @@ fn seal_new_record(
 
 /// Admits a validated DM inside `write`: the existing record when the delivery holds this very
 /// message, else a newly sealed one.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn insert_validated_in_write(
     write: &redb::WriteTransaction,
