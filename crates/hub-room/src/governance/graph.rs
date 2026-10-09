@@ -835,8 +835,14 @@ impl Graph {
     pub(super) fn count_stub(&mut self, chain: usize, body_bytes: Option<u32>, add: bool) {
         let channel = self.chains[chain].scope.channel_id;
         let stub_count = self.stub_counts.entry(channel).or_default();
-        *stub_count = if add { stub_count.saturating_add(1) } else { stub_count.saturating_sub(1) };
-        if *stub_count == 0 { self.stub_counts.remove(&channel); }
+        *stub_count = if add {
+            stub_count.saturating_add(1)
+        } else {
+            stub_count.saturating_sub(1)
+        };
+        if *stub_count == 0 {
+            self.stub_counts.remove(&channel);
+        }
         let totals = self.totals.entry(channel).or_default();
         // A legacy None contributes no measured bytes to this lower bound.
         // Record count is exact; no byte threshold can be falsely proven by it.

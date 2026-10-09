@@ -78,11 +78,19 @@ impl GovernanceStub {
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let (body_bytes, bytes) = if bytes.first() == Some(&0xFF) {
-            if bytes.get(1) != Some(&1) { return None; }
+            if bytes.get(1) != Some(&1) {
+                return None;
+            }
             let measured = u32::from_be_bytes(bytes.get(2..6)?.try_into().ok()?);
-            if measured == 0 || u64::from(measured) > hub_core::limits::ROOM_OPERATION_BODY_BYTES as u64 { return None; }
+            if measured == 0
+                || u64::from(measured) > hub_core::limits::ROOM_OPERATION_BODY_BYTES as u64
+            {
+                return None;
+            }
             (Some(measured), bytes.get(6..)?)
-        } else { (None, bytes) };
+        } else {
+            (None, bytes)
+        };
         let length = usize::from(u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?));
         let scope = decode_canonical_body(bytes.get(2..2 + length)?).ok()?;
         let rest = bytes.get(2 + length..)?;
@@ -273,11 +281,19 @@ impl GovernanceEvaluator {
     /// (P-SPACE-CHECKPOINTS slice SC4b), before the records it keeps are
     /// inserted: each stands in for its record from then on.
     pub fn seed_stubs(&mut self, stubs: BTreeMap<RoomOperationId, GovernanceStub>) {
-        self.graph.seed_stubs(stubs.into_iter().filter(|(_, stub)| {
-            stub.scope.room_id == self.room_id && matches!(stub.scope.kind,
-                hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE |
-                hub_core::room_scope::RoomScopeKind::CHANNEL_AUTHORITY)
-        }).collect());
+        self.graph.seed_stubs(
+            stubs
+                .into_iter()
+                .filter(|(_, stub)| {
+                    stub.scope.room_id == self.room_id
+                        && matches!(
+                            stub.scope.kind,
+                            hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE
+                                | hub_core::room_scope::RoomScopeKind::CHANNEL_AUTHORITY
+                        )
+                })
+                .collect(),
+        );
     }
 
     /// The stub a device pruning the present record `operation_id` keeps of
