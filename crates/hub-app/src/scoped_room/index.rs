@@ -4625,6 +4625,21 @@ pub(super) fn counted_key_holders(
         .collect())
 }
 
+/// One affected account/device generation only, from indexed grant rows.
+/// Holder checks never read/decode the signed seal carrying the ciphertext.
+pub(super) fn counted_account_device_holds(
+    store: &Store,
+    state: &GovernanceState,
+    epoch: ChannelKeyEpochId,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+) -> Result<bool, ScopedRoomError> {
+    Ok(counted_key_rows(store, state, epoch, Some(device))?
+        .iter()
+        .any(|row| row.target_account_id == account && row.target_device_generation == generation))
+}
+
 /// Every grant of `epoch_id` that counts in `state`, the room's governance
 /// -- sealed to `device_id`, or to any device for `None` -- in the order of
 /// [`counted_key_rows`], with the grant itself, to open: one range read of

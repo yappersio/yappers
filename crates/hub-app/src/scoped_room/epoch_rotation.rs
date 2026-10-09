@@ -1155,14 +1155,26 @@ pub(super) fn reader_needs_epoch_key(
         return governance::bundle_reader_owed(app, state.room_id(), epoch_id, account)?
             .ok_or(ScopedRoomError::Pending { missing: 1 });
     }
-    let authority = app
+    let authority = match app
         .scoped_rooms()
-        .resolve_authority(state.room_id(), account)?;
+        .resolve_authority(state.room_id(), account)
+    {
+        Ok(authority) => authority,
+        // This account remains owed/deferred. A missing manifest is never
+        // evidence that it holds a key, and must not stop other readers'
+        // sends; seal_retained_epochs already skips this unavailable target.
+        Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(true),
+        Err(other) => return Err(other),
+    };
     for device in served_devices(&authority) {
-        if index::counted_key_grants(app.store(), state, epoch_id, Some(device.device_id))?
-            .iter()
-            .any(|grant| grant.target_account_id == account)
-        {
+        if index::counted_account_device_holds(
+            app.store(),
+            state,
+            epoch_id,
+            account,
+            device.device_id,
+            device.device_generation,
+        )? {
             return Ok(false);
         }
     }
