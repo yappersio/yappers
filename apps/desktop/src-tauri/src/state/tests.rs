@@ -4420,3 +4420,60 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
     .await
     .expect("desktop friendship flow must not hang");
 }
+
+#[test]
+fn recovery_snapshot_serializes_frontend_contract() {
+    let snapshot = AccountSnapshot::RecoveryRequired {
+        account_id: Some("1".repeat(64)),
+        device_id: Some("2".repeat(64)),
+        device_generation: Some(1),
+        backup_pending: false,
+        restore_status: Some(AccountRestoreStatusSnapshot {
+            phase: "pending",
+            reason: Some("mailbox_unavailable"),
+            retrying: false,
+            binding: AccountRestoreBindingSnapshot {
+                account_id: "1".repeat(64),
+                local_device_id: "2".repeat(64),
+                local_device_generation: 1,
+                session_id: "fixture-session".into(),
+                network_generation: "1".into(),
+                attempt_generation: "1".into(),
+            },
+        }),
+    };
+    let value = serde_json::to_value(snapshot).unwrap();
+    let keys = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "state",
+            "accountId",
+            "deviceId",
+            "deviceGeneration",
+            "backupPending",
+            "restoreStatus",
+        ])
+    );
+    assert_eq!(value["state"], "recovery_required");
+    assert_eq!(value["restoreStatus"]["phase"], "pending");
+    assert_eq!(value["restoreStatus"]["reason"], "mailbox_unavailable");
+    assert_eq!(value["restoreStatus"]["retrying"], false);
+    assert_eq!(
+        value["restoreStatus"]["binding"]["accountId"],
+        "1".repeat(64)
+    );
+    assert_eq!(
+        value["restoreStatus"]["binding"]["localDeviceId"],
+        "2".repeat(64)
+    );
+    assert_eq!(
+        value["restoreStatus"]["binding"]["localDeviceGeneration"],
+        1
+    );
+}
