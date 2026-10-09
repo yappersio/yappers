@@ -279,7 +279,8 @@ private final class IOSFileEngine {
       let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
       sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
       if let popover = sheet.popoverPresentationController {
-        popover.sourceView = host.view; popover.sourceRect = host.view.bounds
+        popover.sourceView = host.view
+        popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
       }
       host.present(sheet, animated: true)
       reply(IOSNativeBridge.ok(["destination": "share-sheet"]))
