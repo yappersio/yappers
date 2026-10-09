@@ -119,21 +119,30 @@ describe("deriveUnreadSpaces", () => {
     expect(JSON.stringify(facts)).toBe(before);
   });
 
-  it("uses current dashboard counts, never resurrecting removed Spaces or stale cached channels", () => {
+  it("counts from the current channel list, never from the snapshot or removed Spaces", () => {
     const lists = new Map<string, CachedChannelList>([
-      ["current", { channels: [channel("stale", 100)], categories: [] }],
+      ["current", { channels: [channel("general", 5)], categories: [] }],
     ]);
-    const facts = [dashboard("current", 30, 1, true), dashboard("gone", 100),
+    const facts = [dashboard("current", 30, 1), dashboard("gone", 100),
       dashboard("nonmember", 90), dashboard("archived", 80)];
     const rows = deriveUnreadSpaces([space("current", "Current"),
       space("nonmember", "Nonmember", { isMember: false }),
       space("archived", "Archived", { archived: true })], lists, compare, facts);
     expect(rows).toHaveLength(1);
+    // Three messages arrived after the snapshot: its one mention is a floor.
     expect(rows[0]).toMatchObject({
-      total: 2, saturated: false, mentionCount: 1, mentionsPartial: true,
-      channels: [{ channelId: "general", unread: 2 }],
+      total: 5, saturated: false, mentionCount: 1, mentionsPartial: true, lastActivityMs: 30,
+      channels: [{ channelId: "general", unread: 5 }],
     });
-    expect(deriveUnreadSpaces([space("current", "Current")], lists, compare,
-      [{ ...facts[0], unreadCount: 0, mentionCount: 0, channels: [] }])).toEqual([]);
+  });
+
+  it("drops the snapshot's mentions on channels read since, and caps them at the unread count", () => {
+    const facts = [dashboard("a", 30, 2)];
+    const rows = (...channels: ScopedChannelSummary[]) => deriveUnreadSpaces([space("a", "A")],
+      new Map<string, CachedChannelList>([["a", { channels, categories: [] }]]), compare, facts);
+    expect(rows(channel("general", 0))).toEqual([]);
+    expect(rows(channel("general", 1))[0]).toMatchObject({ mentionCount: 1, mentionsPartial: false });
+    expect(rows(channel("general", 1), channel("new", 4))[0])
+      .toMatchObject({ total: 5, mentionCount: 1, mentionsPartial: true });
   });
 });
