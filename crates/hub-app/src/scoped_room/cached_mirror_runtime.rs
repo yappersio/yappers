@@ -819,6 +819,13 @@ async fn run_pass(
     Ok(Some(pass))
 }
 async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
+    // Exact selected-row/fence parity is NOT a complete content/decrypt
+    // projection witness. An absent derived ref cannot authorize retirement.
+    // Until that witness exists, preserve enabled prior-good interests;
+    // explicit OFF remains local policy and follows the guarded path below.
+    if pass.state.is_some() {
+        return;
+    }
     let mut after = None;
     loop {
         if pass.control.cancelled.load(Ordering::Acquire) {

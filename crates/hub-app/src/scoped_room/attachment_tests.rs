@@ -2957,3 +2957,102 @@ async fn dropped_cached_runtime_keeps_registration_until_the_actual_pinned_job_e
     .unwrap();
     restarted.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn cached_runtime_missing_derived_reference_preserves_enabled_prior_good() {
+    let owner = TestAccount::create("cached-negative-incomplete-projection").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "real attachment",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "retained.txt",
+                "text/plain",
+                b"must stay mirror protected",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    while !owner
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(owner.device(), room)
+        .unwrap()
+        .emptied
+    {}
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room]));
+    let runtime = super::CachedMirrorRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        owner.blobs.clone(),
+    )
+    .unwrap();
+    wait_cached_progress(&owner, room, |progress| {
+        progress.enabled && progress.complete
+    })
+    .await;
+    let before = owner.app.store().mirror_room_progress(room).unwrap();
+    let interest = owner
+        .app
+        .store()
+        .mirror_interest_observation(room, reference.content_id)
+        .unwrap()
+        .unwrap();
+    let topic =
+        hub_core::room_scope::derive_room_scope_id(&authoring::channel_scope(room, channel))
+            .unwrap();
+    let mut missing = hub_store::RoomScopedIndexDelta::for_room(room);
+    missing.delete(
+        hub_store::RoomScopedIndexTable::AttachmentRefs,
+        &hub_store::attachment_refs_key(topic, reference.origin_operation_id, sent.operation_id),
+    );
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&missing)
+        .unwrap();
+    // No signed message deletion or payload change exists. The current index
+    // fence may be valid while this derived projection row is incomplete.
+    wait_cached_progress(&owner, room, |progress| {
+        progress.epoch > before.epoch && progress.complete
+    })
+    .await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .mirror_interest_observation(room, reference.content_id)
+            .unwrap(),
+        Some(interest)
+    );
+    let blob = hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
+    assert!(
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .owners(blob, 10)
+            .unwrap()
+            .iter()
+            .any(|owner| owner.kind
+                == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(reference.content_id))
+    );
+}
