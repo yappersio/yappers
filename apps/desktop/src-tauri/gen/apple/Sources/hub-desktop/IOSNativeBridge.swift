@@ -213,14 +213,16 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void) {
-    defer { completionHandler() }
-    guard let token = response.notification.request.content.userInfo["hubReceipt"] as? String,
-      let index = receipts.firstIndex(where: { $0["token"] as? String == token }) else { return }
-    let receipt = receipts.remove(at: index)
-    if (receipt["expires"] as? TimeInterval ?? 0) > Date().timeIntervalSince1970 {
-      pendingClicks.append(receipt)
-      pendingClicks = Array(pendingClicks.suffix(8))
-      webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:notification-click'))")
+    DispatchQueue.main.async {
+      defer { completionHandler() }
+      guard let token = response.notification.request.content.userInfo["hubReceipt"] as? String,
+        let index = self.receipts.firstIndex(where: { $0["token"] as? String == token }) else { return }
+      let receipt = self.receipts.remove(at: index)
+      if (receipt["expires"] as? TimeInterval ?? 0) > Date().timeIntervalSince1970 {
+        self.pendingClicks.append(receipt)
+        self.pendingClicks = Array(self.pendingClicks.suffix(8))
+        self.webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:notification-click'))")
+      }
     }
   }
 
@@ -240,7 +242,7 @@ private final class IOSFileEngine {
   private let root: URL
   private var requests = Set<String>()
   private var sharing = false
-  init(cachePath: String) { root = URL(fileURLWithPath: cachePath).appendingPathComponent("mobile-exports").standardizedFileURL }
+  init(cachePath: String) { root = URL(fileURLWithPath: cachePath).appendingPathComponent("mobile-exports").resolvingSymlinksInPath().standardizedFileURL }
 
   func handle(_ method: String, args: [String: Any], reply: @escaping ([String: Any]) -> Void) {
     switch method {
