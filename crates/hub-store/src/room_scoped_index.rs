@@ -1030,6 +1030,9 @@ pub(crate) fn apply_index_delta_in_write(
     write: &redb::WriteTransaction,
     delta: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
+    if !delta.is_empty() {
+        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(write)?;
+    }
     // A bounded batch may replace a retained record with its stub. Only that
     // same-write replacement keeps the derived summary when the record goes.
     let stubbed: std::collections::BTreeSet<&[u8]> = delta

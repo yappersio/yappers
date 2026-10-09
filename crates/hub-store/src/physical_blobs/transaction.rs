@@ -760,7 +760,7 @@ pub(crate) fn renew_lease_in_write(
     Ok((lease, PhysicalBlobApply::Updated))
 }
 
-pub(super) fn read_record(
+pub(crate) fn read_record(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: PhysicalBlobKey,
 ) -> Result<Option<PhysicalBlobRecord>, PhysicalBlobStoreError> {

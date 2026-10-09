@@ -63,7 +63,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 108;
+pub const CURRENT_SCHEMA_VERSION: u64 = 109;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -82,7 +82,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 33] = [
+static MIGRATIONS: [Migration; 34] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -461,6 +461,15 @@ static MIGRATIONS: [Migration; 33] = [
             write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
             crate::mirror_bookkeeping::initialize_in_write(write)
         },
+    },
+    //109: bounded guard metadata only. Old108 had no guarded producer.
+    // Preserve epochs/interests/custody and existing valid fence bytes; poison
+    // malformed fence without resetting it or refusing ordinary startup.
+    Migration {
+        from: 108,
+        added_tables: &[],
+        removed_tables: &[],
+        apply: crate::mirror_bookkeeping::custody_guard::initialize_fence_upgrade_in_write,
     },
 ];
 

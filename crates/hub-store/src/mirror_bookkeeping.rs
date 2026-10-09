@@ -60,6 +60,10 @@ pub enum MirrorBookkeepingError {
     Physical(#[from] PhysicalBlobStoreError),
     #[error("mirror bookkeeping row is corrupt")]
     Corrupt,
+    #[error("mirror custody source changed")]
+    SourceChanged,
+    #[error("mirror custody evidence exceeds the existing authority-evidence bound")]
+    EvidenceLimit,
     #[error("mirror bookkeeping epoch or expected value changed")]
     Conflict,
     #[error("mirror bookkeeping epoch is exhausted")]
@@ -172,6 +176,30 @@ impl Store {
     ) -> Result<(), MirrorBookkeepingError> {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         durable(&mut write)?;
+        self.change_mirror_progress_in_write(&write, room, epoch, expected, next, finish)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
+    fn finish_mirror_reconcile_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<ScopedAttachmentReferenceCursor>,
+    ) -> Result<(), MirrorBookkeepingError> {
+        self.change_mirror_progress_in_write(write, room, epoch, expected, expected, true)
+    }
+
+    fn change_mirror_progress_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<ScopedAttachmentReferenceCursor>,
+        next: Option<ScopedAttachmentReferenceCursor>,
+        finish: bool,
+    ) -> Result<(), MirrorBookkeepingError> {
         {
             let mut states = write
                 .open_table(schema::MIRROR_ROOM_PROGRESS)
@@ -193,7 +221,6 @@ impl Store {
             pending_transition(&mut states, was_pending, row.pending())?;
             put_state(&mut states, room, &row)?;
         }
-        write.commit().map_err(StoreError::from)?;
         Ok(())
     }
 
@@ -206,11 +233,24 @@ impl Store {
         expected: Option<MirrorInterestObservation>,
         binding: MirrorContentBinding,
     ) -> Result<(), MirrorBookkeepingError> {
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        durable(&mut write)?;
+        self.put_mirror_interest_in_write(&write, room, epoch, expected, binding)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
+    fn put_mirror_interest_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<MirrorInterestObservation>,
+        binding: MirrorContentBinding,
+    ) -> Result<(), MirrorBookkeepingError> {
         if binding.exact_bytes == 0 {
             return Err(MirrorBookkeepingError::Conflict);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
         {
             let states = write
                 .open_table(schema::MIRROR_ROOM_PROGRESS)
@@ -269,7 +309,6 @@ impl Store {
                 .insert(reverse.as_slice(), encode(&reverse, &row)?.as_slice())
                 .map_err(StoreError::from)?;
         }
-        write.commit().map_err(StoreError::from)?;
         Ok(())
     }
 
@@ -428,6 +467,8 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
     let zero = encode(CONTROL, &0u64)
         .map_err(|_| StoreError::Corrupt("mirror control encoding failed"))?;
     states.insert(CONTROL, zero.as_slice())?;
+    drop(states);
+    custody_guard::initialize_fence_upgrade_in_write(write)?;
     Ok(())
 }
 fn validate_interest(row: &InterestRow) -> Result<(), MirrorBookkeepingError> {
@@ -598,5 +639,8 @@ fn durable(write: &mut redb::WriteTransaction) -> Result<(), MirrorBookkeepingEr
     write.set_quick_repair(true);
     Ok(())
 }
+pub(crate) mod custody_guard;
+pub use custody_guard::{MirrorCustodySourceSnapshot, MirrorSourceTarget};
+
 #[cfg(test)]
 mod tests;
