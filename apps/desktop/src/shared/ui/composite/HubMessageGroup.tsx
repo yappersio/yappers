@@ -9,6 +9,9 @@ import { createContext, useId, useMemo, type ReactNode } from "react";
 
 import { userTextLang } from "../../theme/userTextLang";
 import { HubAvatar } from "../primitive/HubAvatar";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileMessageGroupBody } from "../../../mobile/MobileMessageGroupBody";
+import { MobileChatGroup } from "../../../mobile/MobileChatMessages";
 
 export interface MessageAuthor {
   name: string;
@@ -55,6 +58,10 @@ export function HubMessageGroup({
   const authorId = useId();
   const timeId = useId();
   const ids = useMemo(() => ({ authorId, timeId }), [authorId, timeId]);
+  if (isMobileRuntime()) return <MobileChatGroup author={author} time={time} own={own} onOpenAuthor={onOpenAuthor}
+    headerId={headerId} authorId={authorId} timeId={timeId}>
+    <MessageGroupContext.Provider value={ids}><MobileMessageGroupBody>{children}</MobileMessageGroupBody></MessageGroupContext.Provider>
+  </MobileChatGroup>;
   return (
     <div
       role="group"
@@ -129,7 +136,7 @@ export function HubMessageGroup({
       <div data-scope="message-group" data-part="rows"
         className="hub-has-scope hub-scope-message-group hub-has-part hub-part-rows"
       >
-        <MessageGroupContext.Provider value={ids}>{children}</MessageGroupContext.Provider>
+        <MessageGroupContext.Provider value={ids}>{isMobileRuntime() ? <MobileMessageGroupBody>{children}</MobileMessageGroupBody> : children}</MessageGroupContext.Provider>
       </div>
     </div>
   );

@@ -229,6 +229,7 @@ impl DesktopState {
             self.app.lock_pending_account_restore();
             self.begin_network_generation();
         }
+        self.app.close_app_password_root();
         self.app_lock.set_locked(true);
         self.app_lock_status()
     }

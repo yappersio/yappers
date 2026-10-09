@@ -74,6 +74,9 @@ import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
+import { MobileVoiceView } from "../../mobile/MobileVoiceView";
+import { StreamStage } from "../screenShare/StreamStage";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
@@ -757,14 +760,15 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channel !== null && channel.channelType === "voice") {
-    stage = active ? (
+    stage = active ? (isMobileRuntime() ? <MobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
+      channelName={channel.name} onInvite={canInvite ? openInvite : null} renderStream={streamName => <StreamStage name={streamName}/>}/> : (
       <ScopedVoiceStage
         accountId={accountId}
         spaceId={spaceId}
         channelId={channel.channelId}
         onInvite={canInvite ? openInvite : null}
       />
-    ) : null;
+    )) : null;
   } else if (textChannel !== null) {
     // A reply's quoted line jumps to the message it answers through this scene's jump (T20).
     stage = (

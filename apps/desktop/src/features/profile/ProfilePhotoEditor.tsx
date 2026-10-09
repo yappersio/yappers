@@ -35,6 +35,7 @@ export function ProfilePhotoEditor({
   blockedReason = null,
   offline = false,
   deferred = false,
+  compact = false,
   hint,
   onChange,
 }: {
@@ -52,11 +53,13 @@ export function ProfilePhotoEditor({
    * says so, removing needs no question (nothing saved is lost), and no avatar is drawn here.
    */
   deferred?: boolean;
+  /** Mobile settings places the one avatar in its header; keep these same photo actions inline. */
+  compact?: boolean;
   /** The status line while nothing has happened. */
   hint: string;
   onChange(change: ProfilePhotoChange): Promise<ProfilePhotoOutcome>;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const text = messages.photos;
   const confirm = useConfirm();
   const [file, setFile] = useState<File | null>(null);
@@ -115,7 +118,7 @@ export function ProfilePhotoEditor({
       className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-actions"
     >
       <HubFileTrigger
-        label={hasPhoto ? text.change : text.choose}
+        label={compact ? (locale === "tr" ? "Değiştir" : "Change") : hasPhoto ? text.change : text.choose}
         icon={<ImagePlus aria-hidden="true" size={14} />}
         size="sm"
         accept={PHOTO_ACCEPT}
@@ -125,7 +128,7 @@ export function ProfilePhotoEditor({
       {hasPhoto && (
         <HubButton type="button" variant="quiet" size="sm" disabled={blocked} onClick={() => void requestRemove()}>
           <Trash2 aria-hidden="true" size={14} />
-          {text.remove}
+          {compact ? (locale === "tr" ? "Kaldır" : "Remove") : text.remove}
         </HubButton>
       )}
     </div>
@@ -143,15 +146,16 @@ export function ProfilePhotoEditor({
     />
   );
 
-  if (deferred) {
+  if (deferred || compact) {
     return (
       <div data-scope="profile-photo" data-part="root" data-layout="inline" role="group" aria-label={text.profileLabel}
         className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-root"
       >
         {actions}
-        <HubVisuallyHidden>
+        {deferred ? <HubVisuallyHidden>
           <span role={line.tone === "danger" ? "alert" : "status"}>{line.text}</span>
-        </HubVisuallyHidden>
+        </HubVisuallyHidden> : (status !== null || blocked || offline) && <p
+          className="hub-scope-profile-photo hub-part-message" role={line.tone === "danger" ? "alert" : "status"}>{line.text}</p>}
         {dialog}
       </div>
     );

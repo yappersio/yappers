@@ -1,0 +1,14 @@
+@layer hub.a11y {
+  .mobile-shell:has(.mobile-activity-filters) .mobile-stage-content { flex-direction: column; }
+  .mobile-activity-summary { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--hub-space-2); padding: var(--hub-space-3) var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
+  .mobile-activity-filters { flex: none; padding: var(--hub-space-2) var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
+  .mobile-activity-filters .hub-scope-disclosure.hub-part-trigger { min-block-size: 48px; inline-size: 100%; }
+  .mobile-activity-filters .hub-scope-activity-filters.hub-part-root { padding: var(--hub-space-2) 0; }
+  .mobile-activity-filters .hub-scope-activity-filters.hub-part-fields { display: grid; gap: var(--hub-space-3); }
+  .mobile-activity-filters .hub-scope-activity-filters.hub-part-fields > * { min-inline-size: 0; inline-size: 100%; }
+  .mobile-shell .activity-route { flex: none; inline-size: 100%; min-inline-size: 0; }
+  .mobile-shell .activity-route-pagination { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); }
+  .mobile-shell .activity-route-pager { display: flex; flex: 1; gap: var(--hub-space-2); }
+  .mobile-shell .activity-route-pager > button { flex: 1; min-block-size: 48px; }
+  .hub-exp-relay .mobile-activity-filters .hub-scope-disclosure.hub-part-trigger { font-family: var(--hub-font-display); text-transform: uppercase; }
+}

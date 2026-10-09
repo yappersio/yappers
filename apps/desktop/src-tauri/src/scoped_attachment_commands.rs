@@ -118,7 +118,32 @@ pub async fn scoped_export_attachment(
             .map_err(Into::into);
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        let picked = state.pick_received_attachment_destination(
+            crate::state::attachment_thumbnails::StoredAttachmentThumbnailTarget::SpaceChannel {
+                space_id: space_id.clone(), channel_id: channel_id.clone(), create_operation_id: create_operation_id.clone(), origin_operation_id: origin_operation_id.clone(),
+            }, expected_metadata, async { crate::received_file_safety::mobile_export_destination(&app).map(Some) },
+        ).await?;
+        let Some((context, folder)) = picked else {
+            return Ok(None);
+        };
+        let result = state
+            .scoped_export_attachment_with_context(
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                folder.clone(),
+                Some(context),
+            )
+            .await;
+        if result.is_err() {
+            let _ = std::fs::remove_dir(&folder);
+        }
+        return result.map(Some).map_err(Into::into);
+    }
+    #[cfg(target_os = "ios")]
     {
         let _ = (
             space_id,

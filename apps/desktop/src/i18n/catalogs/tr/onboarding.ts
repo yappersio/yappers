@@ -17,6 +17,9 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   experienceSubtitle:
     "Aynı Hub'ı görmenin altı yolu. Bunu istediğin zaman Ayarlar'dan değiştirebilirsin.",
   continue: "Devam et",
+  mobilePasswordLead: "Bu platformda cihazın anahtarlarını korumak için parola gerekir.",
+  mobilePasswordLater:
+    "Bu parolayı Ayarlar'dan yönetmek için yerel güvenli depolama desteği gerekir.",
   welcomeTitle: "Hub'a hoş geldin",
   welcomeLead: "Yeni bir hesap başlat ya da zaten olan hesabını bu cihaza getir.",
   backToExperience: "Deneyimlere dön",

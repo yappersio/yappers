@@ -9,6 +9,7 @@ import type {
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { ScopedSpaceSettingsSections } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -80,6 +81,7 @@ export function ScopedSpaceSettingsPanel({
   return (
     <HubSheet
       presentation="overlay"
+      modal={isMobileRuntime()}
       open
       onClose={onClose}
       title={messages.scopedSpaces.settingsPanelTitle}

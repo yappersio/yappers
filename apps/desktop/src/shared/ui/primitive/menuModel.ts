@@ -9,6 +9,8 @@ import { typeaheadStep, type Typeahead } from "../overlay/selectModel";
 
 /** A command. The existing item contract; `kind` may be left out. */
 export interface HubMenuItem {
+  /** Optional touch shortcuts; desktop keeps the same action list. */
+  quickActions?: readonly { id: string; label: string; icon: ReactNode; onSelect(): void | Promise<void> }[];
   kind?: "item";
   id: string;
   label: string;

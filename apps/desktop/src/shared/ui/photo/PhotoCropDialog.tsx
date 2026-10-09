@@ -19,6 +19,8 @@ import { MAX_ZOOM, MIN_ZOOM, type CropWindow } from "./cropModel";
 import { PhotoCropper } from "./PhotoCropper";
 import { canvasPhotoEncoder, cropHasTransparency } from "./photoCanvas";
 import { encodePhoto, type EncodedPhoto, type PhotoSpec } from "./photoEncoding";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import "../../../mobile/MobilePhotoCrop.css";
 import { readPhoto, type PhotoReadError, type PhotoSource } from "./photoSource";
 
 /** The file types the picker offers; the header sniff in `readPhoto` decides what really opens. */
@@ -129,6 +131,14 @@ export function PhotoCropDialog({
     return outcome.message === null ? undefined : { ok: false, message: outcome.message };
   }
 
+  const mobile = isMobileRuntime();
+  const choosePicture = <HubFileTrigger
+    label={text.chooseAnother}
+    icon={<ImagePlus aria-hidden="true" size={16} />}
+    variant="quiet"
+    accept={PHOTO_ACCEPT}
+    onFiles={(files) => { const next = files[0]; if (next !== undefined) onFileChange(next); }}
+  />;
   return (
     <HubFormDialog
       open={open}
@@ -136,25 +146,16 @@ export function PhotoCropDialog({
       title={title}
       description={description}
       size="md"
+      contentProps={mobile ? { "data-mobile-photo-page": "" } : undefined}
       submitLabel={applyLabel}
       submitDisabled={state.kind !== "ready"}
       onSubmit={submit}
-      secondaryActions={
-        <HubFileTrigger
-          label={text.chooseAnother}
-          icon={<ImagePlus aria-hidden="true" size={16} />}
-          variant="quiet"
-          accept={PHOTO_ACCEPT}
-          onFiles={(files) => {
-            const next = files[0];
-            if (next !== undefined) onFileChange(next);
-          }}
-        />
-      }
+      secondaryActions={mobile ? undefined : choosePicture}
     >
       <div data-scope="photo-crop" data-part="root" data-state={state.kind}
         className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-root"
       >
+        {mobile && <div className="mobile-photo-change">{choosePicture}</div>}
         {notice !== undefined && notice !== null && (
           <div data-scope="photo-crop" data-part="notice"
             className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-notice"

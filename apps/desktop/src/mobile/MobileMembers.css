@@ -1,0 +1,32 @@
+@layer hub.a11y {
+  .mobile-members-panel { display: flex; flex-direction: column; flex: 1; block-size: auto; min-block-size: 0; min-inline-size: 0; padding: 8px 12px; color: var(--hub-text-body); }
+  .mobile-context-body:has(.mobile-members-panel),
+  .mobile-context-body [data-mobile-host="context"]:has(.mobile-members-panel),
+  .mobile-context-body [data-mobile-retained-region="context"]:has(.mobile-members-panel) { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; }
+  .mobile-members-tools { flex: none; display: flex; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
+  .mobile-members-tools > .hub-scope-search-field.hub-part-root { flex: 1; min-inline-size: 0; }
+  .mobile-members-scroll { flex: 1; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+  .mobile-members-heading { display: flex; align-items: center; gap: 8px; min-block-size: 40px; margin: 0; font: 600 12px/16px var(--hub-font-ui); color: var(--hub-text-secondary); text-transform: none; letter-spacing: normal; overflow-wrap: anywhere; }
+  .mobile-members-heading > span { font: var(--mobile-caption); color: var(--hub-text-tertiary); }
+  .mobile-member-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; min-block-size: 80px; block-size: auto; min-inline-size: 0; padding: 8px 0; }
+  .mobile-member-avatar { display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }
+  .mobile-member-primary { position: relative; display: block; min-block-size: 24px; inline-size: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: start; }
+  .mobile-member-primary::after { content: ""; position: absolute; inset: -12px 0; }
+  .mobile-member-row:is(:active, [data-actions-open]), .mobile-member-row:has([data-mobile-pressed]) { background: var(--hub-surface-pressed); }
+  .mobile-member-copy { display: grid; gap: 4px; min-inline-size: 0; }
+  .mobile-member-name { min-inline-size: 0; font: 600 16px/24px var(--hub-font-ui); white-space: normal; overflow-wrap: anywhere; text-transform: none; letter-spacing: normal; }
+  .mobile-member-role-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-inline-size: 0; }
+  .mobile-member-role { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: var(--hub-radius-badge); background: var(--hub-surface-sunken); font: var(--mobile-caption); color: var(--hub-text-secondary); white-space: normal; overflow-wrap: anywhere; }
+  .mobile-member-more-slot { position: relative; display: inline-block; inline-size: 28px; block-size: 20px; }
+  .mobile-member-role-more { position: absolute; inset-inline-start: -10px; inset-block-start: -14px; display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }
+  .mobile-member-role-more .mobile-member-role { white-space: nowrap; }
+  .mobile-members-empty { font: var(--mobile-body); margin: 16px 0; color: var(--hub-text-secondary); }
+  .mobile-members-loading { display: grid; gap: 32px; padding: 24px 0; }
+  .mobile-selection-sheet:has(.mobile-member-roles) > header { flex: none; }
+  .mobile-member-roles { flex: 1 1 auto; min-block-size: 0; margin: 0; padding: 12px; list-style: none; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+  .mobile-member-roles li { min-block-size: 48px; padding: 12px 0; font: var(--mobile-body); overflow-wrap: anywhere; }
+  .mobile-banned-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-block-size: 80px; padding-block: 8px; }
+  .mobile-banned-row > span { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }
+  .mobile-banned-row .hub-scope-button.hub-part-root { min-block-size: 48px; max-inline-size: 120px; }
+  .mobile-banned-row [role="alert"] { font: var(--mobile-caption); color: var(--hub-danger-ink); }
+}

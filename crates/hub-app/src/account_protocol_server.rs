@@ -117,11 +117,17 @@ impl AccountProtocolServer {
         app: &Arc<HubApp>,
         account_id: AccountId,
     ) -> Result<AccountRecoveryContext, AccountProtocolServerError> {
-        let root = app
-            .store()
-            .vault()
-            .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
-            .await?;
+        let root = if let Some(root) = app
+            .app_password_open_root(account_id)
+            .map_err(AccountProtocolServerError::AppPassword)?
+        {
+            root
+        } else {
+            app.store()
+                .vault()
+                .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
+                .await?
+        };
         if root.root().account_id() != account_id {
             return Err(AccountProtocolServerError::RecoveryRootMismatch);
         }
@@ -568,6 +574,8 @@ pub enum AccountProtocolServerError {
     TestBindFailure,
     #[error(transparent)]
     DeviceUnlock(#[from] LocalDeviceUnlockError),
+    #[error(transparent)]
+    AppPassword(#[from] crate::AppPasswordError),
     #[error(transparent)]
     VaultAccess(#[from] hub_store::VaultAccessError),
     #[error(transparent)]

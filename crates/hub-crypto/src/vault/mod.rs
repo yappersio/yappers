@@ -3,6 +3,7 @@
 //! Persistence is owned by `hub-store`; this module owns record validation,
 //! protection, unlock throttling state, and secret lifetimes.
 
+mod android_keystore;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_keychain;
 mod operations;
@@ -15,6 +16,8 @@ mod verifier;
 #[cfg(target_os = "linux")]
 mod linux_secret_service;
 
+#[cfg(test)]
+mod android_tests;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +42,9 @@ mod dpapi {
     }
 }
 
+pub use android_keystore::{
+    AndroidDekStore, AndroidWrappedDek, android_keystore_alias, install_android_dek_store,
+};
 pub use operations::{PendingPlatformVaultRecord, PreparedPlatformVaultRecord};
 pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 pub use types::{

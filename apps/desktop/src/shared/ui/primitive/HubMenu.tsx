@@ -1,3 +1,5 @@
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileMenu, MobileContextMenu, MobileMenuSheet } from "../../../mobile/MobileMenu";
 // Menu and ContextMenu (design-system 6.26, APG menu and menu button). The
 // existing item contract stays (`id`, `label`, `icon`, `disabled`,
 // `onSelect`, where a returned promise keeps the menu open with the item
@@ -38,6 +40,7 @@ import {
   type KeyboardEventHandler,
   type MouseEvent,
   type MouseEventHandler,
+  type PointerEventHandler,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -115,6 +118,10 @@ export interface HubContextMenuTargetProps {
   "aria-haspopup"?: "menu";
   "aria-expanded"?: boolean;
   "aria-controls"?: string;
+  onPointerDown?: PointerEventHandler<HTMLElement>;
+  onPointerMove?: PointerEventHandler<HTMLElement>;
+  onPointerUp?: PointerEventHandler<HTMLElement>;
+  onPointerCancel?: PointerEventHandler<HTMLElement>;
   onContextMenu?: MouseEventHandler<HTMLElement>;
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
 }
@@ -790,7 +797,7 @@ function requiredCustomTrigger(
 }
 
 /** A menu button: the trigger and its menu. */
-export function HubMenu({
+function DesktopHubMenu({
   label,
   items,
   trigger: triggerKind,
@@ -919,8 +926,22 @@ function MenuButton({
 const CONTEXT_FOCUSABLE =
   'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+/** Platform dispatch leaves the desktop menu tree and static gallery specimens intact. */
+export function HubMenu(props: Parameters<typeof DesktopHubMenu>[0]) {
+  return isMobileRuntime() && props.portal !== false ? <MobileMenu {...props} /> : <DesktopHubMenu {...props} />;
+}
+
+export function HubContextMenu(props: Parameters<typeof DesktopHubContextMenu>[0]) {
+  return isMobileRuntime() ? <MobileContextMenu {...props} /> : <DesktopHubContextMenu {...props} />;
+}
+
+export function HubContextMenuLayer(props: Parameters<typeof DesktopHubContextMenuLayer>[0]) {
+  if (isMobileRuntime()) return <MobileMenuSheet id={props.id} label={props.label} items={props.items} onClose={props.onClose} opener={props.anchor ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)} focusFallback={props.focusFallback} />;
+  return <DesktopHubContextMenuLayer {...props} />;
+}
+
 /** A context menu for one target: right-click, Shift+F10 or the ContextMenu key. */
-export function HubContextMenu({
+function DesktopHubContextMenu({
   label,
   items,
   children,
@@ -1019,7 +1040,7 @@ export function HubContextMenu({
  * highlighted) or at an element (`anchor`: keyboard opens, first row
  * highlighted). Unmount it to close; `onClose` asks the owner to.
  */
-export function HubContextMenuLayer({
+function DesktopHubContextMenuLayer({
   id,
   label,
   items,

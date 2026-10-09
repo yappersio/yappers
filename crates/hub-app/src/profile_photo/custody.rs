@@ -1,5 +1,56 @@
 use super::*;
 
+fn photo_io<T>(operation: &'static str, result: std::io::Result<T>) -> std::io::Result<T> {
+    result.inspect_err(|error| log_photo_io(operation, error))
+}
+
+fn log_photo_io(operation: &'static str, error: &std::io::Error) {
+    tracing::warn!(operation, kind = ?error.kind(), errno = error.raw_os_error(), "profile photo filesystem operation failed");
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::{CString, c_char, c_int};
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(
+                priority: c_int,
+                tag: *const c_char,
+                text: *const c_char,
+            ) -> c_int;
+        }
+        // Only static stage names and public errno/kind values enter logcat.
+        let text = format!(
+            "category=photo_io operation={operation} io_kind={:?} errno={:?}",
+            error.kind(),
+            error.raw_os_error()
+        );
+        let (Ok(tag), Ok(text)) = (CString::new("YappersProfile"), CString::new(text)) else {
+            return;
+        };
+        // SAFETY: android/log.h declares this synchronous string-writing API.
+        // Both NUL-terminated CStrings remain alive throughout the call.
+        unsafe {
+            let _ = __android_log_write(5, tag.as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+/// Android denies publishing these app-data photos with hard links. The
+/// existing tempfile implementation uses an atomic rename with NOREPLACE
+/// through rustix's maintained syscall binding, including older Android APIs.
+/// Failure must retain the synced staging bytes: they are owned user content,
+/// not an automatically disposable temporary file.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn persist_staged_noclobber(
+    staging: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    let mut staging = tempfile::TempPath::from_path(staging);
+    staging.disable_cleanup(true);
+    staging
+        .persist_noclobber(destination)
+        .map_err(|failure| failure.error)
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static CACHE_DELETE_FAILURE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
@@ -38,18 +89,27 @@ pub(super) fn owner_lock(app: &HubApp, owner: AccountId) -> Arc<std::sync::Mutex
 
 pub(super) fn mark_owned(app: &HubApp, owner: AccountId) -> Result<(), ProfilePhotoError> {
     let directory = owner_directory(app, owner);
-    std::fs::create_dir_all(&directory)?;
+    photo_io(
+        "owner_directory_create",
+        std::fs::create_dir_all(&directory),
+    )?;
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(directory.join(".owned"))
     {
         Ok(mut marker) => {
-            marker.write_all(b"profile-photo-user-content-v1")?;
-            marker.sync_all()?;
+            photo_io(
+                "owner_marker_write",
+                marker.write_all(b"profile-photo-user-content-v1"),
+            )?;
+            photo_io("owner_marker_sync", marker.sync_all())?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            log_photo_io("owner_marker_open", &error);
+            return Err(error.into());
+        }
     }
     Ok(())
 }
@@ -127,11 +187,16 @@ pub(crate) fn store_photo(
     match read_photo(app, account, &reference) {
         Ok(Some(_)) => return Ok(reference),
         Ok(None) | Err(ProfilePhotoError::Invalid) => {}
-        Err(error) => return Err(error),
+        Err(error) => {
+            if let ProfilePhotoError::Io(io) = &error {
+                log_photo_io("photo_existing_read", io);
+            }
+            return Err(error);
+        }
     }
     let path = photo_path(app, account, &reference);
     let directory = path.parent().ok_or(ProfilePhotoError::Invalid)?;
-    std::fs::create_dir_all(directory)?;
+    photo_io("photo_directory_create", std::fs::create_dir_all(directory))?;
     let mut random = [0_u8; 32];
     OsEntropy.fill(&mut random)?;
     let staging_path = directory.join(format!(
@@ -139,24 +204,42 @@ pub(crate) fn store_photo(
         hex(reference.hash.as_bytes()),
         hex(&random)
     ));
-    let mut staging = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging_path)?;
-    staging.write_all(avatar.as_slice())?;
-    staging.sync_all()?;
+    let mut staging = photo_io(
+        "photo_staging_open",
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging_path),
+    )?;
+    photo_io("photo_staging_write", staging.write_all(avatar.as_slice()))?;
+    photo_io("photo_staging_sync_before_publish", staging.sync_all())?;
     // Publish an exclusive directory entry only after all bytes reached durable storage.
-    // Own staging twins are user content. Owner serialization prevents duplicate race twins.
-    match std::fs::hard_link(&staging_path, &path) {
-        Ok(()) => staging.sync_all()?,
+    // Existing owned staging twins remain user content. On Android an atomic
+    // move transfers the same durable bytes into the canonical name; collisions
+    // and all other errors retain staging and never overwrite the destination.
+    #[cfg(target_os = "android")]
+    let publication = persist_staged_noclobber(&staging_path, &path);
+    #[cfg(not(target_os = "android"))]
+    let publication = std::fs::hard_link(&staging_path, &path);
+    match publication {
+        Ok(()) => photo_io("photo_staging_sync_after_publish", staging.sync_all())?,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             // A concurrent writer may have published the same hash. Trust only verified bytes.
             read_photo(app, account, &reference)?.ok_or(ProfilePhotoError::Invalid)?;
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            #[cfg(target_os = "android")]
+            log_photo_io("photo_publish_noclobber", &error);
+            #[cfg(not(target_os = "android"))]
+            log_photo_io("photo_publish_hard_link", &error);
+            return Err(error.into());
+        }
     }
     #[cfg(unix)]
-    std::fs::File::open(directory)?.sync_all()?;
+    photo_io(
+        "photo_publish_directory_sync",
+        photo_io("photo_directory_open", std::fs::File::open(directory))?.sync_all(),
+    )?;
     Ok(reference)
 }
 

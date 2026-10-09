@@ -1,0 +1,9 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .mobile-stage-content :is(.hub-scope-home-hero.hub-part-identity, .mobile-profile-name, .mobile-profile-status) { min-inline-size: 0; }
+  :root[data-mobile-runtime] :is(.mobile-header-title, .mobile-drawer-heading, .hub-scope-space-search.hub-part-header) { min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-space-search.hub-part-header > .hub-part-title { flex: 1; min-inline-size: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-mobile-runtime] .mobile-stage-content .hub-scope-empty-state.hub-part-title { display: block; min-inline-size: 0; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-mobile-runtime] .mobile-stage-content .hub-scope-empty-state.hub-part-root { min-inline-size: 0; max-inline-size: 100%; }
+  :root[data-mobile-runtime] .mobile-stage-content .hub-scope-empty-state.hub-part-description { min-inline-size: 0; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .mobile-profile-name { display: block; inline-size: 100%; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

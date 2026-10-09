@@ -123,6 +123,12 @@ export const lockMessages = {
   // Settings > Privacy > App password.
   settings: {
     groupTitle: "App password",
+    groupDescriptionOffMobile: "Ask for a password when Hub starts. Use Lock now to lock this device.",
+    groupDescriptionOnMobile: "Hub asks for the password when it starts. Use Lock now at any time.",
+    protectsMobile: "The lock keeps other people using this device out of Hub. Device keys remain sealed until you enter the password after a restart. It does not protect a compromised device.",
+    removeDescriptionMobile: "Hub stops asking for a password. This device's keys return to its secure storage.",
+    removeConfirmDescriptionMobile: "Hub will stop asking for a password when it starts or locks. Anyone using this device can open Hub. You can set a new password later.",
+    idleDescriptionMobile: "Lock after this long without interacting with Hub. Kept on this device.",
     groupDescriptionOff:
       "Ask for a password when Hub starts, and lock Hub with the lock button or Ctrl+L.",
     groupDescriptionOn:

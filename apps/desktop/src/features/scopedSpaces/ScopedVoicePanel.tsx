@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import {
@@ -455,6 +456,7 @@ export function ScopedVoicePanel({
                 size="xs"
                 data-voice-part="media-retry"
                 busy={pending === "devices"}
+                disabled={isMobileRuntime() && voice.mediaError === "unsupported"}
                 onClick={onRetryMedia}
               >
                 {text.retryMedia}

@@ -34,6 +34,8 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubStepper, type HubStepperStep } from "../../shared/ui/primitive/HubStepper";
 import { KeptThrough } from "./visual/OnboardingStage";
 import { anatomyProps } from "../../shared/ui/anatomy";
+import { useMobileLayer } from "../../mobile/useMobileLayer";
+import "../../mobile/MobileOnboarding.css";
 
 /** Which way this device joins (design-system 10.13: Import and Pair replace Account and Backup). */
 export type OnboardingPath = "create" | "import" | "pair";
@@ -196,6 +198,12 @@ export function OnboardingCard({
   const steps = step === undefined ? null : stepperSteps(path ?? journeyPath, step, copy);
   const number = steps === null ? 0 : steps.findIndex((row) => row.status === "current") + 1;
   const [motion, setMotion] = useState(() => entranceMotion(steps !== null, ghost));
+  useMobileLayer(back !== undefined && !ghost, () => {
+    if (back === undefined || back.disabled) return false;
+    backPending = true;
+    back.onBack();
+    return true;
+  });
 
   // The direction is read once, by the card that mounts after the back control.
   useEffect(() => {

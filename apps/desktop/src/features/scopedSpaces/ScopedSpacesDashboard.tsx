@@ -1,4 +1,6 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileSpacesDashboard.css";
 import { Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -72,6 +74,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   onRetry, onCreate, onJoin, initialSort = "activity" }: ScopedSpacesDashboardProps) {
   const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
+  const mobile = isMobileRuntime();
   const [sort, setSort] = useState<ScopedDashboardSort>(initialSort);
   const eligible = useMemo(() => spaces.filter((space) => space.isMember && !space.archived), [spaces]);
   const switcher = useSwitcherItems({ accountId, spaces: eligible, listStatus: "ready" });
@@ -109,23 +112,27 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   };
   const sortLabels = { activity: text.dashboardSortActivity, name: text.dashboardSortName,
     unread: text.dashboardSortUnread, dock: text.dashboardSortDock };
+  const sortControl = <HubSelect label={text.dashboardSort} labelVisibility="hidden" value={sort} onValueChange={(value) => {
+    if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
+  }} options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
+    placeholder={text.dashboardSortActivity} size={mobile ? "md" : "sm"} />;
 
   return <>
     <NavSlot label={text.railTitle}>
       <ScopedSpacesDashboardNav accountId={accountId} spaces={eligible} voice={voice} loading={loading} />
     </NavSlot>
-    <StageHeaderSlot>
+    {!mobile && <StageHeaderSlot>
       <div data-scope="spaces-dashboard" data-part="header" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-header">
         <h1 data-type="page-title" data-route-focus-fallback="" tabIndex={-1}>{text.dashboardTitle}</h1>
         {/* The select's value says what it sorts by: its name stays for assistive technology only. */}
-        <HubSelect label={text.dashboardSort} labelVisibility="hidden" value={sort} onValueChange={(value) => {
-          if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
-        }} options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
-          placeholder={text.dashboardSortActivity} size="sm" />
+        {sortControl}
       </div>
-    </StageHeaderSlot>
+    </StageHeaderSlot>}
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
       aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
+      {mobile && <div data-scope="spaces-dashboard" data-part="mobile-sort" className="hub-scope-spaces-dashboard hub-part-mobile-sort">
+        <span data-type="caption">{text.dashboardSort}</span>{sortControl}
+      </div>}
       <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
           actions={<HubButton type="button" variant="link" size="sm" icon={<RotateCcw />} onClick={onRetry}>
@@ -137,14 +144,14 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-grid">
         {ordered.map((space) => <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
           contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
-        <li data-scope="spaces-dashboard" data-part="action-cell" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-cell">
+        {!mobile && <li data-scope="spaces-dashboard" data-part="action-cell" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-cell">
           <DashboardActionCard artSeed="create-space">
             <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
           </DashboardActionCard>
           <DashboardActionCard artSeed="join-space">
             <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
           </DashboardActionCard>
-        </li>
+        </li>}
       </ul>
       <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-feedback">
         {voiceError !== null && <span data-type="caption">{text.errorMessage(voiceError)}</span>}

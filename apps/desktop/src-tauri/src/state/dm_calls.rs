@@ -210,6 +210,7 @@ impl DesktopDmCalls {
             return;
         };
         if let Some(devices) = stopped.devices {
+            super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
             devices.shutdown().await;
         }
         drop(media);
@@ -625,6 +626,55 @@ fn parse_call_id(value: &str) -> Result<DmCallId, DesktopStateError> {
 }
 
 impl DesktopState {
+    #[cfg(target_os = "android")]
+    pub(super) async fn android_direct_audio_action(&self, key: u64, action: u8, reset: u64) {
+        let mut media = self.dm_calls.media.lock().await;
+        let Some(call) = media.as_ref().filter(|value| {
+            value
+                .devices
+                .as_ref()
+                .is_some_and(|devices| devices.session_key() == key)
+        }) else {
+            return;
+        };
+        let _operation = self.operations.lock().await;
+        if self
+            .app
+            .dm_calls()
+            .current()
+            .is_none_or(|view| view.call_id != call.call_id || view.owner != call.owner)
+        {
+            return;
+        }
+        if action == 0 {
+            let _ = self
+                .app
+                .dm_calls()
+                .hang_up_for_owner(call.owner, call.call_id);
+            let ended = media.take();
+            drop(_operation);
+            if let Some(ended) = ended {
+                ended.handle.stop();
+                if let Some(devices) = ended.devices {
+                    super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
+                    devices.shutdown().await;
+                }
+            }
+            self.dm_calls.changed();
+            return;
+        }
+        if action == 1 && self.voice.idle_reset() != reset {
+            return;
+        }
+        let muted = action == 1 || !call.handle.is_muted();
+        call.handle.set_muted(muted);
+        if !muted {
+            call.handle.set_deafened(false);
+            self.voice.reset_idle();
+        }
+        self.dm_calls.changed();
+        crate::android_audio::notify_muted(key, muted, action == 1);
+    }
     /// Calls `peer_account_id`, ringing every device of it (see
     /// `dm_calls.rs`'s module doc), and opens the selected devices for the
     /// call. Refused `already_in_call` in a voice channel or another call.
@@ -742,6 +792,13 @@ impl DesktopState {
             })
             .ok_or(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))?;
         call_media.handle.set_muted(muted);
+        if !muted {
+            self.voice.reset_idle();
+        }
+        #[cfg(target_os = "android")]
+        if let Some(devices) = call_media.devices.as_ref() {
+            crate::android_audio::notify_muted(devices.session_key(), muted, false);
+        }
         call_media.handle.set_deafened(deafened);
         self.dm_calls.changed();
         Ok(self.dm_call_state_response(media.as_ref()))
@@ -930,6 +987,7 @@ impl DesktopState {
         {
             owned.handle.stop();
             if let Some(devices) = owned.devices {
+                super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
                 devices.shutdown().await;
             }
             self.dm_calls.changed();
@@ -949,6 +1007,7 @@ impl DesktopState {
         if let Some(previous) = media.take() {
             previous.handle.stop();
             if let Some(devices) = previous.devices {
+                super::scoped_voice::DesktopVoice::end_audio_session(devices.session_key());
                 devices.shutdown().await;
             }
         }
@@ -983,11 +1042,17 @@ impl DesktopState {
         handle: Arc<LiveAudioMediaHandle>,
     ) -> KeptDevices {
         let calls = Arc::downgrade(&self.dm_calls);
-        KeptDevices::open(&self.voice, devices.clone(), handle, move || {
-            if let Some(calls) = calls.upgrade() {
-                calls.changed();
-            }
-        })
+        KeptDevices::open(
+            &self.voice,
+            devices.clone(),
+            handle,
+            crate::voice_audio::VoiceAudioPurpose::Direct,
+            move || {
+                if let Some(calls) = calls.upgrade() {
+                    calls.changed();
+                }
+            },
+        )
         .await
     }
 

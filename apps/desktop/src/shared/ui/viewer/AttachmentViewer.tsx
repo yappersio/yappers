@@ -31,6 +31,8 @@ import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview"
 import { attachmentSavedNotice, revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
 import { AttachmentSafetyNotice } from "./AttachmentSafetyNotice";
 import { useAppearance } from "../../theme/useAppearance";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import "../../../mobile/MobileViewer.css";
 
 /** How a Save went: where it landed (null when the user cancelled the picker), or why not. */
 export type ViewerSaveResult = AttachmentSaveResult;
@@ -46,6 +48,8 @@ export interface AttachmentViewerProps {
    * it the window offers no Save: a picture fetched for a link's embed has no file to export.
    */
   onSave?(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult>;
+  /** Fresh authenticated export to the native handler, never preview bytes. */
+  onSystemOpen?(expected: ExpectedAttachmentMetadata): Promise<void>;
   /** Where focus goes when the opener is gone. */
   focusFallback?(): HTMLElement | null;
 }
@@ -64,6 +68,7 @@ export interface ViewerBodyProps {
   /** Absent when the window offers no Save. */
   onSave?(): void;
   onRetry(): void;
+  onDismiss?(): void;
 }
 
 /** The window's content for the state of the preview. */
@@ -78,6 +83,7 @@ export function ViewerBody({
   onFill,
   onSave,
   onRetry,
+  onDismiss,
 }: ViewerBodyProps): ReactElement {
   const { localeTag, messages } = useI18n();
   const text = messages.viewer;
@@ -143,6 +149,7 @@ export function ViewerBody({
           fileName={fileName}
           onFailed={onUndecodable}
           stopOnHide={content.gif === true}
+          onDismiss={onDismiss}
         />
       );
     case "audio":
@@ -158,6 +165,7 @@ export function ViewerBody({
           onFailed={onUndecodable}
           filled={filled}
           onFill={onFill}
+          onDismiss={onDismiss}
         />
       );
     case "other":
@@ -203,6 +211,7 @@ export function AttachmentViewer({
   onClose,
   source,
   onSave,
+  onSystemOpen,
   focusFallback,
   received = true,
 }: AttachmentViewerProps) {
@@ -259,9 +268,26 @@ export function AttachmentViewer({
     busy.current = false;
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
-      setNote({ tone: "positive", text: attachmentSavedNotice(text.saved(result.destination), text.safety.trust, received) });
+      setNote({ tone: "positive", text: attachmentSavedNotice(isMobileRuntime() ? text.mobileSaved : text.saved(result.destination), text.safety.trust, received) });
       setSavedDestination(result.destination);
     }
+  }
+
+  async function openSystem() {
+    if (busy.current || !onSystemOpen || !target.isCurrent()) return;
+    busy.current = true;
+    const mine = ++generation.current;
+    setSaving(true); setNote(null);
+    const result = await saveAttachmentSafely({ source, confirm, target, previewUnavailable: true,
+      text: { ...text.safety, saveTitle: text.openSystemTitle, confirmSave: text.openSystem },
+      save: async (expected) => {
+        try { await onSystemOpen(expected); return { ok: true, destination: null }; }
+        catch { return { ok: false, message: text.openSystemFailed }; }
+      },
+    });
+    if (mine !== generation.current) return;
+    busy.current = false; setSaving(false);
+    if (!result.ok) setNote({ tone: "danger", text: result.message });
   }
 
   const size = formatBytes(source.sizeBytes, localeTag, messages.common.units);
@@ -283,9 +309,12 @@ export function AttachmentViewer({
       description={<>{text.meta(text.kinds[info.icon], size)}<AttachmentSafetyNotice fileName={source.fileName} safety={safety} /></>}
       size="xl"
       closeLabel={messages.common.close}
-      draggable
+      draggable={!isMobileRuntime()}
       headerActions={
-        onSave === undefined ? undefined : (<>
+        onSave === undefined && onSystemOpen === undefined ? undefined : (<>
+          {isMobileRuntime() && onSystemOpen !== undefined && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
+            disabled={!saveable || saving} onClick={() => void openSystem()}>{text.openSystem}</HubButton>}
+          {onSave !== undefined &&
           <HubButton
             variant="secondary"
             size="sm"
@@ -296,8 +325,8 @@ export function AttachmentViewer({
             onClick={() => void save()}
           >
             {text.save}
-          </HubButton>
-          {savedDestination !== null && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
+          </HubButton>}
+          {!isMobileRuntime() && savedDestination !== null && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
             onClick={() => { void revealAttachmentSafely({ source, destination: savedDestination, confirm, text: text.safety, dangerous, target }).then((shown) => { if (shown === false && target.isCurrent()) setNote({ tone: "danger", text: text.safety.revealFailed }); }); }}>
             {text.safety.reveal}
           </HubButton>}
@@ -313,7 +342,7 @@ export function AttachmentViewer({
         )
       }
       focusFallback={focusFallback}
-      contentProps={{ "data-viewer": layoutInfo.kind, "data-filled": filled ? "" : undefined }}
+      contentProps={{ "data-viewer": layoutInfo.kind, "data-mobile-viewer": isMobileRuntime() ? "" : undefined, "data-filled": filled ? "" : undefined }}
     >
       <ViewerBody
         source={source}
@@ -324,6 +353,7 @@ export function AttachmentViewer({
         saving={saving}
         onUndecodable={() => setUndecodable(true)}
         onFill={setFilled}
+        onDismiss={isMobileRuntime() ? onClose : undefined}
         onSave={onSave === undefined ? undefined : () => void save()}
         onRetry={() => {
           setUndecodable(false);

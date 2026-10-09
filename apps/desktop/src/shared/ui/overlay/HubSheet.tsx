@@ -17,6 +17,8 @@ import { anatomyProps } from "../anatomy";
 
 import { FloatingPortal } from "@floating-ui/react";
 import { CloseIcon } from "../icons/HubIcons";
+import { ArrowLeft } from "lucide-react";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
 import {
   createContext,
   useCallback,
@@ -169,7 +171,7 @@ function SheetHeader({
       </div>
       {closeLabel !== undefined && (
         <button type="button" aria-label={closeLabel} data-scope="sheet" data-part="close" onClick={onClose} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-close">
-          <CloseIcon aria-hidden="true" size={18} />
+          {isMobileRuntime() ? <ArrowLeft aria-hidden="true" size={18} /> : <CloseIcon aria-hidden="true" size={18} />}
         </button>
       )}
     </header>

@@ -16,6 +16,8 @@ export const onboardingMessages = {
   experienceTitle: "Pick your experience",
   experienceSubtitle: "Six ways to see the same Hub. You can change this any time in Settings.",
   continue: "Continue",
+  mobilePasswordLead: "A password is required on this platform to protect this device's keys.",
+  mobilePasswordLater: "Managing this password in Settings requires native secure storage support.",
   // Entry (10.13.2).
   welcomeTitle: "Welcome to Hub",
   welcomeLead: "Start a new account, or bring the one you already have to this device.",

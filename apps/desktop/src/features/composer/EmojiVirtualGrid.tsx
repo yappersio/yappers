@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardE
 
 import { EMOJI_COLUMNS } from "./emojiModel";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 const ROW_HEIGHT = 42;
 const VIEWPORT_HEIGHT = 252;
@@ -18,16 +19,16 @@ export interface EmojiGridItem {
 export type EmojiGridMove = { kind: "cell"; index: number } | { kind: "search" };
 
 /** Arrow movement preserves the column in a shorter final row and never leaves a missing cell. */
-export function emojiGridMove(index: number, count: number, key: string): EmojiGridMove | null {
+export function emojiGridMove(index: number, count: number, key: string, columns: number = EMOJI_COLUMNS): EmojiGridMove | null {
   if (count === 0 || index < 0 || index >= count) return null;
   let next = index;
   switch (key) {
     case "ArrowRight": if (index === count - 1) return null; next = index + 1; break;
     case "ArrowLeft": if (index === 0) return null; next = index - 1; break;
-    case "ArrowUp": if (index < EMOJI_COLUMNS) return { kind: "search" }; next = index - EMOJI_COLUMNS; break;
+    case "ArrowUp": if (index < columns) return { kind: "search" }; next = index - columns; break;
     case "ArrowDown": {
-      if (Math.floor(index / EMOJI_COLUMNS) === Math.floor((count - 1) / EMOJI_COLUMNS)) return null;
-      next = Math.min(index + EMOJI_COLUMNS, count - 1);
+      if (Math.floor(index / columns) === Math.floor((count - 1) / columns)) return null;
+      next = Math.min(index + columns, count - 1);
       break;
     }
     case "Home": next = 0; break;
@@ -45,6 +46,16 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   onPick(item: EmojiGridItem): void; onInspect?(item: EmojiGridItem): void;
   onVariants?(item: EmojiGridItem): void; onFocusSearch(): void }) {
   const scroll = useRef<HTMLDivElement | null>(null);
+  const mobile = isMobileRuntime();
+  const rowHeight = mobile ? 52 : ROW_HEIGHT;
+  const [columns, setColumns] = useState(EMOJI_COLUMNS);
+  useLayoutEffect(() => {
+    if (!mobile || !scroll.current) return;
+    const measure = () => setColumns(Math.max(1, Math.min(EMOJI_COLUMNS, Math.floor(scroll.current!.clientWidth / 50))));
+    measure();
+    const observer = new ResizeObserver(measure); observer.observe(scroll.current);
+    return () => observer.disconnect();
+  }, [mobile]);
   const cells = useRef(new Map<string, HTMLButtonElement>());
   const pendingFocus = useRef<string | null>(null);
   const delivered = useRef<number | null>(null);
@@ -54,8 +65,8 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
     const found = items.findIndex((item) => item.key === requested.key);
     return found < 0 ? Math.min(requested.index, Math.max(0, items.length - 1)) : found;
   }, [items, requested]);
-  const rows = Math.ceil(items.length / EMOJI_COLUMNS);
-  const activeRow = Math.floor(activeIndex / EMOJI_COLUMNS);
+  const rows = Math.ceil(items.length / columns);
+  const activeRow = Math.floor(activeIndex / columns);
   const rangeExtractor = useCallback((range: Range) => {
     const window = defaultRangeExtractor(range);
     return activeRow < rows && !window.includes(activeRow)
@@ -64,10 +75,10 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows,
     getScrollElement: () => scroll.current,
-    estimateSize: () => ROW_HEIGHT,
-    getItemKey: (index) => items[index * EMOJI_COLUMNS]?.key ?? index,
+    estimateSize: () => rowHeight,
+    getItemKey: (index) => items[index * columns]?.key ?? index,
     initialRect: { width: 336, height: VIEWPORT_HEIGHT },
-    initialOffset: Math.floor(Math.max(0, items.findIndex((item) => item.key === initialKey)) / EMOJI_COLUMNS) * ROW_HEIGHT,
+    initialOffset: Math.floor(Math.max(0, items.findIndex((item) => item.key === initialKey)) / columns) * rowHeight,
     overscan: 2,
     rangeExtractor,
   });
@@ -77,7 +88,7 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
     if (item === undefined) return;
     pendingFocus.current = item.key;
     setRequested({ key: item.key, index });
-    virtualizer.scrollToIndex(Math.floor(index / EMOJI_COLUMNS), { align: "auto", behavior: "auto" });
+    virtualizer.scrollToIndex(Math.floor(index / columns), { align: "auto", behavior: "auto" });
     const element = cells.current.get(item.key);
     if (element !== undefined) {
       pendingFocus.current = null; element.focus({ preventScroll: true }); onFocusDelivered?.();
@@ -97,14 +108,14 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
     if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && item.hasVariants && onVariants) {
       event.preventDefault(); onVariants(item); return;
     }
-    const move = emojiGridMove(index, items.length, event.key);
+    const move = emojiGridMove(index, items.length, event.key, columns);
     if (move === null) return;
     event.preventDefault();
     if (move.kind === "search") onFocusSearch(); else focusCell(move.index);
   }
 
   return <div ref={scroll} data-scope="emoji-picker" data-part="scroll" role="grid"
-    aria-label={label} aria-rowcount={rows} aria-colcount={EMOJI_COLUMNS}
+    aria-label={label} aria-rowcount={rows} aria-colcount={columns}
     className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-scroll"
   >
     <div data-scope="emoji-picker" data-part="virtual-space"
@@ -113,11 +124,11 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
     >
       {virtualizer.getVirtualItems().map((row) => <div key={row.key} role="row"
         aria-rowindex={row.index + 1} data-scope="emoji-picker" data-part="row"
-        style={{ blockSize: row.size, transform: `translateY(${row.start}px)` }}
+        style={{ blockSize: row.size, transform: `translateY(${row.start}px)`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-row"
       >
-        {items.slice(row.index * EMOJI_COLUMNS, (row.index + 1) * EMOJI_COLUMNS).map((item, column) => {
-          const index = row.index * EMOJI_COLUMNS + column;
+        {items.slice(row.index * columns, (row.index + 1) * columns).map((item, column) => {
+          const index = row.index * columns + column;
           return <div key={item.key} role="gridcell" aria-colindex={column + 1}
             data-scope="emoji-picker" data-part="cell"
             className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-cell"

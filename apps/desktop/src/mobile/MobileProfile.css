@@ -1,0 +1,36 @@
+@layer hub.a11y {
+  .mobile-shell .settings-route:has(.mobile-profile-header),
+  .mobile-shell .settings-page:has(.mobile-profile-header) { padding: 0; }
+  .mobile-shell .settings-page:has(.mobile-profile-header) > .hub-part-header { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  .mobile-shell .hub-scope-settings-profile.hub-part-layout:has(.mobile-profile-header) { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  .mobile-shell .hub-scope-settings-profile.hub-part-preview:has(.mobile-profile-header) { position: static; margin: 0; padding: 0; inline-size: 100%; border: 0; border-radius: 0; background: transparent; }
+  .mobile-profile-header { margin: 16px; inline-size: calc(100% - 32px); background: var(--hub-surface-content-muted); border: 1px solid var(--hub-border-quiet); overflow: hidden; }
+  .mobile-profile-banner { block-size: 128px; overflow: hidden; }
+  .mobile-shell .settings-page .mobile-profile-banner .hub-scope-profile-banner.hub-part-root { display: block; inline-size: 100%; block-size: 128px; min-block-size: 0; margin: 0; padding: 0; }
+  .mobile-profile-photo-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: center; gap: 16px; padding: 16px; }
+  .mobile-profile-photo-row > .hub-scope-avatar.hub-part-root { position: relative; justify-self: center; inline-size: min(128px,100%); block-size: auto; aspect-ratio: 1; border: 0; outline: 0; box-shadow: none; background: transparent; }
+  .mobile-profile-photo-row > .hub-scope-avatar.hub-part-root::before,
+  .mobile-profile-photo-row > .hub-scope-avatar.hub-part-root::after { display: none; }
+  .mobile-profile-name { display: block; margin: 0; padding: 0 16px 16px; font: 650 20px/26px var(--hub-font-display); overflow-wrap: anywhere; }
+  .mobile-profile-status { margin: -8px 16px 16px; color: var(--hub-text-secondary); font-size: 14px; line-height: 20px; }
+  .mobile-profile-about { margin: 0; padding: 0 16px 16px; }
+  .mobile-profile-about dt { margin-block-end: 4px; color: var(--hub-text-secondary); font-size: 12px; line-height: 18px; }
+  .mobile-profile-about dd { margin: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .mobile-profile-photo-actions { min-inline-size: 0; inline-size: 100%; justify-self: end; }
+  .mobile-profile-photo-actions .hub-scope-profile-photo.hub-part-root { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  .mobile-profile-photo-actions .hub-scope-profile-photo.hub-part-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .mobile-profile-photo-actions .hub-scope-profile-photo.hub-part-actions > * { inline-size: min(140px,100%); }
+  .mobile-profile-photo-actions .hub-scope-profile-photo.hub-part-actions button { inline-size: min(140px,100%); min-block-size: 48px; padding-inline: 8px; font-size: 14px; }
+  .mobile-profile-photo-actions .hub-scope-profile-photo.hub-part-message { margin: 8px 0 0; font-size: 12px; line-height: 18px; }
+  .mobile-profile-fields { inline-size: 100%; min-inline-size: 0; padding: 16px; }
+  .mobile-profile-fields :is(.hub-scope-field-group.hub-part-root, .hub-scope-field.hub-part-root, .hub-scope-field.hub-part-control, .hub-scope-text-field.hub-part-control, .hub-scope-text-area.hub-part-control, .hub-scope-combobox.hub-part-root) { inline-size: 100%; max-inline-size: none; min-inline-size: 0; }
+  .mobile-profile-fields .hub-scope-field-group.hub-part-root { gap: 20px; }
+  .mobile-shell .hub-scope-settings-profile.hub-part-form:has(.mobile-profile-header) > .settings-group { margin-inline: 16px; }
+  .mobile-shell .hub-scope-settings-profile.hub-part-form:has(.mobile-profile-header) > .hub-scope-settings-page.hub-part-result { margin: 0 16px 16px; font-size: 14px; line-height: 20px; }
+  .mobile-shell .hub-scope-settings-profile.hub-part-form:has(.mobile-profile-header) > .hub-scope-settings-page.hub-part-actions { position: sticky; inset-block-end: 0; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; margin: 0; padding: 12px 16px; background: var(--hub-surface-reading-solid); border-top: 1px solid var(--hub-border-quiet); }
+  .mobile-shell .hub-scope-settings-profile.hub-part-form:has(.mobile-profile-header) > .hub-part-actions .hub-part-unsaved-note { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 18px; }
+  .mobile-shell .hub-scope-settings-profile.hub-part-form:has(.mobile-profile-header) > .hub-part-actions > button { inline-size: 100%; min-block-size: 48px; }
+  .mobile-shell .hub-scope-settings-profile.hub-part-form:has(.mobile-profile-header) > .hub-part-actions > button:only-child { grid-column: 1 / -1; }
+  .hub-exp-pixel .mobile-profile-header { border: 2px solid var(--hub-border-strong); box-shadow: 2px 2px var(--hub-border-strong); }
+  .hub-exp-relay .mobile-profile-name { text-transform: uppercase; letter-spacing: .04em; }
+}

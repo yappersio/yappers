@@ -1,3 +1,7 @@
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileAttachmentButton } from "../../../mobile/MobileAttachmentButton";
+import { mobileHaptic } from "../../../mobile/mobileHaptic";
+import "../../../mobile/MobileComposer.css";
 // Composer (design-system 6.50, 8.2 B and C): a form with a multi-line input
 // that grows from one to eight rows, a fixed square send box that morphs
 // through its phases, a context strip for editing a message, a feedback
@@ -115,6 +119,7 @@ export interface HubComposerProps {
   /** Picked file chips; null or absent when nothing is picked (a picked file counts as content). */
   attachments?: ReactNode;
   onAttach?(): void;
+  onPickedFiles?(files: File[]): Promise<void>;
   attachBusy?: boolean;
   /**
    * The limit: characters for a `showFrom` counter (also the input's
@@ -168,6 +173,7 @@ export function HubComposer({
   context,
   attachments,
   onAttach,
+  onPickedFiles,
   attachBusy = false,
   maxLength,
   counter,
@@ -228,12 +234,49 @@ export function HubComposer({
     },
     [inputRef],
   );
-  useLayoutEffect(() => {
+  const resizeInput = useCallback(() => {
     const element = input.current;
-    if (FEATURES.fieldSizing || element === null) return;
+    if (element === null) return;
+    if (isMobileRuntime()) {
+      const style = getComputedStyle(element);
+      const line = Number.parseFloat(style.lineHeight) || 24;
+      const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+      const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+      const visible = Number.parseFloat(document.documentElement.style.getPropertyValue("--hub-mobile-viewport-height"));
+      const viewport = Math.min(window.visualViewport?.height ?? window.innerHeight, Number.isFinite(visible) && visible > 0 ? visible : Number.POSITIVE_INFINITY);
+      const minimum = Math.max(48, line + padding + border);
+      const maximum = Math.max(minimum, Math.min(5 * line + padding + border, viewport * .28));
+      // Measure from zero, including padding once. Never let the textarea's previous
+      // intrinsic/min height feed its next measurement when the Android IME resizes.
+      element.style.minBlockSize = "0px";
+      element.style.maxBlockSize = "none";
+      element.style.blockSize = "0px";
+      const measured = element.scrollHeight + border;
+      element.style.minBlockSize = `${minimum}px`;
+      element.style.maxBlockSize = `${maximum}px`;
+      element.style.blockSize = `${Math.max(minimum, Math.min(maximum, measured))}px`;
+      element.style.overflowY = measured > maximum ? "auto" : "hidden";
+      return;
+    }
+    if (FEATURES.fieldSizing) return;
     element.style.blockSize = "auto";
     element.style.blockSize = `${element.scrollHeight}px`;
-  }, [value]);
+  }, []);
+  useLayoutEffect(() => resizeInput(), [value, resizeInput]);
+  useLayoutEffect(() => {
+    if (!isMobileRuntime()) return;
+    let frame = 0, width = -1;
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; resizeInput(); }); };
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width !== width) { width = entry.contentRect.width; schedule(); }
+    });
+    const element = input.current;
+    if (element?.parentElement) observer.observe(element.parentElement);
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.addEventListener("hub:mobile-viewport", schedule);
+    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame);
+      window.visualViewport?.removeEventListener("resize", schedule); window.removeEventListener("hub:mobile-viewport", schedule); };
+  }, [resizeInput]);
 
   // Opening an edit loads the message text with the caret at its end (8.2 C).
   useLayoutEffect(() => {
@@ -244,6 +287,9 @@ export function HubComposer({
   }, [editing]);
 
   const count = counterView(value, maxLength, counter);
+  const counterVisible = isMobileRuntime()
+    ? counter !== undefined && count.max > 0 && count.value >= Math.floor(count.max * .8)
+    : count.visible;
   const hasAttachments = attachments !== undefined && attachments !== null;
   const phase = sendPhase({
     sendState,
@@ -259,7 +305,12 @@ export function HubComposer({
   const determinate = sending && sendProgress !== undefined && sendProgress !== null;
 
   function submit() {
-    if (activatable) onSubmit();
+    if (activatable) {
+      const field = input.current;
+      const keepFocus = isMobileRuntime() && field !== null && document.activeElement === field;
+      mobileHaptic("send"); onSubmit();
+      if (keepFocus && field.isConnected && input.current === field) field.focus({ preventScroll: true });
+    }
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -295,12 +346,12 @@ export function HubComposer({
 
   const counterText = labels.counter ?? defaultCounter;
 
-  const describedBy = [feedback === null ? null : feedbackId, count.visible ? counterId : null]
+  const describedBy = [feedback === null ? null : feedbackId, counterVisible ? counterId : null]
     .filter((id): id is string => id !== null)
     .join(" ");
 
   return (
-    <form
+    <><form
       noValidate
       data-scope="composer"
       data-part="root"
@@ -308,6 +359,7 @@ export function HubComposer({
       data-readonly={readOnly ? "" : undefined}
       data-editing={editing ? "" : undefined}
       data-replying={open && !editing ? "" : undefined}
+      data-counter-near={counterVisible ? "" : undefined}
       aria-busy={sending || undefined}
       onSubmit={handleSubmit}
       onKeyDown={handleFormKeyDown} className="hub-has-scope hub-scope-composer hub-has-part hub-part-root"
@@ -372,7 +424,8 @@ export function HubComposer({
       <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
-            <HubIconButton
+            {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy} busy={attachBusy} label={labels.attach ?? ""} icon={attachIcon}
+              onFiles={onPickedFiles} /> : <HubIconButton
               label={labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || undefined}
@@ -380,7 +433,7 @@ export function HubComposer({
               onClick={() => {
                 if (!readOnly && !sending && !attachBusy) onAttach();
               }}
-            />
+            />}
           </span>
         )}
         <div data-scope="composer" data-part="control" className="hub-has-scope hub-scope-composer hub-has-part hub-part-control">
@@ -413,6 +466,7 @@ export function HubComposer({
         <span data-scope="composer" data-part="send-slot" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-slot">
           <button
             type="submit"
+            onPointerDown={(event) => { if (isMobileRuntime()) event.preventDefault(); }}
             data-scope="composer"
             data-part="send"
             data-phase={phase}
@@ -463,14 +517,14 @@ export function HubComposer({
           data-scope="composer"
           data-part="counter"
           data-numeric=""
-          data-visible={count.visible ? "" : undefined}
+          data-visible={counterVisible ? "" : undefined}
           data-invalid={count.over ? "" : undefined}
-          aria-hidden={count.visible ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-counter"
+          aria-hidden={counterVisible ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-counter"
         >
-          {count.visible ? counterText(count.value, count.max) : null}
+          {counterVisible ? counterText(count.value, count.max) : null}
         </span>
       </div>
-    </form>
+    </form></>
   );
 }
 

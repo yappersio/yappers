@@ -74,6 +74,28 @@
   }
 }
 
+@container hub-picker (max-width: 399.98px) {
+  .hub-scope-experience-picker[data-variant="onboarding"]
+    .hub-scope-choice-cards.hub-part-items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    inline-size: 100%;
+    justify-content: stretch;
+    gap: var(--hub-space-2);
+  }
+
+  .hub-scope-experience-picker[data-variant="onboarding"] .hub-part-scheme-row {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: stretch;
+    block-size: auto;
+  }
+
+  .hub-scope-experience-picker[data-variant="onboarding"]
+    :is(.hub-part-scheme-slot, .hub-part-scheme-group) {
+    inline-size: 100%;
+    min-width: 0;
+  }
+}
+
 /* ---- card geometry: the preview flush at the top, then the text block ---- */
 .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item {
   grid-template-rows: auto auto auto;

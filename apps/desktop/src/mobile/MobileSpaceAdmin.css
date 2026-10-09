@@ -1,0 +1,22 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings] { display: flex; flex-direction: column; overflow: hidden; }
+  :root[data-mobile-runtime] [data-space-settings] > .hub-scope-sheet.hub-part-header { flex: none; }
+  :root[data-mobile-runtime] [data-space-settings] > .hub-scope-sheet.hub-part-body { flex: 1; min-block-size: 0; overflow-y: auto; }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-accordion.hub-part-header { min-block-size: 56px; font: 600 16px/24px var(--hub-font-ui); }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-setting { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-3); min-inline-size: 0; padding-block: var(--hub-space-3); }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-setting-text { min-inline-size: 0; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-setting > button { inline-size: 100%; min-block-size: 48px; }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-section-body { gap: var(--hub-space-3); }
+  :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-row { display: grid; grid-template-columns: minmax(0, 1fr) 48px 48px; gap: var(--hub-space-2); align-items: center; }
+  :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-text { min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-name { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .hub-scope-space-roles.hub-part-summary { white-space: normal; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] :is(.hub-scope-space-role-form.hub-part-fields, .hub-scope-space-ownership.hub-part-transfer) { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-3); min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-space-role-form.hub-part-fields .hub-scope-checkbox.hub-part-root { min-block-size: 48px; }
+  :root[data-mobile-runtime] .hub-scope-space-role-form.hub-part-fields .hub-scope-field.hub-part-root { min-inline-size: 0; }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-ownership.hub-part-transfer > button { inline-size: 100%; }
+  :root[data-mobile-runtime] .hub-scope-space-categories.hub-part-create { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-2); }
+  :root[data-mobile-runtime] .hub-scope-space-categories.hub-part-row { grid-template-columns: minmax(0, 1fr) 48px 48px; gap: var(--hub-space-2); }
+  .mobile-notice .hub-scope-space-edge.hub-part-root { padding: var(--hub-space-3); }
+  .mobile-notice .hub-scope-space-edge.hub-part-root .hub-scope-callout { inline-size: 100%; }
+}

@@ -7,7 +7,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
+import { dmExportAttachment, dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
+import { androidAttachmentRuntime, viewAndroidExport } from "../../../mobile/androidAttachmentActions";
 import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../../i18n/format";
@@ -155,6 +156,9 @@ export function DmSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
+          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(() => dmExportAttachment(
+            peerAccountId, viewing.row.origin.deliveryId, viewing.row.origin.attachment.contentId, expected),
+            expected, () => viewerSource.actionTarget?.isCurrent() !== false) : undefined}
           received={viewing.row.origin.direction === "incoming"}
           onSave={async (expected) => {
             const outcome = await dmTransfers.save({
@@ -162,7 +166,7 @@ export function DmSharedContent({
               peerAccountId,
               deliveryId: viewing.row.origin.deliveryId,
               contentId: viewing.row.origin.attachment.contentId,
-            }, expected);
+            }, expected, () => viewerSource.actionTarget?.isCurrent() !== false);
             if (outcome.kind === "failed") {
               return { ok: false, message: attachmentSaveError(outcome.code, messages.dmFiles.errorMessage(outcome.code), messages.viewer.safety) };
             }
@@ -230,13 +234,13 @@ function DmSharedFile({
   async function save() {
     setSaving(true);
     const outcome = await saveAttachmentSafely({ source, confirm, text: messages.viewer.safety, save: async (expected) => {
-      const result = await dmTransfers.save(target, expected);
+      const result = await dmTransfers.save(target, expected, () => source.actionTarget?.isCurrent() !== false);
       return result.kind === "failed" ? { ok: false, message: attachmentSaveError(result.code, files.errorMessage(result.code), messages.viewer.safety) }
         : { ok: true, destination: result.kind === "saved" ? result.destination : null };
     } });
     if (source.actionTarget?.isCurrent() === false) return;
     setSaving(false);
-    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: files.saved(outcome.destination),
+    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: androidAttachmentRuntime() ? messages.viewer.mobileSaved : files.saved(outcome.destination),
       description: row.origin.direction === "incoming" ? messages.viewer.safety.trust : undefined });
     else if (!outcome.ok) toast.show({ tone: "danger", title: outcome.message });
   }

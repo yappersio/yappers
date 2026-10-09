@@ -15,6 +15,7 @@ import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
   addDroppedFiles,
   addPastedFiles,
+  browserFileSource,
   type AddOutcome,
   type FileAdder,
   type PastedSource,
@@ -262,6 +263,7 @@ export function MessageComposer({
           )
         }
         onAttach={() => void dmTray.pick(target)}
+        onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={tray.work?.kind === "picking" || tray.work?.kind === "adding"}
         maxLength={limit}
         counter={{ bytes: true }}

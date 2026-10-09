@@ -1,0 +1,55 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-root {
+    flex: 0 0 auto; align-self: start; inline-size: 100%; min-inline-size: 0; min-block-size: 0;
+    block-size: auto; overflow: visible; padding: var(--mobile-inset, 16px);
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--hub-space-2);
+    min-inline-size: 0; min-block-size: 48px; margin-block-end: var(--hub-space-3);
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort .hub-scope-select.hub-part-root {
+    min-inline-size: 0; max-inline-size: 100%; inline-size: min(100%, 15rem);
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort button { min-block-size: 48px; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-grid {
+    grid-template-columns: minmax(0, 1fr); gap: var(--hub-space-4); inline-size: 100%; min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card {
+    inline-size: 100%; block-size: auto; min-block-size: 0; max-inline-size: 100%; padding: var(--hub-space-4);
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card > article { block-size: auto; min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link { min-block-size: 64px; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity {
+    min-inline-size: 0; grid-template-columns: auto minmax(0, 1fr); padding: var(--hub-space-2); gap: var(--hub-space-2);
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity h2 {
+    font: var(--mobile-title, var(--hub-type-panel-title)); display: block; -webkit-line-clamp: unset; -webkit-box-orient: unset;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity > .hub-part-badges { grid-column: 2; justify-self: start; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity > .hub-part-badges:empty { display: none; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-facts, .hub-part-activity, .hub-part-mentions-note) { overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-recent, .hub-part-voice-channels) { flex: 0 0 auto; min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-recent, .hub-part-voice-channels) > ul {
+    flex: 0 1 auto; min-inline-size: 0; max-block-size: min(18rem, 42dvh); overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain; scrollbar-gutter: auto;
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-recent > ul { max-block-size: min(15rem, 38dvh); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-link { min-block-size: 48px; padding: var(--hub-space-2); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; flex: 1; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root,
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card .hub-scope-disclosure.hub-part-trigger { min-block-size: 48px; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card :is(a, button):not(.hub-part-space-link):active { background: var(--hub-surface-pressed); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-space-link:active) { transform: scale(0.985); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card { transition: transform var(--hub-motion-control) var(--hub-ease-standard); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:active { background: transparent; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:active > .hub-part-identity { transform: none; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-space-link:active) .hub-part-banner::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; background: rgb(0 0 0 / 0.62);
+  }
+  @media (hover: none), (pointer: coarse) {
+    :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:hover { box-shadow: none; }
+  }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-voice-feedback:empty { min-block-size: 0; padding: 0; }
+  :root[data-mobile-runtime] .hub-scope-space-edge.hub-part-root .hub-scope-space-edge.hub-part-cards { grid-template-columns: minmax(0, 1fr); }
+}

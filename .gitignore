@@ -24,7 +24,11 @@
 node_modules/
 dist/
 src-tauri/target/
-/apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/gen/*
+!/apps/desktop/src-tauri/gen/android/
+!/apps/desktop/src-tauri/gen/android/**
+/apps/desktop/src-tauri/gen/android/.gradle/
+/apps/desktop/src-tauri/gen/android/local.properties
 
 # Editors and operating systems
 .idea/

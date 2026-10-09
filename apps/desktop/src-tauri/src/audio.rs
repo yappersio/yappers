@@ -12,6 +12,91 @@ use crate::voice_audio::{
     MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
     VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
 };
+#[cfg(any(target_os = "android", test))]
+struct AndroidIdle {
+    started: std::time::Instant,
+    policy: crate::voice_idle::VoiceIdlePolicy,
+    session: u64,
+    last_voice_counter: u64,
+}
+
+// Retained by the actual session, not its replaceable hardware worker. Weak media owners
+// bound retention; explicit native session end removes exactly its own entry.
+#[cfg(any(target_os = "android", test))]
+struct RetainedAndroidIdle {
+    media: std::sync::Weak<LiveAudioMediaHandle>,
+    state: Arc<std::sync::Mutex<AndroidIdle>>,
+}
+#[cfg(any(target_os = "android", test))]
+static ANDROID_IDLE_SESSIONS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<u64, RetainedAndroidIdle>>,
+> = std::sync::OnceLock::new();
+#[cfg(any(target_os = "android", test))]
+fn android_idle(
+    media: &Arc<LiveAudioMediaHandle>,
+    gate: &VoiceTransmitGate,
+    session: u64,
+) -> Result<Arc<std::sync::Mutex<AndroidIdle>>, VoiceAudioError> {
+    if session == 0 {
+        return Err(VoiceAudioError::DeviceUnavailable);
+    }
+    let mut sessions = ANDROID_IDLE_SESSIONS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    sessions.retain(|_, value| {
+        value
+            .media
+            .upgrade()
+            .is_some_and(|owner| !owner.is_stopped())
+    });
+    if let Some(previous) = sessions.get(&session) {
+        if previous
+            .media
+            .upgrade()
+            .is_some_and(|owner| Arc::ptr_eq(&owner, media))
+        {
+            return Ok(Arc::clone(&previous.state));
+        }
+        return Err(VoiceAudioError::DeviceUnavailable);
+    }
+    if sessions.len() >= 2 {
+        return Err(VoiceAudioError::DeviceBusy);
+    }
+    let state = Arc::new(std::sync::Mutex::new(AndroidIdle {
+        started: std::time::Instant::now(),
+        policy: crate::voice_idle::VoiceIdlePolicy::new(gate.idle_reset()),
+        session,
+        last_voice_counter: media.voice_activity_counter(),
+    }));
+    sessions.insert(
+        session,
+        RetainedAndroidIdle {
+            media: Arc::downgrade(media),
+            state: Arc::clone(&state),
+        },
+    );
+    Ok(state)
+}
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn end_android_idle(session: u64) {
+    if let Some(sessions) = ANDROID_IDLE_SESSIONS.get() {
+        sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&session);
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn android_speech_activity(session: u64) -> Option<u64> {
+    let sessions = ANDROID_IDLE_SESSIONS.get()?.lock().ok()?;
+    let media = sessions.get(&session)?.media.upgrade()?;
+    if media.is_stopped() {
+        return None;
+    }
+    Some(media.voice_activity_counter().min(9_007_199_254_740_991))
+}
 
 /// Moves audio between the worker and a media handle, a voice channel's or a
 /// DM call's. Capture counts as muted while the handle is muted or `gate`
@@ -19,12 +104,48 @@ use crate::voice_audio::{
 /// unsent either way. A worker that fails reports why on `fault` and leaves
 /// the media running: a lost device never ends the call or its share.
 struct HubDesktopAudioBridge {
+    #[cfg(target_os = "android")]
+    idle: Arc<std::sync::Mutex<AndroidIdle>>,
     media: Arc<LiveAudioMediaHandle>,
     gate: Arc<VoiceTransmitGate>,
     fault: Option<VoiceStreamFault>,
 }
+#[cfg(target_os = "android")]
+impl Drop for HubDesktopAudioBridge {
+    fn drop(&mut self) {
+        if self.media.is_stopped() {
+            let key = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .session;
+            crate::android_audio::ended(key);
+        }
+    }
+}
 
 impl DesktopAudioBridge for HubDesktopAudioBridge {
+    fn platform_fault(&self) -> Option<AudioStreamFault> {
+        #[cfg(target_os = "android")]
+        {
+            let mut idle = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let elapsed = idle.started.elapsed();
+            let reset = self.gate.idle_reset();
+            let counter = self.media.voice_activity_counter();
+            let speech = counter != idle.last_voice_counter;
+            idle.last_voice_counter = counter;
+            if idle
+                .policy
+                .observe(elapsed, speech, self.media.is_muted(), reset)
+            {
+                crate::android_audio::request_idle_mute(idle.session, reset);
+            }
+        }
+        None
+    }
     fn is_muted(&self) -> bool {
         self.media.is_muted() || !self.gate.transmits()
     }
@@ -65,7 +186,28 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
 pub(crate) struct PlatformVoiceAudio;
 
 impl VoiceAudioBackend for PlatformVoiceAudio {
+    fn open_with_purpose(
+        &self,
+        selection: &VoiceDeviceSelection,
+        media: Arc<LiveAudioMediaHandle>,
+        gate: Arc<VoiceTransmitGate>,
+        fault: VoiceStreamFault,
+        purpose: crate::voice_audio::VoiceAudioPurpose,
+        session: u64,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        return crate::android_audio::with_purpose(purpose, session, || {
+            self.open(selection, media, gate, fault)
+        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (purpose, session);
+            self.open(selection, media, gate, fault)
+        }
+    }
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        crate::android_audio::ensure_initialized()?;
         let catalog = AudioDeviceCatalog::system_default().map_err(|error| match error {
             AudioDeviceCatalogError::UnsupportedPlatform => VoiceAudioError::Unsupported,
             AudioDeviceCatalogError::Enumeration => VoiceAudioError::Failed,
@@ -98,16 +240,34 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         gate: Arc<VoiceTransmitGate>,
         fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
+        #[cfg(target_os = "android")]
+        let lease = crate::android_audio::acquire(media.is_muted())?;
+        #[cfg(target_os = "android")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
+        #[cfg(not(target_os = "android"))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
         .map_err(platform_voice_error)?;
+        #[cfg(target_os = "android")]
+        let streams =
+            crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
         let bridge = HubDesktopAudioBridge {
+            #[cfg(target_os = "android")]
+            idle: android_idle(&media, &gate, crate::android_audio::current_session())?,
             media,
             gate,
             fault: Some(fault),
         };
+        #[cfg(target_os = "android")]
+        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let worker = DesktopAudioWorker::spawn(streams, bridge)
             .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformVoiceStreams { worker }))
@@ -119,14 +279,22 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         tuning: VoiceTuning,
         hearing: bool,
     ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
+        #[cfg(target_os = "android")]
+        let lease = crate::android_audio::acquire_test()?;
         let controls = Arc::new(MicTestControls::new(tuning, hearing));
         let bridge =
             MicTestBridge::new(Arc::clone(&controls)).map_err(|_| VoiceAudioError::Failed)?;
+        #[cfg(not(target_os = "android"))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
         .map_err(platform_voice_error)?;
+        #[cfg(target_os = "android")]
+        let streams =
+            crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
+        #[cfg(target_os = "android")]
+        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let worker = DesktopAudioWorker::spawn(streams, bridge)
             .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformMicTest { controls, worker }))
@@ -278,5 +446,62 @@ mod tests {
         bridge.fail(&DesktopAudioWorkerError::Panicked);
         assert!(!media.is_stopped());
         assert_eq!(reported.try_recv(), Ok(VoiceAudioError::DeviceUnavailable));
+    }
+}
+
+#[cfg(test)]
+mod android_idle_tests {
+    use super::*;
+    #[test]
+    fn native_idle_deadline_survives_worker_reopen_and_old_session_cleanup() {
+        let (handle, _io) = hub_app::live_audio_media_channel();
+        let media = Arc::new(handle);
+        let gate = VoiceTransmitGate::default();
+        let key = crate::voice_audio::next_audio_session();
+        assert_eq!(android_speech_activity(key), None);
+        let first = android_idle(&media, &gate, key).unwrap();
+        assert_eq!(android_speech_activity(key), Some(0));
+        assert_eq!(
+            android_speech_activity(key),
+            Some(0),
+            "readback does not consume activity"
+        );
+        {
+            let mut idle = first.lock().unwrap();
+            idle.started = std::time::Instant::now() - std::time::Duration::from_secs(540);
+            assert!(
+                !idle
+                    .policy
+                    .observe(std::time::Duration::from_secs(540), false, false, 0)
+            );
+        }
+        drop(first);
+        let reopened = android_idle(&media, &gate, key).unwrap();
+        {
+            let mut idle = reopened.lock().unwrap();
+            assert!(idle.started.elapsed() >= std::time::Duration::from_secs(540));
+            assert!(
+                idle.policy
+                    .observe(std::time::Duration::from_secs(600), false, false, 0)
+            );
+        }
+        let next = crate::voice_audio::next_audio_session();
+        let new_call = android_idle(&media, &gate, next).unwrap();
+        end_android_idle(key);
+        assert_eq!(android_speech_activity(key), None);
+        assert_eq!(android_speech_activity(next), Some(0));
+        assert!(
+            Arc::ptr_eq(&new_call, &android_idle(&media, &gate, next).unwrap()),
+            "old end cannot reset the later session"
+        );
+        assert!(!new_call.lock().unwrap().policy.observe(
+            std::time::Duration::from_secs(1),
+            false,
+            false,
+            0
+        ));
+        media.stop();
+        assert_eq!(android_speech_activity(next), None);
+        end_android_idle(next);
     }
 }

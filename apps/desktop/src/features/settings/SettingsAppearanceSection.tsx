@@ -27,6 +27,7 @@ import {
   type PlaceRef,
 } from "../../state/appearance/spaceArtStore";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 export function homePlaceKey(place:PlaceRef):string {return place.kind==="catalog"?place.id:`scene-${place.variant}`;}
 export function homePlaceFromKey(key:string,accountId:string):PlaceRef|null {
@@ -171,7 +172,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.motion}>
+        <SettingsRow label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
           <HubSegmented
             label={text.motion}
             value={document.motion}

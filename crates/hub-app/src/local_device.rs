@@ -534,6 +534,9 @@ impl HubApp {
         let identity = self
             .activate_local_account()?
             .ok_or(LocalRootUnlockError::AccountNotInitialized)?;
+        if let Some(root) = self.app_password_open_root(identity.account_id())? {
+            return Ok(root);
+        }
         let root = self
             .store()
             .vault()
@@ -706,6 +709,8 @@ pub enum LocalRootUnlockError {
     RootIdentityMismatch,
     #[error(transparent)]
     Vault(#[from] VaultAccessError),
+    #[error(transparent)]
+    AppPassword(#[from] crate::AppPasswordError),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
 }

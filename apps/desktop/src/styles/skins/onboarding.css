@@ -393,6 +393,42 @@
   color: var(--hub-text-secondary);
 }
 
+/* Mobile keeps every semantic step but leaves only the markers visible. Theme labels otherwise
+   collide with one another, the wordmark or the back control before MB1 replaces this frame. */
+:root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root {
+  --hub-layout-chrome-h: calc(var(--hub-space-10) + var(--hub-mobile-safe-top));
+  inset-block-end: auto;
+  block-size: var(--hub-mobile-viewport-height, 100dvh);
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
+  box-sizing: border-box;
+  padding-block-start: var(--hub-mobile-safe-top);
+}
+
+:root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-progress {
+  max-inline-size: 100%;
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-onboarding-card
+  .hub-scope-stepper.hub-part-root {
+  inline-size: 100%;
+  justify-content: space-between;
+  gap: var(--hub-space-1) !important;
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-onboarding-card
+  .hub-scope-stepper.hub-part-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 /* Entry: two paths side by side, each with its title, words and actions at its foot. */
 .hub-scope-onboarding.hub-part-choices {
   display: grid;

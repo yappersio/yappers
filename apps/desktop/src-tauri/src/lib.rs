@@ -1,9 +1,18 @@
+#[cfg(target_os = "android")]
+mod android_audio;
+#[cfg(target_os = "android")]
+mod android_vault;
 mod app_health_commands;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
 pub mod audio;
 mod commands;
 mod composer_attachment_commands;
@@ -25,6 +34,7 @@ mod log_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod log_redaction;
 mod mailbox_commands;
+mod mobile_audio_commands;
 mod network;
 mod projection;
 mod received_file_safety;
@@ -52,6 +62,8 @@ mod state;
 mod system_notification;
 mod typing_events;
 mod voice_audio;
+#[cfg(any(target_os = "android", test))]
+mod voice_idle;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "mobile_lifecycle.rs"]
 mod window_lifecycle;
@@ -88,8 +100,6 @@ pub fn run() {
     let startup_migration = startup_guard
         .as_mut()
         .and_then(|guard| guard.migration.take());
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let startup_data_dir: Option<std::path::PathBuf> = None;
     #[cfg(windows)]
     let splash_script = installer_splash::pending_script(startup_data_dir.as_deref());
     #[cfg(windows)]
@@ -101,6 +111,10 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(android_vault::init())
+        .plugin(android_audio::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
         startup_guard
@@ -142,7 +156,7 @@ pub fn run() {
             .expect("TAURI_WEBDRIVER_PORT must be a nonzero u16")
             .get(),
     ));
-    let app = builder
+    let builder = builder
         .setup(move |app| {
             #[cfg(windows)]
             if let Some(script) = splash_script {
@@ -162,6 +176,8 @@ pub fn run() {
             register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let startup_data_dir = Some(app.path().app_data_dir()?);
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             startup.set_migration(startup_migration);
@@ -179,6 +195,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             windows_startup::get_start_with_windows,
             windows_startup::set_start_with_windows,
+            mobile_audio_commands::mobile_audio_state,
+            mobile_audio_commands::mobile_audio_set_speaker,
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
             startup_recovery::retry_startup_open,
@@ -373,11 +391,17 @@ pub fn run() {
             screen_share_commands::screen_share_set_stream_volume,
             screen_share_commands::screen_share_state,
             screen_share_commands::screen_share_streamers,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_arm_capture,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_disarm_capture,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_start,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_push_frame,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_update,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_stop,
             screen_share_commands::screen_share_watch,
             screen_share_commands::screen_share_watch_video,
@@ -435,7 +459,9 @@ pub fn run() {
             link_video_window::macos::link_video_open,
             #[cfg(target_os = "macos")]
             link_video_window::macos::link_video_close
-        ])
+        ]);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
         // The files the operating system drops on the window are the only paths a drop may add to
         // a message's files (`state/composer_attachments.rs`): the page cannot name others.
         .on_window_event(|window, event| {
@@ -446,7 +472,8 @@ pub fn run() {
             if let Some(state) = window.try_state::<state::DesktopState>() {
                 state.grant_dropped_paths(paths);
             }
-        })
+        });
+    let app = builder
         .build(context)
         .expect("desktop runtime build failed");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -487,6 +514,7 @@ fn start_services(app: &AppHandle) {
     relay_commands::spawn_events(app.clone());
     typing_events::spawn_events(app.clone());
     screen_share_commands::spawn_events(app.clone());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
     deadhand_commands::install(app);
     spawn_restore_progress(app.clone());

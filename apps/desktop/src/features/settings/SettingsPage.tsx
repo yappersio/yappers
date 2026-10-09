@@ -11,6 +11,9 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileSettingsPage, MobileSettingsRow } from "../../mobile/MobileSettingsPage";
+import { MobileSettingsGroup } from "../../mobile/MobileSettingsGroup";
 
 export function SettingsPage({
   titleId,
@@ -28,6 +31,7 @@ export function SettingsPage({
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  if (isMobileRuntime()) return <MobileSettingsPage titleId={titleId} title={title} description={description} actions={actions}>{children}</MobileSettingsPage>;
   return (
     <section
       className="settings-page hub-has-scope hub-scope-settings-page hub-has-part hub-part-root"
@@ -152,6 +156,7 @@ export function SettingsGroup({
   children: ReactNode;
   className?: string;
 }) {
+  if (isMobileRuntime()) return <MobileSettingsGroup title={title} description={description} footer={footer} className={className}>{children}</MobileSettingsGroup>;
   return (
     <HubSurface
       as="section"
@@ -197,6 +202,7 @@ export function SettingsRow({
   description?: ReactNode;
   children: ReactNode;
 }) {
+  if (isMobileRuntime()) return <MobileSettingsRow label={label} htmlFor={htmlFor} description={description}>{children}</MobileSettingsRow>;
   return (
     <div data-scope="settings-page" data-part="row"
       className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row"

@@ -401,6 +401,10 @@ impl VoiceEngine {
         self.capture
     }
 
+    pub(super) fn last_capture_speech(&self) -> bool {
+        self.capture.is_some() && self.sender.last_capture_speech()
+    }
+
     /// The last capture frame [`Self::encode_capture`] encoded to a packet,
     /// as a large call signs it; `None` when the last one was not.
     pub(super) const fn last_encoded(&self) -> Option<&OwnFrame> {

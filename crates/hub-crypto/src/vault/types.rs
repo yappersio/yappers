@@ -215,6 +215,7 @@ pub struct VaultCapabilities {
     pub windows_user_dpapi: bool,
     pub linux_secret_service: bool,
     pub macos_user_keychain: bool,
+    pub android_keystore: bool,
     pub password_fallback: bool,
     pub hardware_backed: bool,
     pub biometric_bound: bool,
@@ -226,6 +227,7 @@ pub const fn vault_capabilities() -> VaultCapabilities {
         windows_user_dpapi: cfg!(windows),
         linux_secret_service: cfg!(target_os = "linux"),
         macos_user_keychain: cfg!(target_os = "macos"),
+        android_keystore: cfg!(target_os = "android"),
         password_fallback: true,
         hardware_backed: false,
         biometric_bound: false,
@@ -286,6 +288,22 @@ impl RootVaultSession {
     }
     pub fn recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
         self.mnemonic.derive_recovery_material()
+    }
+
+    /// An independent copy for a process that keeps a password-sealed root
+    /// vault open after the app password was entered on a mobile target.
+    pub fn duplicate(&self) -> Result<Self, VaultError> {
+        let words = self.mnemonic.expose_words();
+        let mnemonic =
+            AccountMnemonic::import(words.as_str()).map_err(|_| VaultError::InvalidPayload)?;
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        Ok(Self {
+            mnemonic,
+            root,
+            unlocked_at: self.unlocked_at,
+        })
     }
 
     #[must_use]

@@ -7,6 +7,7 @@ use crate::{
 };
 
 use super::{
+    android_keystore::{self, AndroidDekStore, AndroidWrappedDek, PreparedAlias},
     dpapi, password,
     payload::{
         decode_device_session, decode_root_session, dpapi_entropy, encode_device_payload,
@@ -35,12 +36,23 @@ pub struct PendingPlatformVaultRecord {
     record: VaultRecord,
 }
 
-/// Exact encrypted record prepared before any external credential is published.
+/// Exact encrypted record prepared before publication. Android wrapping creates
+/// its native alias during preparation; a guard deletes abandoned aliases.
 /// The caller must journal `record()` durably before calling `publish()`.
 #[must_use = "journal the prepared record before publishing its credential"]
 pub struct PreparedPlatformVaultRecord {
     record: VaultRecord,
     dek: Option<Zeroizing<[u8; 32]>>,
+    android_alias: Option<PreparedAlias>,
+}
+
+struct AndroidPreparedMaterial {
+    kind: VaultRecordKind,
+    account_id: AccountId,
+    dek: Zeroizing<[u8; 32]>,
+    payload_nonce: [u8; 24],
+    payload_ciphertext: Vec<u8>,
+    credential_id: [u8; 32],
 }
 
 impl PreparedPlatformVaultRecord {
@@ -49,8 +61,34 @@ impl PreparedPlatformVaultRecord {
         &self.record
     }
 
-    pub async fn publish(self) -> Result<PendingPlatformVaultRecord, VaultError> {
+    pub async fn publish(mut self) -> Result<PendingPlatformVaultRecord, VaultError> {
         match &self.record.protector {
+            ProtectorRecord::AndroidKeystore { .. } => {
+                let alias = self
+                    .android_alias
+                    .as_mut()
+                    .ok_or(VaultError::ProtectorUnavailable)?;
+                #[cfg(any(test, target_os = "android"))]
+                let actual = {
+                    let record = self.record.clone();
+                    android_keystore::blocking(alias.store.clone(), move |store| {
+                        record.unwrap_android_dek_with(store.as_ref())
+                    })
+                    .await?
+                };
+                #[cfg(not(any(test, target_os = "android")))]
+                let actual = self.record.unwrap_android_dek_with(alias.store.as_ref())?;
+                if actual.as_slice()
+                    != self
+                        .dek
+                        .as_ref()
+                        .ok_or(VaultError::InvalidRecord)?
+                        .as_slice()
+                {
+                    return Err(VaultError::UnlockFailed);
+                }
+                alias.published = true;
+            }
             ProtectorRecord::WindowsUserDpapi { .. } if cfg!(windows) => {}
             #[cfg(target_os = "linux")]
             ProtectorRecord::LinuxSecretService { credential_id } => {
@@ -116,10 +154,258 @@ impl PendingPlatformVaultRecord {
 }
 
 impl VaultRecord {
+    #[cfg(any(test, target_os = "android"))]
+    pub async fn prepare_root_android_with_async(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        let plaintext = encode_root_payload(mnemonic)?;
+        let material = Self::prepare_android_material(
+            VaultRecordKind::Root,
+            root.account_id(),
+            plaintext.as_ref(),
+            entropy,
+        )?;
+        drop(plaintext);
+        android_keystore::blocking(store, move |store| Self::finish_android(material, store)).await
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub async fn prepare_device_android_with_async(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        endpoint: &IrohEndpointSecret,
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let plaintext = encode_device_payload(device, endpoint)?;
+        let material = Self::prepare_android_material(
+            VaultRecordKind::Device,
+            account_id,
+            plaintext.as_ref(),
+            entropy,
+        )?;
+        drop(plaintext);
+        android_keystore::blocking(store, move |store| Self::finish_android(material, store)).await
+    }
+
+    /// Native wrapping creates the alias during preparation; abandoned preparations
+    /// delete it. Journal the exact returned record before publish/commit.
+    pub fn prepare_root_android_with(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        let plaintext = encode_root_payload(mnemonic)?;
+        Self::prepare_android_raw(
+            VaultRecordKind::Root,
+            root.account_id(),
+            plaintext.as_ref(),
+            entropy,
+            store,
+        )
+    }
+
+    pub fn prepare_device_android_with(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        endpoint: &IrohEndpointSecret,
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let plaintext = encode_device_payload(device, endpoint)?;
+        Self::prepare_android_raw(
+            VaultRecordKind::Device,
+            account_id,
+            plaintext.as_ref(),
+            entropy,
+            store,
+        )
+    }
+
+    fn prepare_android_raw(
+        kind: VaultRecordKind,
+        account_id: AccountId,
+        plaintext: &[u8],
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let material = Self::prepare_android_material(kind, account_id, plaintext, entropy)?;
+        Self::finish_android(material, store)
+    }
+
+    fn prepare_android_material(
+        kind: VaultRecordKind,
+        account_id: AccountId,
+        plaintext: &[u8],
+        entropy: &mut impl EntropySource,
+    ) -> Result<AndroidPreparedMaterial, VaultError> {
+        let mut dek = Zeroizing::new([0; 32]);
+        let mut payload_nonce = [0; 24];
+        let mut credential_id = [0; 32];
+        entropy.fill(&mut dek[..])?;
+        entropy.fill(&mut payload_nonce)?;
+        entropy.fill(&mut credential_id)?;
+        if credential_id == [0; 32] {
+            return Err(VaultError::ProtectionFailed);
+        }
+        let payload_ciphertext = seal_payload(
+            &dek,
+            &payload_nonce,
+            plaintext,
+            &payload_aad(kind, account_id, VaultProtectorKind::AndroidKeystore)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        Ok(AndroidPreparedMaterial {
+            kind,
+            account_id,
+            dek,
+            payload_nonce,
+            payload_ciphertext,
+            credential_id,
+        })
+    }
+
+    fn finish_android(
+        material: AndroidPreparedMaterial,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let AndroidPreparedMaterial {
+            kind,
+            account_id,
+            dek,
+            payload_nonce,
+            payload_ciphertext,
+            credential_id,
+        } = material;
+        let aad = android_keystore::wrap_aad(Self::VERSION, kind, account_id, credential_id);
+        // Native wrap must clean up its own partially-created key on failure.
+        let wrapped = store.wrap(credential_id, &dek, &aad)?;
+        let guard = PreparedAlias {
+            store,
+            locator: credential_id,
+            published: false,
+        };
+        let record = Self {
+            version: Self::VERSION,
+            kind,
+            account_id,
+            payload_nonce,
+            payload_ciphertext,
+            protector: ProtectorRecord::AndroidKeystore {
+                credential_id,
+                wrap_nonce: wrapped.nonce,
+                wrapped_dek: wrapped.ciphertext.to_vec(),
+            },
+        };
+        record.validate()?;
+        Ok(PreparedPlatformVaultRecord {
+            record,
+            dek: Some(dek),
+            android_alias: Some(guard),
+        })
+    }
+
+    fn unwrap_android_dek_with(
+        &self,
+        store: &dyn AndroidDekStore,
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.validate()?;
+        let ProtectorRecord::AndroidKeystore {
+            credential_id,
+            wrap_nonce,
+            wrapped_dek,
+        } = &self.protector
+        else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let wrapped = AndroidWrappedDek {
+            nonce: *wrap_nonce,
+            ciphertext: wrapped_dek
+                .as_slice()
+                .try_into()
+                .map_err(|_| VaultError::InvalidRecord)?,
+        };
+        store.unwrap(
+            *credential_id,
+            &wrapped,
+            &android_keystore::wrap_aad(self.version, self.kind, self.account_id, *credential_id),
+        )
+    }
+
+    fn unlock_android_raw_with(
+        &self,
+        store: &dyn AndroidDekStore,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let dek = self.unwrap_android_dek_with(store)?;
+        open_payload(
+            &dek,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| VaultError::UnlockFailed)
+    }
+
+    pub fn unlock_root_android_with(
+        &self,
+        store: &dyn AndroidDekStore,
+    ) -> Result<RootVaultSession, VaultError> {
+        self.require_kind(VaultRecordKind::Root)?;
+        let plaintext = self.unlock_android_raw_with(store)?;
+        decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
+    }
+
+    pub fn unlock_device_android_with(
+        &self,
+        store: &dyn AndroidDekStore,
+    ) -> Result<DeviceVaultSession, VaultError> {
+        self.require_kind(VaultRecordKind::Device)?;
+        let plaintext = self.unlock_android_raw_with(store)?;
+        decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+    }
+
+    pub fn discard_android_credential_with(
+        &self,
+        store: &dyn AndroidDekStore,
+    ) -> Result<(), VaultError> {
+        self.validate()?;
+        let ProtectorRecord::AndroidKeystore { credential_id, .. } = self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        // Persisted records are untrusted deletion requests. Authenticate both
+        // layers and the role/account-bound plaintext before touching the alias.
+        // Missing or invalidated native keys fail closed here; only native
+        // deletion of an already-authenticated alias is idempotent.
+        let plaintext = self.unlock_android_raw_with(store)?;
+        validate_plaintext(self.kind, self.account_id, &plaintext)
+            .map_err(|_| VaultError::UnlockFailed)?;
+        store.delete(credential_id)
+    }
+
     pub async fn seal_root_platform_user(
         mnemonic: &AccountMnemonic,
         entropy: &mut impl EntropySource,
     ) -> Result<PendingPlatformVaultRecord, VaultError> {
+        #[cfg(target_os = "android")]
+        {
+            Self::prepare_root_android_with_async(
+                mnemonic,
+                entropy,
+                android_keystore::system_store()?,
+            )
+            .await?
+            .publish()
+            .await
+        }
         #[cfg(windows)]
         {
             Self::seal_root_windows(mnemonic, entropy)
@@ -137,7 +423,12 @@ impl VaultRecord {
                 .await
                 .map(|record| PendingPlatformVaultRecord { record })
         }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android"
+        )))]
         {
             let _ = (mnemonic, entropy);
             Err(VaultError::ProtectorUnavailable)
@@ -150,21 +441,64 @@ impl VaultRecord {
         iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<PendingPlatformVaultRecord, VaultError> {
-        Self::prepare_device_platform_user(account_id, device, iroh_endpoint_secret, entropy)?
+        Self::prepare_device_platform_user_async(account_id, device, iroh_endpoint_secret, entropy)
+            .await?
             .publish()
             .await
     }
 
+    /// Async preparation offloads Android's synchronous JNI bridge. Call this
+    /// entry point from async application code, before journaling the record.
+    pub async fn prepare_device_platform_user_async(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        #[cfg(target_os = "android")]
+        {
+            Self::prepare_device_android_with_async(
+                account_id,
+                device,
+                iroh_endpoint_secret,
+                entropy,
+                android_keystore::system_store()?,
+            )
+            .await
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self::prepare_device_platform_user(account_id, device, iroh_endpoint_secret, entropy)
+        }
+    }
+
+    /// Synchronous compatibility seam. Async application callers should use
+    /// `prepare_device_platform_user_async` to avoid blocking on native JNI.
     pub fn prepare_device_platform_user(
         account_id: AccountId,
         device: &DeviceKeyBundle,
         iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        #[cfg(target_os = "android")]
+        {
+            Self::prepare_device_android_with(
+                account_id,
+                device,
+                iroh_endpoint_secret,
+                entropy,
+                android_keystore::system_store()?,
+            )
+        }
         #[cfg(windows)]
         {
-            Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy)
-                .map(|record| PreparedPlatformVaultRecord { record, dek: None })
+            Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy).map(
+                |record| PreparedPlatformVaultRecord {
+                    record,
+                    dek: None,
+                    android_alias: None,
+                },
+            )
         }
         #[cfg(target_os = "linux")]
         {
@@ -188,7 +522,12 @@ impl VaultRecord {
                 VaultProtectorKind::MacOsUserKeychain,
             )
         }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android"
+        )))]
         {
             let _ = (account_id, device, iroh_endpoint_secret, entropy);
             Err(VaultError::ProtectorUnavailable)
@@ -208,6 +547,19 @@ impl VaultRecord {
             return Err(VaultError::InvalidRecord);
         }
         match self.protector {
+            #[cfg(target_os = "android")]
+            ProtectorRecord::AndroidKeystore { .. } => {
+                let record = self.clone();
+                android_keystore::blocking(android_keystore::system_store()?, move |store| {
+                    record.discard_device_android_credential_with(
+                        expected_account_id,
+                        expected_device_id,
+                        expected_generation,
+                        store.as_ref(),
+                    )
+                })
+                .await
+            }
             #[cfg(windows)]
             ProtectorRecord::WindowsUserDpapi { .. } => {
                 let plaintext = self.unlock_windows_raw()?;
@@ -241,6 +593,23 @@ impl VaultRecord {
             return Err(VaultError::InvalidRecord);
         }
         Ok(())
+    }
+
+    pub fn discard_device_android_credential_with(
+        &self,
+        expected_account_id: AccountId,
+        expected_device_id: DeviceId,
+        expected_generation: u32,
+        store: &dyn AndroidDekStore,
+    ) -> Result<(), VaultError> {
+        self.require_device_account(expected_account_id)?;
+        if expected_device_id.as_bytes() == &[0; 32] || expected_generation == 0 {
+            return Err(VaultError::InvalidRecord);
+        }
+        // Authenticate the sealed device identity before destroying its alias.
+        let plaintext = self.unlock_android_raw_with(store)?;
+        self.validate_cleanup_device(&plaintext, expected_device_id, expected_generation)?;
+        self.discard_android_credential_with(store)
     }
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -278,6 +647,14 @@ impl VaultRecord {
 
     pub async fn unlock_root_platform_user(&self) -> Result<RootVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Root)?;
+        #[cfg(target_os = "android")]
+        {
+            let record = self.clone();
+            android_keystore::blocking(android_keystore::system_store()?, move |store| {
+                record.unlock_root_android_with(store.as_ref())
+            })
+            .await
+        }
         #[cfg(windows)]
         {
             self.unlock_root_windows()
@@ -292,12 +669,25 @@ impl VaultRecord {
             let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
             decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
         }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android"
+        )))]
         Err(VaultError::ProtectorUnavailable)
     }
 
     pub async fn unlock_device_platform_user(&self) -> Result<DeviceVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Device)?;
+        #[cfg(target_os = "android")]
+        {
+            let record = self.clone();
+            android_keystore::blocking(android_keystore::system_store()?, move |store| {
+                record.unlock_device_android_with(store.as_ref())
+            })
+            .await
+        }
         #[cfg(windows)]
         {
             self.unlock_device_windows()
@@ -316,7 +706,12 @@ impl VaultRecord {
                 .map_err(|_| VaultError::UnlockFailed)?
                 .bind_opened_record(self)
         }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android"
+        )))]
         Err(VaultError::ProtectorUnavailable)
     }
 
@@ -329,6 +724,14 @@ impl VaultRecord {
 
     async fn discard_external_credential(&self) -> Result<(), VaultError> {
         self.validate()?;
+        #[cfg(target_os = "android")]
+        if matches!(self.protector, ProtectorRecord::AndroidKeystore { .. }) {
+            let record = self.clone();
+            return android_keystore::blocking(android_keystore::system_store()?, move |store| {
+                record.discard_android_credential_with(store.as_ref())
+            })
+            .await;
+        }
         #[cfg(target_os = "linux")]
         if let ProtectorRecord::LinuxSecretService { credential_id } = self.protector {
             SystemLinuxDekStore.delete(credential_id).await?;
@@ -341,7 +744,8 @@ impl VaultRecord {
         }
         match self.protector {
             ProtectorRecord::LinuxSecretService { .. }
-            | ProtectorRecord::MacOsUserKeychain { .. } => Err(VaultError::ProtectorUnavailable),
+            | ProtectorRecord::MacOsUserKeychain { .. }
+            | ProtectorRecord::AndroidKeystore { .. } => Err(VaultError::ProtectorUnavailable),
             _ => Ok(()),
         }
     }
@@ -474,7 +878,8 @@ impl VaultRecord {
             ProtectorRecord::PasswordArgon2id { params, .. } => params.requires_upgrade(),
             ProtectorRecord::WindowsUserDpapi { .. }
             | ProtectorRecord::LinuxSecretService { .. }
-            | ProtectorRecord::MacOsUserKeychain { .. } => false,
+            | ProtectorRecord::MacOsUserKeychain { .. }
+            | ProtectorRecord::AndroidKeystore { .. } => false,
         }
     }
 
@@ -663,6 +1068,7 @@ impl VaultRecord {
         Ok(PreparedPlatformVaultRecord {
             record,
             dek: Some(dek),
+            android_alias: None,
         })
     }
 

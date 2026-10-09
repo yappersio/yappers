@@ -18,6 +18,7 @@ import {
   toggleMaximizeWindow,
 } from "../../bridge/windowChromeBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { WindowMenu } from "./WindowMenu";
 
 /** The caption glyphs: a restore shows two stacked squares. */
@@ -46,9 +47,13 @@ export function useWindowMaximized(): boolean {
 }
 
 export function WindowControls() {
+  if (!CUSTOM_WINDOW_CHROME || isMobileRuntime()) return null;
+  return <DesktopWindowControls />;
+}
+
+function DesktopWindowControls() {
   const { messages } = useI18n();
   const maximized = useWindowMaximized();
-  if (!CUSTOM_WINDOW_CHROME) return null;
   const text = messages.shell.window;
   return (
     <div data-scope="window-controls" data-part="root"

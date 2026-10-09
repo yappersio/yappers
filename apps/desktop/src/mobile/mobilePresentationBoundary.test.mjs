@@ -1,0 +1,45 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, resolve, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const src = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Leaf art/emoji primitives have no page, panel, row, query or route ownership.
+const primitives = new Set([
+  "features/composer/EmojiPicker.tsx",
+  "features/dock/FolderArt.tsx",
+  "features/profile/ProfileBannerArt.tsx",
+]);
+function files(folder) {
+  return readdirSync(folder).flatMap(name => {
+    const path = resolve(folder, name);
+    return statSync(path).isDirectory() ? files(path) : /\.tsx?$/u.test(path) ? [path] : [];
+  });
+}
+function viewImport(file, specifier) {
+  if (!specifier.startsWith(".")) return null;
+  const target = resolve(dirname(file), specifier);
+  const candidates = /\.tsx?$/u.test(target) ? [target] : [`${target}.ts`, `${target}.tsx`, resolve(target, "index.ts"), resolve(target, "index.tsx")];
+  for (const path of candidates) {
+    try {
+      if (!statSync(path).isFile()) continue;
+      const local = relative(src, path).replaceAll("\\", "/");
+      return local.startsWith("features/") && path.endsWith(".tsx") && !primitives.has(local) ? local : null;
+    } catch { /* Try the next standard module resolution candidate. */ }
+  }
+  return null;
+}
+describe("mobile presentation boundary", () => {
+  it("does not import desktop feature page, panel or row views", () => {
+    const violations = [];
+    for (const file of files(resolve(src, "mobile"))) {
+      if (file.endsWith(".test.ts") || file.endsWith(".test.tsx")) continue;
+      const source = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gmu, "");
+      for (const match of source.matchAll(/\b(?:from\s*|import\s*\(\s*|import\s*)(["'])([^"']+)\1/gu)) {
+        const view = viewImport(file, match[2]);
+        if (view) violations.push(`${relative(src, file).replaceAll("\\", "/")} → ${view}`);
+      }
+    }
+    expect(violations, "Build mobile presentation from shared behavior; do not import a desktop view.").toEqual([]);
+  });
+});

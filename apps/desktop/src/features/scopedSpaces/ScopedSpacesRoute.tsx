@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useStore } from "zustand";
 
-import { NavSlot } from "../../app/shell/RegionSlots";
+import { NavSlot, StageNoticeSlot } from "../../app/shell/RegionSlots";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { spaceArrivalKey } from "../../app/shell/spaceTravel";
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
@@ -240,7 +241,9 @@ export function ScopedSpacesRoute({
               </p>
             )}
           </NavSlot>
-          <ScopedSpacesEmpty edge={edge} accountId={accountId} />
+          {isMobileRuntime() && edge.kind === "departed"
+            ? <StageNoticeSlot><ScopedSpacesEmpty edge={edge} accountId={accountId} /></StageNoticeSlot>
+            : <ScopedSpacesEmpty edge={edge} accountId={accountId} />}
         </>
       )}
       {selection.kind !== "invalid" && scenes.map(sceneFor)}

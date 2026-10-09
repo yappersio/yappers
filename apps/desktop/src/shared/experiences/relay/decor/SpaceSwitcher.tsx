@@ -83,7 +83,7 @@ function useDoorGlitch(ref: RefObject<HTMLElement | null>, spaceId: string, stil
   });
 }
 
-function DoorArt({ item, still }: { item: SwitcherSpaceItem; still: boolean }) {
+export function DoorArt({ item, still }: { item: SwitcherSpaceItem; still: boolean }) {
   const art = usePlaceArt({ place: item.place, kind: "thumb", size: DOOR_ART_PX });
   // The Space's uploaded icon (test round 1, T9) takes the door's art, under the same duotone.
   const icon = useSpaceIconUrl(item.spaceId);

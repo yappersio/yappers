@@ -27,6 +27,7 @@ import { identityPresence, identityPresenceMenu } from "./identityPresence";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
 import { copyIdentityFriendCode } from "./identityFriendCodeActions";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 export interface IdentityStripProps {
   accountId: string;
@@ -232,5 +233,6 @@ export function IdentityStatusControl({ online, settings, loading, error, uncert
     >
       <span data-scope="identity-strip" data-part="presence" data-presence={presence} aria-hidden="true"
         className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-presence" />
+      {isMobileRuntime() && <span className="mobile-identity-status-label" aria-hidden="true">{stateLabel}</span>}
     </button> }} />;
 }

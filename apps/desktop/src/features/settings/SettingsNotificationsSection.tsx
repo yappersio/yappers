@@ -18,6 +18,9 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSlider } from "../../shared/ui/primitive/HubSlider";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsPage";
+import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileHapticSettings } from "../../mobile/MobileHapticSettings";
+import { MobileNotificationSettings } from "../../mobile/MobileNotificationSettings";
 
 /**
  * The notification settings of this device (plan slice T5): system notifications and whether they
@@ -64,15 +67,21 @@ export function SettingsNotificationsView({
 }) {
   const { messages } = useI18n();
   const text = messages.notifications;
+  const mobile = isMobileRuntime();
 
   return (
     <SettingsPage
       titleId="settings-notifications-title"
       scope={messages.settings.scopeDevice}
       title={text.title}
-      description={text.description}
+      description={mobile ? text.mobileDescription : text.description}
     >
-      <SettingsGroup title={text.desktopGroup}>
+      {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
+          {text.mobileSystemUnavailable}
+        </p>
+      </SettingsGroup> : <SettingsGroup title={text.desktopGroup}>
         <HubSwitch
           checked={preferences.desktop}
           label={text.desktop}
@@ -86,7 +95,9 @@ export function SettingsNotificationsView({
           description={text.showContentDescription}
           onCheckedChange={(showContent) => onUpdate({ showContent })}
         />
-      </SettingsGroup>
+      </SettingsGroup>}
+
+      {isAndroidRuntime() && <MobileHapticSettings />}
 
       <SettingsGroup title={text.soundsGroup}>
         <HubSwitch
@@ -154,7 +165,7 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={preferences.doNotDisturb}
           label={text.doNotDisturb}
-          description={text.doNotDisturbDescription}
+          description={mobile ? text.mobileDoNotDisturbDescription : text.doNotDisturbDescription}
           onCheckedChange={(doNotDisturb) => onUpdate({ doNotDisturb })}
         />
       </SettingsGroup>

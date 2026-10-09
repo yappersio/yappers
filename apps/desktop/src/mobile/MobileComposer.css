@@ -1,0 +1,16 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root { flex: 0 0 auto; min-block-size: 0; max-block-size: none; }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root { flex: 0 0 auto; block-size: auto; min-block-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-bar { block-size: auto; min-block-size: 60px; max-block-size: none; align-items: end; }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-control,
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-control > .hub-scope-text-area.hub-part-control { display: block; align-self: end; min-inline-size: 0; min-block-size: 0; block-size: auto; }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
+    box-sizing: border-box; display: block; field-sizing: fixed; inline-size: 100%; block-size: 48px;
+    min-block-size: 48px; max-block-size: min(144px, 28dvh); padding-block: 12px; padding-inline: var(--hub-space-1);
+    font: var(--mobile-body, var(--hub-type-body)); resize: none; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-attachments { max-block-size: min(120px, 24dvh); overflow-y: auto; }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-footer { display: flex; justify-content: end; min-block-size: 24px; padding: var(--hub-space-1) var(--hub-space-2); }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-counter { display: inline; font: var(--mobile-caption); }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-hint { display: none; }
+}

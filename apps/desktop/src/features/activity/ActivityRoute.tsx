@@ -20,6 +20,8 @@ import { groupWaitingActivity } from "./activityDeliveryModel";
 import { activityQueryAdapter } from "./ActivityQueryAdapter";
 import { filterLoadedActivity, initialActivityFilters } from "./activityFilters";
 import { useActivityStore } from "./activityStore";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileActivity.css";
 
 /** design-system 10.1: loading skeletons wait this long before they show. */
 const SKELETON_DELAY_MS = 150;
@@ -106,6 +108,10 @@ export function ActivityRoute({
 
   return (
     <>
+      {isMobileRuntime() && <div className="mobile-activity-summary" aria-label={messages.activity.allActivity}>
+        <ActivityTraffic items={visibleItems} />
+        <HubStatus variant={networkStatusVariant(networkState)}>{messages.activity.networkState(networkState)}</HubStatus>
+      </div>}
       <ActivityFilterPanel filters={filters} onChange={setFilters} />
       <StageHeaderSlot>
         <div data-scope="activity-header" data-part="root"
@@ -217,7 +223,7 @@ export function ActivityRoute({
           </ol>
         )}
 
-        <footer className="activity-route-pagination">
+        {(!isMobileRuntime() || backStack.length > 0 || page.nextCursor !== null) && <footer className="activity-route-pagination">
           <span className="activity-route-page" data-type="caption">
             {messages.activity.pageNumber(backStack.length + 1)}
           </span>
@@ -243,7 +249,7 @@ export function ActivityRoute({
               {messages.activity.next}
             </HubButton>
           </span>
-        </footer>
+        </footer>}
       </main>
 
       {selected !== null && (

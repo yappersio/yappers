@@ -17,6 +17,7 @@ import { ArrowDown, ArrowUp, Building2, FolderInput, FolderMinus, FolderPlus, Lo
 import {
   lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState,
   type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent,
+  type ReactNode,
 } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
@@ -196,7 +197,7 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
   return orientation === "vertical" ? { x: rect.right, y: rect.top } : { x: rect.left, y: rect.bottom };
 }
 
-export function SwitcherHost({ accountId, data }: { accountId: string; data: SwitcherData }) {
+export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
   const { switcherOrientation: orientation } = useShellMetrics();
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
@@ -676,7 +677,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         "data-region": "switcher",
         "aria-label": messages.shell.regions.switcher,
       })} >
-      <Switcher {...props} />
+      {render ? render(props) : <Switcher {...props} />}
       <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />
       {menu !== null && (
         <HubContextMenuLayer

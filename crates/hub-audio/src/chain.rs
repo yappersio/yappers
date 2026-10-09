@@ -29,6 +29,8 @@ pub struct ProcessedCapture {
     pub level: f32,
     /// The voice gate let the frame through.
     pub open: bool,
+    /// Speech observed by DSP for this frame, independent of encoded packet continuity.
+    pub speech: bool,
 }
 
 /// The capture chain (see the module doc).
@@ -133,7 +135,13 @@ impl CaptureChain {
             Some(frame) if open => frame,
             _ => [0; FRAME_SAMPLES_PER_CHANNEL],
         };
-        Ok(ProcessedCapture { pcm, level, open })
+        let speech = capture_speech(level, open, voice_probability);
+        Ok(ProcessedCapture {
+            pcm,
+            level,
+            open,
+            speech,
+        })
     }
 }
 
@@ -143,4 +151,65 @@ fn to_float_block(pcm: &[i16]) -> [f32; PROCESSING_BLOCK_SAMPLES] {
         *dest = pcm16_to_float(sample);
     }
     block
+}
+
+// AI probability ignores the gate's trailing hold. Without AI, positive processed audio
+// through the user's gate is the fallback; exact silence never counts even with gate zero.
+fn capture_speech(level: f32, open: bool, probability: Option<f32>) -> bool {
+    open && level.is_finite()
+        && level > 0.0
+        && probability.is_none_or(|p| p >= crate::gate::MIN_VOICE_PROBABILITY)
+}
+
+#[cfg(test)]
+mod speech_activity_tests {
+    use super::capture_speech;
+    #[test]
+    fn zero_frames_never_count_even_with_open_gate_or_continuous_packets() {
+        for _ in 0..1000 {
+            assert!(!capture_speech(0.0, true, None));
+            assert!(!capture_speech(0.0, true, Some(0.9)));
+        }
+        assert!(
+            !capture_speech(0.8, true, Some(0.1)),
+            "noise during gate hold is not speech"
+        );
+        assert!(!capture_speech(0.8, false, Some(0.9)));
+    }
+    #[test]
+    fn actual_default_capture_chain_never_counts_subfloor_dither_as_speech() {
+        let mut chain = super::CaptureChain::new(crate::VoiceProcessingConfig::default()).unwrap();
+        chain.set_tuning(crate::VoiceTuning::default()).unwrap();
+        let mut noise = 0x9e37_79b9_u32;
+        let mut pcm = [0_i16; crate::FRAME_SAMPLES_PER_CHANNEL];
+        // Magnitudes 4..6 PCM16 have approximately -76dB RMS, below the existing
+        // -60dB input floor. Keep default RNNoise + AGC active, including warmup.
+        for tick in 0..600 {
+            for sample in &mut pcm {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let magnitude = 4 + (noise % 3) as i16;
+                *sample = if noise & 0x8000_0000 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                };
+            }
+            let frame = chain.process(&pcm, tick == 0).unwrap();
+            if tick >= 200 {
+                assert!(
+                    !frame.speech,
+                    "subfloor dither became speech after DSP warmup at frame {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn positive_speech_uses_dsp_probability_and_non_ai_gate_fallback() {
+        assert!(capture_speech(0.6, true, Some(0.3)));
+        assert!(capture_speech(0.6, true, None));
+        assert!(!capture_speech(f32::NAN, true, None));
+    }
 }

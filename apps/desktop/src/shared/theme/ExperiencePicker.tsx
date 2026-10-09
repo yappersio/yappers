@@ -30,6 +30,7 @@ import {
 import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../platform/mobileRuntime";
 import type { PickerChoice } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument, type AppearanceState } from "../../state/appearance/appearanceStore";
 import { HubSelect, type SelectOption } from "../ui/overlay/HubSelect";
@@ -146,6 +147,7 @@ export function ExperiencePickerView({
 }: ExperiencePickerViewProps) {
   const { messages } = useI18n();
   const copy = messages.appearance;
+  const mobile = isMobileRuntime();
   const PreviewArt = useDecor("PreviewArt");
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -173,13 +175,13 @@ export function ExperiencePickerView({
       ? copy.schemeAlwaysDark
       : row.kind === "pairing"
         ? variant === "settings"
-          ? copy.schemeFollowsWindows
+          ? mobile ? copy.schemeFollowsDevice : copy.schemeFollowsWindows
           : copy.pairingLine(lookLabel(copy, row.day), lookLabel(copy, row.night))
         : "";
   const schemeOptions = [
     { value: "light", label: copy.schemeLight },
     { value: "dark", label: copy.schemeDark },
-    { value: "system", label: copy.schemeSystem },
+    { value: "system", label: mobile ? copy.schemeSystemDevice : copy.schemeSystem },
   ];
 
   const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {
@@ -287,7 +289,7 @@ export function ExperiencePickerView({
           <HubSwitch
             checked={view.dayNight}
             label={copy.dayNightSwitch}
-            description={copy.dayNightDescription}
+            description={mobile ? copy.dayNightDeviceDescription : copy.dayNightDescription}
             onCheckedChange={(on) =>
               onInput({ kind: "dayNight", on }, find('[data-part="day-night"] [data-scope="switch"][data-part="root"]'))
             }

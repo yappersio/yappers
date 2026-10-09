@@ -2177,6 +2177,7 @@
   .hub-scope-horizon-portal:is(.hub-part-copies, .hub-part-ring) {
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     pointer-events: none;
   }
 
@@ -2260,6 +2261,7 @@
   .hub-scope-horizon-portal.hub-part-seam {
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
     mix-blend-mode: screen;
     pointer-events: none;
@@ -2284,6 +2286,7 @@
       left: -1px;
       width: 2px;
       height: 100vh;
+      height: 100dvh;
       transform-origin: 0 0;
       background: var(--horizon-seam-core);
       box-shadow: var(--horizon-seam-core-glow);
@@ -2479,5 +2482,18 @@
     .hub-scope-horizon-beacon.hub-part-label::before {
       display: none;
     }
+  }
+}
+
+@container hub-stage (max-width: 560px) {
+  .hub-exp-horizon .hub-scope-home-hero.hub-part-content {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "avatar identity"
+      "avatar actions";
+  }
+
+  .hub-exp-horizon .hub-scope-home-hero.hub-part-place {
+    display: none;
   }
 }

@@ -25,8 +25,10 @@ import {
 import { useLayer } from "../overlay/layerStack";
 import { useHubFloating } from "../overlay/useHubFloating";
 import { useLayerRoot } from "../overlay/useLayerRoot";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { MobileCombobox } from "../../../mobile/MobileCombobox";
 
-type HubComboboxProps = Omit<
+export type HubComboboxProps = Omit<
   InputHTMLAttributes<HTMLInputElement>,
   "defaultValue" | "list" | "onChange" | "value"
 > & {
@@ -103,7 +105,11 @@ function MatchedText({ label, match }: { label: string; match: readonly [number,
   );
 }
 
-export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(function HubCombobox(
+export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(function HubCombobox(props, ref) {
+  return isMobileRuntime() && props.portal !== false ? <MobileCombobox {...props} ref={ref} /> : <DesktopHubCombobox {...props} ref={ref} />;
+});
+
+const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(function DesktopHubCombobox(
   {
     options,
     className,

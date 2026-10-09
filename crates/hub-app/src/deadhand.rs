@@ -303,7 +303,12 @@ impl HubApp {
         }
         let identity = self.app_password_identity()?;
         match self.check_app_password(identity, password, now_ms).await? {
-            PasswordCheck::App(unlocked) => unlocked.lock(),
+            PasswordCheck::App { device, root } => {
+                device.lock();
+                if let Some(root) = root {
+                    root.lock();
+                }
+            }
             PasswordCheck::Duress { .. } => {}
         }
         Ok(())
@@ -320,6 +325,9 @@ impl HubApp {
         write_wipe_marker(data_dir)?;
         if let Some(open) = self.replace_app_password_open(None) {
             open.lock();
+        }
+        if let Some(root) = self.replace_app_password_open_root(None) {
+            root.lock();
         }
         if let Err(error) = destroy_keys(data_dir).await {
             tracing::warn!(%error, "the deadhand wipe destroys the keys at the next start");

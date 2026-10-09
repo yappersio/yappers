@@ -2,6 +2,31 @@ const TEST_PASSWORD: &str = "profile-photo-test";
 
 use super::*;
 
+#[test]
+fn no_clobber_photo_publication_preserves_destination_and_failed_staging() {
+    let directory = tempfile::tempdir().unwrap();
+    let staging = directory.path().join("verified.staging");
+    let destination = directory.path().join("published");
+    let bytes = avatar();
+    let mut staged = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .unwrap();
+    staged.write_all(bytes.as_slice()).unwrap();
+    staged.sync_all().unwrap();
+    custody::persist_staged_noclobber(&staging, &destination).unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), bytes.as_slice());
+    std::fs::write(&staging, b"replacement must not overwrite").unwrap();
+    let failure = custody::persist_staged_noclobber(&staging, &destination).unwrap_err();
+    assert_eq!(failure.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&destination).unwrap(), bytes.as_slice());
+    assert_eq!(
+        std::fs::read(&staging).unwrap(),
+        b"replacement must not overwrite"
+    );
+}
+
 pub(super) fn avatar() -> ProfileSmallAvatar {
     let mut encoded = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut chunk = |kind: &[u8; 4], bytes: &[u8]| {

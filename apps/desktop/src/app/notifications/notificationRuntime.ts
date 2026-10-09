@@ -3,6 +3,8 @@
 // knows the concrete singletons; `NotificationOwner` mounts what it makes.
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
+import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 
 import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
@@ -37,6 +39,12 @@ function nativeWindow(): BadgeTarget | null {
 export function createDesktopNotificationEngine(
   environment: NotificationEnvironment,
 ): NotificationEngine {
+  const localSounds = createNotificationSounds({
+    player: soundPlayer,
+    volume: () => notificationPreferencesStore.getState().preferences.volume,
+    experience: () => appliedAppearanceStore.getState().effective.experience,
+    now: () => Date.now(),
+  });
   return createNotificationEngine({
     environment,
     preferences: notificationPreferencesStore,
@@ -53,13 +61,11 @@ export function createDesktopNotificationEngine(
     fetchVoiceParticipants: (spaceId, channelId) =>
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,
-    notifier: createOsNotifier(),
-    sounds: createNotificationSounds({
-      player: soundPlayer,
-      volume: () => notificationPreferencesStore.getState().preferences.volume,
-      experience: () => appliedAppearanceStore.getState().effective.experience,
-      now: () => Date.now(),
-    }),
+    notifier: isAndroidRuntime() ? createAndroidOsNotifier() : createOsNotifier(),
+    // OS channels own message/request sounds once; voice presence remains a local cue.
+    sounds: isAndroidRuntime() ? { play: (kind) => {
+      if (kind === "voiceJoin" || kind === "voiceLeave" || !notificationPreferencesStore.getState().preferences.desktop) localSounds.play(kind);
+    } } : localSounds,
     badge: createTaskbarBadge({
       overlay: usesOverlayIcon(navigator.userAgent),
       target: nativeWindow,

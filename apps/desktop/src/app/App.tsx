@@ -18,6 +18,7 @@ import { OpenIntentGateOwner } from "./open-intents/OpenIntentOwners";
 import { NativeOpenIntentOwner } from "./open-intents/nativeOpenIntents";
 import { StartupStoreNoticeOwner } from "./startup/StartupStoreNoticeOwner";
 import { ToastHost } from "../shared/ui/overlay/ToastHost";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 
 /**
  * The window is created hidden (owner decision D1b, design-system 2.4 step
@@ -34,6 +35,7 @@ import { ToastHost } from "../shared/ui/overlay/ToastHost";
  */
 function useRevealWindow() {
   useLayoutEffect(() => {
+    if (isMobileRuntime()) return;
     let done = false;
     let cancelPresent: () => void = () => undefined;
     const reveal = () => {
@@ -71,6 +73,7 @@ function useRevealWindow() {
 /** Every applied look change repaints the native window, so resize and maximise gaps match it. */
 function useWindowBackground() {
   useEffect(() => {
+    if (isMobileRuntime()) return;
     let painted = "";
     return appliedAppearanceStore.subscribe(() => {
       const color = documentWindowColor(document);

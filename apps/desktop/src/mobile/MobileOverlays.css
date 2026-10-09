@@ -1,0 +1,38 @@
+@layer hub.a11y {
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]) {
+    inset: 0 0 auto; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box;
+    padding: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + 8px) 12px calc(var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) + 8px);
+    overflow: hidden;
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]) > .hub-scope-dialog.hub-part-content {
+    display: flex; flex-direction: column; min-inline-size: 0; inline-size: 100%; max-inline-size: 100%;
+    min-block-size: 0; max-block-size: 100%; overflow: hidden;
+  }
+  :root[data-mobile-runtime] :is(.hub-scope-dialog,.hub-scope-sheet).hub-part-content > :is(header,footer) { flex: none; min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-body,
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-body {
+    flex: 1 1 auto; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overscroll-behavior: contain;
+    scroll-padding-block: 16px; touch-action: pan-y;
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { padding: 8px 16px; align-items: center; gap: 8px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-heading { min-inline-size: 0; padding: 0; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--mobile-title); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > button { flex: 1 1 120px; min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-person-card),
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
+    inset: 0; max-block-size: var(--hub-mobile-viewport-height, 100dvh);
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.mobile-person-card) {
+    position: fixed; inset: 0; inline-size: 100%; max-inline-size: none; block-size: var(--hub-mobile-viewport-height, 100dvh);
+    max-block-size: var(--hub-mobile-viewport-height, 100dvh); margin: 0; border: 0; border-radius: 0;
+    padding-block: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.mobile-person-card) > .hub-part-body { padding: 0; }
+  :root[data-mobile-runtime] .mobile-menu-overlay { inset: 0 0 auto; block-size: var(--hub-mobile-viewport-height, 100dvh); }
+  :root[data-mobile-runtime] .mobile-settings-group { padding-block: 16px; border-block-end: 1px solid var(--hub-border-quiet); }
+  :root[data-mobile-runtime] .mobile-settings-group h3 { font: var(--mobile-section); margin: 0 0 8px; }
+  :root[data-mobile-runtime] .mobile-settings-group-rows { display: grid; gap: 16px; min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-stage-content > .mobile-route-deck { display: contents; }
+}

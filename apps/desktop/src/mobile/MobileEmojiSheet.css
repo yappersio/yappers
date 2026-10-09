@@ -1,0 +1,23 @@
+@layer hub.a11y {
+  .mobile-emoji-overlay { position: fixed; inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh); display: flex; align-items: end; }
+  .mobile-emoji-scrim { position: absolute; inset: 0; border: 0; background: var(--hub-surface-scrim); }
+  .mobile-emoji-sheet { position: relative; display: flex; flex-direction: column; inline-size: 100%; min-inline-size: 0;
+    block-size: min(640px, calc(var(--hub-mobile-viewport-height, 100dvh) - var(--hub-mobile-safe-top, env(safe-area-inset-top)) - 16px));
+    padding: var(--hub-space-2) var(--hub-space-3) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
+    border-block-start: 1px solid var(--hub-border-strong); border-radius: var(--hub-radius-lg) var(--hub-radius-lg) 0 0;
+    background: var(--hub-surface-overlay-solid); color: var(--hub-text-body); overflow: hidden; }
+  .mobile-emoji-sheet > header { display: flex; align-items: center; justify-content: space-between; flex: none; gap: var(--hub-space-2); min-block-size: 48px; }
+  .mobile-emoji-sheet h2 { margin: 0; min-inline-size: 0; font: var(--mobile-title, var(--hub-type-panel-title)); }
+  .hub-exp-pixel .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-border-strong); border-radius: 0; box-shadow: 0 -3px var(--hub-border-strong); }
+  .hub-exp-relay .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-accent-primary); border-radius: 0; }
+  .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { flex: 1; min-block-size: 0; inline-size: 100%; display: grid; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; gap: var(--hub-space-2); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-scroll { block-size: 100%; min-block-size: 0; max-block-size: none; inline-size: 100%; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-loading { block-size: auto; max-block-size: none; min-block-size: 0; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { min-block-size: 48px; font-size: 24px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji:active { background: var(--hub-surface-pressed); }
+  .mobile-emoji-sheet :is(button, [role="radio"]) { min-block-size: 48px; min-inline-size: 48px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; min-block-size: 48px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones { min-inline-size: 0; overflow-x: auto; }
+  :root[data-mobile-keyboard="open"] .mobile-emoji-sheet .hub-scope-emoji-picker:is(.hub-part-categories, .hub-part-tones, .hub-part-preview) { display: none; }
+  :root[data-mobile-keyboard="open"] .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { grid-template-rows: auto auto minmax(0, 1fr); }
+}

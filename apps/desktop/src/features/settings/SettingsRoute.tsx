@@ -19,6 +19,8 @@ import { SettingsNotificationsSection } from "./SettingsNotificationsSection";
 import { SettingsPrivacySection } from "./SettingsPrivacySection";
 import { SettingsProfileSection } from "./SettingsProfileSection";
 import { isSettingsSectionId } from "./settingsSections";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileSettingsIndex } from "../../mobile/MobileSettingsIndex";
 import { SettingsVoiceSection } from "./SettingsVoiceSection";
 
 type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
@@ -39,6 +41,8 @@ export function SettingsRoute({
   onRefresh(): Promise<void>;
 }) {
   const { section } = useParams();
+
+  if (section === undefined && isMobileRuntime()) return <MobileSettingsIndex accountId={account.accountId} />;
 
   if (section !== undefined && isRetiredSettingsSection(section)) {
     return (

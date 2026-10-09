@@ -198,6 +198,23 @@ fn duplicated_device_session_holds_the_same_secrets_independently() {
 }
 
 #[test]
+fn duplicated_root_session_preserves_the_unlock_deadline() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let password = VaultPassword::new("duplicate root password");
+    let record =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut PatternEntropy(11)).unwrap();
+    let session = record
+        .unlock_root_password(&password, &mut UnlockThrottle::default(), 1_000)
+        .unwrap();
+
+    let copy = session.duplicate().unwrap();
+    assert_eq!(copy.unlocked_at, session.unlocked_at);
+    assert_eq!(copy.root().account_id(), session.root().account_id());
+    session.lock();
+    copy.lock();
+}
+
+#[test]
 fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
     let password = VaultPassword::new("right password");
     let wrong = VaultPassword::new("wrong password");

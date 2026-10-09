@@ -234,6 +234,12 @@ export function useShellDrawer(): ShellDrawer {
 
 /** The shell's host elements; `null` outside a shell. */
 export interface RegionHosts {
+  /** A feature's mobile appbar identity, kept inside its React context. */
+  mobilePrimary?: HTMLElement;
+  /** Mobile shell: feature-owned channel search in the app bar. */
+  mobileSearch?: HTMLElement;
+  /** Mobile shell: existing header actions above the context content. */
+  mobileActions?: HTMLElement;
   navHeader: HTMLElement;
   nav: HTMLElement;
   stageHeader: HTMLElement;

@@ -17,7 +17,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { userTextLang } from "../../shared/theme/userTextLang";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { useUtilityStore } from "../../state/utility/utilityStore";
@@ -27,6 +27,9 @@ import { FriendCodeCard } from "../people/FriendCodeCard";
 import { HomeAttention } from "./HomeAttention";
 import { HomeDevices } from "./HomeDevices";
 import { HomeNav } from "./HomeNav";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileLanding.css";
+import { MobileHome } from "../../mobile/MobileHome";
 import { HomePanel } from "./HomePanel";
 import { deriveHomeAttention } from "./homeModel";
 
@@ -67,6 +70,7 @@ export function HomeRoute({
 }) {
   const { messages } = useI18n();
   const text = messages.home;
+  const mobile = isMobileRuntime();
   const HomeHero = useDecor("HomeHero");
   const openModal = useUtilityStore((state) => state.openModal);
   const [period] = useState(() => greetingPeriod(new Date().getHours()));
@@ -80,6 +84,8 @@ export function HomeRoute({
   });
   const editProfile = () =>
     void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" });
+
+  if (mobile) return <MobileHome key={accountId} accountId={accountId} profile={profile} contacts={contacts} backend={backend} refreshState={refreshState} />;
 
   return (
     <>
@@ -127,6 +133,7 @@ export function HomeRoute({
                   <span
                     data-scope="home-hero"
                     data-part="greeting-name"
+                    title={profile.displayName ?? undefined}
                     lang={userTextLang(profile.displayName ?? "")}
                     className={
                       "hub-has-scope " +
@@ -156,7 +163,8 @@ export function HomeRoute({
           <div data-scope="home-hero" data-part="actions"
             className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-actions"
           >
-            <HubButton
+            {isMobileRuntime() ? <HubIconButton label={messages.profile.editProfile} icon={<PenLine size={20} aria-hidden="true" />}
+              data-focus-origin="profile-trigger" onClick={editProfile} /> : <HubButton
               type="button"
               variant={profile === null ? "primary" : "secondary"}
               size="sm"
@@ -165,7 +173,7 @@ export function HomeRoute({
               onClick={editProfile}
             >
               {messages.profile.editProfile}
-            </HubButton>
+            </HubButton>}
           </div>
         </HomeHero>
         {/* Needs attention leads the row (owner 2026-09-29: the call, requests and unread Spaces
@@ -173,7 +181,7 @@ export function HomeRoute({
         <div data-scope="home" data-part="panels"
           className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"
         >
-          <HomeAttention accountId={accountId} items={attention} />
+          {(!mobile || attention.length > 0) && <HomeAttention accountId={accountId} items={attention} />}
           <HomePanel
             id="home-code-title"
             panel="code"

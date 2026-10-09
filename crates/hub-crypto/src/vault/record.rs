@@ -22,6 +22,7 @@ pub enum VaultProtectorKind {
     PasswordArgon2id,
     LinuxSecretService,
     MacOsUserKeychain,
+    AndroidKeystore,
 }
 
 #[derive(Clone)]
@@ -60,6 +61,12 @@ pub(super) enum ProtectorRecord {
     },
     MacOsUserKeychain {
         credential_id: [u8; 16],
+    },
+    // Append only: persisted postcard discriminants for old protectors stay fixed.
+    AndroidKeystore {
+        credential_id: [u8; 32],
+        wrap_nonce: [u8; 12],
+        wrapped_dek: Vec<u8>,
     },
 }
 
@@ -124,6 +131,15 @@ impl VaultRecord {
             return Err(VaultError::InvalidRecord);
         }
         match &self.protector {
+            ProtectorRecord::AndroidKeystore {
+                credential_id,
+                wrapped_dek,
+                ..
+            } => {
+                if credential_id == &[0; 32] || wrapped_dek.len() != 48 {
+                    return Err(VaultError::InvalidRecord);
+                }
+            }
             ProtectorRecord::WindowsUserDpapi { protected_dek } => {
                 if protected_dek.is_empty() || protected_dek.len() > MAX_DPAPI_BLOB_BYTES {
                     return Err(VaultError::InvalidRecord);
@@ -179,6 +195,7 @@ impl ProtectorRecord {
             Self::PasswordArgon2id { .. } => VaultProtectorKind::PasswordArgon2id,
             Self::LinuxSecretService { .. } => VaultProtectorKind::LinuxSecretService,
             Self::MacOsUserKeychain { .. } => VaultProtectorKind::MacOsUserKeychain,
+            Self::AndroidKeystore { .. } => VaultProtectorKind::AndroidKeystore,
         }
     }
 }

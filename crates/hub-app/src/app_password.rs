@@ -16,6 +16,9 @@
 //! founding or device-admin device holds) stays with the OS keystore: the
 //! account runtime reads its recovery material at every start, and pairing
 //! approval and the backup flows unlock it on their own.
+//! Android accounts from the former password-only initializer first migrate
+//! their validated root to the OS keystore before changing or removing the
+//! device password. Each swap remains individually atomic and restart-safe.
 //!
 //! Every re-seal is one atomic swap of the vault file
 //! (`VaultRepository::replace_exact`): the old sealing stays whole until the
@@ -37,9 +40,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hub_core::ids::AccountId;
+#[cfg(any(target_os = "android", all(test, windows)))]
+use hub_crypto::AccountMnemonic;
 use hub_crypto::{
-    DeviceVaultSession, OsEntropy, UnlockThrottle, VaultError, VaultPassword, VaultProtectorKind,
-    VaultRecord, VaultRecordKind,
+    DeviceVaultSession, OsEntropy, RootVaultSession, UnlockThrottle, VaultError, VaultPassword,
+    VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
 use hub_store::{LocalIdentity, Store, StoreError, VaultAccessError, VaultKey};
 
@@ -90,6 +95,7 @@ pub enum AppPasswordEntry {
 #[derive(Default)]
 pub(crate) struct AppPasswordState {
     open: Mutex<Option<UnlockedLocalDevice>>,
+    open_root: Mutex<Option<RootVaultSession>>,
     pub(crate) operations: tokio::sync::Mutex<()>,
     /// Serializes the rewrites of the deadhand settings file: a presence
     /// record can race a settings change, which holds `operations`.
@@ -100,8 +106,13 @@ pub(crate) struct AppPasswordState {
 // Keep unlocked device material inline rather than introducing another heap-owned secret carrier.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum PasswordCheck {
-    App(UnlockedLocalDevice),
-    Duress { retry_at_ms: u64 },
+    App {
+        device: UnlockedLocalDevice,
+        root: Option<RootVaultSession>,
+    },
+    Duress {
+        retry_at_ms: u64,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -218,8 +229,9 @@ impl HubApp {
         }
         let identity = self.app_password_identity()?;
         match self.check_app_password(identity, password, now_ms).await? {
-            PasswordCheck::App(unlocked) => {
-                self.replace_app_password_open(Some(unlocked));
+            PasswordCheck::App { device, root } => {
+                self.replace_app_password_open(Some(device));
+                self.replace_app_password_open_root(root);
                 self.record_deadhand_unlock(now_ms);
                 Ok(AppPasswordEntry::Unlocked)
             }
@@ -236,6 +248,11 @@ impl HubApp {
         new: VaultPassword,
         now_ms: u64,
     ) -> Result<(), AppPasswordError> {
+        // Android has the injected native Keystore protector; iOS still lacks
+        // an adapter and must not silently fall back to a password record.
+        if cfg!(target_os = "ios") {
+            return Err(AppPasswordError::KeystoreUnavailable);
+        }
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
         let key = device_key(identity);
@@ -296,7 +313,9 @@ impl HubApp {
         reseal_fault(account_id, ResealStage::Replaced)?;
         if matches!(
             sealed.protector_kind(),
-            VaultProtectorKind::LinuxSecretService | VaultProtectorKind::MacOsUserKeychain
+            VaultProtectorKind::LinuxSecretService
+                | VaultProtectorKind::MacOsUserKeychain
+                | VaultProtectorKind::AndroidKeystore
         ) {
             // The old keystore credential opens nothing on disk any more; a
             // failed deletion only leaves it orphaned.
@@ -321,6 +340,9 @@ impl HubApp {
         current: VaultPassword,
         now_ms: u64,
     ) -> Result<(), AppPasswordError> {
+        if cfg!(target_os = "ios") {
+            return Err(AppPasswordError::KeystoreUnavailable);
+        }
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
         let vault_store = self.store().vault();
@@ -336,12 +358,13 @@ impl HubApp {
         self.remove_deadhand_settings()
             .map_err(AppPasswordError::TriggersOff)?;
         let account_id = identity.account_id();
-        let prepared = VaultRecord::prepare_device_platform_user(
+        let prepared = VaultRecord::prepare_device_platform_user_async(
             account_id,
             unlocked.vault().device(),
             unlocked.vault().iroh_endpoint_secret(),
             &mut OsEntropy,
         )
+        .await
         .map_err(keystore_error)?;
         // The new sealing's keystore credential is written before the swap:
         // until the swap is durable the password sealing stays in place.
@@ -392,6 +415,24 @@ impl HubApp {
             .map_err(|error| LocalDeviceUnlockError::Vault(VaultAccessError::Vault(error)))
     }
 
+    pub(crate) fn app_password_open_root(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<RootVaultSession>, AppPasswordError> {
+        let open = self
+            .app_password
+            .open_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(open) = open.as_ref() else {
+            return Ok(None);
+        };
+        if open.root().account_id() != account_id {
+            return Err(AppPasswordError::AccountNotInitialized);
+        }
+        open.duplicate().map(Some).map_err(AppPasswordError::Vault)
+    }
+
     /// Opens the device vault an account was just created or imported with
     /// under `password` (see `account_initialization.rs`), as a password
     /// entry would: the new account starts unlocked.
@@ -406,6 +447,20 @@ impl HubApp {
             .map_err(AppPasswordError::Vault)?;
         let unlocked = local_device::validate_unlocked(identity, vault)?;
         self.replace_app_password_open(Some(unlocked));
+        let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        let root_record = self
+            .store()
+            .vault()
+            .load(root_key)
+            .map_err(AppPasswordError::Store)?;
+        if root_record.protector_kind() == VaultProtectorKind::PasswordArgon2id {
+            let root = self
+                .store()
+                .vault()
+                .unlock_root_password(root_key, password, 0)
+                .map_err(vault_access_error)?;
+            self.replace_app_password_open_root(Some(root));
+        }
         Ok(())
     }
 
@@ -436,6 +491,25 @@ impl HubApp {
         std::mem::replace(&mut *open, next)
     }
 
+    pub(crate) fn replace_app_password_open_root(
+        &self,
+        next: Option<RootVaultSession>,
+    ) -> Option<RootVaultSession> {
+        let mut open = self
+            .app_password
+            .open_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *open, next)
+    }
+
+    /// Drops the password-opened recovery root while the UI is locked.
+    pub fn close_app_password_root(&self) {
+        if let Some(root) = self.replace_app_password_open_root(None) {
+            root.lock();
+        }
+    }
+
     /// Checks `password` where only the app password counts: the duress
     /// password is a wrong one here.
     pub(crate) async fn unlock_with_app_password(
@@ -445,9 +519,81 @@ impl HubApp {
         now_ms: u64,
     ) -> Result<UnlockedLocalDevice, AppPasswordError> {
         match self.check_app_password(identity, password, now_ms).await? {
-            PasswordCheck::App(unlocked) => Ok(unlocked),
+            PasswordCheck::App { device, root } => {
+                if let Some(root) = root {
+                    #[cfg(target_os = "android")]
+                    if let Err(error) = self.migrate_legacy_password_root(identity, &root).await {
+                        root.lock();
+                        device.lock();
+                        return Err(error);
+                    }
+                    root.lock();
+                }
+                Ok(device)
+            }
             PasswordCheck::Duress { retry_at_ms } => Err(AppPasswordError::Wrong { retry_at_ms }),
         }
+    }
+
+    /// Android's former password-only initializer left a password-sealed
+    /// root. Publish its platform sealing before changing the device vault:
+    /// any crash then leaves the old or new device password with the same
+    /// independently readable root. A validated root is required, never a
+    /// cached assumption or a failed root-password result.
+    #[cfg(any(target_os = "android", all(test, windows)))]
+    async fn migrate_legacy_password_root(
+        &self,
+        identity: LocalIdentity,
+        root: &RootVaultSession,
+    ) -> Result<(), AppPasswordError> {
+        if root.root().account_id() != identity.account_id()
+            || self
+                .store()
+                .local_identity()
+                .map_err(AppPasswordError::Store)?
+                != Some(identity)
+        {
+            return Err(AppPasswordError::AccountNotInitialized);
+        }
+        let vaults = self.store().vault();
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        let previous = vaults.load(key).map_err(AppPasswordError::Store)?;
+        if previous.protector_kind() != VaultProtectorKind::PasswordArgon2id {
+            return Err(AppPasswordError::Conflict);
+        }
+        let words = root.backup_words();
+        let mnemonic = AccountMnemonic::import(words.as_str())
+            .map_err(|_| AppPasswordError::Vault(VaultError::InvalidPayload))?;
+        let pending = VaultRecord::seal_root_platform_user(&mnemonic, &mut OsEntropy)
+            .await
+            .map_err(keystore_error)?;
+        match self.store().local_identity() {
+            Ok(Some(current)) if current == identity => {}
+            Ok(_) => {
+                let _ = pending.discard().await;
+                return Err(AppPasswordError::Conflict);
+            }
+            Err(error) => {
+                let _ = pending.discard().await;
+                return Err(AppPasswordError::Store(error));
+            }
+        }
+        match vaults.replace_exact(&previous, pending.record()) {
+            Ok(_) => {
+                let _record = pending.commit();
+            }
+            Err(error) => {
+                // A failed durability report may still have installed the
+                // new record. Never remove the key that durable data owns.
+                if vaults.contains_exact(pending.record()).unwrap_or(true) {
+                    let _record = pending.commit();
+                } else {
+                    let _ = pending.discard().await;
+                }
+                return Err(swap_error(error));
+            }
+        }
+        Ok(())
     }
 
     /// Unlocks the password-sealed device vault off the async runtime (the
@@ -463,26 +609,44 @@ impl HubApp {
         now_ms: u64,
     ) -> Result<PasswordCheck, AppPasswordError> {
         let key = device_key(identity);
+        let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
         let store = Arc::clone(&self.store);
         let check = move || {
             let vault = unlock_sealed_device(&store, key, &password, now_ms);
+            let root = if cfg!(any(target_os = "android", target_os = "ios")) {
+                match store.vault().load(root_key) {
+                    Ok(record)
+                        if record.protector_kind() == VaultProtectorKind::PasswordArgon2id =>
+                    {
+                        store
+                            .vault()
+                            .unlock_root_password(root_key, &password, now_ms)
+                            .map(Some)
+                    }
+                    Ok(_) | Err(StoreError::VaultNotFound) => Ok(None),
+                    Err(error) => Err(VaultAccessError::Store(error)),
+                }
+            } else {
+                Ok(None)
+            };
             let throttled = matches!(
                 vault,
                 Err(VaultAccessError::Vault(VaultError::UnlockThrottled { .. }))
             );
             let duress = !throttled && deadhand::duress_matches(store.data_dir(), &password);
-            (vault, duress)
+            (vault, root, duress)
         };
         match blocking(check).await? {
-            (Ok(vault), _) => local_device::validate_unlocked(identity, vault)
-                .map(PasswordCheck::App)
+            (Ok(vault), Ok(root), _) => local_device::validate_unlocked(identity, vault)
+                .map(|device| PasswordCheck::App { device, root })
                 .map_err(Into::into),
-            (Err(VaultAccessError::Vault(VaultError::UnlockFailed)), true) => {
+            (Ok(_), Err(error), _) => Err(vault_access_error(error)),
+            (Err(VaultAccessError::Vault(VaultError::UnlockFailed)), _, true) => {
                 Ok(PasswordCheck::Duress {
                     retry_at_ms: self.password_retry_at_ms(key),
                 })
             }
-            (Err(error), _) => Err(self.password_unlock_error(key, error)),
+            (Err(error), _, _) => Err(self.password_unlock_error(key, error)),
         }
     }
 
@@ -509,6 +673,13 @@ impl HubApp {
             VaultAccessError::Vault(error) => AppPasswordError::Vault(error),
             VaultAccessError::Store(error) => AppPasswordError::Store(error),
         }
+    }
+}
+
+fn vault_access_error(error: VaultAccessError) -> AppPasswordError {
+    match error {
+        VaultAccessError::Vault(error) => AppPasswordError::Vault(error),
+        VaultAccessError::Store(error) => AppPasswordError::Store(error),
     }
 }
 

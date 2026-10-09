@@ -23,6 +23,8 @@ import { ChangePasswordForm, RemovePasswordForm, SetPasswordForm } from "./appPa
 import { IDLE_LOCK_MINUTES, isIdleLockMinutes, type IdleLockMinutes } from "./lockModel";
 import { lockPreferencesStore, useLockPreferences } from "./lockPreferences";
 import { lockNow } from "./lockRuntime";
+import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { platformLockCopy } from "./lockCopy";
 
 export interface AppPasswordViewProps {
   /** The device's lock; `null` before it is known. */
@@ -47,7 +49,8 @@ export function AppPasswordView({
   onIdleChange,
 }: AppPasswordViewProps) {
   const { messages } = useI18n();
-  const text = messages.lock;
+  const text = platformLockCopy(messages.lock);
+  const mobile = isMobileRuntime();
 
   if (status === null) {
     return (
@@ -131,15 +134,21 @@ export function AppPasswordView({
           {text.fields.deviceOnly}
         </p>
       </SettingsGroup>
-      <SettingsGroup title={text.settings.changeTitle}>
-        <ChangePasswordForm onDone={onNotice} />
-      </SettingsGroup>
-      <SettingsGroup
-        title={text.settings.removeTitle}
-        description={text.settings.removeDescription}
-      >
-        <RemovePasswordForm onDone={onNotice} />
-      </SettingsGroup>
+      {mobile && !isAndroidRuntime() ? (
+        <SettingsResult tone="warning">{messages.onboarding.mobilePasswordLater}</SettingsResult>
+      ) : (
+        <>
+          <SettingsGroup title={text.settings.changeTitle}>
+            <ChangePasswordForm onDone={onNotice} />
+          </SettingsGroup>
+          <SettingsGroup
+            title={text.settings.removeTitle}
+            description={text.settings.removeDescription}
+          >
+            <RemovePasswordForm onDone={onNotice} />
+          </SettingsGroup>
+        </>
+      )}
     </>
   );
 }

@@ -794,6 +794,12 @@ const DirectMessageRow = memo(function DirectMessageRow({
           time={time}
           metaPlacement={metaPlacement}
           data-pending={pending.state}
+          actionsOpen={menu !== null}
+          onContextMenu={pending.state === "failed" ? (event) => {
+            event.preventDefault();
+            event.currentTarget.focus({ preventScroll: true });
+            setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: event.currentTarget });
+          } : undefined}
           tick={<DeliveryIndicator state={tick} />}
           reactions={
             pending.state === "failed" ? (
@@ -828,6 +834,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
             ) : undefined
           }
         />
+        {pending.state === "failed" && menu !== null && <HubContextMenuLayer
+          label={text.messageActions} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)}
+          items={[
+            ...(files.length === 0 || dmSendRetryable(failedCode) ? [{ id: "retry-send", label: text.retrySend,
+              icon: <RotateCcw aria-hidden="true" />, onSelect: () => directSendQueue.retry(pendingId) }] : []),
+            { id: "discard-send", label: text.discardMessage, tone: "danger", icon: <Trash2 aria-hidden="true" />,
+              onSelect: () => askDiscardSend(confirm, directSendQueue, pendingId, composerText).then(() => undefined) },
+          ]}
+        />}
       </>
     );
   }
@@ -867,6 +882,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
           </HubTooltip>
         ) : undefined}
         editing={editing}
+        actionsOpen={menu !== null}
         reply={reply}
         own={own}
         time={time}

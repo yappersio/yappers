@@ -35,6 +35,7 @@ import {
   type Size,
 } from "./imageViewModel";
 import { useFocusWhenIdle } from "./useFocusWhenIdle";
+import { useAppearance } from "../../theme/useAppearance";
 
 export interface ImageViewProps {
   url: string;
@@ -42,6 +43,8 @@ export interface ImageViewProps {
   /** The picture could not be decoded (a format this webview lacks). */
   onFailed(): void;
   stopOnHide?: boolean;
+  /** Only a fitted image can dismiss its mobile viewer by a downward swipe. */
+  onDismiss?(): void;
 }
 
 /** A keyboard pan moves the picture this far. */
@@ -54,7 +57,7 @@ interface Geometry {
   fitted: boolean;
 }
 
-export function ImageView({ url, fileName, onFailed, stopOnHide = false }: ImageViewProps) {
+export function ImageView({ url, fileName, onFailed, stopOnHide = false, onDismiss }: ImageViewProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.viewer.image;
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -66,7 +69,9 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
     view: null,
     fitted: true,
   });
-  const drag = useRef<{ id: number; x: number; y: number; release: () => void } | null>(null);
+  const pointers = useRef(new Map<number, Point>());
+  const gesture = useRef<{ start: Point; previous: Point; time: number; distance: number; pinched: boolean; canDismiss: boolean; release: () => void } | null>(null);
+  const { reduced } = useAppearance();
   const [loaded, setLoaded] = useState(false);
   const [fitted, setFitted] = useState(true);
   const percent = useMemo(() => new Intl.NumberFormat(localeTag, { style: "percent" }), [localeTag]);
@@ -75,6 +80,13 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
     return () => { if (stopOnHide) imageRef.current?.removeAttribute("src"); };
   }, [stopOnHide, url]);
   useFocusWhenIdle(stageRef);
+  useEffect(() => () => {
+    gesture.current?.release();
+    gesture.current = null;
+    const stage = stageRef.current;
+    for (const id of pointers.current.keys()) if (stage?.hasPointerCapture(id)) stage.releasePointerCapture(id);
+    pointers.current.clear();
+  }, []);
 
   const show = useCallback(
     (view: View) => {
@@ -164,31 +176,80 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
     const element = imageRef.current;
-    if (event.button !== 0 || drag.current !== null || element === null || !loaded) return;
+    if (event.button !== 0 || element === null || !loaded || pointers.current.size >= 2) return;
+    event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.setAttribute("data-dragging", "");
-    const release = promoteForGesture(element);
-    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, release };
+    event.currentTarget.removeAttribute("data-settling");
+    const point = { x: event.clientX, y: event.clientY };
+    pointers.current.set(event.pointerId, point);
+    if (gesture.current === null) {
+      gesture.current = { start: point, previous: point, time: performance.now(), distance: 0, pinched: false,
+        canDismiss: onDismiss !== undefined && event.pointerType !== "mouse" && geometry.current.fitted,
+        release: promoteForGesture(element) };
+    } else {
+      gesture.current.pinched = true;
+      gesture.current.canDismiss = false;
+      gesture.current.distance = 0;
+      event.currentTarget.style.removeProperty("transform");
+      event.currentTarget.style.removeProperty("opacity");
+    }
   }
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
-    const current = drag.current;
-    if (current === null || current.id !== event.pointerId) return;
-    const delta = { x: event.clientX - current.x, y: event.clientY - current.y };
-    current.x = event.clientX;
-    current.y = event.clientY;
-    update((view, stage, image) => panBy(view, delta, stage, image));
+    const current = gesture.current;
+    if (current === null || !pointers.current.has(event.pointerId)) return;
+    const before = Array.from(pointers.current.values());
+    const point = { x: event.clientX, y: event.clientY };
+    pointers.current.set(event.pointerId, point);
+    const after = Array.from(pointers.current.values());
+    if (after.length === 2 && before.length === 2) {
+      const oldA = before[0]!, oldB = before[1]!, a = after[0]!, b = after[1]!;
+      const oldDistance = Math.hypot(oldA.x - oldB.x, oldA.y - oldB.y);
+      const nextDistance = Math.hypot(a.x - b.x, a.y - b.y);
+      if (oldDistance < 1) return;
+      const box = event.currentTarget.getBoundingClientRect();
+      const oldCenter = { x: (oldA.x + oldB.x) / 2 - box.left, y: (oldA.y + oldB.y) / 2 - box.top };
+      const delta = { x: (a.x + b.x - oldA.x - oldB.x) / 2, y: (a.y + b.y - oldA.y - oldB.y) / 2 };
+      update((view, stage, image) => panBy(zoomAt(view, view.scale * nextDistance / oldDistance, oldCenter, stage, image), delta, stage, image));
+    } else {
+      const delta = { x: point.x - current.previous.x, y: point.y - current.previous.y };
+      const total = { x: point.x - current.start.x, y: point.y - current.start.y };
+      if (!geometry.current.fitted) current.canDismiss = false;
+      current.distance = current.canDismiss ? Math.max(0, total.y) : 0;
+      if (current.canDismiss && Math.abs(total.x) > 12 && Math.abs(total.x) > Math.abs(total.y)) current.canDismiss = false;
+      if (current.canDismiss && total.y > 0) {
+        current.distance = total.y;
+        event.currentTarget.style.transform = `translate3d(0,${total.y}px,0)`;
+        event.currentTarget.style.opacity = `${Math.max(0.35, 1 - total.y / Math.max(1, geometry.current.stage.height))}`;
+      } else {
+        event.currentTarget.style.removeProperty("transform");
+        event.currentTarget.style.removeProperty("opacity");
+        update((view, stage, image) => panBy(view, delta, stage, image));
+      }
+    }
+    current.previous = point;
   }
 
   function endDrag(event: PointerEvent<HTMLDivElement>) {
-    const current = drag.current;
-    if (current === null || current.id !== event.pointerId) return;
-    drag.current = null;
-    current.release();
-    event.currentTarget.removeAttribute("data-dragging");
+    const current = gesture.current;
+    if (current === null || !pointers.current.has(event.pointerId)) return;
+    pointers.current.delete(event.pointerId);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    const remaining = pointers.current.values().next().value;
+    if (remaining !== undefined) { current.previous = remaining; current.start = remaining; return; }
+    gesture.current = null;
+    current.release();
+    event.currentTarget.removeAttribute("data-dragging");
+    const duration = Math.max(1, performance.now() - current.time);
+    const dismiss = event.type === "pointerup" && current.canDismiss && !current.pinched &&
+      (current.distance > Math.min(120, geometry.current.stage.height * 0.22) || (current.distance > 48 && current.distance / duration > 0.6));
+    if (!reduced.motion) event.currentTarget.setAttribute("data-settling", "");
+    event.currentTarget.style.removeProperty("transform");
+    event.currentTarget.style.removeProperty("opacity");
+    if (dismiss) onDismiss?.();
   }
 
   function handleDoubleClick(event: MouseEvent<HTMLDivElement>) {
@@ -255,6 +316,7 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
         onDoubleClick={handleDoubleClick}
         onKeyDown={handleKeyDown}
         className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-stage"

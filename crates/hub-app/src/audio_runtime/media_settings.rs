@@ -12,7 +12,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use hub_audio::{CaptureMeter, MeterReading, PeerVolume, SharedTuning, VoiceTuning};
@@ -33,6 +36,7 @@ struct SettingsInner {
     /// Wakes the session when a volume changed.
     volumes_changed: Notify,
     meter: CaptureMeter,
+    voice_activity: AtomicU64,
     stop: CancellationToken,
 }
 
@@ -48,6 +52,7 @@ impl VoiceMediaSettings {
                 volumes: Mutex::new(BTreeMap::new()),
                 volumes_changed: Notify::new(),
                 meter: CaptureMeter::new(),
+                voice_activity: AtomicU64::new(0),
                 stop,
             }),
         }
@@ -101,6 +106,20 @@ impl VoiceMediaSettings {
         self.inner.meter.read()
     }
 
+    /// Non-consuming actual DSP speech-frame count; UI meter reads never reset it.
+    pub fn voice_activity_counter(&self) -> u64 {
+        self.inner.voice_activity.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn record_voice_activity(&self) {
+        let _ =
+            self.inner
+                .voice_activity
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    Some(value.saturating_add(1))
+                });
+    }
+
     /// Whether the media stopped: nothing runs on it any more.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
@@ -144,6 +163,29 @@ mod tests {
             gain_percent: 100,
             muted: true,
         }
+    }
+
+    #[test]
+    fn speech_observer_is_independent_of_continuous_silent_capture_and_meter_readers() {
+        let settings = VoiceMediaSettings::new(CancellationToken::new());
+        for _ in 0..1000 {
+            settings.record_capture(MeterReading {
+                level: 0.0,
+                open: true,
+            });
+        }
+        assert_eq!(settings.voice_activity_counter(), 0);
+        settings.record_voice_activity();
+        assert_eq!(settings.voice_activity_counter(), 1);
+        settings.read_meter();
+        settings.read_meter();
+        assert_eq!(
+            settings.voice_activity_counter(),
+            1,
+            "UI cannot consume native idle's speech observation"
+        );
+        settings.record_voice_activity();
+        assert_eq!(settings.voice_activity_counter(), 2);
     }
 
     #[test]

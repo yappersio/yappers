@@ -17,6 +17,9 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useHubFloating } from "../../shared/ui/overlay/useHubFloating";
 import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
+import { MobileHeaderSearch } from "../../mobile/MobileHeaderSearch";
+import { useContextColumn } from "../../app/shell/RegionSlots";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { validateScopedSearchQuery, type ScopedSearchQueryRejectionReason } from "./scopedSearchModel";
 import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "./scopedSearchQuery";
@@ -63,12 +66,15 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
   ) {
     const { messages } = useI18n();
     const text = messages.scopedSpaces;
+    const contextColumn = useContextColumn();
     const entry = useScopedSearchQuery(spaceId, channelId);
     const [value, setValue] = useState("");
     const [rejection, setRejection] = useState<ScopedSearchQueryRejectionReason | null>(null);
     const rootRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const focusOnOpen = useRef(false);
+    const revealFrame = useRef(0);
+    useEffect(() => () => { if (revealFrame.current) cancelAnimationFrame(revealFrame.current); }, [spaceId, channelId]);
     const fieldId = useId();
     const messageId = useId();
     const fieldRef = useRef<HTMLDivElement>(null);
@@ -126,6 +132,12 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
       }
       setRejection(null);
       onSubmitted();
+      if (isMobileRuntime()) {
+        inputOf(rootRef.current)?.blur();
+        // Complete the IME Enter dispatch before moving focus into a modal drawer.
+        if (revealFrame.current) cancelAnimationFrame(revealFrame.current);
+        revealFrame.current = requestAnimationFrame(() => { revealFrame.current = 0; contextColumn.reveal(); });
+      }
       void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, raw);
     }
 
@@ -138,6 +150,12 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
 
     function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
       if (event.nativeEvent.isComposing) return;
+      if (isMobileRuntime() && event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        submit(value);
+        return;
+      }
       if (event.key === "Escape" && value.length === 0) {
         event.preventDefault();
         event.stopPropagation();
@@ -149,6 +167,7 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
     }
 
     return (
+      <MobileHeaderSearch open={open} onClose={close}>
       <div
         ref={rootRef}
         data-scope="space-search-field"
@@ -162,7 +181,9 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
         }} className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-root"
       >
         {open ? (
-          <div ref={fieldRef} data-scope="space-search-field" data-part="field" className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-field">
+          <div ref={fieldRef} data-scope="space-search-field" data-part="field"
+            style={isMobileRuntime() ? { position: "static", translate: "none", transform: "none", inset: "auto", margin: 0 } : undefined}
+            className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-field">
             <HubSearchField
               id={fieldId}
               value={value}
@@ -227,6 +248,7 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
           </button>
         )}
       </div>
+      </MobileHeaderSearch>
     );
   },
 );

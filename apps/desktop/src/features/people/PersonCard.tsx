@@ -5,6 +5,8 @@ import { useNavigate } from "react-router";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobilePersonCard } from "../../mobile/MobilePersonCard";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { ProfileSummary } from "../profile/ProfileSummary";
@@ -44,6 +46,12 @@ export function PersonCard({
   const busy =
     relationship.contactAccountId === contact.accountId &&
     (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");
+
+  if (isMobileRuntime()) return <MobilePersonCard key={contact.accountId} contact={contact} name={name}
+    status={contact.state === "accepted" ? shown.label : null} presence={contact.state === "accepted" ? shown.dot : null} busy={busy}
+    onMessage={() => void executeMessagesContactIntent(accountId, contact.accountId, navigate)}
+    onRemove={() => onRemoveFriend(contact)} onBlock={() => onBlock(contact)} onUnblock={() => onUnblock(contact)}
+    onAccept={() => onAction(contact, "accept")} onIgnore={() => onAction(contact, "ignore")} />;
 
   return (
     <section

@@ -1,4 +1,6 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import "../../mobile/MobileMessages.css";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import {
   ChevronDown,
@@ -26,7 +28,10 @@ import { shortId } from "../../shared/format/shortId";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { matchRange } from "../../shared/ui/primitive/HubCombobox";
+import { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
+export { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
+export type { DirectMessageEntry } from "./messagesNavModel";
+import { MobileDmList } from "../../mobile/MobileDmList";
 import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
@@ -38,54 +43,6 @@ import { useUtilityStore } from "../../state/utility/utilityStore";
 export type MessagesNavActive =
   | { type: "classic"; peerAccountId: string | null }
   | { type: "canvas"; canvasId: string };
-
-/** A direct-message row: an accepted friend and whether they are pinned to the switcher. */
-export interface DirectMessageEntry {
-  contact: ContactSnapshot;
-  name: string;
-  pinned: boolean;
-}
-
-/**
- * The people in "Direct messages" (design-system 10.9): accepted friends,
- * those pinned to the switcher first in their pinned order, then the rest
- * by name in the reader's locale; a query keeps the names that contain it,
- * ignoring case and diacritics.
- */
-export function directMessageEntries(
-  contacts: readonly ContactSnapshot[],
-  pinnedOrder: readonly string[],
-  query: string,
-  localeTag: string,
-): DirectMessageEntry[] {
-  const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
-  const pinnedRank = new Map(pinnedOrder.map((accountId, index) => [accountId, index]));
-  return contacts
-    .filter((contact) => contact.state === "accepted")
-    .map((contact) => ({
-      contact,
-      name: contact.profile?.displayName ?? shortId(contact.accountId),
-      pinned: pinnedRank.has(contact.accountId),
-    }))
-    .filter((entry) => query.trim() === "" || matchRange(entry.name, query) !== null)
-    .sort((left, right) => {
-      const leftRank = pinnedRank.get(left.contact.accountId);
-      const rightRank = pinnedRank.get(right.contact.accountId);
-      if (leftRank !== undefined || rightRank !== undefined) {
-        if (leftRank === undefined) return 1;
-        if (rightRank === undefined) return -1;
-        return leftRank - rightRank;
-      }
-      return collator.compare(left.name, right.name);
-    });
-}
-
-/** The contacts pinned to the switcher, in pinned order. */
-export function pinnedContactIds(document: UiLayoutDocument): string[] {
-  return document.dock.pinned.flatMap((ref) =>
-    ref.kind === "contact" ? [ref.accountId] : [],
-  );
-}
 
 /**
  * The Messages route's navigation column (design-system 9.6, 10.9): "Direct
@@ -107,6 +64,7 @@ export function MessagesNav({
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
+  const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(accountId);
   const [query, setQuery] = useState("");
   const peerTravel = usePeerTravel();
@@ -136,6 +94,7 @@ export function MessagesNav({
 
   return (
     <NavSlot label={text.navLabel}>
+      {mobile ? <MobileDmList accountId={accountId} entries={entries} contacts={contacts} query={query} onQuery={setQuery} onOpen={openPerson} /> :
       <div data-scope="messages-nav" data-part="root" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root">
         <section
           data-scope="messages-nav"
@@ -158,7 +117,7 @@ export function MessagesNav({
               </span>
             )}
           </div>
-          {acceptedCount > 0 && (
+          {(acceptedCount > 0 || mobile) && (
             <div data-scope="messages-nav" data-part="search" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-search">
               <HubSearchField
                 value={query}
@@ -226,8 +185,8 @@ export function MessagesNav({
           )}
         </section>
 
-        <CanvasSection accountId={accountId} document={document} active={active} />
-      </div>
+        {!mobile && <CanvasSection accountId={accountId} document={document} active={active} />}
+      </div>}
     </NavSlot>
   );
 }

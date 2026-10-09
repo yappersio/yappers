@@ -5,6 +5,7 @@ import { ScopedVoiceNoiseSuppression } from "../scopedSpaces/ScopedVoiceNoiseSup
 import { ScopedVoiceSettings } from "../scopedSpaces/ScopedVoiceSettings";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import { SettingsKeyboardGroup } from "./SettingsKeyboardGroup";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
  * The settings page's own voice section (plan slice V9, design-system 10.12.5): the same device
@@ -37,7 +38,12 @@ export function SettingsVoiceSection() {
       <SettingsGroup>
         <HelpRelaySwitch />
       </SettingsGroup>
-      <SettingsKeyboardGroup />
+      {isMobileRuntime() ? (
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
+          {text.voiceDesktopOnly}
+        </p>
+      ) : <SettingsKeyboardGroup />}
     </SettingsPage>
   );
 }

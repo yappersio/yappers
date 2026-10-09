@@ -25,6 +25,8 @@ import {
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileContactRow } from "../../mobile/MobileContactRow";
 import { shortId } from "../../shared/format/shortId";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
@@ -189,6 +191,7 @@ export function ContactSection({
   searchResult?: boolean;
 }) {
   const { messages } = useI18n();
+  const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(messageOwnerAccountId);
   const memberNames = useKnownMemberNames();
   const windowed = contacts.length > LIST_ANIMATE_MAX;
@@ -196,7 +199,7 @@ export function ContactSection({
   const rows = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
-  const [metrics, setMetrics] = useState<WindowMetrics>(FIRST_METRICS);
+  const [metrics, setMetrics] = useState<WindowMetrics>(() => mobile ? { ...FIRST_METRICS, row: 80, gap: 8 } : FIRST_METRICS);
 
   // The stage's scrolling area and the list's place in it, measured only in
   // ResizeObserver callbacks, never in a commit.
@@ -356,7 +359,13 @@ export function ContactSection({
       }
     });
     const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
-    const content = (
+    const content = mobile ? <MobileContactRow contact={contact} name={displayName}
+      status={contact.state === "accepted" ? shown.label : null} presence={contact.state === "accepted" ? shown.dot : null}
+      busy={busy} actions={secondaryItems}
+      onActivate={() => opensConversation(contact) ? onMessage?.(contact) : onSelect(selectedContactId === contact.accountId ? null : contact.accountId)}
+      onMessage={contact.state === "accepted" && onMessage ? () => onMessage(contact) : undefined}
+      onAccept={contact.canAccept && contact.requestId !== null ? () => onAction(contact, "accept") : undefined}
+      onUnblock={contact.state === "blocked" && onUnblock ? () => onUnblock(contact) : undefined} /> : (
       <>
         {highlightedContactId === contact.accountId &&
           (windowed ? <span {...anatomyProps("span", {
@@ -494,7 +503,7 @@ export function ContactSection({
           }
         },
       });
-      return windowed ? (
+      return windowed || mobile ? (
         <HubRow key={contact.accountId} {...rowProps}>
           {content}
         </HubRow>

@@ -110,12 +110,17 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
 
   let url: URL;
   try {
-    url = new URL(rawUrl);
+    // Android WebView can treat the registered app scheme as opaque (empty
+    // hostname and a //authority/path pathname). The fixed scheme was already
+    // validated above. Parse its remainder with a hierarchical surrogate;
+    // every raw authority/path/query check below still rejects normalization
+    // tricks, credentials, ports and fragments. Never fetch the surrogate.
+    url = new URL(`https://${rawWithoutScheme}`);
   } catch {
     return failure("invalid-url");
   }
   if (
-    url.protocol !== "iroh-hub:" ||
+    url.protocol !== "https:" ||
     url.username !== "" ||
     url.password !== "" ||
     url.port !== "" ||

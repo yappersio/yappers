@@ -3,6 +3,10 @@ import type { MessageCatalog } from "../../types";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const messagesMessages: MessageCatalog["messages"] = {
+  mobileUnreadAtLeast: (count: number) => `En az ${count} okunmamış mesaj`,
+  mobileNameUnavailable: "İsim bilinmiyor",
+  mobilePin: "Sabitle",
+  mobileUnpin: "Çıkar",
   // Navigation (design-system 10.9: "Direct messages" and "Canvases").
   navLabel: "Mesajlar",
   directMessages: "Doğrudan mesajlar",
@@ -364,6 +368,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
 
   // Conversation profile (design-system 10.9).
   profileEyebrow: "Profil",
+  profileAdvanced: "Gelişmiş",
   profileUnavailable: "Profil kullanılamıyor",
   profileUnavailableDetail:
     "Bu kişiyle artık arkadaş değilsiniz, bu yüzden profili gösterilmiyor.",

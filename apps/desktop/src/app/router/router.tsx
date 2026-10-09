@@ -1,4 +1,4 @@
-import { Navigate, createMemoryRouter, type RouteObject } from "react-router";
+import { Navigate, createMemoryRouter, useLocation, type RouteObject } from "react-router";
 
 import { DesktopShell } from "../shell/DesktopShell";
 import { RouteError } from "./RouteError";
@@ -22,12 +22,22 @@ import {
 
 const retiredSettings = Object.keys(settingsRedirects) as RetiredSettingsSection[];
 
+/** Retired mobile landing keeps the current account binding and replaces its route. */
+function LegacyYouRedirect() {
+  const location = useLocation();
+  return <Navigate to={productRoutePaths.home} replace state={location.state} />;
+}
+
 /**
  * The routed views inside the shell. A view that throws shows the route
  * error in the stage (design-system 10.18) while the shell stays; only a
  * failure of the shell itself replaces the whole window.
  */
 const productRoutes: RouteObject[] = [
+  {
+    path: "you",
+    element: <LegacyYouRedirect />,
+  },
   {
     index: true,
     element: <Navigate to={productRoutePaths.home} replace />,

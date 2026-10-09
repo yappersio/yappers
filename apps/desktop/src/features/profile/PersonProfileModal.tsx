@@ -4,6 +4,8 @@ import { useNavigate } from "react-router";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobilePublicProfile } from "../../mobile/MobilePersonCard";
 import { shortId } from "../../shared/format/shortId";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -60,6 +62,14 @@ export function PersonProfileModal({
       ? contactDisplayName(contact, memberNames)
       : (memberNames.get(peerAccountId) ?? shortId(peerAccountId));
   const shown = presenceOf(peerAccountId, friend?.profile?.status ?? null);
+
+  if (isMobileRuntime()) return <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
+    closeLabel={messages.common.close} initialFocus="close" contentProps={{ "data-person-profile": "" }}
+    footer={friend === null ? undefined : <HubButton type="button" variant="primary" icon={<MessageCircle aria-hidden="true" />}
+      onClick={() => { onClose(); void executeMessagesContactIntent(accountId, peerAccountId, navigate); }}>{text.message}</HubButton>}>
+    <MobilePublicProfile key={peerAccountId} accountId={peerAccountId} name={name} presence={friend === null ? null : shown.dot}
+      status={friend === null ? null : shown.label} about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} />
+  </HubDialog>;
 
   return (
     <HubDialog

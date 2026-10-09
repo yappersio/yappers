@@ -7,6 +7,7 @@ import { buildSpaceChannelRoute, productLocationState } from "../../app/router/r
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -604,7 +605,7 @@ const TextRow = memo(function TextRow({
         </span>
       </NavLink>
       {/* Pixel's concept puts the channel's gear on the open row; the other skins leave it out. */}
-      {active && manage !== null && (
+      {!isMobileRuntime() && active && manage !== null && (
         <span data-scope="channel-row" data-part="tool" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-tool">
           <HubIconButton
             label={text.channelSettings}

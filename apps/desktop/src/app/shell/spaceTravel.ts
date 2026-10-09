@@ -25,6 +25,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -350,6 +351,13 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
   return useCallback(
     (target) => {
       const { navigate: go, pathname } = latest.current;
+      if (isMobileRuntime()) {
+        const accountId = currentAccountId();
+        if (accountId !== null) void go(target.channelId === undefined
+          ? buildSpaceRoute(target.spaceId) : buildSpaceChannelRoute(target.spaceId, target.channelId),
+        { state: productLocationState(accountId) });
+        return;
+      }
       if (spaceIdOfPath(pathname) === target.spaceId) {
         const accountId = currentAccountId();
         if (target.channelId === undefined || accountId === null) return;
@@ -389,6 +397,10 @@ export function usePeerTravel(): (target: PeerTravelTarget) => void {
     (target) => {
       const accountId = currentAccountId();
       if (accountId === null) return;
+      if (isMobileRuntime()) {
+        void navigateRef.current(buildConversationRoute(target.peerAccountId), { state: productLocationState(accountId) });
+        return;
+      }
       if (dispatchCanvasContactIntent(accountId, { kind: "open-message", accountId: target.peerAccountId })) return;
       const route = buildConversationRoute(target.peerAccountId);
       // The conversation is already on screen: nothing to travel to.

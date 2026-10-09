@@ -1,4 +1,9 @@
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
 use cpal::traits::{DeviceTrait, HostTrait};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,17 +22,44 @@ pub struct AudioDeviceCatalog {
 }
 
 impl AudioDeviceCatalog {
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    pub fn android_device_number(value: &str) -> Result<i32, AudioDeviceCatalogError> {
+        let id: cpal::DeviceId = value
+            .parse()
+            .map_err(|_| AudioDeviceCatalogError::Enumeration)?;
+        if id.host() != cpal::HostId::AAudio {
+            return Err(AudioDeviceCatalogError::Enumeration);
+        }
+        id.id()
+            .parse()
+            .map_err(|_| AudioDeviceCatalogError::Enumeration)
+    }
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub fn system_default() -> Result<Self, AudioDeviceCatalogError> {
         Self::from_host(&cpal::default_host())
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     pub fn system_default() -> Result<Self, AudioDeviceCatalogError> {
         Err(AudioDeviceCatalogError::UnsupportedPlatform)
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     pub fn from_host<H: HostTrait>(host: &H) -> Result<Self, AudioDeviceCatalogError> {
         let default_input = host
             .default_input_device()

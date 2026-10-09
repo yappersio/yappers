@@ -278,6 +278,77 @@ mod windows {
         (app, identity)
     }
 
+    /// The former Android initializer sealed both vaults with the password.
+    /// The root must become independently readable before a device reseal;
+    /// otherwise a crash or a later password change strands its authority.
+    #[tokio::test]
+    async fn legacy_password_root_migrates_before_device_reseal_interruption() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let old = password("legacy root password");
+        let identity = app
+            .create_account(InitialVaultProtector::Password(&old))
+            .unwrap()
+            .account()
+            .identity();
+        let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        let device = app.unlock_local_device_password(&old, 1_000).unwrap();
+        assert_eq!(device.identity(), identity);
+        device.lock();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(root_key, &old, 1_000)
+            .unwrap();
+        app.migrate_legacy_password_root(identity, &root)
+            .await
+            .unwrap();
+        root.lock();
+        assert_eq!(
+            app.store().vault().load(root_key).unwrap().protector_kind(),
+            VaultProtectorKind::WindowsUserDpapi
+        );
+        interrupt_app_password_reseal_at(identity.account_id(), ResealStage::Sealed);
+        assert!(
+            app.set_app_password(
+                Some(password("legacy root password")),
+                password("different device password"),
+                2_000
+            )
+            .await
+            .is_err()
+        );
+        drop(app);
+        let app = reopen(directory.path());
+        app.unlock_local_root_platform_user().await.unwrap().lock();
+        app.unlock_local_device_password(&password("legacy root password"), 3_000)
+            .unwrap()
+            .lock();
+        app.set_app_password(
+            Some(password("legacy root password")),
+            password("different device password"),
+            4_000,
+        )
+        .await
+        .unwrap();
+        drop(app);
+        let app = reopen(directory.path());
+        app.unlock_app_password(password("different device password"), 5_000)
+            .await
+            .unwrap();
+        app.unlock_local_root_platform_user().await.unwrap().lock();
+        app.remove_app_password(password("different device password"), 6_000)
+            .await
+            .unwrap();
+        drop(app);
+        let app = reopen(directory.path());
+        app.unlock_local_root_platform_user().await.unwrap().lock();
+        app.unlock_local_device_platform_user()
+            .await
+            .unwrap()
+            .lock();
+    }
+
     #[tokio::test]
     async fn set_change_and_remove_each_unlock_with_their_own_protector() {
         let directory = tempfile::tempdir().unwrap();

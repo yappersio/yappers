@@ -1,10 +1,14 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
+import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
+import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
+import "../../mobile/MobileMessages.css";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -53,6 +57,17 @@ export function ConversationHeader({
   const status = shown.label;
 
   return (
+    <>
+    <MobileHeaderPrimary>
+      <button type="button" className="mobile-message-person" aria-label={text.openProfile(name)}
+        data-focus-origin="conversation-profile-trigger" onClick={(event) => onShowProfile(event.currentTarget)}>
+        <HubAvatar seed={contact.accountId} name={name} presence={shown.dot} size="md" standalone={false} />
+        <span className="mobile-message-person-copy">
+          <span className="mobile-message-person-name" lang={userTextLang(name)} dir="auto">{name}</span>
+          {status !== null && status.length > 0 && <span className="mobile-message-person-status" dir="auto">{status}</span>}
+        </span>
+      </button>
+    </MobileHeaderPrimary>
     <div data-scope="messages-header" data-part="root" data-view="classic"
       className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root"
     >
@@ -102,7 +117,7 @@ export function ConversationHeader({
           )}
         </span>
       </button>
-      <div data-scope="messages-header" data-part="actions"
+      <MobileHeaderActions data-scope="messages-header" data-part="actions"
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions"
       >
         <span data-scope="channel-header" data-part="tool" data-tool="shared"
@@ -134,7 +149,7 @@ export function ConversationHeader({
             onClick={(event) => onToggleAppearance(event.currentTarget)}
           />
         </span>
-        <span ref={moreTool} data-scope="channel-header" data-part="tool"
+        {!isMobileRuntime() && <span ref={moreTool} data-scope="channel-header" data-part="tool"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >
           <HubMenu
@@ -164,8 +179,9 @@ export function ConversationHeader({
               icon: <MoreHorizontal aria-hidden="true" />,
             }}
           />
-        </span>
-      </div>
+        </span>}
+      </MobileHeaderActions>
     </div>
+    </>
   );
 }
