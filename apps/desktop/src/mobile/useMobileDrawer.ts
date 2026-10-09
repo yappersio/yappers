@@ -84,7 +84,8 @@ export function useMobileDrawer(enabled = true) {
     if (window.getSelection()?.toString()) return;
     const width = (side ? element(side) : leftRef.current)?.getBoundingClientRect().width ?? 0;
     drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX,
-      time: event.timeStamp, velocity: 0, side, width, start: side ? width : 0, offset: side ? width : 0, captured: false };
+      time: event.timeStamp, velocity: 0, side: side ?? (event.clientX < window.innerWidth / 2 ? "left" : "right"),
+      width, start: side ? width : 0, offset: side ? width : 0, captured: false };
   }
 
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -95,7 +96,9 @@ export function useMobileDrawer(enabled = true) {
     if (!current.captured) {
       if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { drag.current = null; return; }
       if (Math.abs(dx) < 10 || Math.abs(dx) <= Math.abs(dy)) return;
-      current.side ??= dx > 0 ? "left" : "right";
+      if (!current.side) return;
+      // A closed drawer belongs to the touched edge; an outward flick cannot open the other side.
+      if (current.start === 0 && dx * (current.side === "left" ? 1 : -1) <= 0) { drag.current = null; return; }
       const target = element(current.side);
       if (!target) return;
       current.width = target.getBoundingClientRect().width;
