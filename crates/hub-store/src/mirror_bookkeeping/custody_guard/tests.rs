@@ -1100,12 +1100,39 @@ fn cached_cleanup_keeps_last_durable_candidate_until_other_room_completes() {
     );
     // Ending the other room's pending epoch makes this same durable candidate retryable.
     store.begin_mirror_epoch(other, other_epoch, false).unwrap();
-    store
-        .retire_old_cached_mirror_interest_guarded(
+    // A V2 enabled interest also needs the exact full-row input. The legacy
+    // observation cannot bypass its newer provenance even after that room ends.
+    assert!(matches!(
+        store.retire_old_cached_mirror_interest_guarded(
             target().room_id,
             next,
             old,
             &source,
+            revision(&store),
+            13,
+        ),
+        Err(MirrorBookkeepingError::Retained)
+    ));
+    assert_eq!(
+        store
+            .mirror_interest_observation(target().room_id, binding().content_id)
+            .unwrap(),
+        Some(old)
+    );
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+    let input = store
+        .mirror_interest_reproof_input(target().room_id, binding().content_id)
+        .unwrap()
+        .unwrap();
+    store
+        .retire_reproved_cached_mirror_interest(
+            target().room_id,
+            next,
+            &input,
+            std::slice::from_ref(&source),
             revision(&store),
             13,
         )

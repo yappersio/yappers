@@ -505,11 +505,7 @@ fn provenance_marker_upgrade_preserves_old_interest_progress_and_unknown_control
                 table.remove(INTEREST_PROVENANCE_FORMAT).unwrap();
             }
         }
-        write
-            .open_table(schema::META)
-            .unwrap()
-            .insert(schema::SCHEMA_VERSION_KEY, 115)
-            .unwrap();
+        crate::schema_init::rewind_in_write(&write, 115);
         write.commit().unwrap();
         drop(store);
         let reopened = Store::open(Some(dir.path())).unwrap();

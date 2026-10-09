@@ -552,10 +552,17 @@ pub(crate) fn fail_next_migration() {
 /// removed and deleting every table one added, and stores `version`.
 #[cfg(test)]
 pub(crate) fn rewind_in_write(write: &redb::WriteTransaction, version: u64) {
+    let found = write
+        .open_table(schema::META)
+        .unwrap()
+        .get(schema::SCHEMA_VERSION_KEY)
+        .unwrap()
+        .unwrap()
+        .value();
     for migration in MIGRATIONS
         .iter()
         .rev()
-        .filter(|migration| migration.from >= version)
+        .filter(|migration| migration.from >= version && migration.from < found)
     {
         for name in migration.removed_tables {
             write
