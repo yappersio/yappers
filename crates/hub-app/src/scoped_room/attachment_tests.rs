@@ -385,6 +385,88 @@ async fn attachment_permit_requires_a_live_reference_in_the_requesters_history()
     );
 }
 
+/// R05: a repeated permit request and a request over the permit book's
+/// quota are both answered, never a hard error -- the session loop ends on
+/// any `Err` from the grant. The owner asks itself, the same-account
+/// sibling path, so no second account or network session is needed.
+#[tokio::test]
+async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
+    use hub_core::{
+        room_scoped_session::{
+            RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
+        },
+        space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
+    };
+    // `hub_net`'s per-endpoint permit quota
+    // (`SCOPED_ATTACHMENT_PERMIT_ENDPOINT_LIMIT`).
+    const ENDPOINT_PERMITS: u64 = 32;
+    let owner = TestAccount::create("r05-permit-owner").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "",
+            vec![outgoing_attachment(
+                source.path(),
+                "permit.bin",
+                "application/octet-stream",
+                b"asked for more than once",
+            )],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let origin_operation_id = sent_attachment_origin(&owner, room_id, channel_id);
+    // Each start chunk is a distinct intent, so a distinct permit.
+    let grant = |start_chunk: u64| {
+        let range = SpaceBlobChunkRange::new(start_chunk, None).unwrap();
+        let ranges = SpaceBlobChunkRanges::new(vec![range]).unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .grant_scoped_attachment_permit(
+                room_id,
+                owner._identity.account_id(),
+                owner._identity.iroh_endpoint_id(),
+                origin_operation_id,
+                ranges,
+                owner.device(),
+                2_000,
+            )
+    };
+
+    let first = grant(0).unwrap();
+    assert!(
+        matches!(first, RoomScopedAttachmentPermitResult::Granted(_)),
+        "{first:?}"
+    );
+    assert_eq!(
+        grant(0).unwrap(),
+        first,
+        "a duplicate request is answered with the outstanding grant"
+    );
+    for start_chunk in 1..ENDPOINT_PERMITS {
+        assert_eq!(grant(start_chunk).unwrap(), first);
+    }
+    assert_eq!(
+        grant(ENDPOINT_PERMITS).unwrap(),
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
+        "a full permit book refuses instead of failing"
+    );
+    assert_eq!(
+        grant(0).unwrap(),
+        first,
+        "an outstanding permit is still answered while the book is full"
+    );
+}
+
 #[tokio::test]
 async fn message_with_text_and_two_attachments_round_trips() {
     let owner = TestAccount::create("s23b2-owner-1").await;
