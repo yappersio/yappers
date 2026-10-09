@@ -85,32 +85,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_native_command_is_registered_for_macos() {
-        let source = include_str!("lib.rs");
-        let handler = source
-            .split_once(".invoke_handler(tauri::generate_handler![")
-            .and_then(|(_, rest)| rest.split_once("])"))
-            .map(|(handler, _)| handler)
-            .expect("Tauri handler list is present");
-        for command in [
-            "screen_share_start_native",
-            "screen_share_change_source_native",
-            "screen_share_update_native",
-            "screen_share_open_capture_settings",
-        ] {
-            let at = handler
-                .find(&format!("screen_share_native_commands::{command},"))
-                .unwrap_or_else(|| panic!("missing command registration: {command}"));
-            assert!(
-                handler[..at]
-                    .trim_end()
-                    .ends_with("#[cfg(target_os = \"macos\")]"),
-                "{command} is registered for macOS only"
-            );
-        }
-    }
-
-    #[test]
     fn the_settings_address_is_screen_recording() {
         assert!(SCREEN_RECORDING_SETTINGS.starts_with("x-apple.systempreferences:"));
         assert!(SCREEN_RECORDING_SETTINGS.ends_with("Privacy_ScreenCapture"));

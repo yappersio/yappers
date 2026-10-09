@@ -147,8 +147,6 @@ export const peopleMessages: MessageCatalog["people"] = {
     switch (code) {
       case "invalid_friend_invite":
         return "Arkadaş daveti geçersiz.";
-      case "legacy_friend_code_unsupported":
-        return "Bu eski kısa arkadaş kodu artık desteklenmiyor. Yeni bir arkadaş daveti iste.";
       case "friend_network_unavailable":
         return "Bağlantı hazır değil.";
       case "friend_limit_reached":

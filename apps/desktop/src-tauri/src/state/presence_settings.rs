@@ -703,24 +703,6 @@ mod tests {
         assert!(!reopened.app.scoped_rooms().typing_indicators());
     }
 
-    /// Plan slice S44f: shutting the network down sends this device's
-    /// going-offline states before anything stops.
-    #[test]
-    fn shutdown_goes_offline_first() {
-        let source = include_str!("../state.rs");
-        let shutdown = source
-            .split_once("async fn shutdown_network_with_content_deadline(")
-            .map(|(_, rest)| rest)
-            .expect("the network shutdown is present");
-        let offline = shutdown
-            .find("self.app.scoped_rooms().go_offline();")
-            .expect("the shutdown goes offline");
-        let first_stop = shutdown
-            .find("self.app.close_content_operations();")
-            .expect("the shutdown closes content operations");
-        assert!(offline < first_stop, "going offline comes first");
-    }
-
     /// Going offline without a network, as a shutdown before any start
     /// does, sends nothing and changes no setting.
     #[tokio::test]

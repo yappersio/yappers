@@ -165,7 +165,6 @@ pub(crate) type VoiceStreamFault = oneshot::Sender<VoiceAudioError>;
 pub(crate) enum VoiceAudioPurpose {
     Space,
     Direct,
-    MicrophoneTest,
 }
 /// Native elapsed time and actual encoded-speech activity; independent of JS/background timers.
 #[cfg(target_os = "android")]

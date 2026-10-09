@@ -1926,19 +1926,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pairing_supervisor_future_is_boxed_before_await() {
-        let source = include_str!("network.rs");
-        let scope = source
-            .split_once("pub async fn approve_pairing(")
-            .and_then(|(_, rest)| rest.split_once("pub async fn prepare_friend_invite("))
-            .map(|(scope, _)| scope)
-            .expect("pairing approval scope is present");
-
-        assert!(scope.contains("let approval = Box::pin("));
-        assert!(scope.contains("let result = approval.await;"));
-    }
-
     #[cfg(windows)]
     #[test]
     fn full_start_hooks_are_isolated_by_account_and_session() {

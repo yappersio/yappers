@@ -3,10 +3,7 @@ use std::sync::{Arc, atomic::Ordering};
 use hub_app::{
     AccountFriendControlError, FriendControlDelivery, FriendDeliveryPath, LocalHubCardError,
 };
-use hub_core::{
-    friend::FriendDisplayName,
-    friend_invite::{FriendInvite, FriendInviteError},
-};
+use hub_core::{friend::FriendDisplayName, friend_invite::FriendInvite};
 use hub_net::MailboxClientError;
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -247,18 +244,8 @@ impl DesktopState {
         if normalized_invite.len() > hub_core::friend_invite::FRIEND_INVITE_VISIBLE_CHARS {
             return Err(DesktopStateError::FriendInviteTooLong);
         }
-        let friend_invite = FriendInvite::parse(&normalized_invite).map_err(|error| {
-            if matches!(error, FriendInviteError::InvalidPrefix)
-                && normalized_invite
-                    .as_bytes()
-                    .get(..4)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"hub1"))
-            {
-                DesktopStateError::LegacyFriendCodeUnsupported
-            } else {
-                DesktopStateError::InvalidFriendInvite
-            }
-        })?;
+        let friend_invite = FriendInvite::parse(&normalized_invite)
+            .map_err(|_| DesktopStateError::InvalidFriendInvite)?;
         self.request_friend_with_invite(friend_invite, display_name)
             .await
     }

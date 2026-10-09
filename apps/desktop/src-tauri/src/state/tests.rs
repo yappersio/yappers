@@ -1796,7 +1796,7 @@ async fn friend_commands_bound_code_and_display_name_before_network_work() {
                 "Account A".to_owned(),
             )
             .await,
-        Err(DesktopStateError::LegacyFriendCodeUnsupported)
+        Err(DesktopStateError::InvalidFriendInvite)
     ));
     assert!(matches!(
         state

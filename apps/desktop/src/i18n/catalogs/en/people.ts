@@ -156,8 +156,6 @@ export const peopleMessages = {
     switch (code) {
       case "invalid_friend_invite":
         return "Friend invite is invalid.";
-      case "legacy_friend_code_unsupported":
-        return "This old short friend code is no longer supported. Ask for a new friend invite.";
       case "friend_network_unavailable":
         return "Connection is not ready.";
       case "friend_limit_reached":
