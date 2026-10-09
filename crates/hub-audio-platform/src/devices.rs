@@ -22,6 +22,19 @@ pub struct AudioDeviceCatalog {
 }
 
 impl AudioDeviceCatalog {
+    #[cfg(target_os = "ios")]
+    pub fn system_default() -> Result<Self, AudioDeviceCatalogError> {
+        Ok(Self {
+            devices: vec![AudioDeviceInfo {
+                id: "ios-voice-processing".to_owned(),
+                name: "iPhone audio".to_owned(),
+                supports_input: true,
+                supports_output: true,
+                default_input: true,
+                default_output: true,
+            }],
+        })
+    }
     #[cfg(target_os = "android")]
     pub fn android_device_number(value: &str) -> Result<i32, AudioDeviceCatalogError> {
         let id: cpal::DeviceId = value
@@ -48,7 +61,8 @@ impl AudioDeviceCatalog {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     pub fn system_default() -> Result<Self, AudioDeviceCatalogError> {
         Err(AudioDeviceCatalogError::UnsupportedPlatform)

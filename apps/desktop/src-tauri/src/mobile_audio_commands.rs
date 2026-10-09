@@ -28,7 +28,11 @@ pub(crate) async fn mobile_audio_state() -> Result<MobileAudioState, String> {
     return tokio::task::spawn_blocking(|| crate::android_audio::route_state(None, None))
         .await
         .map_err(|_| "audio_failed".to_owned())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return tokio::task::spawn_blocking(|| crate::ios_audio::route_state(None, None))
+        .await
+        .map_err(|_| "audio_failed".to_owned())?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Ok(MobileAudioState::default())
 }
 #[tauri::command]
@@ -42,7 +46,13 @@ pub(crate) async fn mobile_audio_set_speaker(
     })
     .await
     .map_err(|_| "audio_failed".to_owned())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return tokio::task::spawn_blocking(move || {
+        crate::ios_audio::route_state(Some(speaker), Some(expected_session_key))
+    })
+    .await
+    .map_err(|_| "audio_failed".to_owned())?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (speaker, expected_session_key);
         Ok(MobileAudioState::default())
