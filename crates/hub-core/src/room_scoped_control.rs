@@ -1333,15 +1333,6 @@ impl RoomWordFilterEntriesSetAction {
     }
 }
 
-/// A semantic checkpoint of the governance scope it is written in
-/// (P-SPACE-CHECKPOINTS section 2): its record's causal past there is the
-/// covered set, and it commits to the covered frontier -- every chain with
-/// its highest covered sequence --, the current-state rows as the fold
-/// computes them at that frontier, and the stubs of the covered records a
-/// device may prune, each by its count and its
-/// [`crate::governance_checkpoint`] root. `previous` names the checkpoint it
-/// follows. Its size is fixed whatever the scope's size: the lists travel
-/// as pages.
 extensions! {
     /// Checkpoint-local commitment selection (approved Q-6a-2(a)).
     pub struct RoomGovernanceCheckpointExtensions {
@@ -1351,6 +1342,15 @@ extensions! {
     }
 }
 
+/// A semantic checkpoint of the governance scope it is written in
+/// (P-SPACE-CHECKPOINTS section 2): its record's causal past there is the
+/// covered set, and it commits to the covered frontier -- every chain with
+/// its highest covered sequence --, the current-state rows as the fold
+/// computes them at that frontier, and the stubs of the covered records a
+/// device may prune, each by its count and its
+/// [`crate::governance_checkpoint`] root. `previous` names the checkpoint it
+/// follows. Its size is fixed whatever the scope's size: the lists travel
+/// as pages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomGovernanceCheckpointAction {
     pub version: WireVersion,
@@ -1382,9 +1382,9 @@ impl RoomGovernanceCheckpointAction {
             return Err(RoomScopedControlShapeError::EmptyCheckpoint);
         }
         if !matches!(self.stub_entry_version(), 1 | 2) {
-            return Err(RoomScopedControlShapeError::UnknownKind(
+            return Err(RoomScopedControlShapeError::UnknownKind(u16::from(
                 self.stub_entry_version(),
-            ));
+            )));
         }
         Ok(())
     }
