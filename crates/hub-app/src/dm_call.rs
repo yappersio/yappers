@@ -868,6 +868,21 @@ fn incoming_ring(
         }
         // Busy only for a DM call this device holds or rings for: a Space voice channel it is in
         // does not answer the ring busy (accepting it leaves the channel first).
+        // Crossed calls from the same two people keep the smaller initiator.
+        // Calls cannot target this account, so account ordering already decides
+        // the lexicographic (account, device) tie-break without a new wire field.
+        // Only a ringing outgoing call may yield; connected/unrelated calls stay busy.
+        let yields_crossed_call = state.call.as_ref().is_some_and(|active| {
+            active.view.direction == DmCallDirection::Outgoing
+                && active.view.phase == DmCallPhase::Ringing
+                && active.view.peer_account_id == peer_account_id
+                && active.view.owner.account_id > peer_account_id
+        });
+        if yields_crossed_call {
+            if let Some(old) = state.call.take() {
+                let _ = old.commands.send(CallCommand::HangUp);
+            }
+        }
         if state.call.is_some() {
             None
         } else {
