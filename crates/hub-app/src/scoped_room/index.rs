@@ -1315,6 +1315,8 @@ enum Judging {
 /// batch's own writes. `super::derived` writes this device's derived rows
 /// through it, in the batch that changes what they derive from.
 pub(super) struct Rows<'a> {
+    // Captured from the unchanged IndexBatch room; conversion cannot retag it.
+    room_id: RoomId,
     /// The store's committed index, `None` for a rebuild from the stored
     /// operations alone.
     index: Option<&'a Store>,
@@ -1327,8 +1329,9 @@ pub(super) struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(store: &'a Store) -> Self {
+    fn new(store: &'a Store, room_id: RoomId) -> Self {
         Self {
+            room_id,
             index: Some(store),
             snapshots: store,
             writes: BTreeMap::new(),
@@ -1339,10 +1342,10 @@ impl<'a> Rows<'a> {
     /// The rows of a rebuild: none of the committed index but this
     /// device's loss snapshots. Used by the test-only whole-room [`rebuild`]
     /// and by [`ensure_index_ready`]'s own production rebuild alike.
-    fn rebuilding(store: &'a Store) -> Self {
+    fn rebuilding(store: &'a Store, room_id: RoomId) -> Self {
         Self {
             index: None,
-            ..Self::new(store)
+            ..Self::new(store, room_id)
         }
     }
 
@@ -1409,7 +1412,7 @@ impl<'a> Rows<'a> {
     }
 
     fn into_delta(self) -> RoomScopedIndexDelta {
-        let mut delta = RoomScopedIndexDelta::default();
+        let mut delta = RoomScopedIndexDelta::for_room(self.room_id);
         for ((table, key), value) in self.writes {
             match value {
                 Some(value) => delta.put(table, &key, &value),
@@ -1639,7 +1642,7 @@ impl<'a> IndexBatch<'a> {
         Self {
             app,
             room_id,
-            rows: Rows::new(app.store()),
+            rows: Rows::new(app.store(), room_id),
             judging: Judging::Admission,
             state: None,
             chains: BTreeMap::new(),
@@ -5436,7 +5439,7 @@ fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoom
     });
 
     let mut batch = IndexBatch {
-        rows: Rows::rebuilding(store),
+        rows: Rows::rebuilding(store, room_id),
         judging: Judging::Rebuild,
         ..IndexBatch::new(app, room_id)
     };
@@ -5800,7 +5803,7 @@ pub(super) fn clear_late_unread(
     if rows.is_empty() {
         return Ok(());
     }
-    let mut delta = RoomScopedIndexDelta::default();
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
     for (key, _) in rows {
         delta.delete(Table::LateUnread, &key);
     }
@@ -6008,7 +6011,7 @@ impl IndexTestKnobs {
 #[cfg(test)]
 pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
-    let mut delta = RoomScopedIndexDelta::default();
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
     delta.put(
         Table::IndexMeta,
         &index_meta_key(room_id),
@@ -6064,7 +6067,7 @@ pub(super) fn index_rows(store: &Store) -> Result<IndexRowSnapshot, ScopedRoomEr
 pub(super) fn rebuild(app: &HubApp, room_id: RoomId) -> Result<IndexRowSnapshot, ScopedRoomError> {
     let store = app.store();
     let mut batch = IndexBatch {
-        rows: Rows::rebuilding(store),
+        rows: Rows::rebuilding(store, room_id),
         judging: Judging::Rebuild,
         ..IndexBatch::new(app, room_id)
     };

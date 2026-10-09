@@ -1760,7 +1760,7 @@ fn table_rows(
     revision: u64,
 ) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
     let evaluator = &governance.evaluator;
-    let mut delta = RoomScopedIndexDelta::default();
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
     let mut touched: Vec<RoomOperationId> = stored.to_vec();
     touched.extend(changed.iter().filter(|id| !stored.contains(id)));
     for operation_id in touched {

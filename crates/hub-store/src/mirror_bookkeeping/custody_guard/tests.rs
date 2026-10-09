@@ -504,7 +504,7 @@ fn old_108_epochs_interests_and_last_good_custody_survive_109_upgrade_and_restar
         crate::schema_init::fail_next_migration();
         assert!(Store::open(Some(dir.path())).is_err());
         let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 111);
+        assert_eq!(store.schema_version().unwrap(), 112);
         assert_eq!(
             store.mirror_room_progress(target().room_id).unwrap(),
             before_state
@@ -565,7 +565,7 @@ fn malformed_existing_108_fence_is_poisoned_without_reset_or_startup_failure() {
     }
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 111);
+    assert_eq!(store.schema_version().unwrap(), 112);
     assert!(
         store
             .capture_mirror_custody_source(target(), binding(), &[])
@@ -683,4 +683,303 @@ fn own_release_does_not_remove_standing_mirror_interest_retention() {
     let storage = store.health().unwrap().storage;
     assert_eq!(storage.own_bytes, b.exact_bytes);
     assert_eq!(storage.cache_bytes, 0);
+}
+
+#[test]
+fn known_foreign_room_writes_do_not_stale_but_same_and_unknown_writes_do() {
+    for (context, path, stale) in [
+        (Some(RoomId::from_bytes([90; 32])), 0, false),
+        (Some(target().room_id), 0, true),
+        (Some(target().room_id), 1, true),
+        (Some(target().room_id), 2, true),
+        (None, 0, true),
+    ] {
+        let (_dir, store, epoch) = fixture();
+        let foreign = RoomId::from_bytes([90; 32]);
+        store.begin_mirror_epoch(foreign, 0, true).unwrap();
+        let source = snapshot(&store);
+        let mut delta = context
+            .map(RoomScopedIndexDelta::for_room)
+            .unwrap_or_default();
+        delta.put(
+            RoomScopedIndexTable::Messages,
+            &messages_key(RoomOperationId::from_bytes([91; 32])),
+            b"index-only",
+        );
+        match path {
+            1 => store.commit_room_scoped_index_deferred(&delta).unwrap(),
+            2 => {
+                let batch = crate::RoomScopedAdmissionBatch {
+                    room_id: target().room_id,
+                    operations: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                    objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                    index: delta,
+                };
+                let before = store.room_scoped_revision(target().room_id).unwrap();
+                store.commit_room_scoped_admission(&batch, 64).unwrap();
+                assert_eq!(
+                    store.room_scoped_revision(target().room_id).unwrap(),
+                    before
+                );
+            }
+            _ => store.commit_room_scoped_index(&delta).unwrap(),
+        }
+        let result = store.promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &source,
+            revision(&store),
+            11,
+        );
+        if stale {
+            assert!(matches!(result, Err(MirrorBookkeepingError::SourceChanged)));
+            assert!(
+                store
+                    .mirror_interest_page(target().room_id, None, 64)
+                    .unwrap()
+                    .interests
+                    .is_empty()
+            );
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn missing_foreign_counter_and_mixed_delta_keep_global_coverage() {
+    for mixed in [false, true] {
+        let (_dir, store, epoch) = fixture();
+        let foreign = RoomId::from_bytes([90; 32]);
+        if mixed {
+            store.begin_mirror_epoch(foreign, 0, true).unwrap();
+        }
+        let source = snapshot(&store);
+        let mut delta = RoomScopedIndexDelta::for_room(foreign);
+        delta.put(
+            RoomScopedIndexTable::Messages,
+            &messages_key(RoomOperationId::from_bytes([91; 32])),
+            b"foreign",
+        );
+        if mixed {
+            let mut own = RoomScopedIndexDelta::for_room(target().room_id);
+            own.put(
+                RoomScopedIndexTable::Messages,
+                &messages_key(RoomOperationId::from_bytes([92; 32])),
+                b"own",
+            );
+            delta.extend(own);
+            assert_eq!(delta.room_context(), None);
+        }
+        store.commit_room_scoped_index(&delta).unwrap();
+        assert!(matches!(
+            store.finish_mirror_reconcile_guarded(target().room_id, epoch, None, &source),
+            Err(MirrorBookkeepingError::SourceChanged)
+        ));
+    }
+}
+
+#[test]
+fn bootstrap_requires_exact_progress_and_invalidates_pre_missing_proof() {
+    let (_dir, store, epoch) = fixture();
+    let old = snapshot(&store);
+    let progress = store.mirror_room_progress(target().room_id).unwrap();
+    let key = room_fence_key(target().room_id);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MIRROR_ROOM_PROGRESS)
+        .unwrap()
+        .remove(key.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert!(
+        store
+            .capture_mirror_custody_source(target(), binding(), &[])
+            .is_err()
+    );
+    let mut wrong = progress.clone();
+    wrong.complete = true;
+    assert!(matches!(
+        store.bootstrap_mirror_room_fence(target().room_id, &wrong),
+        Err(MirrorBookkeepingError::Conflict)
+    ));
+    store
+        .bootstrap_mirror_room_fence(target().room_id, &progress)
+        .unwrap();
+    assert!(matches!(
+        store.finish_mirror_reconcile_guarded(target().room_id, epoch, None, &old),
+        Err(MirrorBookkeepingError::SourceChanged)
+    ));
+    let current = snapshot(&store);
+    store
+        .bootstrap_mirror_room_fence(target().room_id, &progress)
+        .unwrap();
+    assert!(current == snapshot(&store));
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &current,
+            revision(&store),
+            11,
+        )
+        .unwrap();
+}
+
+#[test]
+fn corrupt_room_counter_never_resets_and_does_not_block_ordinary_index() {
+    let (dir, store, _epoch) = fixture();
+    let progress = store.mirror_room_progress(target().room_id).unwrap();
+    let key = room_fence_key(target().room_id);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MIRROR_ROOM_PROGRESS)
+        .unwrap()
+        .insert(key.as_slice(), b"malformed-room-counter".as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert!(
+        store
+            .bootstrap_mirror_room_fence(target().room_id, &progress)
+            .is_err()
+    );
+    let mut delta = RoomScopedIndexDelta::for_room(target().room_id);
+    delta.put(
+        RoomScopedIndexTable::Messages,
+        &messages_key(RoomOperationId::from_bytes([91; 32])),
+        b"ordinary",
+    );
+    store.commit_room_scoped_index(&delta).unwrap();
+    let write = store.database().begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 111);
+    write
+        .open_table(schema::MIRROR_ROOM_PROGRESS)
+        .unwrap()
+        .remove(ROOM_FORMAT)
+        .unwrap();
+    write.commit().unwrap();
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 112);
+    assert!(
+        store
+            .capture_mirror_custody_source(target(), binding(), &[])
+            .is_err()
+    );
+    let read = store.database().begin_read().unwrap();
+    assert_eq!(
+        read.open_table(schema::MIRROR_ROOM_PROGRESS)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        b"malformed-room-counter"
+    );
+}
+
+#[test]
+fn old111_upgrade_preserves_epoch_interest_custody_and_requires_explicit_bootstrap() {
+    let (dir, store, epoch) = fixture();
+    store
+        .promote_cached_mirror_interest_guarded(
+            target().room_id,
+            epoch,
+            None,
+            &snapshot(&store),
+            revision(&store),
+            11,
+        )
+        .unwrap();
+    let progress = store.mirror_room_progress(target().room_id).unwrap();
+    let interests = store
+        .mirror_interest_page(target().room_id, None, 64)
+        .unwrap();
+    let record = store.physical_blobs().get(binding().blob).unwrap();
+    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
+    let key = room_fence_key(target().room_id);
+    let write = store.database().begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 111);
+    let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS).unwrap();
+    states.remove(ROOM_FORMAT).unwrap();
+    states.remove(key.as_slice()).unwrap();
+    drop(states);
+    write.commit().unwrap();
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 112);
+    assert_eq!(
+        store.mirror_room_progress(target().room_id).unwrap(),
+        progress
+    );
+    assert_eq!(
+        store
+            .mirror_interest_page(target().room_id, None, 64)
+            .unwrap(),
+        interests
+    );
+    assert_eq!(store.physical_blobs().get(binding().blob).unwrap(), record);
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+    assert!(
+        store
+            .capture_mirror_custody_source(target(), binding(), &[])
+            .is_err()
+    );
+    store
+        .bootstrap_mirror_room_fence(target().room_id, &progress)
+        .unwrap();
+    store
+        .finish_mirror_reconcile_guarded(target().room_id, epoch, None, &snapshot(&store))
+        .unwrap();
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert_eq!(
+        store
+            .mirror_interest_page(target().room_id, None, 64)
+            .unwrap(),
+        interests
+    );
+    assert_eq!(
+        store.physical_blobs().owners(binding().blob, 10).unwrap(),
+        owners
+    );
+}
+
+#[test]
+fn contextless_writer_invalidates_captures_for_both_ready_rooms() {
+    let (_dir, store, epoch) = fixture();
+    let foreign = RoomId::from_bytes([90; 32]);
+    let other_epoch = store.begin_mirror_epoch(foreign, 0, true).unwrap().epoch;
+    let own = snapshot(&store);
+    let foreign_source = store
+        .capture_mirror_custody_source(
+            MirrorSourceTarget {
+                room_id: foreign,
+                ..target()
+            },
+            binding(),
+            &[],
+        )
+        .unwrap();
+    let mut unknown = RoomScopedIndexDelta::default();
+    unknown.put(
+        RoomScopedIndexTable::Messages,
+        &messages_key(RoomOperationId::from_bytes([91; 32])),
+        b"unannotated",
+    );
+    store.commit_room_scoped_index(&unknown).unwrap();
+    for (room, epoch, source) in [
+        (target().room_id, epoch, &own),
+        (foreign, other_epoch, &foreign_source),
+    ] {
+        assert!(matches!(
+            store.finish_mirror_reconcile_guarded(room, epoch, None, source),
+            Err(MirrorBookkeepingError::SourceChanged)
+        ));
+    }
 }

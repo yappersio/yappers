@@ -967,6 +967,7 @@ impl RoomScopedIndexTable {
 /// S46d). A later write of one (table, key) replaces an earlier one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomScopedIndexDelta {
+    room_context: Option<RoomId>,
     /// By table, then key: the value for a put, `None` for a delete. A
     /// table is present only once it has a write, so an empty delta has no
     /// tables at all.
@@ -974,6 +975,19 @@ pub struct RoomScopedIndexDelta {
 }
 
 impl RoomScopedIndexDelta {
+    /// Caller supplies the unchanged room context of its index batch.
+    /// Mixed or unannotated deltas retain conservative global invalidation.
+    pub fn for_room(room: RoomId) -> Self {
+        Self {
+            room_context: Some(room),
+            ..Self::default()
+        }
+    }
+
+    pub fn room_context(&self) -> Option<RoomId> {
+        self.room_context
+    }
+
     pub fn put(&mut self, table: RoomScopedIndexTable, key: &[u8], value: &[u8]) {
         self.tables
             .entry(table)
@@ -1006,6 +1020,15 @@ impl RoomScopedIndexDelta {
     /// Every write of `other`, each replacing this delta's write of the same
     /// row.
     pub fn extend(&mut self, other: RoomScopedIndexDelta) {
+        if !other.is_empty() {
+            self.room_context = if self.is_empty() {
+                other.room_context
+            } else if self.room_context == other.room_context {
+                self.room_context
+            } else {
+                None
+            };
+        }
         for (table, rows) in other.tables {
             self.tables.entry(table).or_default().extend(rows);
         }
@@ -1031,7 +1054,10 @@ pub(crate) fn apply_index_delta_in_write(
     delta: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
     if !delta.is_empty() {
-        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(write)?;
+        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(
+            write,
+            delta.room_context(),
+        )?;
     }
     // A bounded batch may replace a retained record with its stub. Only that
     // same-write replacement keeps the derived summary when the record goes.

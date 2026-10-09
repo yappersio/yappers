@@ -6,9 +6,9 @@
 //! again. ALL account-authority inputs used by the ACL proof must be declared;
 //! this API does not discover them or turn raw rows into an accepted proof.
 //! Current local device/membership/history/ref/origin checks remain App-owned.
-//! The index fence is GLOBAL and conservative: unrelated index activity can
-//! invalidate a scan. This remains an inactive foundation with no completion SLA;
-//! do not activate a producer until its reconciliation is demonstrably viable.
+//! Known-room index writes advance that room's fence; unknown or mixed writers
+//! advance a global unknown fence. Both are captured. This remains an inactive
+//! foundation: actor/store proof parity is required before producer activation.
 //! No network GET or new byte ownership occurs here: promotion requires an
 //! existing exact Copy/Mirror/own-upload ledger owner and physical revision.
 use super::*;
@@ -26,6 +26,8 @@ use redb::{ReadTransaction, TableDefinition};
 
 pub(super) const INDEX_FENCE: &[u8] = b"scoped-index-fence";
 const POISON: &[u8] = b"invalid-mirror-fence";
+const ROOM_FORMAT: &[u8] = b"room-fence-format";
+const ROOM_PREFIX: &[u8] = b"room-index/";
 const INPUT_BYTES: usize = MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +77,7 @@ pub struct MirrorCustodySourceSnapshot {
     binding: MirrorContentBinding,
     room_revision: u64,
     index_fence: u64,
+    room_index_fence: u64,
     rows: Vec<InputRow>,
 }
 impl MirrorCustodySourceSnapshot {
@@ -100,7 +103,9 @@ impl MirrorCustodySourceSnapshot {
         let state = write
             .open_table(schema::MIRROR_ROOM_PROGRESS)
             .map_err(StoreError::from)?;
-        if read_fence(&state)? != self.index_fence {
+        if read_fence(&state)? != self.index_fence
+            || read_room_fence(&state, self.target.room_id)? != self.room_index_fence
+        {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         for expected in &self.rows {
@@ -173,6 +178,7 @@ impl Store {
             .open_table(schema::MIRROR_ROOM_PROGRESS)
             .map_err(StoreError::from)?;
         let index_fence = read_fence(&states)?;
+        let room_index_fence = read_room_fence(&states, target.room_id)?;
         let mut rows = Vec::new();
         let mut bytes = 0usize;
         capture_row(
@@ -238,6 +244,7 @@ impl Store {
             binding,
             room_revision: revision,
             index_fence,
+            room_index_fence,
             rows,
         })
     }
@@ -471,21 +478,112 @@ pub(crate) fn initialize_fence_upgrade_in_write(
     Ok(())
 }
 
-/// O(1) fence update in the existing index transaction. A corrupt/exhausted
-/// auxiliary Mirror fence disables Mirror, NEVER ordinary room admission.
-/// No repair to zero can make an old captured fence current again.
-pub(crate) fn note_index_write_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
-    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let next = read_fence(&table)
+fn room_fence_key(room: RoomId) -> Vec<u8> {
+    let mut key = ROOM_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key
+}
+fn read_room_fence(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    room: RoomId,
+) -> Result<u64, MirrorBookkeepingError> {
+    if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
+        return Err(MirrorBookkeepingError::SourceChanged);
+    }
+    get::<u64>(table, &room_fence_key(room))?.ok_or(MirrorBookkeepingError::SourceChanged)
+}
+fn bump_fence(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Result<(), StoreError> {
+    let next = get::<u64>(table, key)
         .ok()
+        .flatten()
         .and_then(|value| value.checked_add(1));
     let bytes = match next {
-        Some(next) => encode(INDEX_FENCE, &next)
-            .map_err(|_| StoreError::Corrupt("mirror fence encoding failed"))?,
+        Some(next) => {
+            encode(key, &next).map_err(|_| StoreError::Corrupt("mirror fence encoding failed"))?
+        }
         None => POISON.to_vec(),
     };
-    table.insert(INDEX_FENCE, bytes.as_slice())?;
+    table.insert(key, bytes.as_slice())?;
     Ok(())
+}
+
+/// Schema112 marker only: no legacy room scan or counter repair.
+pub(crate) fn initialize_room_fence_format_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    if table.get(ROOM_FORMAT)?.is_none() {
+        let bytes = encode(ROOM_FORMAT, &1u64)
+            .map_err(|_| StoreError::Corrupt("mirror room fence format failed"))?;
+        table.insert(ROOM_FORMAT, bytes.as_slice())?;
+    }
+    Ok(())
+}
+
+/// Called only for a new room epoch or explicit exact-progress bootstrap.
+/// Missing is initialized with a simultaneous unknown-fence invalidation.
+/// Existing malformed bytes are sticky: ordinary writes never seed a counter.
+pub(super) fn bootstrap_room_fence(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    room: RoomId,
+) -> Result<(), MirrorBookkeepingError> {
+    if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
+        return Err(MirrorBookkeepingError::SourceChanged);
+    }
+    let key = room_fence_key(room);
+    match get::<u64>(table, &key)? {
+        Some(_) => Ok(()),
+        None => {
+            bump_fence(table, INDEX_FENCE)?;
+            let bytes = encode(&key, &0u64)?;
+            table
+                .insert(key.as_slice(), bytes.as_slice())
+                .map_err(StoreError::from)?;
+            Ok(())
+        }
+    }
+}
+
+impl Store {
+    /// Bounded legacy bootstrap with exact observed epoch/progress CAS.
+    /// Preserves cursor, interests, pending count and physical owners.
+    pub fn bootstrap_mirror_room_fence(
+        &self,
+        room: RoomId,
+        expected: &MirrorRoomProgress,
+    ) -> Result<(), MirrorBookkeepingError> {
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        durable(&mut write)?;
+        {
+            let mut states = write
+                .open_table(schema::MIRROR_ROOM_PROGRESS)
+                .map_err(StoreError::from)?;
+            if expected.epoch == 0 || state(&states, room)? != *expected {
+                return Err(MirrorBookkeepingError::Conflict);
+            }
+            bootstrap_room_fence(&mut states, room)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+}
+
+/// O(1) update in every existing index writer. Unknown, mixed, absent and
+/// malformed room context falls back to the global unknown fence. Ordinary
+/// admission never fails because auxiliary Mirror metadata is corrupt.
+pub(crate) fn note_index_write_in_write(
+    write: &redb::WriteTransaction,
+    room: Option<RoomId>,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    let key = room
+        .filter(|room| read_room_fence(&table, *room).is_ok())
+        .map(room_fence_key)
+        .unwrap_or_else(|| INDEX_FENCE.to_vec());
+    bump_fence(&mut table, &key)
 }
 
 #[cfg(test)]

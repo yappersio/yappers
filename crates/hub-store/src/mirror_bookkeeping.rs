@@ -137,6 +137,9 @@ impl Store {
                 complete: false,
                 cursor: None,
             };
+            if old.epoch == 0 {
+                custody_guard::bootstrap_room_fence(&mut states, room)?;
+            }
             pending_transition(&mut states, old.pending(), next.pending())?;
             put_state(&mut states, room, &next)?;
             next
@@ -469,6 +472,7 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
     states.insert(CONTROL, zero.as_slice())?;
     drop(states);
     custody_guard::initialize_fence_upgrade_in_write(write)?;
+    custody_guard::initialize_room_fence_format_in_write(write)?;
     Ok(())
 }
 fn validate_interest(row: &InterestRow) -> Result<(), MirrorBookkeepingError> {

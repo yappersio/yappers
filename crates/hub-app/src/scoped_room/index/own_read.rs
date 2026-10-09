@@ -126,7 +126,7 @@ fn reconcile_own_read_through_inner(
         }
     }
     let mut changed = false;
-    let mut late_delta = RoomScopedIndexDelta::default();
+    let mut late_delta = RoomScopedIndexDelta::for_room(room_id);
     for (channel, (at, operation)) in positions {
         let previous = app
             .store()

@@ -1520,6 +1520,13 @@ fn commit_batch_in_transaction(
     batch: &RoomScopedAdmissionBatch,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+    if batch
+        .index
+        .room_context()
+        .is_some_and(|room| room != batch.room_id)
+    {
+        return Err(RoomScopedAdmissionError::WrongRoom);
+    }
     let mut changed = false;
     let mut operation_outcomes = Vec::with_capacity(batch.operations.len());
     let mut heads_cache: BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>> =
@@ -3159,6 +3166,33 @@ mod tests {
         assert_eq!(
             content_row_of(&store, &operation),
             Some(b"content".to_vec())
+        );
+    }
+
+    #[test]
+    fn mismatched_index_room_context_rejects_before_durable_admission() {
+        let (_dir, store, account) = heads_fixture();
+        let operation = account.message(ROOM, 1, None, 5);
+        let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);
+        let mut delta = crate::RoomScopedIndexDelta::for_room(RoomId::from_bytes([91; 32]));
+        delta.put(
+            crate::RoomScopedIndexTable::Content,
+            &crate::content_key(operation.unsigned.operation_id),
+            b"must-not-land",
+        );
+        batch.index = delta;
+        assert!(matches!(
+            store.commit_room_scoped_admission(&batch, 64),
+            Err(RoomScopedAdmissionError::WrongRoom)
+        ));
+        assert_eq!(store.room_scoped_revision(ROOM).unwrap(), 0);
+        assert_eq!(content_row_of(&store, &operation), None);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                .unwrap(),
+            None
         );
     }
 

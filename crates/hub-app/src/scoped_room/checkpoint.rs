@@ -240,7 +240,7 @@ impl ScopedRoomUseCases {
             device_id: device.device_id(),
             device_generation: device.generation(),
         })?;
-        let mut delta = RoomScopedIndexDelta::default();
+        let mut delta = RoomScopedIndexDelta::for_room(room_id);
         delta.put(
             Table::GovAttestations,
             &key,
@@ -309,7 +309,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(false);
         }
-        let mut delta = RoomScopedIndexDelta::default();
+        let mut delta = RoomScopedIndexDelta::for_room(room_id);
         delta.put(
             Table::GovAttestations,
             &key,
