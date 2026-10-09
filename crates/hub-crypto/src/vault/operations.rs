@@ -370,7 +370,9 @@ impl VaultRecord {
     ) -> Result<DeviceVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_android_raw_with(store)?;
-        decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+        decode_device_session(&plaintext)
+            .map_err(|_| VaultError::UnlockFailed)?
+            .bind_opened_record(self)
     }
 
     pub fn discard_android_credential_with(

@@ -240,6 +240,7 @@ const fn protector_name(kind: VaultProtectorKind) -> &'static str {
         VaultProtectorKind::WindowsUserDpapi => "windows_user_dpapi",
         VaultProtectorKind::LinuxSecretService => "linux_secret_service",
         VaultProtectorKind::MacOsUserKeychain => "macos_user_keychain",
+        VaultProtectorKind::AndroidKeystore => "android_keystore",
     }
 }
 
