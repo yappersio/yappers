@@ -15,8 +15,13 @@ pub use hub_viewbase::{
 };
 use hub_viewbase::{
     DocumentCatalog, account_document::extract_account_document_history_with_catalog,
-    account_document_operation_key, ensure_no_account_document_schema_rejections,
-    extract_account_document_history, extract_saved_account_document,
+    account_document_operation_key, extract_account_document_history,
+    extract_saved_account_document,
+};
+
+use hub_viewbase::account_document::{
+    AccountDocumentSchemaCounts, AccountDocumentValidationWork, VerifiedAccountDocumentSchema,
+    validate_account_document_delta, verify_account_document_schema,
 };
 
 #[cfg(test)]
@@ -80,6 +85,8 @@ pub struct SignedOpDocument {
     metrics: DocumentMetrics,
     // Explicit preparation only; ordinary load/create/registry paths remain legacy.
     origin_catalog: Option<DocumentCatalog>,
+    schema_stamp: Option<VerifiedAccountDocumentSchema>,
+    last_validation_work: AccountDocumentValidationWork,
 }
 
 impl SignedOpDocument {
@@ -108,6 +115,8 @@ impl SignedOpDocument {
             document,
             metrics: DocumentMetrics::empty(document_bytes),
             origin_catalog: None,
+            schema_stamp: None,
+            last_validation_work: AccountDocumentValidationWork::default(),
         })
     }
 
@@ -171,9 +180,17 @@ impl SignedOpDocument {
             document,
             metrics: DocumentMetrics::empty(bytes.len()),
             origin_catalog,
+            schema_stamp: None,
+            last_validation_work: AccountDocumentValidationWork::default(),
         };
-        let extracted = loaded.extract()?;
-        ensure_no_account_document_schema_rejections(&extracted)?;
+        let (schema, extracted) = verify_account_document_schema(
+            &mut loaded.document,
+            &loaded.descriptor,
+            loaded.limits,
+            loaded.origin_catalog.as_ref(),
+            &mut loaded.last_validation_work,
+        )?;
+        loaded.schema_stamp = Some(schema);
         loaded.metrics = DocumentMetrics::from_extracted(bytes.len(), &extracted);
         Ok(loaded)
     }
@@ -186,6 +203,10 @@ impl SignedOpDocument {
     #[must_use]
     pub fn actor(&self) -> &DocumentActor {
         &self.actor
+    }
+
+    pub(super) const fn limits(&self) -> DocumentLimits {
+        self.limits
     }
 
     pub fn heads(&mut self) -> Vec<ChangeHash> {
@@ -210,6 +231,7 @@ impl SignedOpDocument {
     }
 
     pub fn append(&mut self, operation: &SignedOp) -> Result<AppendOutcome, DocumentError> {
+        self.last_validation_work = AccountDocumentValidationWork::default();
         let bytes =
             encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
         self.validate_operation(operation)?;
@@ -259,6 +281,7 @@ impl SignedOpDocument {
     }
 
     pub fn merge(&mut self, other: &mut Self) -> Result<(), DocumentError> {
+        self.last_validation_work = AccountDocumentValidationWork::default();
         if self.descriptor != other.descriptor {
             return Err(DocumentError::DescriptorMismatch);
         }
@@ -301,6 +324,8 @@ impl SignedOpDocument {
             document: self.fork_document(),
             metrics: self.metrics,
             origin_catalog: self.origin_catalog.clone(),
+            schema_stamp: self.schema_stamp.clone(),
+            last_validation_work: AccountDocumentValidationWork::default(),
         }
     }
 
@@ -314,6 +339,7 @@ impl SignedOpDocument {
         message: Message,
         allow_state_only: bool,
     ) -> Result<CandidateReceive, CandidateReceiveError> {
+        self.last_validation_work = AccountDocumentValidationWork::default();
         // Pinned Automerge V1 applies document changes only when the change
         // list is nonempty. Head advertisements alone update peer state, not
         // retained orphan bytes. Never infer this merely from equal heads.
@@ -323,6 +349,7 @@ impl SignedOpDocument {
                 .receive_sync_message(state, message)
                 .map_err(|error| CandidateReceiveError {
                     processed_changes: 0,
+                    validation_work: AccountDocumentValidationWork::default(),
                     error: Box::new(DocumentError::Automerge(error)),
                 })?;
             return Ok(CandidateReceive {
@@ -332,17 +359,18 @@ impl SignedOpDocument {
                 bytes: Vec::new(),
                 serialized_bytes: 0,
                 full_extracted_changes: None,
+                validation_work: AccountDocumentValidationWork::default(),
             });
         }
         let before_bytes = self.document.save_nocompress();
         let mut candidate = self.fork_document();
-        let before_changes = candidate.get_changes_meta(&[]).len();
+        let before_heads = self.document.get_heads();
         let received = candidate.sync().receive_sync_message(state, message);
-        let after = candidate.get_changes_meta(&[]).len();
-        let processed_changes = after.saturating_sub(before_changes);
+        let processed_changes = candidate.get_changes_meta(&before_heads).len();
         if let Err(error) = received {
             return Err(CandidateReceiveError {
                 processed_changes,
+                validation_work: AccountDocumentValidationWork::default(),
                 error: Box::new(DocumentError::Automerge(error)),
             });
         }
@@ -350,13 +378,16 @@ impl SignedOpDocument {
             self.validate_candidate(candidate)
                 .map_err(|error| CandidateReceiveError {
                     processed_changes,
+                    validation_work: self.last_validation_work,
                     error: Box::new(error),
                 })?;
         Ok(CandidateReceive {
             processed_changes,
             document_changed: before_bytes != validated.bytes,
             serialized_bytes: before_bytes.len().saturating_add(validated.bytes.len()),
-            full_extracted_changes: Some(validated.metrics.change_count),
+            full_extracted_changes: (self.last_validation_work.full_extractions > 0)
+                .then_some(self.last_validation_work.decoded_changes as usize),
+            validation_work: self.last_validation_work,
             metrics: validated.metrics,
             bytes: validated.bytes,
         })
@@ -372,13 +403,28 @@ impl SignedOpDocument {
         &mut self,
         mut candidate: AutoCommit,
     ) -> Result<ValidatedCandidate, DocumentError> {
-        let extracted = extract_with_catalog(
-            &mut candidate,
-            &self.descriptor,
-            self.limits,
-            self.origin_catalog.as_ref(),
-        )?;
-        ensure_no_account_document_schema_rejections(&extracted)?;
+        let mut work = AccountDocumentValidationWork::default();
+        let validated = match self.schema_stamp.as_ref() {
+            Some(schema) => validate_account_document_delta(
+                schema,
+                &mut self.document,
+                &mut candidate,
+                &self.descriptor,
+                self.limits,
+                self.origin_catalog.as_ref(),
+                &mut work,
+            ),
+            None => verify_account_document_schema(
+                &mut candidate,
+                &self.descriptor,
+                self.limits,
+                self.origin_catalog.as_ref(),
+                &mut work,
+            )
+            .map(|(schema, _)| schema),
+        };
+        self.last_validation_work = work;
+        let schema = validated?;
         let bytes = candidate.save_nocompress();
         if bytes.len() > self.limits.max_document_bytes() {
             return Err(DocumentError::DocumentBytesLimit {
@@ -386,9 +432,10 @@ impl SignedOpDocument {
                 limit: self.limits.max_document_bytes(),
             });
         }
-        let metrics = DocumentMetrics::from_extracted(bytes.len(), &extracted);
+        let metrics = DocumentMetrics::from_schema(bytes.len(), schema.counts());
         self.document = candidate;
         self.metrics = metrics;
+        self.schema_stamp = Some(schema);
         Ok(ValidatedCandidate { metrics, bytes })
     }
 
@@ -445,11 +492,13 @@ fn extract_with_catalog(
 
 pub(super) struct CandidateReceiveError {
     pub(super) processed_changes: usize,
+    pub(super) validation_work: AccountDocumentValidationWork,
     pub(super) error: Box<DocumentError>,
 }
 
 pub(super) struct CandidateReceive {
     pub(super) full_extracted_changes: Option<usize>,
+    pub(super) validation_work: AccountDocumentValidationWork,
     pub(super) serialized_bytes: usize,
     pub(super) processed_changes: usize,
     pub(super) document_changed: bool,
@@ -513,6 +562,16 @@ impl DocumentMetrics {
             automerge_operation_count: 0,
             signed_operation_count: 0,
             canonical_bytes: 0,
+        }
+    }
+
+    fn from_schema(document_bytes: usize, counts: AccountDocumentSchemaCounts) -> Self {
+        Self {
+            document_bytes,
+            change_count: counts.change_count,
+            automerge_operation_count: counts.operation_count,
+            signed_operation_count: counts.signed_operation_count,
+            canonical_bytes: counts.canonical_bytes,
         }
     }
 
@@ -938,5 +997,335 @@ mod tests {
                 maximum: MAX_DOCUMENT_BYTES,
             }) if actual == MAX_DOCUMENT_BYTES + 1
         ));
+    }
+    // These fixtures exercise schema validation, not peer/signature authority.
+    // The authenticated session matrix below separately covers real signed peers.
+    fn r03_seed_schema(count: usize) -> (SignedOpDocument, Vec<ChangeHash>) {
+        let desc = descriptor();
+        let mut raw = AutoCommit::new();
+        raw.set_actor(actor(3).automerge_id(&desc));
+        let mut first = Vec::new();
+        for index in 0..count {
+            let signed = r03_schema_operation(&desc, 3, index as u64 + 1);
+            raw.put(
+                ROOT,
+                operation_key(signed.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+            )
+            .unwrap();
+            raw.commit();
+            if index == 0 {
+                first = raw.get_heads();
+            }
+        }
+        let bytes = raw.save_nocompress();
+        (
+            SignedOpDocument::load(desc, actor(3), &bytes, DocumentLimits::production()).unwrap(),
+            first,
+        )
+    }
+
+    fn r03_schema_operation(desc: &AccountDocumentDescriptor, marker: u8, time: u64) -> SignedOp {
+        let mut signed = operation(desc, marker);
+        signed.unsigned.id_body.account_id = desc.account_id;
+        signed.unsigned.id_body.created_at_ms = time;
+        signed.unsigned.operation_id = derive_operation_id(&signed.unsigned.id_body).unwrap();
+        signed
+    }
+
+    fn r03_schema_message(doc: &mut AutoCommit, changes: Vec<automerge::Change>) -> Message {
+        Message {
+            heads: doc.get_heads(),
+            need: Vec::new(),
+            have: Vec::new(),
+            changes: changes
+                .into_iter()
+                .map(|change| change.raw_bytes().to_vec())
+                .collect::<Vec<_>>()
+                .into(),
+            flags: None,
+            version: automerge::sync::MessageVersion::V1,
+        }
+    }
+
+    fn r03_cold_oracle(doc: &mut SignedOpDocument) {
+        let extracted = extract_with_catalog(
+            &mut doc.document,
+            &doc.descriptor,
+            doc.limits,
+            doc.origin_catalog.as_ref(),
+        )
+        .unwrap();
+        assert!(extracted.rejected.is_empty());
+        assert_eq!(doc.metrics.change_count, extracted.change_count);
+        assert_eq!(
+            doc.metrics.automerge_operation_count,
+            extracted.operation_count
+        );
+        assert_eq!(
+            doc.metrics.signed_operation_count,
+            extracted.operations.len()
+        );
+        assert_eq!(doc.metrics.canonical_bytes, extracted.canonical_bytes);
+    }
+
+    #[test]
+    fn r03_actual_receive_delta_visits_only_new_changes_for_one_and_four_siblings() {
+        for siblings in [1_u8, 4] {
+            let (mut receiver, _) = r03_seed_schema(1_000);
+            let baseline = receiver.save().unwrap();
+            for sibling in 0..siblings {
+                let mut sender = SignedOpDocument::load(
+                    descriptor(),
+                    actor(20 + sibling),
+                    &baseline,
+                    DocumentLimits::production(),
+                )
+                .unwrap();
+                let signed =
+                    r03_schema_operation(&descriptor(), 20 + sibling, 2_000 + sibling as u64);
+                sender
+                    .document
+                    .put(
+                        ROOT,
+                        operation_key(signed.unsigned.operation_id),
+                        ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+                    )
+                    .unwrap();
+                sender.document.commit();
+                let delta = sender.document.get_last_local_change().unwrap();
+                let message = r03_schema_message(&mut sender.document, vec![delta]);
+                let received = receiver
+                    .receive_sync_message(&mut State::new(), message, true)
+                    .map_err(|error| error.error)
+                    .unwrap();
+                assert_eq!(received.validation_work.full_extractions, 0);
+                assert_eq!(received.validation_work.delta_validations, 1);
+                assert_eq!(received.validation_work.decoded_changes, 1);
+                assert_eq!(received.validation_work.decoded_operations, 1);
+                assert_eq!(received.processed_changes, 1);
+                r03_cold_oracle(&mut receiver);
+            }
+            let noop = r03_schema_message(&mut receiver.document, Vec::new());
+            let received = receiver
+                .receive_sync_message(&mut State::new(), noop, true)
+                .map_err(|error| error.error)
+                .unwrap();
+            assert_eq!(
+                received.validation_work,
+                AccountDocumentValidationWork::default()
+            );
+            assert_eq!(received.serialized_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn r03_counter_gap_and_same_id_variants_match_independent_full_history_oracle() {
+        let (mut receiver, first_heads) = r03_seed_schema(1_000);
+        let baseline = receiver.save().unwrap();
+        let mut lagged = receiver.document.fork_at(&first_heads).unwrap();
+        lagged.set_actor(actor(44).automerge_id(&descriptor()));
+        let low = r03_schema_operation(&descriptor(), 44, 3_000);
+        lagged
+            .put(
+                ROOT,
+                operation_key(low.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&low).unwrap()),
+            )
+            .unwrap();
+        lagged.commit();
+        let mut sender =
+            SignedOpDocument::load(descriptor(), actor(45), &baseline, Default::default()).unwrap();
+        sender.document.merge(&mut lagged).unwrap();
+        let high = r03_schema_operation(&descriptor(), 45, 3_001);
+        sender
+            .document
+            .put(
+                ROOT,
+                operation_key(high.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&high).unwrap()),
+            )
+            .unwrap();
+        sender.document.commit();
+        receiver.merge(&mut sender).unwrap();
+        assert_eq!(receiver.last_validation_work.decoded_changes, 2);
+        assert_eq!(receiver.last_validation_work.decoded_operations, 2);
+        assert_eq!(receiver.last_validation_work.full_extractions, 0);
+        r03_cold_oracle(&mut receiver);
+        let mut variant = low.clone();
+        variant.device_signature = Ed25519Signature::from_bytes([99; 64]);
+        receiver.append(&variant).unwrap();
+        assert_eq!(receiver.last_validation_work.decoded_operations, 1);
+        r03_cold_oracle(&mut receiver);
+        assert_eq!(
+            receiver
+                .extract()
+                .unwrap()
+                .operations
+                .iter()
+                .filter(|op| op.unsigned.operation_id == low.unsigned.operation_id)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn r03_delta_rejects_delete_overwrite_nested_and_nonbytes_without_replacing_baseline() {
+        for mode in 0..4 {
+            let (mut receiver, _) = r03_seed_schema(32);
+            let bytes = receiver.save().unwrap();
+            let heads = receiver.heads();
+            let signed = r03_schema_operation(&descriptor(), 3, 1);
+            let key = operation_key(signed.unsigned.operation_id);
+            let mut hostile = receiver.fork_candidate();
+            match mode {
+                0 => {
+                    hostile.document.delete(ROOT, key.as_str()).unwrap();
+                }
+                1 => {
+                    hostile
+                        .document
+                        .put(
+                            ROOT,
+                            key.as_str(),
+                            ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+                        )
+                        .unwrap();
+                }
+                2 => {
+                    let nested = hostile
+                        .document
+                        .put_object(ROOT, "nested", automerge::ObjType::Map)
+                        .unwrap();
+                    hostile
+                        .document
+                        .put(&nested, key.as_str(), ScalarValue::Bytes(vec![1]))
+                        .unwrap();
+                }
+                _ => {
+                    hostile
+                        .document
+                        .put(ROOT, key.as_str(), "wrong scalar type")
+                        .unwrap();
+                }
+            }
+            hostile.document.commit();
+            let oracle = hostile.extract().unwrap();
+            assert!(!oracle.rejected.is_empty());
+            assert!(
+                matches!(receiver.merge(&mut hostile), Err(DocumentError::SchemaViolations { count })
+                if count == oracle.rejected.len())
+            );
+            assert_eq!(receiver.last_validation_work.full_extractions, 0);
+            assert_eq!(
+                receiver.last_validation_work.decoded_operations,
+                if mode == 2 { 2 } else { 1 }
+            );
+            assert_eq!(receiver.heads(), heads);
+            assert_eq!(receiver.save().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn r03_new_dependency_validates_previously_queued_malicious_orphan() {
+        let (mut receiver, _) = r03_seed_schema(32);
+        let mut sender = receiver.fork_document();
+        sender.set_actor(actor(55).automerge_id(&descriptor()));
+        let added = r03_schema_operation(&descriptor(), 55, 4_000);
+        sender
+            .put(
+                ROOT,
+                operation_key(added.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&added).unwrap()),
+            )
+            .unwrap();
+        sender.commit();
+        let dependency = sender.get_last_local_change().unwrap();
+        sender
+            .delete(
+                ROOT,
+                operation_key(
+                    r03_schema_operation(&descriptor(), 3, 1)
+                        .unsigned
+                        .operation_id,
+                ),
+            )
+            .unwrap();
+        sender.commit();
+        let malicious = sender.get_last_local_change().unwrap();
+        let orphan = r03_schema_message(&mut sender, vec![malicious]);
+        let queued = receiver
+            .receive_sync_message(&mut State::new(), orphan, true)
+            .map_err(|error| error.error)
+            .unwrap();
+        assert_eq!(queued.processed_changes, 0);
+        assert_eq!(queued.validation_work.decoded_operations, 0);
+        let before_heads = receiver.heads();
+        let ancestor = r03_schema_message(&mut sender, vec![dependency]);
+        let error = receiver
+            .receive_sync_message(&mut State::new(), ancestor, true)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            *error.error,
+            DocumentError::SchemaViolations { count: 1 }
+        ));
+        assert_eq!(error.validation_work.decoded_changes, 2);
+        assert_eq!(error.validation_work.decoded_operations, 2);
+        assert_eq!(receiver.heads(), before_heads);
+        assert_eq!(receiver.metrics.change_count, 32);
+    }
+
+    #[test]
+    fn r03_descriptor_change_cannot_reuse_an_old_schema_certificate() {
+        let (mut receiver, _) = r03_seed_schema(4);
+        receiver.descriptor =
+            AccountDocumentDescriptor::account_core(AccountId::from_bytes([2; 32])).unwrap();
+        let candidate = receiver.fork_document();
+        assert!(matches!(
+            receiver.validate_candidate(candidate),
+            Err(DocumentError::SchemaViolations { count: 4 })
+        ));
+        assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
+        assert_eq!(receiver.last_validation_work.decoded_operations, 4);
+    }
+
+    #[test]
+    fn r03_heads_catalog_and_limits_drift_recheck_the_entire_candidate() {
+        let (mut receiver, _) = r03_seed_schema(32);
+        receiver.origin_catalog = Some(DocumentCatalog::new(descriptor().account_id, &[]).unwrap());
+        receiver
+            .append(&r03_schema_operation(&descriptor(), 61, 5_000))
+            .unwrap();
+        assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
+        assert_eq!(receiver.last_validation_work.decoded_operations, 33);
+        let direct = r03_schema_operation(&descriptor(), 62, 5_001);
+        receiver
+            .document
+            .put(
+                ROOT,
+                operation_key(direct.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&direct).unwrap()),
+            )
+            .unwrap();
+        receiver.document.commit();
+        receiver
+            .append(&r03_schema_operation(&descriptor(), 63, 5_002))
+            .unwrap();
+        assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
+        assert_eq!(receiver.last_validation_work.decoded_operations, 35);
+        r03_cold_oracle(&mut receiver);
+        receiver.limits =
+            DocumentLimits::bounded(16 * 1024 * 1024, 35, 262_144, 16 * 1024 * 1024, 65_536)
+                .unwrap();
+        assert!(matches!(
+            receiver.append(&r03_schema_operation(&descriptor(), 64, 5_003)),
+            Err(DocumentError::ChangesLimit {
+                actual: 36,
+                limit: 35
+            })
+        ));
+        assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
+        assert_eq!(receiver.metrics.change_count, 35);
     }
 }

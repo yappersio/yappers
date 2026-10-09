@@ -251,12 +251,18 @@ impl<'app> DocumentSyncSession<'app> {
         ) {
             Ok(received) => received,
             Err(error) => {
+                self.app
+                    .document_cache
+                    .candidate_validation_work(error.validation_work);
                 self.schema_rejected_messages = self.schema_rejected_messages.saturating_add(1);
                 self.charge_incoming_changes(wire_changes.max(error.processed_changes))?;
                 return Err(DocumentSyncSessionError::Document(*error.error));
             }
         };
         let applied_changes = received.processed_changes;
+        self.app
+            .document_cache
+            .candidate_validation_work(received.validation_work);
         self.app
             .document_cache
             .candidate_work(received.full_extracted_changes, received.serialized_bytes);

@@ -41,6 +41,11 @@ pub(crate) struct VerifiedDocumentCache {
     candidate_extractions: AtomicU64,
     candidate_changes: AtomicU64,
     serialized_bytes: AtomicU64,
+    validation_delta: AtomicU64,
+    validation_fallbacks: AtomicU64,
+    validation_decoded_changes: AtomicU64,
+    validation_decoded_operations: AtomicU64,
+    validation_touched_values: AtomicU64,
 }
 impl Default for VerifiedDocumentCache {
     fn default() -> Self {
@@ -54,6 +59,11 @@ impl Default for VerifiedDocumentCache {
             candidate_extractions: AtomicU64::new(0),
             candidate_changes: AtomicU64::new(0),
             serialized_bytes: AtomicU64::new(0),
+            validation_delta: AtomicU64::new(0),
+            validation_fallbacks: AtomicU64::new(0),
+            validation_decoded_changes: AtomicU64::new(0),
+            validation_decoded_operations: AtomicU64::new(0),
+            validation_touched_values: AtomicU64::new(0),
         }
     }
 }
@@ -67,6 +77,12 @@ pub struct DocumentSchemaCacheWork {
     pub successful_candidate_extractions: u64,
     pub successful_candidate_decoded_changes: u64,
     pub successful_candidate_serialized_bytes: u64,
+    /// Actual attempted schema work, including rejected deltas.
+    pub candidate_delta_validations: u64,
+    pub candidate_full_fallbacks: u64,
+    pub candidate_decoded_changes: u64,
+    pub candidate_decoded_operations: u64,
+    pub candidate_touched_values: u64,
 }
 impl VerifiedDocumentCache {
     pub(crate) fn with_document<T>(
@@ -112,6 +128,21 @@ impl VerifiedDocumentCache {
         self.serialized_bytes
             .fetch_add(serialized_bytes as u64, Ordering::Relaxed);
     }
+    pub(crate) fn candidate_validation_work(
+        &self,
+        work: hub_viewbase::account_document::AccountDocumentValidationWork,
+    ) {
+        self.validation_delta
+            .fetch_add(work.delta_validations, Ordering::Relaxed);
+        self.validation_fallbacks
+            .fetch_add(work.full_fallbacks, Ordering::Relaxed);
+        self.validation_decoded_changes
+            .fetch_add(work.decoded_changes, Ordering::Relaxed);
+        self.validation_decoded_operations
+            .fetch_add(work.decoded_operations, Ordering::Relaxed);
+        self.validation_touched_values
+            .fetch_add(work.touched_values, Ordering::Relaxed);
+    }
     #[cfg(feature = "scale-lab")]
     fn work(&self) -> DocumentSchemaCacheWork {
         DocumentSchemaCacheWork {
@@ -122,6 +153,13 @@ impl VerifiedDocumentCache {
             successful_candidate_extractions: self.candidate_extractions.load(Ordering::Relaxed),
             successful_candidate_decoded_changes: self.candidate_changes.load(Ordering::Relaxed),
             successful_candidate_serialized_bytes: self.serialized_bytes.load(Ordering::Relaxed),
+            candidate_delta_validations: self.validation_delta.load(Ordering::Relaxed),
+            candidate_full_fallbacks: self.validation_fallbacks.load(Ordering::Relaxed),
+            candidate_decoded_changes: self.validation_decoded_changes.load(Ordering::Relaxed),
+            candidate_decoded_operations: self
+                .validation_decoded_operations
+                .load(Ordering::Relaxed),
+            candidate_touched_values: self.validation_touched_values.load(Ordering::Relaxed),
         }
     }
     pub(crate) fn get(

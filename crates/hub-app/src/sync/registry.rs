@@ -296,6 +296,21 @@ impl<'store> DocumentRegistry<'store> {
             .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
         persisted.document = candidate;
         persisted.set_revision(commit.document.revision);
+        if let Some(cache) = self.cache {
+            let actor = persisted.document.actor().clone();
+            let limits = persisted.document.limits();
+            cache.remember(
+                hub_store::DocumentSummary {
+                    descriptor: commit.document.descriptor.clone(),
+                    revision: commit.document.revision,
+                    heads: commit.document.heads.clone(),
+                    byte_len: commit.document.bytes.len(),
+                },
+                actor,
+                limits,
+                &mut persisted.document,
+            );
+        }
         Ok(peer_state)
     }
 

@@ -47,7 +47,7 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
     use automerge::{ActorId, transaction::CommitOptions};
     use std::{fmt::Write as _, sync::Arc, time::Instant};
     let mut report = String::from(
-        "# R03 document-session history matrix\n\nThese are real authenticated document-session operations. Transport/audio/CPU-lane measurements are a separate attached scenario; wall time here is not CPU time.\n\n|changes|signed operations|bytes|siblings|cache|case|wall us|load-decodes|candidate-decodes|payload copies|serialized bytes|\n|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|\n",
+        "# R03 document-session history matrix\n\nThese are real authenticated document-session operations. Transport/audio/CPU-lane measurements are a separate attached scenario; wall time here is not CPU time.\n\n|changes|signed operations|bytes|siblings|cache|case|wall us|load-decodes|candidate-decodes|payload copies|serialized bytes|actual decoded changes|actual decoded operations|full fallback|\n|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for changes in [1_000usize, 10_000, 100_000] {
         for siblings in [1usize, 4] {
@@ -186,18 +186,26 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                         .unwrap()
                 });
                 let noop_after = host.document_schema_cache_work();
+                assert_eq!(
+                    noop_after.candidate_decoded_operations
+                        - noop_before.candidate_decoded_operations,
+                    0
+                );
                 drop(settled);
                 let before = host.document_schema_cache_work();
                 writeln!(
                     report,
-                    "|{changes}|1|{}|{siblings}|{cached}|settled-noop|{elapsed}|{}|{}|{}|{}|",
+                    "|{changes}|1|{}|{siblings}|{cached}|settled-noop|{elapsed}|{}|{}|{}|{}|{}|{}|{}|",
                     bytes.len(),
                     noop_after.load_decoded_changes - noop_before.load_decoded_changes,
                     noop_after.successful_candidate_decoded_changes
                         - noop_before.successful_candidate_decoded_changes,
                     noop_after.copied_document_bytes - noop_before.copied_document_bytes,
                     noop_after.successful_candidate_serialized_bytes
-                        - noop_before.successful_candidate_serialized_bytes
+                        - noop_before.successful_candidate_serialized_bytes,
+                    noop_after.candidate_decoded_changes - noop_before.candidate_decoded_changes,
+                    noop_after.candidate_decoded_operations - noop_before.candidate_decoded_operations,
+                    noop_after.candidate_full_fallbacks - noop_before.candidate_full_fallbacks
                 )
                 .unwrap();
                 for index in 1..=siblings {
@@ -278,9 +286,29 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                 .unwrap();
                 assert_eq!(result.operations.len(), siblings + 1);
                 assert_eq!(result.change_count, changes + siblings);
+                // This independent full extraction is outside the measured counters.
+                // Document/peer CAS retries can redo bounded deltas, never whole history.
+                let delta_changes =
+                    after.candidate_decoded_changes - before.candidate_decoded_changes;
+                let delta_operations =
+                    after.candidate_decoded_operations - before.candidate_decoded_operations;
+                assert!(
+                    delta_changes <= (siblings * 32) as u64,
+                    "actual delta visits grew with history"
+                );
+                assert!(
+                    delta_operations <= (siblings * 32) as u64,
+                    "actual operation decodes grew with history"
+                );
+                assert_eq!(
+                    after.candidate_full_fallbacks - before.candidate_full_fallbacks,
+                    0
+                );
+                // Cold reloads/cache-charge refusal/serialization remain reported;
+                // cached=true is not a blanket assertion of warm admission or flat CPU.
                 writeln!(
                     report,
-                    "|{changes}|{}|{}|{siblings}|{cached}|one-delta-per-sibling|{}|{}|{}|{}|{}|",
+                    "|{changes}|{}|{}|{siblings}|{cached}|one-delta-per-sibling|{}|{}|{}|{}|{}|{}|{}|{}|",
                     siblings + 1,
                     bytes.len(),
                     started.elapsed().as_micros(),
@@ -289,7 +317,9 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                         - before.successful_candidate_decoded_changes,
                     after.copied_document_bytes - before.copied_document_bytes,
                     after.successful_candidate_serialized_bytes
-                        - before.successful_candidate_serialized_bytes
+                        - before.successful_candidate_serialized_bytes,
+                    delta_changes, delta_operations,
+                    after.candidate_full_fallbacks - before.candidate_full_fallbacks
                 )
                 .unwrap();
             }
@@ -1301,6 +1331,126 @@ fn rejected_change_consumes_change_budget() {
         session.receive_message(&rejected),
         Err(DocumentSyncSessionError::SessionTerminated)
     ));
+}
+
+#[cfg(feature = "scale-lab")]
+#[test]
+fn r03_warmed_schema_cache_never_reauthorizes_a_revoked_sync_peer() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let original = opaque_operation(
+        &fixture.device_a,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        1,
+        None,
+    );
+    let local = fixture.device_a.prove_locally_authored(&original).unwrap();
+    fixture
+        .app_a
+        .local_documents()
+        .publish(
+            &local,
+            None,
+            fixture.descriptor.clone(),
+            actor(&fixture.device_a),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    let mut a = open_session_a(&fixture, SyncBudget::profile_maximum());
+    let mut b = open_session_b(&fixture, SyncBudget::profile_maximum());
+    exchange_until_idle(&mut a, &mut b);
+    let checkpoint = fixture
+        .app_a
+        .store()
+        .documents()
+        .get(
+            fixture.descriptor.account_id,
+            fixture.descriptor.document_id,
+        )
+        .unwrap()
+        .unwrap();
+    let before = fixture.app_a.document_schema_cache_work();
+    assert!(a.next_message().unwrap().is_none());
+    let warm = fixture.app_a.document_schema_cache_work();
+    assert!(warm.hits > before.hits);
+    let mut remote = AutoCommit::load(&checkpoint.bytes).unwrap();
+    remote.set_actor(automerge::ActorId::from(vec![222]));
+    let signed = opaque_operation(
+        &fixture.device_b,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        1,
+        None,
+    );
+    remote
+        .put(
+            ROOT,
+            operation_key(signed.unsigned.operation_id),
+            ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+        )
+        .unwrap();
+    remote.commit();
+    let change = remote.get_last_local_change().unwrap();
+    let incoming = raw_sync_message(&mut remote, vec![change.raw_bytes().to_vec()]);
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let frontier = fixture
+        .app_a
+        .store()
+        .governance()
+        .frontier(fixture.descriptor.account_id)
+        .unwrap();
+    let revoked = root
+        .revoke_device(
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            0,
+            None,
+            GovernanceRefs::new(frontier.clone()).unwrap(),
+            2,
+        )
+        .unwrap();
+    fixture
+        .app_a
+        .store()
+        .governance()
+        .append(&revoked, &frontier)
+        .unwrap();
+    fixture
+        .app_a
+        .rebuild_account(
+            fixture.descriptor.account_id,
+            std::slice::from_ref(&fixture.descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    let work_before_rejection = fixture.app_a.document_schema_cache_work();
+    assert!(matches!(
+        a.receive_message(&incoming),
+        Err(DocumentSyncSessionError::Authority(_))
+    ));
+    let work_after_rejection = fixture.app_a.document_schema_cache_work();
+    assert_eq!(
+        work_after_rejection.candidate_decoded_operations,
+        work_before_rejection.candidate_decoded_operations
+    );
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get(
+                fixture.descriptor.account_id,
+                fixture.descriptor.document_id
+            )
+            .unwrap()
+            .unwrap(),
+        checkpoint
+    );
 }
 
 #[test]

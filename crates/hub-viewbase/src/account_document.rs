@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use automerge::{
-    AutoCommit, ScalarValue,
+    AutoCommit, ReadDoc, ScalarValue,
     legacy::{Key, ObjectId, OpType},
 };
 use data_encoding::HEXLOWER;
@@ -274,11 +274,248 @@ pub fn extract_account_document_history_with_catalog(
     extract_account_document_history_inner(document, descriptor, limits, Some(catalog))
 }
 
+/// Actual schema work, not estimates derived from document cardinality.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountDocumentValidationWork {
+    pub full_extractions: u64,
+    pub full_fallbacks: u64,
+    pub delta_validations: u64,
+    pub decoded_changes: u64,
+    pub decoded_operations: u64,
+    pub touched_values: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountDocumentSchemaCounts {
+    pub change_count: usize,
+    pub operation_count: usize,
+    pub signed_operation_count: usize,
+    pub canonical_bytes: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SchemaContext {
+    descriptor: AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<crate::domain::DocumentCatalog>,
+}
+
+/// A process-local proof of append-only schema validity at exact heads/context.
+/// This proves no signature, manifest or peer authority. Counts cannot be forged
+/// through this API and never survive a cold reload without full verification.
+#[derive(Clone)]
+pub struct VerifiedAccountDocumentSchema {
+    context: std::sync::Arc<SchemaContext>,
+    heads: Vec<automerge::ChangeHash>,
+    counts: AccountDocumentSchemaCounts,
+}
+
+impl VerifiedAccountDocumentSchema {
+    pub fn counts(&self) -> AccountDocumentSchemaCounts {
+        self.counts
+    }
+}
+
+pub fn verify_account_document_schema(
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<&crate::domain::DocumentCatalog>,
+    work: &mut AccountDocumentValidationWork,
+) -> Result<(VerifiedAccountDocumentSchema, ExtractedDocument), DocumentError> {
+    descriptor.validate()?;
+    limits.validate_hard_caps()?;
+    work.full_extractions = work.full_extractions.saturating_add(1);
+    let extracted =
+        extract_account_document_history_with_work(document, descriptor, limits, catalog, work)?;
+    ensure_no_account_document_schema_rejections(&extracted)?;
+    let schema = VerifiedAccountDocumentSchema {
+        context: std::sync::Arc::new(SchemaContext {
+            descriptor: descriptor.clone(),
+            limits,
+            catalog: catalog.cloned(),
+        }),
+        heads: document.get_heads(),
+        counts: AccountDocumentSchemaCounts {
+            change_count: extracted.change_count,
+            operation_count: extracted.operation_count,
+            signed_operation_count: extracted.operations.len(),
+            canonical_bytes: extracted.canonical_bytes,
+        },
+    };
+    Ok((schema, extracted))
+}
+
+/// Validate every newly APPLIED change, including old orphan changes released
+/// by newly arrived dependencies. Wire change count is never a schema witness.
+/// Baseline validity forbids deletes/overwrites, so all prior canonical variants
+/// remain visible at their root key; exact touched-key reads preserve forks and
+/// canonical-byte deduplication without retaining/copying a history-sized index.
+pub fn validate_account_document_delta(
+    schema: &VerifiedAccountDocumentSchema,
+    before: &mut AutoCommit,
+    candidate: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<&crate::domain::DocumentCatalog>,
+    work: &mut AccountDocumentValidationWork,
+) -> Result<VerifiedAccountDocumentSchema, DocumentError> {
+    let same_context = schema.context.descriptor == *descriptor
+        && schema.context.limits == limits
+        && schema.context.catalog.as_ref() == catalog;
+    let same_heads = before.get_heads() == schema.heads;
+    let has_baseline = schema
+        .heads
+        .iter()
+        .all(|head| candidate.get_change_meta_by_hash(head).is_some());
+    if !same_context || !same_heads || !has_baseline {
+        work.full_fallbacks = work.full_fallbacks.saturating_add(1);
+        return verify_account_document_schema(candidate, descriptor, limits, catalog, work)
+            .map(|(state, _)| state);
+    }
+    work.delta_validations = work.delta_validations.saturating_add(1);
+    let hashes: Vec<_> = candidate
+        .get_changes_meta(&schema.heads)
+        .into_iter()
+        .map(|change| change.hash)
+        .collect();
+    let change_count = schema.counts.change_count.checked_add(hashes.len()).ok_or(
+        DocumentError::ChangesLimit {
+            actual: usize::MAX,
+            limit: limits.max_changes,
+        },
+    )?;
+    if change_count > limits.max_changes {
+        return Err(DocumentError::ChangesLimit {
+            actual: change_count,
+            limit: limits.max_changes,
+        });
+    }
+    // Bulk get_changes can reconstruct across a broad counter range when
+    // lagged actors add widely spaced changes. Reconstruct EACH selected hash.
+    let changes: Vec<_> = hashes
+        .into_iter()
+        .map(|hash| {
+            candidate
+                .get_change_by_hash(&hash)
+                .ok_or(DocumentError::InvalidOperation)
+        })
+        .collect::<Result<_, _>>()?;
+    let operation_count =
+        changes
+            .iter()
+            .try_fold(schema.counts.operation_count, |total, change| {
+                total
+                    .checked_add(change.len())
+                    .ok_or(DocumentError::OperationsLimit {
+                        actual: usize::MAX,
+                        limit: limits.max_operations,
+                    })
+            })?;
+    if operation_count > limits.max_operations {
+        return Err(DocumentError::OperationsLimit {
+            actual: operation_count,
+            limit: limits.max_operations,
+        });
+    }
+    let mut canonical_bytes = schema.counts.canonical_bytes;
+    let mut unique = BTreeMap::<String, std::collections::BTreeSet<Vec<u8>>>::new();
+    let mut rejected = Vec::new();
+    for (change_index, change) in changes.iter().enumerate() {
+        work.decoded_changes = work.decoded_changes.saturating_add(1);
+        let expanded = change.decode();
+        for (operation_index, operation) in expanded.operations.into_iter().enumerate() {
+            work.decoded_operations = work.decoded_operations.saturating_add(1);
+            if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
+                canonical_bytes = canonical_bytes.checked_add(bytes.len()).ok_or(
+                    DocumentError::CanonicalBytesLimit {
+                        actual: usize::MAX,
+                        limit: limits.max_canonical_bytes,
+                    },
+                )?;
+                if canonical_bytes > limits.max_canonical_bytes {
+                    return Err(DocumentError::CanonicalBytesLimit {
+                        actual: canonical_bytes,
+                        limit: limits.max_canonical_bytes,
+                    });
+                }
+            }
+            let location = OperationLocation {
+                change_index: schema.counts.change_count + change_index,
+                operation_index,
+            };
+            match classify_operation(operation, descriptor, location, catalog) {
+                ClassifiedOperation::Candidate(candidate) => {
+                    let candidate = *candidate;
+                    unique
+                        .entry(candidate.key)
+                        .or_default()
+                        .insert(candidate.canonical_bytes);
+                }
+                ClassifiedOperation::Rejected(record) => {
+                    push_rejected(&mut rejected, record, limits.max_rejected_operations)?
+                }
+            }
+        }
+    }
+    if !rejected.is_empty() {
+        return Err(DocumentError::SchemaViolations {
+            count: rejected.len(),
+        });
+    }
+    let mut signed_operation_count = schema.counts.signed_operation_count;
+    for (key, variants) in unique {
+        let prior = before
+            .get_all(automerge::ROOT, key.as_str())
+            .map_err(DocumentError::Automerge)?;
+        for bytes in variants {
+            let already_present = prior.iter().any(|(value, _)| {
+                work.touched_values = work.touched_values.saturating_add(1);
+                value.to_bytes() == Some(bytes.as_slice())
+            });
+            if !already_present {
+                signed_operation_count = signed_operation_count.checked_add(1).ok_or(
+                    DocumentError::OperationsLimit {
+                        actual: usize::MAX,
+                        limit: limits.max_operations,
+                    },
+                )?;
+            }
+        }
+    }
+    Ok(VerifiedAccountDocumentSchema {
+        context: std::sync::Arc::clone(&schema.context),
+        heads: candidate.get_heads(),
+        counts: AccountDocumentSchemaCounts {
+            change_count,
+            operation_count,
+            signed_operation_count,
+            canonical_bytes,
+        },
+    })
+}
+
 fn extract_account_document_history_inner(
     document: &mut AutoCommit,
     descriptor: &AccountDocumentDescriptor,
     limits: DocumentLimits,
     catalog: Option<&crate::domain::DocumentCatalog>,
+) -> Result<ExtractedDocument, DocumentError> {
+    extract_account_document_history_with_work(
+        document,
+        descriptor,
+        limits,
+        catalog,
+        &mut AccountDocumentValidationWork::default(),
+    )
+}
+
+fn extract_account_document_history_with_work(
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<&crate::domain::DocumentCatalog>,
+    work: &mut AccountDocumentValidationWork,
 ) -> Result<ExtractedDocument, DocumentError> {
     let change_count = document.get_changes_meta(&[]).len();
     if change_count > limits.max_changes {
@@ -307,8 +544,10 @@ fn extract_account_document_history_inner(
     let mut candidates: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut rejected = Vec::new();
     for (change_index, change) in changes.iter().enumerate() {
+        work.decoded_changes = work.decoded_changes.saturating_add(1);
         let expanded = change.decode();
         for (operation_index, operation) in expanded.operations.into_iter().enumerate() {
+            work.decoded_operations = work.decoded_operations.saturating_add(1);
             if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
                 canonical_bytes = canonical_bytes.checked_add(bytes.len()).ok_or(
                     DocumentError::CanonicalBytesLimit {
