@@ -20,11 +20,74 @@ use std::collections::BTreeMap;
 /// gates land. Tests can exercise the real sealer branch directly.
 pub(super) const BUNDLE_ROTATIONS_ENABLED: bool = false;
 
+/// How an epoch's key reaches its readers, as far as this device can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EpochSealing {
+    /// Inline grants: the counted holder set decides who lacks the key.
+    Inline,
+    /// A key bundle whose exact ORIGINAL this device verified.
+    Bundle,
+}
+
+/// [`EpochSealing`] of `epoch`, one ORIGINAL read. A bundle Root this device
+/// holds but cannot verify durably fails closed (`Pending`). A device whose
+/// governance came from a checkpoint or stubs may hold no record of the
+/// announcement at all: while bundle rotations are off nothing authors a
+/// bundle, so such an epoch is inline and never pins its channel.
+pub(super) fn epoch_sealing(
+    app: &HubApp,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+) -> Result<EpochSealing, ScopedRoomError> {
+    if let Some((action, _)) = epoch_original(app, state, epoch)? {
+        return Ok(if action.ext.key_bundle.is_some() {
+            EpochSealing::Bundle
+        } else {
+            EpochSealing::Inline
+        });
+    }
+    #[cfg(test)]
+    if HIDE_ORIGINALS.with(std::cell::Cell::get) {
+        return Ok(EpochSealing::Inline);
+    }
+    let held = governance::held_operation(app, state.room_id(), epoch.operation_id)?;
+    match held.as_deref().map(decode_room_scoped_control_action) {
+        Some(Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action))) => {
+            if action.ext.key_bundle.is_none() {
+                Ok(EpochSealing::Inline)
+            } else {
+                Err(ScopedRoomError::Pending { missing: 1 })
+            }
+        }
+        _ if BUNDLE_ROTATIONS_ENABLED => Err(ScopedRoomError::Pending { missing: 1 }),
+        _ => Ok(EpochSealing::Inline),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: this thread's reads see no ORIGINAL or held announcement for
+    /// any epoch, as a device whose governance came from a checkpoint or stubs.
+    static HIDE_ORIGINALS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn hide_originals_for_test(hide: bool) {
+    HIDE_ORIGINALS.with(|hidden| hidden.set(hide));
+}
+
 pub(super) fn epoch_original(
     app: &HubApp,
     state: &GovernanceState,
     epoch: &ScopedChannelKeyEpoch,
 ) -> Result<Option<(ChannelKeyEpochAnnouncementAction, KeyGrantor)>, ScopedRoomError> {
+    #[cfg(test)]
+    {
+        super::epoch_rotation::note_key_refresh_read();
+        if HIDE_ORIGINALS.with(std::cell::Cell::get) {
+            return Ok(None);
+        }
+    }
     let line = epoch.epoch_id_body.channel_id;
     let scope = if state.is_space_line_epoch(epoch.epoch_id) {
         authoring::space_scope(state.room_id())

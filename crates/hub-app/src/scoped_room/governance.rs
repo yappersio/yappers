@@ -2363,6 +2363,22 @@ pub(super) fn bundle_membership_before(
             .bundle_membership_before(&state, epoch, account, membership))
     })
 }
+/// The signed record `operation_id` as `room`'s evaluator holds it -- committed,
+/// or this device's own not yet landed -- or `None` for one it holds only as a
+/// checkpoint stub, or not at all. One in-memory lookup, no store read.
+pub(super) fn held_operation(
+    app: &HubApp,
+    room: RoomId,
+    operation_id: RoomOperationId,
+) -> Result<Option<Arc<SignedRoomScopedOperation>>, ScopedRoomError> {
+    with(app, room, |governance| {
+        Ok(governance
+            .evaluator
+            .stored(operation_id)
+            .map(|input| input.operation))
+    })
+}
+
 pub(super) fn exact_effective_original(
     app: &HubApp,
     room: RoomId,

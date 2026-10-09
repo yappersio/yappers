@@ -3630,8 +3630,10 @@ impl ScopedRoomUseCases {
         let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
             return Ok(None);
         };
-        if key_bundle::epoch_original(&self.app, &state, &epoch)?.is_none() {
-            return Ok(None);
+        match key_bundle::epoch_sealing(&self.app, &state, &epoch) {
+            Ok(_) => {}
+            Err(ScopedRoomError::Pending { .. }) => return Ok(None),
+            Err(other) => return Err(other),
         }
         if let Some(cached) = self
             .app

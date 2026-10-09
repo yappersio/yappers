@@ -136,13 +136,16 @@ use hub_core::{
 use hub_crypto::{
     ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy, derive_channel_epoch_key_commitment,
 };
-use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory};
+use hub_room::{
+    AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory, ScopedChannelKeyEpoch,
+};
 use hub_store::Store;
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases,
     authoring::{self, SealedEpochKey},
     governance, index,
+    key_bundle::EpochSealing,
 };
 
 /// What a channel's current epoch needs before this device encrypts
@@ -241,32 +244,6 @@ pub(super) fn reads_whole_history(
     state.channel_history(account_id, channel_id) == Some(ScopedChannelHistory::AllRetained)
 }
 
-/// Whether some reader of `channel_id`'s whole history among `recipients`
-/// holds no key that counts in `state` of some admitted epoch of it: the
-/// history reseal's work ([`ScopedRoomUseCases::seal_retained_epochs`]),
-/// found from the key-grant rows alone. A channel that never rotated has
-/// none, since its one epoch is the current one's reseal.
-pub(super) fn history_lacking(
-    store: &Store,
-    state: &GovernanceState,
-    channel_id: RoomChannelId,
-    recipients: &[(AccountId, RoomOperationId)],
-) -> Result<bool, ScopedRoomError> {
-    if recipients.is_empty() || state.channel_key_epochs(channel_id).nth(1).is_none() {
-        return Ok(false);
-    }
-    for epoch in state.channel_key_epochs(channel_id) {
-        let holders = epoch_holders(store, state, epoch.epoch_id)?;
-        if recipients
-            .iter()
-            .any(|(account_id, _)| !holders.contains(account_id))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// ADR 0055 plan slice S37e: every epoch of `channel_id` in `state` the
 /// active devices of `recipient`'s account lack and are owed (see the module
 /// doc's "Devices"), by the grants in `holders`; empty when the account does
@@ -308,6 +285,8 @@ fn epoch_holders(
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
 ) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
+    #[cfg(test)]
+    note_key_refresh_read();
     Ok(index::counted_key_holders(store, state, epoch_id)?
         .into_iter()
         .map(|(account_id, _, _)| account_id)
@@ -725,6 +704,12 @@ impl ScopedRoomUseCases {
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
         let grants = self.seal_retained_epochs(device, &author, state, channel_id, &recipients)?;
+        // What is left lacks an epoch this device cannot open or a reader whose
+        // authority it does not hold yet: a later seal or the sweep reaches
+        // those, and the channel's sends stop rescanning for them meanwhile.
+        if grants.is_empty() {
+            return Ok(true);
+        }
         let sealed = authoring::author_keys_sealed_operations(
             &self.app,
             device,
@@ -877,9 +862,10 @@ impl ScopedRoomUseCases {
             BTreeMap::new();
         let mut grants = Vec::new();
         for epoch in state.channel_key_epochs(channel_id) {
+            let holders = EpochKeyHolders::read(&self.app, state, epoch)?;
             let mut missing = Vec::new();
             for (account, membership) in recipients {
-                if reader_needs_epoch_key(&self.app, state, channel_id, epoch.epoch_id, *account)? {
+                if holders.lacks(&self.app, room_id, *account)? {
                     missing.push((*account, *membership));
                 }
             }
@@ -1109,10 +1095,7 @@ pub(super) fn epoch_refresh_with_bundles(
     let Some(epoch) = state.channel_key_epoch(channel) else {
         return Ok(EpochRefresh::Fresh);
     };
-    let Some((action, _)) = super::key_bundle::epoch_original(app, state, epoch)? else {
-        return Err(ScopedRoomError::Pending { missing: 1 });
-    };
-    if action.ext.key_bundle.is_none() {
+    if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
         return epoch_refresh(app.store(), state, channel);
     }
     if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
@@ -1141,6 +1124,51 @@ pub(super) fn epoch_refresh_with_bundles(
     })
 }
 
+/// Who lacks one epoch's key, read once however many readers are asked: the
+/// history reseal and the sweep ask about every reader of every epoch.
+pub(super) enum EpochKeyHolders {
+    /// Inline grants: the accounts some counted grant of the epoch targets.
+    Inline(BTreeSet<AccountId>),
+    /// A verified bundle: its ORIGINAL governance standing decides each reader.
+    Bundle(ChannelKeyEpochId),
+}
+
+impl EpochKeyHolders {
+    /// One ORIGINAL read and, for inline grants, one holder range read.
+    pub(super) fn read(
+        app: &crate::HubApp,
+        state: &GovernanceState,
+        epoch: &ScopedChannelKeyEpoch,
+    ) -> Result<Self, ScopedRoomError> {
+        Ok(match super::key_bundle::epoch_sealing(app, state, epoch)? {
+            EpochSealing::Inline => {
+                Self::Inline(epoch_holders(app.store(), state, epoch.epoch_id)?)
+            }
+            EpochSealing::Bundle => Self::Bundle(epoch.epoch_id),
+        })
+    }
+
+    /// Whether `account` lacks the epoch's key. Resolves no authority: a
+    /// reader whose manifest this device does not hold yet is still owed, and
+    /// sealing skips it until it does.
+    pub(super) fn lacks(
+        &self,
+        app: &crate::HubApp,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Result<bool, ScopedRoomError> {
+        match self {
+            Self::Inline(holders) => Ok(!holders.contains(&account)),
+            Self::Bundle(epoch_id) => {
+                governance::bundle_reader_owed(app, room_id, *epoch_id, account)?
+                    .ok_or(ScopedRoomError::Pending { missing: 1 })
+            }
+        }
+    }
+}
+
+/// Whether the one `account` lacks `epoch_id`'s key: a role delta's question,
+/// answered from that account's served devices alone, with no holder scan.
 pub(super) fn reader_needs_epoch_key(
     app: &std::sync::Arc<crate::HubApp>,
     state: &GovernanceState,
@@ -1151,7 +1179,7 @@ pub(super) fn reader_needs_epoch_key(
     let Some(epoch) = state.channel_key_epoch_by_id(channel, epoch_id) else {
         return Ok(false);
     };
-    if super::key_bundle::original(app, state, epoch)?.is_some() {
+    if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Bundle {
         return governance::bundle_reader_owed(app, state.room_id(), epoch_id, account)?
             .ok_or(ScopedRoomError::Pending { missing: 1 });
     }
@@ -1167,6 +1195,8 @@ pub(super) fn reader_needs_epoch_key(
         Err(other) => return Err(other),
     };
     for device in served_devices(&authority) {
+        #[cfg(test)]
+        note_key_refresh_read();
         if index::counted_account_device_holds(
             app.store(),
             state,
@@ -1189,7 +1219,7 @@ pub(super) fn unsealed_readers_with_bundles(
     let Some(epoch) = state.channel_key_epoch(channel) else {
         return Ok(Vec::new());
     };
-    if super::key_bundle::original(app, state, epoch)?.is_none() {
+    if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
         return unsealed_readers(app.store(), state, channel);
     }
     let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
@@ -1217,11 +1247,29 @@ pub(super) fn history_lacking_with_bundles(
         return Ok(false);
     }
     for epoch in state.channel_key_epochs(channel) {
+        let holders = EpochKeyHolders::read(app, state, epoch)?;
         for (account, _) in recipients {
-            if reader_needs_epoch_key(app, state, channel, epoch.epoch_id, *account)? {
+            if holders.lacks(app, state.room_id(), *account)? {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the store reads the key refresh made on this thread -- an
+    /// epoch ORIGINAL, an epoch's holder rows or one device's holder rows.
+    static KEY_REFRESH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn note_key_refresh_read() {
+    KEY_REFRESH_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+#[cfg(test)]
+pub(super) fn key_refresh_reads() -> usize {
+    KEY_REFRESH_READS.with(std::cell::Cell::get)
 }

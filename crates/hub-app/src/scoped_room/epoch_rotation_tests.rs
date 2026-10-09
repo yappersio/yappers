@@ -765,6 +765,52 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
 }
 
+/// A `manage_channels` holder whose governance holds no verifiable ORIGINAL
+/// of the channel's epochs -- as one a checkpoint or stubs gave it -- still
+/// sends while bundle rotations are off, and the key refresh its send runs
+/// reads the store as often as the channel's epochs say, however many
+/// members read the channel.
+#[test]
+fn an_unverifiable_epoch_original_sends_with_member_independent_refresh_reads() {
+    fn send_reads(members: usize) -> usize {
+        let owner = TestAccount::create(&format!("kb-off-owner-{members}"));
+        let others: Vec<_> = (0..members)
+            .map(|index| TestAccount::create(&format!("kb-off-{members}-{index}")))
+            .collect();
+        let refs: Vec<_> = others.iter().collect();
+        let (room_id, channel_id) = room_with_members(&owner, &refs, 1_000);
+        // A second epoch makes the send's history reseal read every epoch.
+        owner
+            .app
+            .scoped_rooms()
+            .rotate_channel_epoch(
+                owner.device(),
+                &space_state(&owner, room_id),
+                channel_id,
+                5_000,
+            )
+            .expect("rotate the channel");
+        super::key_bundle::hide_originals_for_test(true);
+        let before = super::epoch_rotation::key_refresh_reads();
+        let sent = send(&owner, room_id, channel_id, "no ORIGINAL here", 5_010);
+        let reads = super::epoch_rotation::key_refresh_reads() - before;
+        super::key_bundle::hide_originals_for_test(false);
+        assert_eq!(
+            bound_epoch(&owner, room_id, channel_id, sent),
+            current_epoch(&owner, room_id, channel_id).epoch_id,
+            "the send wrote under the current epoch"
+        );
+        reads
+    }
+    let few = send_reads(1);
+    assert!(few > 0, "the send refreshed the channel's keys");
+    assert_eq!(
+        send_reads(6),
+        few,
+        "a send's key refresh reads per epoch, never per member"
+    );
+}
+
 /// KB4's real sealer at 65 current reader devices, plus the actual
 /// custodian server/reader handlers. No network poll or synthetic grants.
 #[test]
