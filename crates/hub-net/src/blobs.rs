@@ -410,6 +410,34 @@ impl FilesystemBlobStore {
         expected_hash: CiphertextBlobHash,
         expected_bytes: u64,
     ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        let staged = self
+            .import_staged_scoped_attachment_ciphertext(
+                path,
+                content_id,
+                expected_hash,
+                expected_bytes,
+            )
+            .await?;
+        self.install_verified_scoped_attachment_pin(
+            &staged,
+            ScopedAttachmentPin {
+                content_id,
+                hash: expected_hash,
+            },
+        )
+        .await?;
+        Ok(staged.stored())
+    }
+
+    /// Unsigned staging holds only an exact verified TempTag. Abandonment
+    /// releases it without an async destructor or a permanent named pin.
+    pub async fn import_staged_scoped_attachment_ciphertext(
+        &self,
+        path: impl AsRef<Path>,
+        content_id: ContentId,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+    ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
         if content_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
@@ -454,11 +482,12 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::IncompleteScopedAttachment);
             }
         }
-        self.pin_scoped_attachment_hash_owned(content_id, hash)
-            .await?;
-        Ok(StoredCiphertextBlob {
-            hash: expected_hash,
-            ciphertext_size,
+        Ok(VerifiedSpaceBlobDownload {
+            stored: StoredCiphertextBlob {
+                hash: expected_hash,
+                ciphertext_size,
+            },
+            _temp_tag: imported,
         })
     }
 
@@ -946,33 +975,6 @@ impl FilesystemBlobStore {
             .set(pin_name, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("write content pin", error))
-    }
-
-    /// ADR 0055 plan slice S23b2: pins one scoped attachment's ciphertext,
-    /// keyed by [`ContentId`].
-    async fn pin_scoped_attachment_hash_owned(
-        &self,
-        content_id: ContentId,
-        hash: Hash,
-    ) -> Result<(), BlobStoreError> {
-        let pin_name = scoped_attachment_pin_name(content_id);
-        if let Some(existing) = self
-            .inner
-            .tags()
-            .get(&pin_name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?
-        {
-            if existing.format != BlobFormat::Raw || existing.hash != hash {
-                return Err(BlobStoreError::ScopedAttachmentPinConflict(content_id));
-            }
-            return Ok(());
-        }
-        self.inner
-            .tags()
-            .set(pin_name, hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("write scoped attachment pin", error))
     }
 
     /// ADR 0055 plan slice S23b2. Expects the caller already holds

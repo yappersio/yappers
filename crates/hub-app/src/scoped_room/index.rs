@@ -3682,7 +3682,7 @@ impl<'a> IndexBatch<'a> {
 
     /// Why an operation this device authors, judged as `row`, would not be
     /// shown, as the refusal authoring reports (see [`require_content`]).
-    fn require_shown(
+    pub(super) fn require_shown(
         &mut self,
         operation: &SignedRoomScopedOperation,
         row: &ContentRow,

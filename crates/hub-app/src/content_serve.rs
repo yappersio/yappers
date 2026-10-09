@@ -959,10 +959,35 @@ async fn admit_scoped_attachment_get(
         content_id: permit.content_id,
         hash: permit.ciphertext_blob_hash,
     };
-    let blob = match blobs
-        .acquire_verified_scoped_attachment_lease(pin, permit.ciphertext_bytes)
-        .await
-    {
+    // A committed upload owner survives cancellation/restart before its async
+    // named-pin completion. The current permit + physical lease above fence
+    // this exact local-only repair; no discovery metadata grants custody.
+    let local_pin = async {
+        match blobs
+            .acquire_verified_scoped_attachment_lease(pin, permit.ciphertext_bytes)
+            .await
+        {
+            Ok(blob) => return Ok(blob),
+            Err(hub_net::BlobStoreError::IncompleteScopedAttachment) => {}
+            Err(error) => return Err(error),
+        }
+        let verified = match blobs
+            .prepare_space_blob_fetch(permit.ciphertext_blob_hash, permit.ciphertext_bytes)
+            .await?
+        {
+            hub_net::SpaceBlobFetchPreparation::Local(verified) => verified,
+            hub_net::SpaceBlobFetchPreparation::Remote(_) => {
+                return Err(hub_net::BlobStoreError::IncompleteScopedAttachment);
+            }
+        };
+        blobs
+            .install_verified_scoped_attachment_pin(&verified, pin)
+            .await?;
+        blobs
+            .acquire_verified_scoped_attachment_lease(pin, permit.ciphertext_bytes)
+            .await
+    };
+    let blob = match local_pin.await {
         Ok(blob) => blob,
         Err(error) => {
             tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
@@ -2305,6 +2330,103 @@ mod tests {
             second.is_err(),
             "the same permit must not admit a second GET"
         );
+    }
+
+    #[tokio::test]
+    async fn committed_upload_missing_completion_pin_repairs_only_after_current_get_authority() {
+        for deleted in [false, true] {
+            let fixture = setup_scoped_attachment_fixture().await;
+            let pin = ScopedAttachmentPin {
+                content_id: fixture.reference.content_id,
+                hash: fixture.reference.ciphertext_blob_hash,
+            };
+            let physical = hub_net::PhysicalBlobHash::from_bytes(*pin.hash.as_bytes());
+            let key = PhysicalBlobKey::from_bytes(*pin.hash.as_bytes());
+            let original_owners = fixture
+                .app
+                .store()
+                .physical_blobs()
+                .owners(key, hub_store::MAX_PHYSICAL_BLOB_OWNERS)
+                .unwrap();
+            assert!(!original_owners.is_empty());
+            // Reproduce the durable state left by cancelled pin completion:
+            // exact committed origin/custody, no named pin or staging TempTag.
+            assert!(
+                fixture
+                    .blobs
+                    .remove_scoped_attachment_pin_if_hash(pin)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                fixture
+                    .blobs
+                    .physical_pins_for_hash(physical)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let endpoint = fixture.endpoint_id();
+            reserve_fixture_permit(&fixture, fixture.account_id, endpoint);
+            if deleted {
+                fixture
+                    .app
+                    .scoped_rooms()
+                    .delete_message(
+                        fixture.device(),
+                        fixture.room_id,
+                        fixture.channel_id,
+                        fixture.sent.operation_id,
+                        1200,
+                    )
+                    .unwrap();
+            }
+            let result = admit_get(
+                &fixture.app,
+                &fixture.blobs,
+                &allowed_signals(),
+                Arc::new(AtomicU16::new(0)),
+                Some(endpoint),
+                &whole_blob_get_request(pin.hash),
+            )
+            .await;
+            if deleted {
+                assert!(
+                    result.is_err(),
+                    "stale authorization cannot repair or expose upload bytes"
+                );
+                assert!(
+                    fixture
+                        .blobs
+                        .physical_pins_for_hash(physical)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            } else {
+                let admission = result.expect("current exact permit repairs the local pin");
+                assert_eq!(admission.content_id(), Some(pin.content_id));
+                admission.release(&fixture.app).await;
+                assert_eq!(
+                    fixture
+                        .blobs
+                        .physical_pins_for_hash(physical)
+                        .await
+                        .unwrap(),
+                    vec![hub_net::PhysicalBlobPin::ScopedAttachment(pin.content_id)]
+                );
+            }
+            assert_eq!(
+                fixture
+                    .app
+                    .store()
+                    .physical_blobs()
+                    .owners(key, hub_store::MAX_PHYSICAL_BLOB_OWNERS)
+                    .unwrap(),
+                original_owners,
+                "completion recovery or refusal never disowns committed originals"
+            );
+        }
     }
 
     #[tokio::test]

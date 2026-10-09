@@ -4127,7 +4127,26 @@ impl ScopedRoomUseCases {
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations_with_custody(
+            room_id,
+            operations,
+            objects,
+            authorities,
+            invalidation_scopes,
+            None,
+        )
+    }
+
+    fn commit_operations_with_custody(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
         mut invalidation_scopes: Vec<StateInvalidationScope>,
+        attachment_custody_at_ms: Option<u64>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -4173,7 +4192,12 @@ impl ScopedRoomUseCases {
         }
         for operation in &content {
             match index_batch.judge(operation)? {
-                index::ContentJudgment::Store(row) => index_batch.store(operation, row)?,
+                index::ContentJudgment::Store(row) => {
+                    if attachment_custody_at_ms.is_some() {
+                        index_batch.require_shown(operation, &row)?;
+                    }
+                    index_batch.store(operation, row)?;
+                }
                 index::ContentJudgment::Pending(missing) => {
                     return Err(ScopedRoomError::Pending {
                         missing: missing.len(),
@@ -4219,10 +4243,25 @@ impl ScopedRoomUseCases {
         };
         let mut occupancy =
             membership.map(|_| self.app.action_slots.space_commit(author_account_id));
-        let outcome = self
-            .app
-            .store()
-            .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?;
+        let outcome = if let Some(now_ms) = attachment_custody_at_ms {
+            self.app
+                .store()
+                .commit_room_scoped_attachment_origin(
+                    &batch,
+                    authoring::SCOPED_ROOM_WORK_LIMIT,
+                    now_ms,
+                )
+                .map_err(|error| match error {
+                    hub_store::RoomScopedAdmissionError::Physical(error) => {
+                        ScopedRoomError::PhysicalBlob(error)
+                    }
+                    error => ScopedRoomError::Admission(error),
+                })?
+        } else {
+            self.app
+                .store()
+                .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?
+        };
         governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
             occupancy.committed(room_id, live);

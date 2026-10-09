@@ -1069,7 +1069,7 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
     let second = outgoing_attachment(source_dir.path(), "second.txt", "text/plain", &second_bytes);
 
     let scoped = owner.app.scoped_rooms();
-    let staged = scoped
+    let mut staged = scoped
         .stage_attachments(
             owner.device(),
             &owner.blobs,
@@ -1082,7 +1082,17 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
         .await
         .unwrap();
     let sent = scoped
-        .commit_staged_attachments(owner.device(), staged, "staged, then sent", None, 1_200)
+        .commit_staged_attachments(
+            owner.device(),
+            &mut staged,
+            "staged, then sent",
+            None,
+            1_200,
+        )
+        .unwrap();
+    scoped
+        .finish_staged_attachments(&owner.blobs, staged)
+        .await
         .unwrap();
 
     let page = scoped
@@ -1144,7 +1154,7 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
     );
 
     let scoped = owner.app.scoped_rooms();
-    let staged = scoped
+    let mut staged = scoped
         .stage_attachments(
             owner.device(),
             &owner.blobs,
@@ -1160,7 +1170,11 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
         .send_text(owner.device(), room_id, channel_id, "sent between", 1_200)
         .unwrap();
     let sent = scoped
-        .commit_staged_attachments(owner.device(), staged, "", None, 1_300)
+        .commit_staged_attachments(owner.device(), &mut staged, "", None, 1_300)
+        .unwrap();
+    scoped
+        .finish_staged_attachments(&owner.blobs, staged)
+        .await
         .unwrap();
 
     let page = scoped
@@ -1223,7 +1237,7 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
     );
 
     let scoped = owner.app.scoped_rooms();
-    let staged = scoped
+    let mut staged = scoped
         .stage_attachments(
             owner.device(),
             &owner.blobs,
@@ -1241,7 +1255,31 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
     let lane_before = authoring::fetch_scope_operations(owner.app.store(), writer)
         .unwrap()
         .len();
-    let result = scoped.commit_staged_attachments(owner.device(), staged, "too late", None, 1_300);
+    let result =
+        scoped.commit_staged_attachments(owner.device(), &mut staged, "too late", None, 1_300);
+    scoped
+        .finish_staged_attachments(&owner.blobs, staged)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .custody()
+            .unwrap()
+            .is_empty()
+    );
+    for hash in owner.blobs.list_ciphertext_hashes().await.unwrap() {
+        assert!(
+            owner
+                .blobs
+                .physical_pins_for_hash(hub_net::PhysicalBlobHash::from_bytes(hash.into_bytes()))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
     assert!(
         matches!(
             result,
@@ -3054,5 +3092,506 @@ async fn cached_runtime_missing_derived_reference_preserves_enabled_prior_good()
             .iter()
             .any(|owner| owner.kind
                 == hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(reference.content_id))
+    );
+}
+#[tokio::test(flavor = "current_thread")]
+async fn unsigned_stage_failure_and_abandonment_release_full_size_holds_before_retry() {
+    let owner = TestAccount::create("stage-failure-retry-custody").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let files = tempfile::tempdir().unwrap();
+    let first = outgoing_attachment(
+        files.path(),
+        "first.bin",
+        "application/octet-stream",
+        &vec![17; 256 * 1024],
+    );
+    let second = outgoing_attachment(
+        files.path(),
+        "second.bin",
+        "application/octet-stream",
+        &vec![18; 256 * 1024],
+    );
+    let old_path = second.source_path.clone();
+    let saved_path = old_path.with_extension("held");
+    let hook = super::attachment_authoring::set_stage_hook(Box::new({
+        let old_path = old_path.clone();
+        let saved_path = saved_path.clone();
+        move |count| {
+            if count == 1 {
+                std::fs::rename(&old_path, &saved_path).unwrap();
+            }
+        }
+    }));
+    let result = owner
+        .app
+        .scoped_rooms()
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            vec![first.clone(), second.clone()],
+            owner.staging_dir(),
+            1100,
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::ContentStaging(
+                hub_store::ContentStagingError::Io { .. }
+            ))
+        ),
+        "{result:?}"
+    );
+    drop(hook);
+    std::fs::rename(saved_path, old_path).unwrap();
+    assert!(
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .custody()
+            .unwrap()
+            .is_empty()
+    );
+    let failed_hashes = owner.blobs.list_ciphertext_hashes().await.unwrap();
+    assert_eq!(
+        failed_hashes.len(),
+        1,
+        "the first file was really imported before second-file failure"
+    );
+    for hash in &failed_hashes {
+        let physical = hub_net::PhysicalBlobHash::from_bytes(*hash.as_bytes());
+        assert!(
+            owner
+                .blobs
+                .physical_pins_for_hash(physical)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !owner
+                .app
+                .store()
+                .physical_blobs()
+                .is_held(hub_store::PhysicalBlobKey::from_bytes(*hash.as_bytes()))
+                .unwrap()
+        );
+    }
+    let staged = owner
+        .app
+        .scoped_rooms()
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            vec![first.clone()],
+            owner.staging_dir(),
+            1200,
+        )
+        .await
+        .unwrap();
+    drop(staged);
+    assert!(
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .custody()
+            .unwrap()
+            .is_empty(),
+        "abandonment creates no permanent own-upload owner"
+    );
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "retry",
+            vec![first, second],
+            owner.staging_dir(),
+            1300,
+        )
+        .await
+        .unwrap();
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room,
+            channel,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let message = page
+        .messages
+        .iter()
+        .find(|m| m.create_operation_id == sent.operation_id)
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = &message.content else {
+        panic!("available");
+    };
+    assert_eq!(attachments.len(), 2);
+    let custody = owner.app.store().physical_blobs().custody().unwrap();
+    assert_eq!(
+        custody.len(),
+        2,
+        "only the successful retry's committed originals remain owned"
+    );
+    for reference in attachments {
+        let physical =
+            hub_net::PhysicalBlobHash::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
+        assert_eq!(
+            owner.blobs.physical_pins_for_hash(physical).await.unwrap(),
+            vec![hub_net::PhysicalBlobPin::ScopedAttachment(
+                reference.content_id
+            )]
+        );
+    }
+    let mut collected = 0;
+    for _ in 0..3 {
+        if crate::collect_next_content_gc(
+            &owner.app,
+            &owner.blobs,
+            2000 + hub_store::PHYSICAL_BLOB_GC_GRACE_MS,
+        )
+        .await
+        .unwrap()
+        .is_some()
+        {
+            collected += 1;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(
+        collected, 2,
+        "ordinary GC collects failed and abandoned staging originals only"
+    );
+    for hash in failed_hashes {
+        assert!(matches!(
+            owner.blobs.ciphertext_status(hash).await.unwrap(),
+            hub_net::CiphertextBlobStatus::Missing
+        ));
+        assert!(
+            owner
+                .app
+                .store()
+                .physical_blobs()
+                .get(hub_store::PhysicalBlobKey::from_bytes(*hash.as_bytes()))
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        owner.app.store().physical_blobs().custody().unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn later_origin_failure_preserves_first_committed_origin_only_and_retry_custody() {
+    let owner = TestAccount::create("stage-partial-origin-custody").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let files = tempfile::tempdir().unwrap();
+    let first = outgoing_attachment(
+        files.path(),
+        "first.bin",
+        "application/octet-stream",
+        &vec![21; 4096],
+    );
+    let second = outgoing_attachment(
+        files.path(),
+        "second.bin",
+        "application/octet-stream",
+        &vec![22; 4096],
+    );
+    let scoped = owner.app.scoped_rooms();
+    let mut staged = scoped
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            vec![first.clone(), second.clone()],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    super::attachment_authoring::damage_second_staged_binding(&mut staged);
+    let result =
+        scoped.commit_staged_attachments(owner.device(), &mut staged, "partial", None, 1200);
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::PhysicalBlob(
+                hub_store::PhysicalBlobStoreError::HashSizeConflict
+            ))
+        ),
+        "{result:?}"
+    );
+    scoped
+        .finish_staged_attachments(&owner.blobs, staged)
+        .await
+        .unwrap();
+    let writer = owner_writer_scope(&owner, room, channel);
+    let origins = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .unwrap()
+        .into_iter()
+        .filter_map(|operation| {
+            hub_core::channel_publication::decode_scoped_channel_publication(&operation).ok()
+        })
+        .filter(|publication| publication.kind == ChannelPublicationKind::ATTACHMENT)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins.len(),
+        1,
+        "first signed origin remains admitted; second and message did not land"
+    );
+    let binding = &origins[0].commitment.binding;
+    let physical = hub_net::PhysicalBlobHash::from_bytes(*binding.ciphertext_blob_hash.as_bytes());
+    assert_eq!(
+        owner.blobs.physical_pins_for_hash(physical).await.unwrap(),
+        vec![hub_net::PhysicalBlobPin::ScopedAttachment(
+            binding.content_id
+        )]
+    );
+    assert_eq!(
+        owner.app.store().physical_blobs().custody().unwrap().len(),
+        1
+    );
+    scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "retry",
+            vec![first, second],
+            owner.staging_dir(),
+            1300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.app.store().physical_blobs().custody().unwrap().len(),
+        3,
+        "one previously committed origin plus two successful retry origins, no failed-stage own orphan"
+    );
+}
+
+#[tokio::test]
+async fn origin_custody_duplicate_foreign_identity_and_stale_governance_cannot_create_upload_owner()
+{
+    let password = "stage-origin-authority-guard";
+    let owner = TestAccount::create(password).await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let files = tempfile::tempdir().unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "origin",
+            vec![outgoing_attachment(
+                files.path(),
+                "origin.bin",
+                "application/octet-stream",
+                b"exact original bytes",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    let writer = owner_writer_scope(&owner, room, channel);
+    let original =
+        authoring::find_scope_operation(owner.app.store(), writer, reference.origin_operation_id)
+            .unwrap()
+            .unwrap();
+    let authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room)
+        .unwrap();
+    let record = hub_core::room_scoped_support::RoomScopedSupportOperation {
+        version: WireVersion::new(),
+        scope: original.unsigned.id_body.scope,
+        operation_id: original.unsigned.operation_id,
+    };
+    let token = hub_room::verify_scoped_support_signature(&record, &original, &authority)
+        .unwrap()
+        .into_owned_token();
+    let batch = hub_store::RoomScopedAdmissionBatch {
+        room_id: room,
+        operations: BoundedVec::new(vec![token]).unwrap(),
+        objects: BoundedVec::new(Vec::new()).unwrap(),
+        index: hub_store::RoomScopedIndexDelta::default(),
+    };
+    let key = hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
+    let prior = owner
+        .app
+        .store()
+        .physical_blobs()
+        .get(key)
+        .unwrap()
+        .unwrap();
+    let duplicate = owner
+        .app
+        .store()
+        .commit_room_scoped_attachment_origin(&batch, authoring::SCOPED_ROOM_WORK_LIMIT, 1200)
+        .unwrap();
+    assert_eq!(
+        duplicate.operations,
+        vec![hub_store::RoomScopedAdmissionItem::AlreadyPresent]
+    );
+    assert_eq!(
+        owner.app.store().physical_blobs().get(key).unwrap(),
+        Some(prior),
+        "duplicate verified original preserves existing owner without another custody/budget mutation"
+    );
+
+    let foreign = TestAccount::create("foreign-origin-custody").await;
+    assert!(matches!(
+        foreign.app.store().commit_room_scoped_attachment_origin(
+            &batch,
+            authoring::SCOPED_ROOM_WORK_LIMIT,
+            1200
+        ),
+        Err(hub_store::RoomScopedAdmissionError::InvalidAttachmentCustody)
+    ));
+    assert!(
+        foreign
+            .app
+            .store()
+            .physical_blobs()
+            .custody()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(foreign.app.store().room_scoped_revision(room).unwrap(), 0);
+
+    owner
+        .app
+        .store()
+        .physical_blobs()
+        .remove_owner(
+            key,
+            reference.ciphertext_bytes,
+            &hub_store::PhysicalBlobOwner {
+                kind: hub_store::PhysicalBlobOwnerKind::ScopedAttachment(reference.content_id),
+            },
+            1200,
+        )
+        .unwrap();
+    let unowned = owner.app.store().physical_blobs().get(key).unwrap();
+    assert!(matches!(
+        owner.app.store().commit_room_scoped_attachment_origin(
+            &batch,
+            authoring::SCOPED_ROOM_WORK_LIMIT,
+            1300
+        ),
+        Err(hub_store::RoomScopedAdmissionError::InvalidAttachmentCustody)
+    ));
+    assert_eq!(
+        owner.app.store().physical_blobs().get(key).unwrap(),
+        unowned,
+        "a duplicate signed origin cannot resurrect a removed upload owner"
+    );
+
+    // Restore this actual committed original's owner before changing governance,
+    // so the next rejection cannot be explained by the duplicate-owner guard.
+    owner
+        .app
+        .store()
+        .physical_blobs()
+        .add_owner(
+            key,
+            reference.ciphertext_bytes,
+            hub_store::PhysicalBlobOwner {
+                kind: hub_store::PhysicalBlobOwnerKind::ScopedAttachment(reference.content_id),
+            },
+            1300,
+        )
+        .unwrap();
+    let owned_before_governance_change = owner.app.store().physical_blobs().get(key).unwrap();
+
+    let frontier = owner
+        .app
+        .store()
+        .governance()
+        .frontier(owner._identity.account_id())
+        .unwrap();
+    let root = owner
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(
+                owner._identity.account_id(),
+                hub_crypto::VaultRecordKind::Root,
+            ),
+            &VaultPassword::new(password),
+            1300,
+        )
+        .unwrap();
+    let sibling = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let addition = root
+        .root()
+        .authorize_device(
+            &sibling,
+            hub_crypto::IrohEndpointSecret::from_bytes([74; 32]).endpoint_id(),
+            hub_core::ids::MailboxInboxId::from_bytes([75; 32]),
+            hub_core::governance::GovernanceRefs::new(frontier.clone()).unwrap(),
+            authority
+                .governance()
+                .reduction()
+                .accepted
+                .iter()
+                .map(|operation| operation.logical_height)
+                .max()
+                .unwrap()
+                + 1,
+        )
+        .unwrap();
+    owner
+        .app
+        .store()
+        .governance()
+        .append(&addition, &frontier)
+        .unwrap();
+    assert!(matches!(
+        owner.app.store().commit_room_scoped_attachment_origin(
+            &batch,
+            authoring::SCOPED_ROOM_WORK_LIMIT,
+            1400
+        ),
+        Err(hub_store::RoomScopedAdmissionError::InvalidAttachmentCustody)
+    ));
+    assert_eq!(
+        owner.app.store().physical_blobs().get(key).unwrap(),
+        owned_before_governance_change,
+        "the real persisted frontier changed after original verification; same-writer fence refuses ownership"
+    );
+    assert_eq!(
+        authoring::find_scope_operation(owner.app.store(), writer, reference.origin_operation_id)
+            .unwrap(),
+        Some(original),
+        "all original signed bytes remain"
     );
 }

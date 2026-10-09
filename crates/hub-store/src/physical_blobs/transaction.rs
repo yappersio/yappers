@@ -36,6 +36,25 @@ pub(crate) fn get_in_read(
         .transpose()
 }
 
+pub(crate) fn require_exact_record_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
+    let table = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let record = read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
+    require_record_binding(&record, exact_bytes)?;
+    Ok(record)
+}
+
+#[cfg(test)]
+pub(crate) fn replace_record_for_test(
+    write: &redb::WriteTransaction,
+    record: &PhysicalBlobRecord,
+) -> Result<(), PhysicalBlobStoreError> {
+    write_record(write, record)
+}
+
 pub(crate) fn owners_in_read(
     read: &redb::ReadTransaction,
     key: PhysicalBlobKey,

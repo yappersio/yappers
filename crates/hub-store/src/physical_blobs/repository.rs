@@ -63,6 +63,30 @@ impl<'store> PhysicalBlobRepository<'store> {
             .map_err(StoreError::from)?;
         transaction::owners_in_read(&read, key, limit)
     }
+    /// One MVCC snapshot corroborates exact physical size and the requested
+    /// owner. This creates no custody and never touches recency/revision.
+    pub fn has_exact_owner(
+        &self,
+        key: PhysicalBlobKey,
+        exact_bytes: u64,
+        owner: &PhysicalBlobOwner,
+    ) -> Result<bool, PhysicalBlobStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let record =
+            transaction::get_in_read(&read, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
+        if record.exact_bytes != exact_bytes {
+            return Err(PhysicalBlobStoreError::HashSizeConflict);
+        }
+        Ok(
+            transaction::owners_in_read(&read, key, super::MAX_PHYSICAL_BLOB_OWNERS)?
+                .iter()
+                .any(|current| current == owner),
+        )
+    }
     /// Every blob this device holds for at least one owner, with its owners'
     /// kinds (test round 1, T38): what the contribution settings count and
     /// evict.

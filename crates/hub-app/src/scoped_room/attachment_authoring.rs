@@ -22,34 +22,20 @@
 //!
 //! # Order and failure
 //!
-//! The stage encrypts, hashes, imports and pins every attachment's
-//! ciphertext and durably owns it in `hub_store`'s physical-blob ledger
-//! (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`), signing nothing
-//! of its own and taking the room lock only for the send path's rotation
-//! hook (ADR 0055 plan slice S32: `super::epoch_rotation`), which may give
-//! the channel a new epoch before anything is encrypted. The commit then
-//! takes the room lock, runs that hook again, re-checks that the writer
-//! lane and the channel epoch the stage used are still current, and
-//! authors and commits every attachment's own `ATTACHMENT` origin
-//! publication -- bound to that epoch, like the message -- *before* the
-//! `MESSAGE_CREATED` that references it, one at a time, each committed
-//! operation's own id feeding the next attachment's causal predecessor.
-//! If any later step fails --
-//! another attachment's encryption, the commit's re-check, an origin's own
-//! admission, or the final message's admission -- every ciphertext already
-//! staged stays pinned and owned, and every origin already committed stays
-//! exactly that: a fully admitted, otherwise ordinary `ATTACHMENT`
-//! publication that no message happens to reference yet. A staged value
-//! dropped without a commit leaves its ciphertexts the same way. Nothing
-//! rolls any of it back, and nothing unpins or disowns a ciphertext blob
-//! either: this slice never removes a `PhysicalBlobOwnerKind::ScopedAttachment`
-//! row or its matching pin, so an orphaned blob simply stays pinned forever,
-//! a known leak left for ADR 0055 plan slice S23c (or a later GC pass) to
-//! reclaim once something can decide an origin is truly unreferenced -- see
-//! [`ScopedRoomError`] for exactly which step failing produces which typed
-//! error.
+//! Staging imports verified ciphertext under process-local TempTags and records
+//! it as unowned/eligible in the physical ledger. Failure or abandonment drops
+//! those temporary holds; retries do not accumulate permanent upload owners.
+//! An attachment origin and its exact own custody land in one Store writer.
+//! Previously committed origins keep their ownership if a later origin or the
+//! referencing message fails. After the synchronous commit, async completion
+//! names persistent pins only for those actually owned originals, outside the
+//! desktop operation lock. Cancellation before pin completion leaves durable
+//! owners intact; a currently authorized GET repairs the exact missing local
+//! pin before acquiring its ordinary serving lease.
 //!
-//! # Blocking work off the executor
+//! Staged values contain no async destructor or detached cleanup task.
+//!
+////! # Blocking work off the executor
 //!
 //! Encrypting and hashing a source file is heavy synchronous I/O -- S14
 //! measured what blocking store/content work does to a shared async
@@ -66,17 +52,11 @@
 //!
 //! # Custody key
 //!
-//! Each attachment's ciphertext is imported and pinned keyed by its own
-//! [`hub_core::ids::ContentId`] (see
-//! [`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`]'s own doc comment
-//! for the full justification): that id is deterministically computable
-//! from the attachment's [`ChannelObjectIdentity`] the moment it is built,
-//! before any writer-lane author sequence exists for it -- unlike the
-//! `ATTACHMENT` origin's own operation id, which only exists once the room
-//! lock has assigned one. Keying custody by content ID instead is what lets
-//! the stage do every attachment's encrypt/import/pin work before the room
-//! lock is ever taken, with no async work of any kind -- and so no lock
-//! held across an `.await` -- needed once the commit holds it.
+//! Temporary import protection names only the exact physical hash. Permanent
+//! ScopedAttachment ownership and named pins use the object's ContentId,
+//! corroborated against the locally signed origin in its atomic admission.
+//! Already committed origins remain ordinary durable publications even if the
+//! final message fails; uncommitted ciphertexts never become own uploads.
 
 use std::{
     collections::BTreeMap,
@@ -110,8 +90,7 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::FilesystemBlobStore;
 use hub_room::LaneChainId;
 use hub_store::{
-    ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    RoomScopedAdmissionObject,
+    ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwnerKind, RoomScopedAdmissionObject,
 };
 
 use super::{
@@ -153,15 +132,15 @@ pub struct ScopedOutgoingAttachment {
 /// Every attachment of one outgoing message, staged by
 /// [`ScopedRoomUseCases::stage_attachments`] for
 /// [`ScopedRoomUseCases::commit_staged_attachments`] (ADR 0055 plan slice
-/// S23d): each ciphertext already imported, pinned and durably owned, but
+/// S23d): each ciphertext already imported under a verified temporary hold, but
 /// nothing signed or admitted yet. Records the membership incarnation it
 /// writes under (ADR 0055 plan slice S34b), its writer scope and the channel
 /// epoch it was staged against -- every staged identity names that writer
 /// scope, and every ciphertext is encrypted under that epoch -- which the
 /// commit re-checks before it authors anything. Opaque: only the stage
 /// builds one, so a commit only ever references ciphertext this device
-/// holds. Dropping one uncommitted leaves its ciphertexts pinned and owned
-/// (see this module's own "Order and failure" doc).
+/// holds. Dropping an uncommitted value releases its temporary filesystem
+/// holds and creates no permanent pin or own-upload custody.
 #[derive(Debug)]
 pub struct ScopedStagedAttachments {
     room_id: RoomId,
@@ -173,7 +152,7 @@ pub struct ScopedStagedAttachments {
 }
 
 /// One attachment's staged custody (ADR 0055 plan slice S23b2): its
-/// ciphertext already imported, pinned and owned by
+/// ciphertext already imported and temporarily held by
 /// [`ScopedRoomUseCases::stage_attachments`], with exactly what
 /// [`ScopedRoomUseCases::commit_staged_attachments`] needs to author its own
 /// `ATTACHMENT` origin publication and the message's reference to it.
@@ -188,6 +167,7 @@ struct StagedAttachment {
     reference_plaintext_bytes: u64,
     file_name: ContentFileName,
     media_type: ContentType,
+    verified: hub_net::VerifiedSpaceBlobDownload,
 }
 
 impl ScopedRoomUseCases {
@@ -220,7 +200,7 @@ impl ScopedRoomUseCases {
         staging_directory: &Path,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        let staged = self
+        let mut staged = self
             .stage_attachments(
                 device,
                 blobs,
@@ -231,7 +211,15 @@ impl ScopedRoomUseCases {
                 now_ms,
             )
             .await?;
-        self.commit_staged_attachments(device, staged, text, None, now_ms)
+        let result = self.commit_staged_attachments(device, &mut staged, text, None, now_ms);
+        let completed = self.finish_staged_attachments(blobs, staged).await;
+        match result {
+            Ok(sent) => {
+                completed?;
+                Ok(sent)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Stages `attachments` for [`Self::commit_staged_attachments`] (ADR
@@ -239,7 +227,7 @@ impl ScopedRoomUseCases {
     /// signing. Resolves the local account's channel access, the channel's
     /// current epoch and this device's own opened key for it, then encrypts
     /// each attachment under that key off the async executor and imports,
-    /// pins and durably owns its ciphertext in `blobs`, one at a time (see
+    /// temporarily holds its ciphertext in `blobs`, one at a time (see
     /// this module's own "Blocking work off the executor" and "Custody key"
     /// docs). Signs nothing of its own and holds the room lock only for the
     /// send path's rotation hook (ADR 0055 plan slice S32,
@@ -284,7 +272,7 @@ impl ScopedRoomUseCases {
                 actual: attachments.len(),
             });
         }
-        for attachment in &attachments {
+        for attachment in attachments {
             let file_bytes = std::fs::metadata(&attachment.source_path)?.len();
             if file_bytes == 0 || file_bytes > SCOPED_ATTACHMENT_MAX_FILE_BYTES {
                 return Err(ScopedRoomError::AttachmentFileSizeInvalid {
@@ -324,7 +312,7 @@ impl ScopedRoomUseCases {
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
 
         // Off the room lock and off the async executor: encrypt, hash,
-        // import, pin and durably own every attachment's ciphertext. See
+        // import and temporarily hold every attachment's ciphertext. See
         // this module's own "Custody key" doc for exactly why this whole
         // phase needs no room lock at all.
         let mut staged = Vec::with_capacity(attachments.len());
@@ -368,22 +356,25 @@ impl ScopedRoomUseCases {
             })?;
 
             let content_id = commitment.binding.content_id;
-            blobs
-                .import_pinned_scoped_attachment_ciphertext(
+            let verified = blobs
+                .import_staged_scoped_attachment_ciphertext(
                     staging.path(),
                     content_id,
                     commitment.binding.ciphertext_blob_hash,
                     commitment.binding.ciphertext_bytes,
                 )
                 .await?;
-            self.app.store().physical_blobs().add_owner(
-                PhysicalBlobKey::from_bytes(*commitment.binding.ciphertext_blob_hash.as_bytes()),
-                commitment.binding.ciphertext_bytes,
-                PhysicalBlobOwner {
-                    kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
-                },
-                now_ms,
-            )?;
+            let app = Arc::clone(&self.app);
+            let key =
+                PhysicalBlobKey::from_bytes(*commitment.binding.ciphertext_blob_hash.as_bytes());
+            let bytes = commitment.binding.ciphertext_bytes;
+            tokio::task::spawn_blocking(move || {
+                app.store()
+                    .physical_blobs()
+                    .admit_unowned(key, bytes, now_ms)
+            })
+            .await
+            .map_err(ScopedRoomError::from)??;
             // The blob store took its own copy (`add_path` imports with
             // `ImportMode::Copy`), so the staging ciphertext is released
             // here rather than held to the end of this call: for a large
@@ -397,7 +388,10 @@ impl ScopedRoomUseCases {
                 reference_plaintext_bytes,
                 file_name: attachment.file_name,
                 media_type: attachment.media_type,
+                verified,
             });
+            #[cfg(test)]
+            run_stage_hook(staged.len());
         }
 
         Ok(ScopedStagedAttachments {
@@ -408,6 +402,52 @@ impl ScopedRoomUseCases {
             epoch_id,
             attachments: staged,
         })
+    }
+
+    /// Completes custody outside every room/desktop owner lock. Even a failed
+    /// commit may have admitted earlier origins, so consult durable exact
+    /// ownership rather than the final message result. Unowned guards drop.
+    pub async fn finish_staged_attachments(
+        &self,
+        blobs: &FilesystemBlobStore,
+        staged: ScopedStagedAttachments,
+    ) -> Result<(), ScopedRoomError> {
+        let _operation = self.app.acquire_physical_blob_operation().await;
+        let mut failure = None;
+        for attachment in staged.attachments {
+            let content_id = attachment.commitment.binding.content_id;
+            let stored = attachment.verified.stored();
+            let hash = stored.hash;
+            let app = Arc::clone(&self.app);
+            let owned = tokio::task::spawn_blocking(move || {
+                app.store().physical_blobs().has_exact_owner(
+                    PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+                    stored.ciphertext_size,
+                    &hub_store::PhysicalBlobOwner {
+                        kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+                    },
+                )
+            })
+            .await
+            .map_err(ScopedRoomError::from)??;
+            if owned {
+                if let Err(error) = blobs
+                    .install_verified_scoped_attachment_pin(
+                        &attachment.verified,
+                        hub_net::ScopedAttachmentPin { content_id, hash },
+                    )
+                    .await
+                {
+                    if failure.is_none() {
+                        failure = Some(ScopedRoomError::from(error));
+                    }
+                }
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Signs and commits what [`Self::stage_attachments`] staged (ADR 0055
@@ -430,8 +470,8 @@ impl ScopedRoomUseCases {
     /// membership incarnation it writes under or the channel's current
     /// epoch is no longer the one `staged` was built against -- as it is
     /// once a member who lost access since the stage made that hook rotate
-    /// it. Either way the staged ciphertexts stay pinned and owned (this
-    /// module's own "Order and failure" doc); stage again to send. Every
+    /// it. A refused commit leaves unsigned ciphertexts temporarily held
+    /// until completion or drop; stage again to send. Every
     /// publication binds the staged epoch.
     ///
     /// Each operation chains after whatever this device's writer lane holds
@@ -449,19 +489,17 @@ impl ScopedRoomUseCases {
     pub fn commit_staged_attachments(
         &self,
         device: &DeviceKeyBundle,
-        staged: ScopedStagedAttachments,
+        staged: &mut ScopedStagedAttachments,
         text: &str,
         reply_to: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        let ScopedStagedAttachments {
-            room_id,
-            channel_id,
-            membership,
-            writer,
-            epoch_id,
-            attachments,
-        } = staged;
+        let room_id = staged.room_id;
+        let channel_id = staged.channel_id;
+        let membership = staged.membership;
+        let writer = staged.writer;
+        let epoch_id = staged.epoch_id;
+        let attachments = &staged.attachments;
 
         // The room lock, held for exactly the remaining synchronous work:
         // re-checking what the stage relied on, authoring and committing
@@ -571,7 +609,14 @@ impl ScopedRoomUseCases {
             // projection of its own until a message references it (see
             // `hub_room::scoped_space::authorize_attachment`'s own doc
             // comment) -- nothing to invalidate yet.
-            self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
+            self.commit_operations_with_custody(
+                room_id,
+                vec![signed],
+                Vec::new(),
+                &authorities,
+                Vec::new(),
+                Some(now_ms),
+            )?;
 
             attachment_refs.push(ChannelMessageAttachmentReference {
                 version: WireVersion::new(),
@@ -709,7 +754,7 @@ struct PreparedEncryption {
 /// `crate::content_prepare::stage_encrypted_content` already uses for the
 /// legacy outgoing-content path, reused here rather than hand-rolled --
 /// and returns the staged file so the caller can hand its path to
-/// [`FilesystemBlobStore::import_pinned_scoped_attachment_ciphertext`]
+/// [`FilesystemBlobStore::import_staged_scoped_attachment_ciphertext`]
 /// without ever needing to read it back into memory itself.
 fn encrypt_attachment_to_staging(
     epoch_key: &ChannelEpochKey,
@@ -735,4 +780,35 @@ fn encrypt_attachment_to_staging(
         commitment,
         file_bytes,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static STAGE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> =
+        std::cell::RefCell::new(None);
+}
+#[cfg(test)]
+pub(super) struct StageHookGuard;
+#[cfg(test)]
+impl Drop for StageHookGuard {
+    fn drop(&mut self) {
+        STAGE_HOOK.with(|slot| slot.borrow_mut().take());
+    }
+}
+#[cfg(test)]
+pub(super) fn set_stage_hook(hook: Box<dyn FnMut(usize)>) -> StageHookGuard {
+    STAGE_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+    StageHookGuard
+}
+#[cfg(test)]
+fn run_stage_hook(count: usize) {
+    STAGE_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(count);
+        }
+    });
+}
+#[cfg(test)]
+pub(super) fn damage_second_staged_binding(staged: &mut ScopedStagedAttachments) {
+    staged.attachments[1].commitment.binding.ciphertext_bytes += 1;
 }
