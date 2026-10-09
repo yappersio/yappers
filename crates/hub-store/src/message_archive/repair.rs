@@ -93,10 +93,11 @@ enum Phase {
     SiblingReads,
     SiblingClears,
     PruneCopiedTombstones,
+    PruneReactions,
 }
 
 impl Phase {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -121,6 +122,7 @@ impl Phase {
         Self::SiblingReads,
         Self::SiblingClears,
         Self::PruneCopiedTombstones,
+        Self::PruneReactions,
     ];
 
     fn code(self) -> u8 {
@@ -138,7 +140,8 @@ impl Phase {
         match self {
             Self::PrunePending => Self::SiblingCopiedDeletes,
             Self::SiblingClears => Self::PruneCopiedTombstones,
-            Self::PruneCopiedTombstones => Self::Done,
+            Self::PruneCopiedTombstones => Self::PruneReactions,
+            Self::PruneReactions => Self::Done,
             Self::Done => Self::Done,
             _ => Self::from_code(self.code() + 1).unwrap_or(Self::Done),
         }
@@ -209,25 +212,36 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
     while super::copied_tombstones::pending(store.database()).map_err(map_error)? {
         super::copied_tombstones::progress_backfill(store).map_err(map_error)?;
     }
-    let failure = match super::audit::audit(store.database()) {
-        Ok(()) => return Ok(()),
-        Err(failure) => failure.to_string(),
-    };
-    let failure = *blake3::hash(failure.as_bytes()).as_bytes();
-    let mut state = match load_state(store).map_err(map_error)? {
-        Some(state) if state.phase == Phase::Done && state.failure == failure => {
-            return Err(StoreError::Corrupt(
-                "an earlier repair of this archive failure did not fix it",
-            ));
-        }
-        Some(state) if state.phase != Phase::Done => state,
-        _ => RepairState {
-            failure,
-            phase: Phase::Quarantine,
-            cursor: None,
-            quarantined: 0,
-            reindex_files: false,
-        },
+    // After one quarantine in a21-row group, structural audit may already
+    // look healthy. Finish the persisted whole-group repair instead of
+    // abandoning its remaining original ciphertext records on restart.
+    let reaction_resume = load_state(store)
+        .map_err(map_error)?
+        .filter(|state| state.phase == Phase::PruneReactions);
+    let mut state = if let Some(state) = reaction_resume {
+        state
+    } else {
+        let failure = match super::audit::audit(store.database()) {
+            Ok(()) => return Ok(()),
+            Err(failure) => failure.to_string(),
+        };
+        let failure = *blake3::hash(failure.as_bytes()).as_bytes();
+        let state = match load_state(store).map_err(map_error)? {
+            Some(state) if state.phase == Phase::Done && state.failure == failure => {
+                return Err(StoreError::Corrupt(
+                    "an earlier repair of this archive failure did not fix it",
+                ));
+            }
+            Some(state) if state.phase != Phase::Done => state,
+            _ => RepairState {
+                failure,
+                phase: Phase::Quarantine,
+                cursor: None,
+                quarantined: 0,
+                reindex_files: false,
+            },
+        };
+        state
     };
     while state.phase != Phase::Done {
         state = run_batch(store, state).map_err(map_error)?;
@@ -243,7 +257,7 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
             "message_archive_records",
             StoreTableState::Degraded,
             format!(
-                "kept {} unreadable message records aside",
+                "kept {} unreadable archive source records aside",
                 state.quarantined
             ),
         );
@@ -301,6 +315,7 @@ fn run_batch(
         Phase::SiblingReads => sibling_subjects(&write, cursor, 1)?,
         Phase::SiblingClears => sibling_subjects(&write, cursor, 2)?,
         Phase::PruneCopiedTombstones => prune_copied_tombstones(&write, cursor)?,
+        Phase::PruneReactions => prune_reactions(&write, cursor, &mut state)?,
     };
     match next {
         Some(cursor) => state.cursor = Some(cursor),
@@ -422,11 +437,7 @@ fn quarantine(
             Err(_) => false,
         };
         if !keep {
-            write
-                .open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
-                .map_err(StoreError::from)?
-                .insert(key.as_slice(), value.as_slice())
-                .map_err(StoreError::from)?;
+            checked_quarantine_insert(write, key, value)?;
             write
                 .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
                 .map_err(StoreError::from)?
@@ -1435,4 +1446,175 @@ fn log_fill(
         }
     }
     Ok(resume_after(&rows))
+}
+
+const REACTION_RECOVERY_KEY_BYTES: usize = 1024;
+const REACTION_RECOVERY_VALUE_BYTES: usize = hub_crypto::MAX_SEALED_LOCAL_MESSAGE_BYTES + 512;
+
+fn reaction_cursor(
+    cursor: Option<Vec<u8>>,
+) -> Result<(Option<Vec<u8>>, Option<[u8; 112]>), MessageArchiveStoreError> {
+    let Some(cursor) = cursor else {
+        return Ok((None, None));
+    };
+    let mut reader = super::codec::SliceReader::new(&cursor);
+    if reader.u8()? != 1 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let length = usize::from(reader.u16()?);
+    if length > REACTION_RECOVERY_KEY_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let key = reader.take(length)?.to_vec();
+    let bad_group = match reader.u8()? {
+        0 => None,
+        1 => Some(reader.array()?),
+        _ => return Err(MessageArchiveStoreError::InvalidRecord),
+    };
+    if reader.remaining() != 0 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok((Some(key), bad_group))
+}
+
+fn pack_reaction_cursor(key: &[u8], bad_group: Option<[u8; 112]>) -> Vec<u8> {
+    let mut cursor = vec![1];
+    cursor.extend_from_slice(&(key.len() as u16).to_be_bytes());
+    cursor.extend_from_slice(key);
+    cursor.push(u8::from(bad_group.is_some()));
+    if let Some(group) = bad_group {
+        cursor.extend_from_slice(&group);
+    }
+    cursor
+}
+
+/// Normal legacy record keys are40 bytes, but malformed source keys may be
+/// any length. All quarantine writers check collisions before source removal.
+/// Include the original value in the digest to retain distinct source versions.
+/// Never overwrite a different original source already held at this key.
+/// A collision aborts the caller's uncommitted repair batch; the existing
+/// quarantine value and the conflicting active source both remain intact.
+fn checked_quarantine_insert(
+    write: &redb::WriteTransaction,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    let mut quarantine = write
+        .open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
+        .map_err(StoreError::from)?;
+    if let Some(existing) = quarantine.get(key).map_err(StoreError::from)? {
+        if existing.value() != value {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "quarantine key conflict; both original sources preserved",
+            ));
+        }
+        return Ok(());
+    }
+    quarantine.insert(key, value).map_err(StoreError::from)?;
+    Ok(())
+}
+
+fn quarantine_reaction(
+    write: &redb::WriteTransaction,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    let mut original = vec![1];
+    original.extend_from_slice(&(key.len() as u32).to_be_bytes());
+    original.extend_from_slice(key);
+    original.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    original.extend_from_slice(value);
+    let mut hash = blake3::Hasher::new_derive_key("hub.message-archive-reaction-quarantine.v1");
+    hash.update(&original);
+    let mut quarantined_key = vec![0];
+    quarantined_key.extend_from_slice(hash.finalize().as_bytes());
+    checked_quarantine_insert(write, &quarantined_key, &original)
+}
+
+fn prune_reactions(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    state: &mut RepairState,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    use super::reactions::{MAX_REACTION_GROUP, structural_subject, subject_matches_target};
+    let (last, mut bad_group) = reaction_cursor(cursor)?;
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    let records = write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let deliveries = write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?;
+    let tombstones = write
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    let lower = last
+        .as_deref()
+        .map_or(Bound::Included(&[][..]), Bound::Excluded);
+    let mut selected = Vec::new();
+    for item in table
+        .range::<&[u8]>((lower, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = item.map_err(StoreError::from)?;
+        if key.value().len() > REACTION_RECOVERY_KEY_BYTES
+            || value.value().len() > REACTION_RECOVERY_VALUE_BYTES
+        {
+            // No bounded recovery representation can carry this row. Leave
+            // its original source untouched and report Degraded, never clip.
+            return Err(MessageArchiveStoreError::Corrupt(
+                "oversized reaction source preserved in place; bounded repair stopped",
+            ));
+        }
+        selected.push((key.value().to_vec(), value.value().to_vec()));
+        if selected.len() == batch_rows() {
+            break;
+        }
+    }
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    for (key, value) in &selected {
+        let group = (key.len() >= 112).then(|| <[u8; 112]>::try_from(&key[..112]).unwrap());
+        if group != bad_group {
+            bad_group = None;
+        }
+        if let Some(group) = group
+            && bad_group != Some(group)
+        {
+            let mut count = 0;
+            for item in table
+                .range(group.as_slice()..)
+                .map_err(StoreError::from)?
+                .take(MAX_REACTION_GROUP + 1)
+            {
+                let (key, _) = item.map_err(StoreError::from)?;
+                if !key.value().starts_with(&group) {
+                    break;
+                }
+                count += 1;
+            }
+            if count > MAX_REACTION_GROUP {
+                bad_group = Some(group);
+            }
+        }
+        let keep = if bad_group.is_some() && bad_group == group {
+            false
+        } else if let Ok(subject) = structural_subject(key, value) {
+            subject_matches_target(subject, &records, &deliveries, &tombstones)?
+        } else {
+            false
+        };
+        if !keep {
+            quarantine_reaction(write, key, value)?;
+            table.remove(key.as_slice()).map_err(StoreError::from)?;
+            state.quarantined = state.quarantined.saturating_add(1);
+        }
+    }
+    Ok(Some(pack_reaction_cursor(
+        &selected.last().unwrap().0,
+        bad_group,
+    )))
 }

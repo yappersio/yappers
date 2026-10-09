@@ -12,7 +12,7 @@ use hub_core::{
 };
 use redb::ReadableTableMetadata;
 
-fn fixture() -> (
+pub(super) fn fixture() -> (
     tempfile::TempDir,
     Store,
     DeviceKeyBundle,
@@ -39,7 +39,7 @@ fn fixture() -> (
     (dir, store, device, account, peer, packet.delivery_id)
 }
 
-fn prepared(
+pub(super) fn prepared(
     store: &Store,
     device: &DeviceKeyBundle,
     account: AccountId,
@@ -76,14 +76,14 @@ fn prepared(
     .unwrap()
 }
 
-fn apply(store: &Store, row: &PreparedReaction) -> ReactionOutcome {
+pub(super) fn apply(store: &Store, row: &PreparedReaction) -> ReactionOutcome {
     let write = store.database().begin_write().unwrap();
     let result = apply_reaction_in_write(&write, row).unwrap();
     write.commit().unwrap();
     result
 }
 
-fn read(
+pub(super) fn read(
     store: &Store,
     device: &DeviceKeyBundle,
     account: AccountId,

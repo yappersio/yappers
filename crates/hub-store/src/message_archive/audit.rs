@@ -219,6 +219,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     audit_history_cursors(&read)?;
     audit_read_cursors(&read, &records)?;
     super::copied_tombstones::audit_index(&read)?;
+    super::reactions::audit_reactions(&read)?;
     Ok(())
 }
 

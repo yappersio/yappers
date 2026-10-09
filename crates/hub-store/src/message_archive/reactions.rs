@@ -365,15 +365,24 @@ fn encode(row: &PreparedReaction) -> Result<Vec<u8>, MessageArchiveStoreError> {
     Ok(bytes)
 }
 
-fn decode(
-    device_key: &DeviceKeyBundle,
+struct ReactionWrapper {
+    device: DeviceId,
+    generation: u32,
+    direction: LocalMessageDirection,
+    delivery: DeliveryId,
+    packet: PacketId,
+    reacted_at_ms: u64,
+    admitted_at_ms: u64,
+    sealed: SealedLocalMessage,
+}
+
+fn decode_wrapper(
     account: AccountId,
     peer: AccountId,
     target: DeliveryId,
     reactor: AccountId,
-    index: &[u8; 32],
     encoded: &[u8],
-) -> Result<PreparedReaction, MessageArchiveStoreError> {
+) -> Result<ReactionWrapper, MessageArchiveStoreError> {
     if encoded.len() < 2 + CHECKSUM_BYTES || encoded.len() > MAX_VALUE_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
@@ -410,6 +419,40 @@ fn decode(
     {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
+    if device.as_bytes() == &[0; 32] {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(ReactionWrapper {
+        device,
+        generation,
+        direction,
+        delivery,
+        packet,
+        reacted_at_ms,
+        admitted_at_ms,
+        sealed,
+    })
+}
+
+fn decode(
+    device_key: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    reactor: AccountId,
+    index: &[u8; 32],
+    encoded: &[u8],
+) -> Result<PreparedReaction, MessageArchiveStoreError> {
+    let ReactionWrapper {
+        device,
+        generation,
+        direction,
+        delivery,
+        packet,
+        reacted_at_ms,
+        admitted_at_ms,
+        sealed,
+    } = decode_wrapper(account, peer, target, reactor, encoded)?;
     if device_key.device_id() != device || device_key.generation() != generation {
         return Err(MessageArchiveStoreError::WrongDevice);
     }
@@ -497,4 +540,125 @@ impl PreparedReaction {
 #[cfg(test)]
 pub(super) fn max_value_bytes() -> usize {
     MAX_VALUE_BYTES
+}
+
+pub(super) const REACTION_GROUP_BYTES: usize = GROUP_BYTES;
+pub(super) const REACTION_KEY_BYTES: usize = KEY_BYTES;
+pub(super) const MAX_REACTION_GROUP: usize = MAX_EMOJI;
+
+#[derive(Clone, Copy)]
+pub(super) struct ReactionSubject {
+    pub account: AccountId,
+    pub peer: AccountId,
+    pub target: DeliveryId,
+    pub reactor: AccountId,
+    pub group: [u8; GROUP_BYTES],
+}
+
+/// Structural metadata only. A locked audit cannot authenticate ciphertext or
+/// the keyed emoji index; unlocked reads retain their full crypto corroboration.
+pub(super) fn structural_subject(
+    key: &[u8],
+    value: &[u8],
+) -> Result<ReactionSubject, MessageArchiveStoreError> {
+    if key.len() != KEY_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let account = AccountId::from_bytes(key[..32].try_into().unwrap());
+    let peer = AccountId::from_bytes(key[32..64].try_into().unwrap());
+    let target = DeliveryId::from_bytes(key[64..80].try_into().unwrap());
+    let reactor = AccountId::from_bytes(key[80..112].try_into().unwrap());
+    if account == peer
+        || account.as_bytes() == &[0; 32]
+        || peer.as_bytes() == &[0; 32]
+        || target.as_bytes() == &[0; 16]
+        || (reactor != account && reactor != peer)
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    decode_wrapper(account, peer, target, reactor, value)?;
+    Ok(ReactionSubject {
+        account,
+        peer,
+        target,
+        reactor,
+        group: key[..GROUP_BYTES].try_into().unwrap(),
+    })
+}
+
+pub(super) fn subject_matches_target<R, D, T>(
+    subject: ReactionSubject,
+    records: &R,
+    deliveries: &D,
+    tombstones: &T,
+) -> Result<bool, MessageArchiveStoreError>
+where
+    R: ReadableTable<&'static [u8], &'static [u8]>,
+    D: ReadableTable<&'static [u8], &'static [u8]>,
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    use super::{
+        codec::decode_record,
+        keys::{decode_sequence, delivery_index_key, record_key},
+    };
+    let key = delivery_index_key(subject.account, subject.target);
+    if tombstones
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let Some(sequence) = deliveries
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|row| decode_sequence(row.value()))
+        .transpose()?
+    else {
+        return Ok(false);
+    };
+    let Some(record) = records
+        .get(record_key(subject.account, sequence).as_slice())
+        .map_err(StoreError::from)?
+    else {
+        return Ok(false);
+    };
+    let message = decode_record(subject.account, sequence, record.value())?;
+    Ok(message.delivery_id == subject.target && message.peer_account_id == subject.peer)
+}
+
+pub(super) fn audit_reactions(
+    read: &redb::ReadTransaction,
+) -> Result<(), MessageArchiveStoreError> {
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .map_err(StoreError::from)?;
+    let records = read
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let deliveries = read
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?;
+    let tombstones = read
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
+        .map_err(StoreError::from)?;
+    let mut current = None;
+    let mut count = 0_usize;
+    for entry in table.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let subject = structural_subject(key.value(), value.value())?;
+        if current != Some(subject.group) {
+            current = Some(subject.group);
+            count = 0;
+        }
+        count += 1;
+        if count > MAX_EMOJI
+            || !subject_matches_target(subject, &records, &deliveries, &tombstones)?
+        {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "reaction row is not live bounded target evidence",
+            ));
+        }
+    }
+    Ok(())
 }
