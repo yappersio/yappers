@@ -315,7 +315,11 @@ impl CachedMirrorRuntime {
         let repository = Arc::new(CachedMirrorRepository::for_account_runtime(&app, blobs));
         let task_cancel = cancel.clone();
         let task_book = Arc::clone(&book);
+        let observer_owner = Arc::clone(&observer);
         let join = tokio::spawn(async move {
+            // Drop(runtime) requests cancellation but must not release the
+            // sole-job registration until this actual task/job has finished.
+            let _observer_owner = observer_owner;
             let mut completed: BTreeMap<RoomId, CompletedPass> = BTreeMap::new();
             // Background pages recover old OFF work; Store open stays O(1).
             if task_book.ready() {

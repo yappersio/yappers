@@ -2874,3 +2874,86 @@ async fn cached_runtime_old_settings_snapshot_cannot_replace_newer_actual_app_co
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn dropped_cached_runtime_keeps_registration_until_the_actual_pinned_job_exits() {
+    let owner = TestAccount::create("cached-drop-registration").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "actual job",
+            vec![outgoing_attachment(
+                owner.staging_dir(),
+                "owned.txt",
+                "text/plain",
+                b"job pin lifetime",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    while !owner
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(owner.device(), room)
+        .unwrap()
+        .emptied
+    {}
+    let pause = Arc::new(super::cached_mirror_runtime::MirrorRuntimePause::new());
+    owner
+        .app
+        .scoped_room_runtime
+        .cached_mirrors()
+        .pause_next_job(Arc::clone(&pause));
+    owner
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room]));
+    let device = owner
+        .unlocked
+        .duplicate()
+        .unwrap()
+        .into_shared_signing_device();
+    let runtime = super::CachedMirrorRuntime::spawn(
+        Arc::clone(&owner.app),
+        Arc::clone(&device),
+        owner.blobs.clone(),
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(60), pause.entered())
+        .await
+        .unwrap();
+    drop(runtime);
+    assert!(
+        super::CachedMirrorRuntime::spawn(
+            Arc::clone(&owner.app),
+            Arc::clone(&device),
+            owner.blobs.clone()
+        )
+        .is_none(),
+        "the old actual job still owns the sole-account registration"
+    );
+    pause.release();
+    let restarted = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            if let Some(runtime) = super::CachedMirrorRuntime::spawn(
+                Arc::clone(&owner.app),
+                Arc::clone(&device),
+                owner.blobs.clone(),
+            ) {
+                break runtime;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    restarted.shutdown().await.unwrap();
+}
