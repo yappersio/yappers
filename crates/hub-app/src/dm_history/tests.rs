@@ -1433,6 +1433,23 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
         .unwrap();
     assert!(reaction.open(&fixture.devices[0]).unwrap().present);
     assert!(reaction.open(&fixture.devices[1]).is_err());
+    let opened = fixture.apps[0]
+        .message_history()
+        .page(&fixture.devices[0], fixture.account, fixture.peer, None, 64)
+        .unwrap();
+    let target_message = opened
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == target)
+        .unwrap();
+    assert_eq!(
+        target_message.reactions,
+        vec![crate::ConversationReaction {
+            emoji: "👍".to_owned(),
+            reactors: vec![fixture.peer],
+        }]
+    );
+
     assert!(fixture.sync().await.converged);
     assert_eq!(
         fixture.apps[0]
@@ -1492,6 +1509,21 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
         .collect::<Vec<_>>();
     assert_eq!(reactions.len(), 1);
     assert!(!reactions[0].open(&fixture.devices[0]).unwrap().present);
+    let opened = fixture.apps[0]
+        .message_history()
+        .page(&fixture.devices[0], fixture.account, fixture.peer, None, 64)
+        .unwrap();
+    assert!(
+        opened
+            .messages
+            .iter()
+            .find(|message| message.delivery_id == target)
+            .unwrap()
+            .reactions
+            .is_empty(),
+        "the real sibling removal updates the opened conversation DTO"
+    );
+
     let context = fixture.apps[0]
         .authorize_sync_peer(
             fixture.account,
