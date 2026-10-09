@@ -1435,6 +1435,61 @@ impl<'a> Rows<'a> {
         Ok(rows.into_iter().take(limit).collect())
     }
 
+    /// Highest row under this batch's puts/deletes. One reverse point read
+    /// in the ordinary case; a deleted top refills rather than hiding the
+    /// next committed anchor. Never reads the whole lane-anchor history.
+    fn last(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, ScopedRoomError> {
+        if start > end {
+            return Ok(None);
+        }
+        let from = (table, start.to_vec());
+        let to = (table, end.to_vec());
+        let overlay = self
+            .writes
+            .range(from..=to)
+            .rev()
+            .find_map(|((_, key), value)| value.as_ref().map(|value| (key.clone(), value.clone())));
+        let Some(store) = self.base_store(table) else {
+            return Ok(overlay);
+        };
+        let mut ceiling = end.to_vec();
+        while ceiling.as_slice() >= start {
+            let mut rows = store.room_scoped_index_range_reverse(table, start, &ceiling, 1)?;
+            let Some((key, value)) = rows.pop() else {
+                return Ok(overlay);
+            };
+            if overlay
+                .as_ref()
+                .is_some_and(|(overlay_key, _)| overlay_key >= &key)
+            {
+                return Ok(overlay);
+            }
+            if !self.writes.contains_key(&(table, key.clone())) {
+                return Ok(Some((key, value)));
+            }
+            ceiling = key;
+            let mut decremented = false;
+            for byte in ceiling.iter_mut().rev() {
+                if *byte != 0 {
+                    *byte -= 1;
+                    decremented = true;
+                    break;
+                } else {
+                    *byte = 255;
+                }
+            }
+            if !decremented {
+                break;
+            }
+        }
+        Ok(overlay)
+    }
+
     pub(super) fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
         self.writes.insert((table, key.to_vec()), Some(value));
         self.written += 1;
@@ -2131,11 +2186,7 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<RoomChannelId, ScopedRoomError> {
         let channel = chain.lane.channel_id;
         let (start, end) = chain.positions(0, seq);
-        let in_force = self
-            .rows
-            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
-            .into_iter()
-            .last();
+        let in_force = self.rows.last(Table::LaneAnchors, &start, &end)?;
         let Some((_, value)) = in_force else {
             return Ok(state.channel_line(channel).unwrap_or(channel));
         };
@@ -2171,11 +2222,7 @@ impl<'a> IndexBatch<'a> {
             return Ok(true);
         };
         let (start, end) = chain.positions(0, seq);
-        let in_force = self
-            .rows
-            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
-            .into_iter()
-            .last();
+        let in_force = self.rows.last(Table::LaneAnchors, &start, &end)?;
         let Some((_, value)) = in_force else {
             return Ok(false);
         };
@@ -6497,4 +6544,38 @@ pub(super) fn fallout_empty(store: &Store, room_id: RoomId) -> Result<bool, Scop
     Ok(store
         .room_scoped_index_range(Table::Fallout, &start, &end, 1)?
         .is_empty())
+}
+
+#[cfg(test)]
+mod anchor_overlay_tests {
+    use super::*;
+    #[test]
+    fn reverse_anchor_point_read_respects_batch_puts_and_deleted_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let room = RoomId::from_bytes([0x61; 32]);
+        let mut delta = RoomScopedIndexDelta::for_room(room);
+        for key in [vec![1], vec![2], vec![3]] {
+            delta.put(Table::LaneAnchors, &key, &key);
+        }
+        store.commit_room_scoped_index(&delta).unwrap();
+        let mut rows = Rows::new(&store, room);
+        rows.delete(Table::LaneAnchors, &[3]);
+        assert_eq!(
+            rows.last(Table::LaneAnchors, &[0], &[255]).unwrap(),
+            Some((vec![2], vec![2]))
+        );
+        rows.put(Table::LaneAnchors, &[4], vec![9]);
+        assert_eq!(
+            rows.last(Table::LaneAnchors, &[0], &[255]).unwrap(),
+            Some((vec![4], vec![9]))
+        );
+        rows.delete(Table::LaneAnchors, &[4]);
+        rows.delete(Table::LaneAnchors, &[2]);
+        assert_eq!(
+            rows.last(Table::LaneAnchors, &[0], &[255]).unwrap(),
+            Some((vec![1], vec![1]))
+        );
+        assert!(rows.last(Table::LaneAnchors, &[5], &[4]).unwrap().is_none());
+    }
 }

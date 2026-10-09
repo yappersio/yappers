@@ -2371,3 +2371,80 @@ fn prepared_grants_refuse_registry_only_authority_then_accept_durable_adoption()
             .is_some()
     );
 }
+
+#[test]
+fn channel_line_at_walks_once_per_anchor_and_late_original_revocation_invalidates_it() {
+    let owner = TestAccount::create("kb4-cache-owner");
+    let observer = TestAccount::create("kb4-cache-observer");
+    let room = new_space(&owner, &[&observer], 1000);
+    join(&owner, &observer, room, 1100);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room, "private", &[], 1500)
+        .unwrap();
+    let grant = owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room,
+            channel,
+            RoomChannelAccessGrantee::Everyone,
+            RoomChannelAccessMode::READ_WRITE,
+            1600,
+        )
+        .unwrap();
+    import_space(&owner, &observer, room);
+    let scope = authoring::channel_scope(room, channel);
+    import_scope(&owner, &observer, room, scope);
+    let space_line = governance::state(&observer.app, room).unwrap().space_line();
+    let revoked = owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(owner.device(), room, channel, grant, 1700)
+        .unwrap();
+    // The named ORIGINAL is delayed. Cache the exact requested heads,
+    // never treating the unknown revocation as authority.
+    let heads = [grant, revoked];
+    assert_eq!(
+        governance::channel_line_at(&observer.app, room, channel, space_line, &heads).unwrap(),
+        space_line
+    );
+    let walks = governance::channel_line_walks(&observer.app, room);
+    assert_eq!(
+        governance::channel_line_at(
+            &observer.app,
+            room,
+            channel,
+            space_line,
+            &[revoked, grant, grant]
+        )
+        .unwrap(),
+        space_line
+    );
+    assert_eq!(governance::channel_line_walks(&observer.app, room), walks);
+    let other_space_line = RoomChannelId::from_bytes([0x7a; 32]);
+    assert_eq!(
+        governance::channel_line_at(&observer.app, room, channel, other_space_line, &heads)
+            .unwrap(),
+        other_space_line,
+        "different semantic fallback argument must not hit the old memo entry"
+    );
+    assert_eq!(
+        governance::channel_line_at(&observer.app, room, channel, space_line, &heads).unwrap(),
+        space_line
+    );
+    import_scope(&owner, &observer, room, scope);
+    assert_eq!(
+        governance::channel_line_at(&observer.app, room, channel, space_line, &heads).unwrap(),
+        channel
+    );
+    assert!(governance::channel_line_walks(&observer.app, room) > walks);
+    governance::reload(&observer.app, room);
+    assert_eq!(
+        governance::channel_line_at(&observer.app, room, channel, space_line, &heads).unwrap(),
+        channel
+    );
+    assert_eq!(governance::channel_line_walks(&observer.app, room), 1);
+}

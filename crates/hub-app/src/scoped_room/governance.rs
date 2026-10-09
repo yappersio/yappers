@@ -118,6 +118,10 @@ pub(super) struct RoomGovernance {
     /// yet, and every stored record whose standing their insertion changed.
     authored: BTreeMap<RoomOperationId, GovernanceInput>,
     authored_changed: BTreeSet<RoomOperationId>,
+    /// Derived from ORIGINAL governance; invalidated on every verdict flip.
+    line_cache: BTreeMap<(RoomChannelId, RoomChannelId, Vec<RoomOperationId>), RoomChannelId>,
+    #[cfg(test)]
+    line_walks: usize,
 }
 
 /// A writer's changes to a room's evaluator before its commit lands (see
@@ -132,6 +136,22 @@ struct Uncommitted {
 }
 
 impl RoomGovernance {
+    fn insert(&mut self, inputs: Vec<GovernanceInput>) -> hub_room::InsertReport {
+        let report = self.evaluator.insert(inputs);
+        if !report.changed.is_empty() {
+            self.line_cache.clear();
+        }
+        report
+    }
+
+    fn remove(&mut self, ids: &[RoomOperationId]) -> hub_room::RemoveReport {
+        let report = self.evaluator.remove(ids);
+        if !report.changed.is_empty() || !report.removed.is_empty() {
+            self.line_cache.clear();
+        }
+        report
+    }
+
     /// The state now, kept by the evaluator one change at a time
     /// (P-SPACE-CHECKPOINTS slice SC1): the same `Arc` while nothing changed.
     /// A test build checks every new state against one built from nothing.
@@ -199,7 +219,11 @@ impl RoomGovernance {
             return BTreeSet::new();
         }
         self.now_ms = now_ms;
-        self.evaluator.set_now(now_ms)
+        let changed = self.evaluator.set_now(now_ms);
+        if !changed.is_empty() {
+            self.line_cache.clear();
+        }
+        changed
     }
 }
 
@@ -912,6 +936,9 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         uncommitted: None,
         authored: BTreeMap::new(),
         authored_changed: BTreeSet::new(),
+        line_cache: BTreeMap::new(),
+        #[cfg(test)]
+        line_walks: 0,
     })
 }
 
@@ -1030,9 +1057,36 @@ pub(super) fn channel_line_at(
     heads: &[RoomOperationId],
 ) -> Result<RoomChannelId, ScopedRoomError> {
     with(app, room_id, |governance| {
-        Ok(governance
+        // Anchor halves are codec-bounded to four heads each. Larger internal
+        // queries remain correct but cannot grow a cache entry.
+        if heads.len() > 2 * hub_core::limits::ROOM_SCOPED_ANCHOR_HEADS {
+            #[cfg(test)]
+            {
+                governance.line_walks += 1;
+            }
+            return Ok(governance
+                .evaluator
+                .channel_line_at(channel, space_line, heads));
+        }
+        let mut normalized = heads.to_vec();
+        normalized.sort_unstable();
+        normalized.dedup();
+        let key = (channel, space_line, normalized);
+        if let Some(line) = governance.line_cache.get(&key) {
+            return Ok(*line);
+        }
+        let line = governance
             .evaluator
-            .channel_line_at(channel, space_line, heads))
+            .channel_line_at(channel, space_line, &key.2);
+        #[cfg(test)]
+        {
+            governance.line_walks += 1;
+        }
+        if governance.line_cache.len() >= 4096 {
+            governance.line_cache.clear();
+        }
+        governance.line_cache.insert(key, line);
+        Ok(line)
     })
 }
 
@@ -1268,12 +1322,12 @@ pub(super) fn sign(
     })?;
     let input = GovernanceInput::from_operation(Arc::new(signed.clone()))
         .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
-    let report = governance.evaluator.insert(vec![input.clone()]);
+    let report = governance.insert(vec![input.clone()]);
     let verdict = governance.evaluator.verdict(operation_id);
     if !report.refused.is_empty() || verdict != Some(&GovernanceVerdict::Effective) {
         let refusal = authored_refusal(verdict);
         // Nothing names a record just signed, so it leaves alone.
-        governance.evaluator.remove(&[operation_id]);
+        governance.remove(&[operation_id]);
         return Err(refusal);
     }
     governance.authored.insert(operation_id, input);
@@ -1653,7 +1707,7 @@ pub(super) fn admit(
             .iter()
             .filter_map(|operation_id| inputs.get(operation_id).cloned())
             .collect();
-        let report = governance.evaluator.insert(ready);
+        let report = governance.insert(ready);
         refused.extend(report.refused.iter().copied());
         changed.extend(report.changed.iter().copied());
         let evicted: Vec<(RoomOperationId, GovernanceRejectReason)> = report
@@ -1690,7 +1744,7 @@ pub(super) fn admit(
             }
         }
         let evicted_ids: Vec<RoomOperationId> = evicted_ids.into_iter().collect();
-        let removal = governance.evaluator.remove(&evicted_ids);
+        let removal = governance.remove(&evicted_ids);
         changed.extend(removal.changed);
         let stored: Vec<GovernanceInput> = removal
             .removed
@@ -1698,7 +1752,7 @@ pub(super) fn admit(
             .filter(|input| stored_durably(app, &input.operation))
             .collect();
         if !stored.is_empty() {
-            changed.extend(governance.evaluator.insert(stored).changed);
+            changed.extend(governance.insert(stored).changed);
         }
         missing = lacking(&governance.evaluator, &inputs);
         plan = Plan::new(&governance.evaluator, &inputs, &missing, &refused);
@@ -2143,4 +2197,9 @@ mod stub_scope_ownership_tests {
         );
         unlocked.lock();
     }
+}
+
+#[cfg(test)]
+pub(super) fn channel_line_walks(app: &HubApp, room: RoomId) -> usize {
+    with(app, room, |governance| Ok(governance.line_walks)).expect("load line-walk count")
 }
