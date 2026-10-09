@@ -146,16 +146,18 @@ impl DeviceSyncHandler {
             )
             .await?;
             let mut session = match descriptor {
-                SelectedDocument::Account(descriptor) => {
-                    ActiveSyncSession::Account(self.app.open_document_sync_session(
+                SelectedDocument::Account(descriptor) => ActiveSyncSession::Account(
+                    DocumentSyncSession::open_on_cpu(
+                        &self.app,
                         context,
                         &remote_open,
                         descriptor,
                         local_actor(&self.local_device)?,
                         self.config.document_limits,
                         self.config.budget,
-                    )?)
-                }
+                    )
+                    .await?,
+                ),
                 SelectedDocument::Relationship(descriptor) => {
                     ActiveSyncSession::Relationship(self.app.open_relationship_sync_session(
                         context,
@@ -598,14 +600,18 @@ async fn run_initiator(
     let mut session = match descriptor {
         SelectedDocument::Account(descriptor) => {
             app.validate_sync_open(&context, &remote_open, &descriptor, config.budget)?;
-            ActiveSyncSession::Account(app.open_document_sync_session(
-                context,
-                &remote_open,
-                descriptor,
-                local_actor(local_device)?,
-                config.document_limits,
-                config.budget,
-            )?)
+            ActiveSyncSession::Account(
+                DocumentSyncSession::open_on_cpu(
+                    app,
+                    context,
+                    &remote_open,
+                    descriptor,
+                    local_actor(local_device)?,
+                    config.document_limits,
+                    config.budget,
+                )
+                .await?,
+            )
         }
         SelectedDocument::Relationship(descriptor) => {
             app.validate_relationship_sync_open(
@@ -651,7 +657,7 @@ async fn run_responder_turns(
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
         let remote_close = receive_turn(stream, session, limits, report).await?;
-        let (record, local_close) = next_turn_record(session, report)?;
+        let (record, local_close) = next_turn_record(session, report).await?;
         if let Some((app, account_id)) = rebuild {
             let rebuild_needed = local_close
                 && remote_close
@@ -675,17 +681,17 @@ async fn write_next_turn(
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<(DeviceSyncRecordKind, bool), DeviceSyncNetworkError> {
-    let (record, close) = next_turn_record(session, report)?;
+    let (record, close) = next_turn_record(session, report).await?;
     let kind = record.record_kind;
     write_record(stream, &record, limits, report).await?;
     Ok((kind, close))
 }
 
-fn next_turn_record(
+async fn next_turn_record(
     session: &mut ActiveSyncSession<'_>,
     report: &mut DeviceSyncReport,
 ) -> Result<(DeviceSyncRecord, bool), DeviceSyncNetworkError> {
-    let (record, close) = match session.next_message()? {
+    let (record, close) = match session.next_message().await? {
         Some(message) => {
             report.sent_messages = report.sent_messages.saturating_add(1);
             (DeviceSyncRecord::from_automerge_message(&message)?, false)
@@ -729,7 +735,9 @@ async fn receive_turn(
 ) -> Result<bool, DeviceSyncNetworkError> {
     let record = read_record(stream, limits, report).await?;
     if record.record_kind == DeviceSyncRecordKind::AUTOMERGE_MESSAGE {
-        let applied_changes = session.receive_message(&record.decode_automerge_message()?)?;
+        let applied_changes = session
+            .receive_message(record.decode_automerge_message()?)
+            .await?;
         report.received_messages = report.received_messages.saturating_add(1);
         report.applied_changes = report.applied_changes.saturating_add(applied_changes);
         return Ok(false);
@@ -859,6 +867,7 @@ fn authority_session_error(error: &SyncAuthorityStateError) -> (DeviceSyncErrorC
 
 fn document_session_error(error: &DocumentSyncSessionError) -> (DeviceSyncErrorCode, &'static str) {
     match error {
+        DocumentSyncSessionError::CpuUnavailable => (DeviceSyncErrorCode::BUSY, "cpu_unavailable"),
         DocumentSyncSessionError::PeerStateChanged { .. } => {
             (DeviceSyncErrorCode::CONFLICT, "peer_state_changed")
         }
@@ -1095,6 +1104,7 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
 
 fn document_session_outcome(error: &DocumentSyncSessionError) -> LocalDiagnosticOutcome {
     match error {
+        DocumentSyncSessionError::CpuUnavailable => LocalDiagnosticOutcome::RateLimited,
         DocumentSyncSessionError::InvalidAutomergeMessage
         | DocumentSyncSessionError::UnsupportedAutomergeMessageVersion => {
             LocalDiagnosticOutcome::Malformed
@@ -1364,22 +1374,25 @@ enum ActiveSyncSession<'app> {
 }
 
 impl ActiveSyncSession<'_> {
-    fn next_message(
+    async fn next_message(
         &mut self,
     ) -> Result<Option<hub_core::device_sync::AutomergeSyncMessage>, DeviceSyncNetworkError> {
         match self {
-            Self::Account(session) => Ok(session.next_message()?),
+            Self::Account(session) => Ok(session.next_message_on_cpu().await?),
             Self::Relationship(session) => Ok(session.next_message()?),
         }
     }
 
-    fn receive_message(
+    async fn receive_message(
         &mut self,
-        incoming: &hub_core::device_sync::AutomergeSyncMessage,
+        incoming: hub_core::device_sync::AutomergeSyncMessage,
     ) -> Result<u32, DeviceSyncNetworkError> {
         match self {
-            Self::Account(session) => Ok(session.receive_message(incoming)?.applied_changes),
-            Self::Relationship(session) => Ok(session.receive_message(incoming)?),
+            Self::Account(session) => Ok(session
+                .receive_message_on_cpu(incoming)
+                .await?
+                .applied_changes),
+            Self::Relationship(session) => Ok(session.receive_message(&incoming)?),
         }
     }
 }
@@ -1447,6 +1460,7 @@ pub enum DeviceSyncErrorDetail {
     InvalidPeerState,
     SessionExpired,
     SessionTerminated,
+    CpuUnavailable,
     RegistryRejected,
     RegistryDescriptorMismatch,
     RegistryHeadsMismatch,
@@ -1484,6 +1498,7 @@ impl DeviceSyncErrorDetail {
             "document_owner_unavailable" => Self::DocumentOwnerUnavailable,
             "invalid_peer_state" => Self::InvalidPeerState,
             "session_expired" => Self::SessionExpired,
+            "cpu_unavailable" => Self::CpuUnavailable,
             "session_terminated" => Self::SessionTerminated,
             "registry_rejected" => Self::RegistryRejected,
             "registry_descriptor_mismatch" => Self::RegistryDescriptorMismatch,
@@ -1519,6 +1534,7 @@ impl DeviceSyncErrorDetail {
             Self::DocumentOwnerUnavailable => "relationship_document_owner_unavailable",
             Self::InvalidPeerState => "relationship_invalid_peer_state",
             Self::SessionExpired => "relationship_session_expired",
+            Self::CpuUnavailable => "relationship_cpu_unavailable",
             Self::SessionTerminated => "relationship_session_terminated",
             Self::RegistryRejected => "relationship_registry_rejected",
             Self::RegistryDescriptorMismatch => "relationship_registry_descriptor_mismatch",
@@ -1555,6 +1571,7 @@ impl DeviceSyncErrorDetail {
             Self::DocumentOwnerUnavailable => "remote_document_owner_unavailable",
             Self::InvalidPeerState => "remote_invalid_peer_state",
             Self::SessionExpired => "remote_session_expired",
+            Self::CpuUnavailable => "remote_cpu_unavailable",
             Self::SessionTerminated => "remote_session_terminated",
             Self::RegistryRejected => "remote_registry_rejected",
             Self::RegistryDescriptorMismatch => "remote_registry_descriptor_mismatch",

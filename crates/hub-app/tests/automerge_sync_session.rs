@@ -335,6 +335,264 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
 }
 
 #[cfg(feature = "scale-lab")]
+async fn r03_exchange_on_cpu(
+    left: &mut hub_app::sync::DocumentSyncSession<'_>,
+    right: &mut hub_app::sync::DocumentSyncSession<'_>,
+) {
+    for _ in 0..16 {
+        let a = left.next_message_on_cpu().await.unwrap();
+        if let Some(message) = a.as_ref() {
+            right.receive_message_on_cpu(message.clone()).await.unwrap();
+        }
+        let b = right.next_message_on_cpu().await.unwrap();
+        if let Some(message) = b.as_ref() {
+            left.receive_message_on_cpu(message.clone()).await.unwrap();
+        }
+        if a.is_none() && b.is_none() {
+            return;
+        }
+    }
+    panic!("worker-backed account sync did not converge");
+}
+
+#[cfg(feature = "scale-lab")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasured() {
+    use automerge::{ActorId, transaction::CommitOptions};
+    use std::{fmt::Write as _, sync::Arc, time::Instant};
+    let mut report = String::from(
+        "# Actual account CPU worker wall metrics\n\nAudio p95/p99: UNMEASURED. Scheduler-heartbeat lateness is a separate runtime metric, not an audio fixture. Worker wall time is not CPU time. Histories remain lawful empty changes plus actual signed operations; fork/save/actor-charge remain history-dependent.\n\n|changes|siblings|peak host jobs|samples|queue p95 us|queue p99 us|job p95 us|job p99 us|scheduler p95 us|scheduler p99 us|\n|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
+    for changes in [1_000usize, 10_000, 100_000] {
+        for siblings in [1usize, 4] {
+            let root = AccountMnemonic::import(MNEMONIC)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let account = root.account_id();
+            let devices: Vec<_> = (1..=siblings + 1)
+                .map(|n| Arc::new(device(n as u8)))
+                .collect();
+            let mut governance = Vec::new();
+            let mut frontier = Vec::new();
+            for (index, device) in devices.iter().enumerate() {
+                let authorization = root
+                    .authorize_device(
+                        device,
+                        r03_measurement_endpoint(11 + index as u8),
+                        MailboxInboxId::from_bytes([9; 32]),
+                        GovernanceRefs::new(frontier).unwrap(),
+                        index as u64,
+                    )
+                    .unwrap();
+                frontier = vec![authorization.unsigned.governance_op_id];
+                governance.push(authorization);
+            }
+            let manifest = validate_complete_governance(account, &governance)
+                .unwrap()
+                .reduction()
+                .manifest
+                .as_ref()
+                .unwrap()
+                .manifest_id;
+            let descriptor = account_core_descriptor(account);
+            let dirs: Vec<_> = (0..=siblings)
+                .map(|_| tempfile::tempdir().unwrap())
+                .collect();
+            let apps: Vec<_> = dirs
+                .iter()
+                .map(|dir| Arc::new(HubApp::open(Some(dir.path())).unwrap()))
+                .collect();
+            for app in &apps {
+                let mut heads = Vec::new();
+                for operation in &governance {
+                    heads = app.store().governance().append(operation, &heads).unwrap();
+                }
+                app.rebuild_account(
+                    account,
+                    std::slice::from_ref(&descriptor.body),
+                    &ExternalContactEvidenceCatalog::empty(),
+                )
+                .unwrap();
+            }
+            let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest);
+            devices[0].prove_locally_authored(&signed).unwrap();
+            let mut raw = AutoCommit::new();
+            raw.set_actor(ActorId::from(vec![1]));
+            raw.put(
+                ROOT,
+                operation_key(signed.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+            )
+            .unwrap();
+            raw.commit();
+            for _ in 1..changes {
+                raw.empty_change(CommitOptions::default());
+            }
+            let bytes = raw.save_nocompress();
+            assert!(bytes.len() <= 16 * 1024 * 1024);
+            let (oracle, heads) = hub_app::sync::SignedOpDocument::extract_saved(
+                descriptor.clone(),
+                &bytes,
+                DocumentLimits::production(),
+            )
+            .unwrap();
+            assert_eq!(oracle.change_count, changes);
+            let stored =
+                hub_store::DocumentDescriptor::new(account, descriptor.body.clone()).unwrap();
+            for app in &apps {
+                app.store()
+                    .documents()
+                    .compare_and_replace(&stored, None, &heads, &bytes)
+                    .unwrap();
+            }
+            // Setup is deliberately outside the heartbeat/worker measurement interval.
+            let mut pairs = Vec::new();
+            for index in 1..=siblings {
+                let left = r03_open_measurement_session(
+                    &apps[0],
+                    &devices[0],
+                    &devices[index],
+                    11 + index as u8,
+                    &descriptor,
+                    manifest,
+                );
+                let right = r03_open_measurement_session(
+                    &apps[index],
+                    &devices[index],
+                    &devices[0],
+                    11,
+                    &descriptor,
+                    manifest,
+                );
+                pairs.push((left, right));
+            }
+            // Material one-operation delta on each actual signed sibling. Updating
+            // remote snapshots after setup also exercises worker-side cold loading.
+            for index in 1..=siblings {
+                let operation =
+                    r03_signed_history_operation(&devices[index], &descriptor, manifest);
+                let mut delta = raw.fork();
+                delta
+                    .put(
+                        ROOT,
+                        operation_key(operation.unsigned.operation_id),
+                        ScalarValue::Bytes(encode_canonical_body(&operation).unwrap()),
+                    )
+                    .unwrap();
+                delta.commit();
+                let data = delta.save_nocompress();
+                let mut heads: Vec<_> = delta.get_heads().into_iter().map(|head| head.0).collect();
+                heads.sort();
+                let previous = apps[index]
+                    .store()
+                    .documents()
+                    .get(account, descriptor.document_id)
+                    .unwrap()
+                    .unwrap();
+                apps[index]
+                    .store()
+                    .documents()
+                    .compare_and_replace(&stored, Some(previous.revision), &heads, &data)
+                    .unwrap();
+            }
+            let stop = tokio_util::sync::CancellationToken::new();
+            let stopped = stop.clone();
+            let heartbeat = tokio::spawn(async move {
+                let mut samples = Vec::new();
+                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(2));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = stopped.cancelled() => return samples,
+                        scheduled = ticker.tick() => {
+                            if samples.len() == 1_024 { samples.remove(0); }
+                            samples.push(tokio::time::Instant::now().saturating_duration_since(scheduled).as_micros() as u64);
+                        }
+                    }
+                }
+            });
+            let started = Instant::now();
+            if siblings == 1 {
+                let (left, right) = &mut pairs[0];
+                r03_exchange_on_cpu(left, right).await;
+            } else {
+                let [a, b, c, d] = pairs.as_mut_slice() else {
+                    unreachable!()
+                };
+                tokio::join!(
+                    r03_exchange_on_cpu(&mut a.0, &mut a.1),
+                    r03_exchange_on_cpu(&mut b.0, &mut b.1),
+                    r03_exchange_on_cpu(&mut c.0, &mut c.1),
+                    r03_exchange_on_cpu(&mut d.0, &mut d.1)
+                );
+            }
+            let elapsed = started.elapsed();
+            stop.cancel();
+            let mut pulse = heartbeat.await.unwrap();
+            pulse.sort_unstable();
+            let at = |n| {
+                if pulse.is_empty() {
+                    0
+                } else {
+                    pulse[((pulse.len() - 1) * n) / 100]
+                }
+            };
+            let work = apps[0].document_cpu_lane_work();
+            assert!(work.peak_running <= 2);
+            assert!(work.queue_samples > 0);
+            let snapshot = apps[0]
+                .store()
+                .documents()
+                .get(account, descriptor.document_id)
+                .unwrap()
+                .unwrap();
+            let (cold, _) = hub_app::sync::SignedOpDocument::extract_saved(
+                descriptor.clone(),
+                &snapshot.bytes,
+                DocumentLimits::production(),
+            )
+            .unwrap();
+            assert_eq!(cold.change_count, changes + siblings);
+            assert_eq!(cold.operations.len(), siblings + 1);
+            assert!(
+                oracle
+                    .operations
+                    .iter()
+                    .all(|op| cold.operations.contains(op))
+            );
+            writeln!(
+                report,
+                "|{changes}|{siblings}|{}|{}|{}|{}|{}|{}|{}|{}|",
+                work.peak_running,
+                work.queue_samples,
+                work.queue_p95_us,
+                work.queue_p99_us,
+                work.run_p95_us,
+                work.run_p99_us,
+                at(95),
+                at(99)
+            )
+            .unwrap();
+            writeln!(
+                report,
+                "\nCase wall: {} us; scheduler samples: {}.\n",
+                elapsed.as_micros(),
+                pulse.len()
+            )
+            .unwrap();
+        }
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let path = target.join("scale-lab/r03-account-worker-wall.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &report).unwrap();
+    println!("{report}\nActual worker report: {}", path.display());
+}
+
+#[cfg(feature = "scale-lab")]
 fn r03_open_measurement_session<'a>(
     app: &'a HubApp,
     local: &DeviceKeyBundle,

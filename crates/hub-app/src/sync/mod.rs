@@ -5,6 +5,7 @@ pub(crate) mod account_core_target;
 mod authorization;
 mod cache;
 mod catch_up;
+pub(crate) mod cpu_lane;
 mod document;
 mod network;
 mod publication;
@@ -24,6 +25,8 @@ pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSy
 pub use cache::DocumentSchemaCacheWork;
 pub(crate) use cache::VerifiedDocumentCache;
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
+#[cfg(feature = "scale-lab")]
+pub use cpu_lane::DocumentCpuWork;
 pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     DocumentMetrics, ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,
