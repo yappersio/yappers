@@ -756,21 +756,20 @@ pub(crate) async fn send(
                 peer,
             )
             .map_err(|_| DmTypingError::Authority)?;
-            let now_ms = u64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| DmTypingError::Authority)?
-                    .as_millis(),
-            )
-            .map_err(|_| DmTypingError::Authority)?;
-            let destination = crate::delivery_retry::current_peer_destination(
-                &app_job,
-                identity.account_id(),
-                peer,
-                now_ms,
-                None,
-            )
-            .map_err(|_| DmTypingError::Authority)?;
+            // A typing notice never dials or learns a route. Delivery routing's
+            // failover resolver writes recency metadata even without a connection;
+            // freeze only the current authenticated stable endpoint read-only.
+            let authority = app_job
+                .store()
+                .peer_destinations()
+                .prepare_current(identity.account_id(), peer, None)
+                .map_err(|_| DmTypingError::Authority)?;
+            let destination = authority.stable_endpoint();
+            app_job
+                .store()
+                .peer_destinations()
+                .revalidate(&authority)
+                .map_err(|_| DmTypingError::Authority)?;
             validate_local(&app_job, epoch, binding, identity)?;
             crate::friend_packet_authoring::require_accepted_contact(
                 &app_job,
@@ -788,7 +787,11 @@ pub(crate) async fn send(
             {
                 return Ok(None);
             }
-            Ok(Some((destination.id, at)))
+            Ok(Some((
+                iroh::EndpointId::from_bytes(destination.as_bytes())
+                    .map_err(|_| DmTypingError::Authority)?,
+                at,
+            )))
         })
         .await
         .map_err(|_| DmTypingError::Closed)??;
