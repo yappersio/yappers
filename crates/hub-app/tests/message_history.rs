@@ -1651,7 +1651,9 @@ async fn reaction_wrong_payload_class_is_refused_before_receipt_or_archive_mutat
         )
         .unwrap()
         .receive_with_finalized_authority(live.peer(), wire, &evidence),
-        Err(hub_app::FriendPacketIngressError::UnsupportedFriendPacketContent)
+        Err(hub_app::FriendPacketIngressError::Outer(
+            hub_core::friend::FriendCarrierError::PacketRoleMismatch
+        ))
     ));
     assert!(
         fixture

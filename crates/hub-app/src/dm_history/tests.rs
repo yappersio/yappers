@@ -1532,15 +1532,14 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
             IrohEndpointId::from_bytes(*fixture.endpoints[1].id().as_bytes()),
         )
         .unwrap();
+    let outsider = AccountId::from_bytes([98; 32]);
+    assert_ne!(outsider, fixture.account);
+    assert_ne!(outsider, fixture.peer);
     let invalid = hub_core::dm_history::DmHistoryEntry::encode(
         next + 1,
         fixture.peer,
         &hub_core::dm_history::DecodedDmHistoryEntry::Reaction(copied_reaction(
-            target,
-            AccountId::from_bytes([99; 32]),
-            120,
-            4002,
-            true,
+            target, outsider, 120, 4002, true,
         )),
     )
     .unwrap();
