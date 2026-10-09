@@ -580,7 +580,9 @@ fn file_promotion_runs_without_holding_the_store_writer() {
             let (sent, received) = std::sync::mpsc::channel();
             let writer = Arc::clone(&store);
             std::thread::spawn(move || {
-                let reserved = writer.own_account_backup_versions().reserve(owner(), device(5));
+                let reserved = writer
+                    .own_account_backup_versions()
+                    .reserve(owner(), device(5));
                 let _ = sent.send(reserved);
             });
             received

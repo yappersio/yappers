@@ -366,10 +366,7 @@ fn schema_118_drops_the_old_index_unread_and_the_deferred_pass_builds_the_new_on
     let fresh = Store::open(Some(fresh_dir.path())).unwrap();
     assert_eq!(phase(&fresh), OwnerLocatorIndexPhase::Ready);
     assert_eq!(
-        fresh
-            .backfill_owner_locator_index(1)
-            .unwrap()
-            .visited_rows,
+        fresh.backfill_owner_locator_index(1).unwrap().visited_rows,
         0
     );
 }

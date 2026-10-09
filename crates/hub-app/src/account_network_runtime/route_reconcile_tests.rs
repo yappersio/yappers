@@ -1154,7 +1154,11 @@ fn unresolved_retries_back_off_from_two_seconds_to_five_minutes_and_start_over_o
             2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000
         ]
     );
-    assert_eq!(book.next_unresolved_retry(other), 2_000, "backoff is per peer");
+    assert_eq!(
+        book.next_unresolved_retry(other),
+        2_000,
+        "backoff is per peer"
+    );
     book.peer_changed(peer);
     assert_eq!(book.next_unresolved_retry(peer), 2_000);
 }
@@ -1197,7 +1201,9 @@ async fn ended_peers_that_cannot_retire_are_never_handed_to_retirement() {
     let stranger = AccountId::from_bytes([0x5a; 32]);
     runtime.route_reconcile.known.insert(stranger);
     runtime.route_reconcile.work = RouteWork::default();
-    fixture.app.notify_network_route_peer_changed(local, stranger);
+    fixture
+        .app
+        .notify_network_route_peer_changed(local, stranger);
     runtime.reconcile_routes().await.unwrap();
     assert_eq!(runtime.route_reconcile.work.contacts, 1);
     assert_eq!(runtime.route_reconcile.work.retirements, 0);

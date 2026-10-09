@@ -1625,7 +1625,10 @@ impl ScopedSpacePresence {
         let Some(room) = book.rooms.get(&room_id) else {
             return BTreeSet::new();
         };
-        let (first, last) = (DeviceId::from_bytes([0; 32]), DeviceId::from_bytes([u8::MAX; 32]));
+        let (first, last) = (
+            DeviceId::from_bytes([0; 32]),
+            DeviceId::from_bytes([u8::MAX; 32]),
+        );
         let mut result: BTreeSet<_> = accounts
             .iter()
             .copied()

@@ -1,5 +1,6 @@
 //! One cancellable owner of a durable pending restore; retries never create authority.
 use super::*;
+use hub_core::restore_locator::RESTORE_LOCATOR_LIFETIME_MS;
 use hub_core::{
     governance::GovernanceRefs, ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned,
     wire::WireVersion,
@@ -7,7 +8,6 @@ use hub_core::{
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{EndpointMode, IrohEndpoint, MailboxClient, RecoveryReadError};
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
-use hub_core::restore_locator::RESTORE_LOCATOR_LIFETIME_MS;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -639,7 +639,10 @@ async fn attempt(
                     relay_urls,
                 };
                 if let Ok(packet) = keys.root.root().sign_restore_locator_packet(&locator)
-                    && registry.publish_restore_locator(&packet, now()).await.is_ok()
+                    && registry
+                        .publish_restore_locator(&packet, now())
+                        .await
+                        .is_ok()
                 {
                     listen_until = Some(
                         tokio::time::Instant::now()

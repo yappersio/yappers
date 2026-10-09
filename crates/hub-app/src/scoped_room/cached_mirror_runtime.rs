@@ -455,12 +455,10 @@ impl CachedMirrorRuntime {
                             for pass in completed.values() {
                                 cleanup_pass(&app, pass).await;
                             }
-                            audit_disabled(&app, &task_book, &task_cancel, runtime_identity)
-                                .await;
+                            audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
                         }
                         if task_book.audit() {
-                            audit_disabled(&app, &task_book, &task_cancel, runtime_identity)
-                                .await;
+                            audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
                             task_book.changed(None);
                         }
                         continue;

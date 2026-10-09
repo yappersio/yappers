@@ -1060,7 +1060,10 @@ async fn abandoned_restore_returns_to_no_account_and_admits_other_words() {
     let AccountRestoreOutcome::Pending(status) = outcome else {
         panic!("other words stage their own restore");
     };
-    assert_eq!(status.account_id, other.derive_root_signing_key().unwrap().account_id());
+    assert_eq!(
+        status.account_id,
+        other.derive_root_signing_key().unwrap().account_id()
+    );
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     assert_eq!(
@@ -1079,10 +1082,8 @@ async fn app_password_reseal_is_refused_while_an_installed_restore_is_incomplete
     timeout(Duration::from_secs(180), async {
         let fixture = joined_friend_restore_fixture().await;
         let identity = fixture.restored.store().local_identity().unwrap().unwrap();
-        let key = hub_store::VaultKey::new(
-            identity.account_id(),
-            hub_crypto::VaultRecordKind::Device,
-        );
+        let key =
+            hub_store::VaultKey::new(identity.account_id(), hub_crypto::VaultRecordKind::Device);
         let sealed = || {
             fixture
                 .restored
@@ -1109,7 +1110,11 @@ async fn app_password_reseal_is_refused_while_an_installed_restore_is_incomplete
                 .await,
             Err(crate::AppPasswordError::RestorePending)
         ));
-        assert_eq!(sealed(), before, "the device vault keeps the journal's sealing");
+        assert_eq!(
+            sealed(),
+            before,
+            "the device vault keeps the journal's sealing"
+        );
         assert!(
             fixture.restored.abandon_account_restore().await.is_err(),
             "an installed restore cannot be abandoned"

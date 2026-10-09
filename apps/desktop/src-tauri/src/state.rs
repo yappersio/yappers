@@ -932,6 +932,7 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
         ProfileAuthoringError::Publication(_) => "publication",
         ProfileAuthoringError::Rebuild(_) => "rebuild",
         ProfileAuthoringError::Recovery(_) => "recovery",
+        ProfileAuthoringError::CoreAuthoring(_) => "core_authoring",
     };
     tracing::warn!(reason, "profile authoring failed");
     #[cfg(target_os = "android")]

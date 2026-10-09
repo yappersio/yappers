@@ -3188,14 +3188,27 @@ fn delivery_sweep_reads_replay_bindings_before_dropping_and_resumes_across_turns
         assert_eq!(cursor[0], 4);
         paused |= cursor.len() == 1 + 17 + super::repository::REPLAY_BINDING_KEY_BYTES;
     }
-    assert!(paused, "one sender's bindings are read across several turns");
+    assert!(
+        paused,
+        "one sender's bindings are read across several turns"
+    );
     let read = store.database().begin_read().unwrap();
     let inbox = read.open_table(schema::INBOX).unwrap();
     assert!(inbox.get(delivery_key(named).as_slice()).unwrap().is_some());
-    assert!(inbox.get(delivery_key(orphan).as_slice()).unwrap().is_none());
+    assert!(
+        inbox
+            .get(delivery_key(orphan).as_slice())
+            .unwrap()
+            .is_none()
+    );
     for packet in &packets {
         let delivery = packet.envelope().delivery_id;
-        assert!(inbox.get(delivery_key(delivery).as_slice()).unwrap().is_some());
+        assert!(
+            inbox
+                .get(delivery_key(delivery).as_slice())
+                .unwrap()
+                .is_some()
+        );
     }
     drop(inbox);
     drop(read);

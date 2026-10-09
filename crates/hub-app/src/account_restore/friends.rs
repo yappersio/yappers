@@ -176,7 +176,10 @@ fn source_refused(sources: &BTreeSet<IrohEndpointId>, source: IrohEndpointId) ->
 impl HubProtocolHandler for RendezvousHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
         let source = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
-        if source_refused(&self.sources.lock().unwrap_or_else(PoisonError::into_inner), source) {
+        if source_refused(
+            &self.sources.lock().unwrap_or_else(PoisonError::into_inner),
+            source,
+        ) {
             return Err(ProtocolAcceptError::from_err(std::io::Error::other(
                 "restore hint source limit",
             )));
@@ -264,7 +267,11 @@ impl ProbeSchedule {
     /// Admits one lookup of `peer` at `now_ms` and starts its cooldown;
     /// refused while that cooldown or the window's budget runs.
     fn admit(&mut self, peer: AccountId, now_ms: u64) -> bool {
-        if self.cooldowns.get(&peer).is_some_and(|until| *until > now_ms) {
+        if self
+            .cooldowns
+            .get(&peer)
+            .is_some_and(|until| *until > now_ms)
+        {
             return false;
         }
         if now_ms < self.window_start_ms || now_ms - self.window_start_ms >= PROBE_WINDOW_MS {
@@ -334,8 +341,7 @@ impl ProbeSchedule {
         if !fits {
             return Self::default();
         }
-        std::fs::read(&path)
-            .map_or_else(|_| Self::default(), |bytes| Self::decode(&bytes, now_ms))
+        std::fs::read(&path).map_or_else(|_| Self::default(), |bytes| Self::decode(&bytes, now_ms))
     }
 
     /// Replaces the file in one rename: a crash leaves the old or the new
@@ -512,7 +518,10 @@ mod tests {
         );
         schedule.store(directory.path()).unwrap();
         let mut restarted = ProbeSchedule::load(directory.path(), start + 2);
-        assert!(!restarted.admit(peer(1), start + 2), "a restart keeps the cooldown");
+        assert!(
+            !restarted.admit(peer(1), start + 2),
+            "a restart keeps the cooldown"
+        );
         assert!(restarted.admit(peer(2), start + 2));
         assert!(restarted.admit(peer(1), start + PROBE_COOLDOWN_MS));
     }
@@ -555,13 +564,19 @@ mod tests {
     #[test]
     fn an_unreadable_or_stretched_cooldown_file_is_tolerated() {
         let now_ms = 50_000_000;
-        assert_eq!(ProbeSchedule::decode(b"not a schedule", now_ms), ProbeSchedule::default());
+        assert_eq!(
+            ProbeSchedule::decode(b"not a schedule", now_ms),
+            ProbeSchedule::default()
+        );
         let mut stretched = PROBES_MAGIC.to_vec();
         stretched.extend_from_slice(peer(3).as_bytes());
         stretched.extend_from_slice(&u64::MAX.to_be_bytes());
         let mut torn = stretched.clone();
         torn.pop();
-        assert_eq!(ProbeSchedule::decode(&torn, now_ms), ProbeSchedule::default());
+        assert_eq!(
+            ProbeSchedule::decode(&torn, now_ms),
+            ProbeSchedule::default()
+        );
         let mut schedule = ProbeSchedule::decode(&stretched, now_ms);
         assert!(!schedule.admit(peer(3), now_ms + PROBE_COOLDOWN_MS - 1));
         assert!(

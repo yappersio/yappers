@@ -777,8 +777,7 @@ fn conversation_rows_for_target(
             .then(|| decode_pending(account, target, value.value()).ok())
             .flatten()
             .filter(|pending| key.value().ends_with(pending.source().as_bytes()));
-        let (Some(pending), true) = (pending, count < MAX_PENDING_CHANGES_PER_CONVERSATION)
-        else {
+        let (Some(pending), true) = (pending, count < MAX_PENDING_CHANGES_PER_CONVERSATION) else {
             return conversation_rows_by_order(table, account, peer, target);
         };
         if pending.peer_account_id() != peer {

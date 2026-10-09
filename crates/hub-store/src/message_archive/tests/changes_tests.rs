@@ -534,7 +534,16 @@ fn a_malformed_pending_row_is_quarantined_instead_of_blocking_its_dm() {
     let edits = [([0xC1; 16], 30_000, "kept"), ([0xC2; 16], 30_002, "lost")];
     for (delivery, edited_at_ms, text) in edits {
         assert_eq!(
-            incoming_edit(&store, &device, account, peer, target, delivery, edited_at_ms, text),
+            incoming_edit(
+                &store,
+                &device,
+                account,
+                peer,
+                target,
+                delivery,
+                edited_at_ms,
+                text
+            ),
             ChangeOutcome::Pending
         );
     }
@@ -576,7 +585,10 @@ fn a_malformed_pending_row_is_quarantined_instead_of_blocking_its_dm() {
         outcome,
         MessageArchiveInsertOutcome::Inserted { .. }
     ));
-    assert_eq!(shown(&store, &device, account, peer), vec!["kept".to_owned()]);
+    assert_eq!(
+        shown(&store, &device, account, peer),
+        vec!["kept".to_owned()]
+    );
     // The damaged row and its order twin moved to the quarantine, original bytes and all.
     let quarantine = table_rows(&store, schema::MESSAGE_ARCHIVE_QUARANTINE);
     assert_eq!(quarantine.len(), quarantined + 2);
@@ -610,7 +622,10 @@ fn a_target_crowded_by_other_conversations_reads_this_conversations_rows() {
     // Two other conversations put more rows under the target than one conversation may hold.
     let write = store.database().begin_write().unwrap();
     for (other, count) in [
-        (test_account(156), MAX_PENDING_CHANGES_PER_CONVERSATION as u64),
+        (
+            test_account(156),
+            MAX_PENDING_CHANGES_PER_CONVERSATION as u64,
+        ),
         (test_account(157), 8),
     ] {
         for index in 1..=count {

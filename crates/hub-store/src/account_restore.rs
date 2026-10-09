@@ -1162,7 +1162,8 @@ impl Store {
         }
         let account = pending.status.account_id;
         for kind in [VaultRecordKind::Device, VaultRecordKind::Root] {
-            self.vault().remove_unauthorized(crate::VaultKey::new(account, kind))?;
+            self.vault()
+                .remove_unauthorized(crate::VaultKey::new(account, kind))?;
         }
         #[cfg(test)]
         if FAIL_AFTER_ABANDON_VAULTS.with(|fail| fail.replace(false)) {
@@ -2623,7 +2624,12 @@ mod tests {
         let reopened = Store::open(Some(dir.path())).unwrap();
         let kept = reopened.pending_restore_material().unwrap().unwrap();
         assert_eq!(kept.nonce(), pending.nonce());
-        assert!(reopened.vault().contains_exact(pending.root_vault()).unwrap());
+        assert!(
+            reopened
+                .vault()
+                .contains_exact(pending.root_vault())
+                .unwrap()
+        );
         assert!(
             reopened
                 .vault()
@@ -2758,7 +2764,13 @@ mod tests {
             "nothing was installed: the journal keeps its own copy"
         );
         assert_eq!(
-            reopened.vault().load(key).unwrap().record().encode().unwrap(),
+            reopened
+                .vault()
+                .load(key)
+                .unwrap()
+                .record()
+                .encode()
+                .unwrap(),
             differing.encode().unwrap()
         );
         reopened.abandon_account_restore().unwrap();

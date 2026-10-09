@@ -87,8 +87,7 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction, fresh: bool) -
     // The cursor persists across opens: every publication staged while the cache is not being
     // cleared pins its receipt in the same writer, and clearing (phase 6) ends by walking the
     // publications again, so a reopen never restarts the walk.
-    repair_header(write)
-        .map_err(|_| StoreError::Corrupt("receipt retention cache initialization"))
+    repair_header(write).map_err(|_| StoreError::Corrupt("receipt retention cache initialization"))
 }
 fn phase(write: &redb::WriteTransaction) -> Result<u8, InboxStoreError> {
     let table = write
@@ -608,7 +607,10 @@ fn sweep_deliveries(
     const ROW: usize = 17;
     let mut examined = 0;
     let (mut previous, mut verifying) = if after.len() > ROW {
-        (None, Some((after[..ROW].to_vec(), Some(after[ROW..].to_vec()))))
+        (
+            None,
+            Some((after[..ROW].to_vec(), Some(after[ROW..].to_vec()))),
+        )
     } else {
         ((!after.is_empty()).then(|| after.to_vec()), None)
     };
@@ -618,7 +620,10 @@ fn sweep_deliveries(
             match unbound_delivery_scan(write, &row, bindings_after.as_deref(), budget)? {
                 BindingScan::Paused { last, scanned } => {
                     examined += scanned;
-                    return Ok(([&[4u8][..], row.as_slice(), last.as_slice()].concat(), examined));
+                    return Ok((
+                        [&[4u8][..], row.as_slice(), last.as_slice()].concat(),
+                        examined,
+                    ));
                 }
                 BindingScan::Finished { scanned } => {
                     examined += scanned;

@@ -1377,13 +1377,19 @@ mod tests {
 
     #[test]
     fn the_embedded_operator_route_is_the_bundled_file() {
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/operator/operator-mailbox.json");
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/operator/operator-mailbox.json"
+        );
         let bundled = std::fs::read(file).unwrap();
         assert_eq!(EMBEDDED_OPERATOR_MAILBOX, bundled.as_slice());
         let embedded = load_embedded_operator_mailbox(EndpointMode::Public).unwrap();
         let id = endpoint_id(&embedded);
         let route = MailboxRouteFile::decode(&bundled).unwrap();
-        assert_eq!(data_encoding::HEXLOWER.encode(id.as_bytes()), route.endpoint_id);
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(id.as_bytes()),
+            route.endpoint_id
+        );
         assert!(load_embedded_operator_mailbox(EndpointMode::LocalOnly).is_some());
     }
 
