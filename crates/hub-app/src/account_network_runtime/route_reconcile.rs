@@ -3,6 +3,13 @@ use super::*;
 use hub_core::{codec::encode_canonical_body, ids::DeliveryId};
 
 const POINT_BUDGET: usize = 8;
+/// An unresolved contact is tried again after 2 s, doubling with each attempt
+/// in a row that stays unresolved, up to 5 min; a change to the peer starts
+/// over.
+const UNRESOLVED_RETRY_FIRST_MS: u64 = 2_000;
+const UNRESOLVED_RETRY_MAX_MS: u64 = 300_000;
+/// Most relationship heads an ended pair retires with (as `retire_ended`).
+const MAX_RETIREMENT_HEADS: usize = 32;
 
 #[derive(Default)]
 struct RemovalScan {
@@ -25,6 +32,11 @@ pub(super) struct RouteReconcileBook {
     removal_scans: BTreeMap<AccountId, RemovalScan>,
     deadlines: BTreeSet<(u64, AccountId)>,
     peer_deadline: BTreeMap<AccountId, u64>,
+    /// The next retry wait of each peer whose route stays unresolved.
+    unresolved_backoff: BTreeMap<AccountId, u64>,
+    /// Ended peers whose retirement was tried and settled; tried again only
+    /// once the peer changes.
+    retirement_settled: BTreeSet<AccountId>,
     audit_after: Option<AccountId>,
     audit_active: bool,
     audit_again: bool,
@@ -37,6 +49,9 @@ pub(super) struct RouteReconcileBook {
     )>,
     #[cfg(test)]
     work: RouteWork,
+    /// Replaces the wall clock of a pass.
+    #[cfg(test)]
+    clock: Option<u64>,
 }
 
 #[cfg(test)]
@@ -47,6 +62,7 @@ struct RouteWork {
     builds: usize,
     checkpoint_bytes: usize,
     removal_rows: usize,
+    retirements: usize,
 }
 
 impl Drop for RouteReconcileBook {
@@ -141,6 +157,24 @@ impl RouteReconcileBook {
             self.deadlines.remove(&(old, peer));
         }
         self.deadlines.insert((at, peer));
+    }
+
+    /// The wait before `peer`'s next route attempt while it stays unresolved;
+    /// each call doubles the one after, up to [`UNRESOLVED_RETRY_MAX_MS`].
+    fn next_unresolved_retry(&mut self, peer: AccountId) -> u64 {
+        let next = self
+            .unresolved_backoff
+            .entry(peer)
+            .or_insert(UNRESOLVED_RETRY_FIRST_MS);
+        let wait = *next;
+        *next = wait.saturating_mul(2).min(UNRESOLVED_RETRY_MAX_MS);
+        wait
+    }
+
+    /// Forgets what `peer`'s earlier passes settled: it changed, or resolved.
+    fn peer_changed(&mut self, peer: AccountId) {
+        self.unresolved_backoff.remove(&peer);
+        self.retirement_settled.remove(&peer);
     }
 
     fn select(
@@ -370,6 +404,9 @@ async fn reconcile_inner(
             ..Default::default()
         });
     }
+    #[cfg(test)]
+    let now = runtime.route_reconcile.clock.map_or_else(now_ms, Ok)?;
+    #[cfg(not(test))]
     let now = now_ms()?;
     let (peers, _epoch) = runtime.route_reconcile.select(&runtime.app, local, now);
     let mut result = AccountNetworkReconcileReport {
@@ -390,6 +427,7 @@ async fn reconcile_inner(
             .deadline(peer, now.saturating_add(2000));
         if fresh {
             runtime.route_reconcile.removal_scans.remove(&peer);
+            runtime.route_reconcile.peer_changed(peer);
         }
         let contacts = projection.checkpoint().snapshot.id_body.contacts.as_slice();
         let contact = contacts
@@ -432,6 +470,9 @@ async fn reconcile_inner(
             now,
             &mut runtime.route_reconcile,
         )?;
+        if planned.3.unresolved_delivery_peers == 0 {
+            runtime.route_reconcile.unresolved_backoff.remove(&peer);
+        }
         if runtime.app.network_route_changes.peer_epoch(local, peer) != epoch
             || !runtime
                 .app
@@ -566,12 +607,16 @@ async fn reconcile_inner(
         );
         // Route installation/removal is complete and no book/close/registry
         // guard is held here. Only an ended known peer with a completed bounded
-        // pending-control scan can trigger private terminal retirement.
+        // pending-control scan can trigger private terminal retirement, once
+        // per change of the peer, and only when the current view shows it can
+        // retire at all: each attempt rebuilds the whole view.
         if !ordinary
             && !removal_only
             && contact.is_none_or(|contact| contact.state != ContactState::BLOCKED)
             && runtime.route_reconcile.known.contains(&peer)
             && !projection.retirements().contains_key(&peer)
+            && !runtime.route_reconcile.retirement_settled.contains(&peer)
+            && retirement_possible(&projection, local, peer, contact)
             && runtime.app.network_route_changes.peer_epoch(local, peer) == epoch
             && runtime
                 .app
@@ -582,10 +627,24 @@ async fn reconcile_inner(
                 .map_err(crate::RebuildAccountViewError::from)?
         {
             maintenance_peers.push(peer);
-            runtime
-                .app
-                .friend_private_decisions()
-                .retire_ended_best_effort(&runtime.server.signing_device(), peer, now);
+            #[cfg(test)]
+            {
+                runtime.route_reconcile.work.retirements += 1;
+            }
+            match runtime.app.friend_private_decisions().retire_ended(
+                &runtime.server.signing_device(),
+                peer,
+                now,
+            ) {
+                Ok(_) => {
+                    runtime.route_reconcile.retirement_settled.insert(peer);
+                }
+                Err(error) => tracing::debug!(
+                    ?error,
+                    ?peer,
+                    "relationship retirement deferred; signed history retained"
+                ),
+            }
         }
     }
     // Terminal maintenance may commit a source/document/flag and then fail
@@ -643,6 +702,36 @@ async fn reconcile_inner(
     }
     result.routes = runtime.route_report;
     Ok(result)
+}
+
+/// Whether `peer`'s ended relationship can retire by what `projection` shows:
+/// no contact or an ignored one, and between one and [`MAX_RETIREMENT_HEADS`]
+/// relationship heads -- what `retire_ended` checks on a rebuilt view.
+fn retirement_possible(
+    projection: &hub_viewbase::ValidatedAccountViewCheckpoint,
+    local: AccountId,
+    peer: AccountId,
+    contact: Option<&hub_core::view::ContactView>,
+) -> bool {
+    if contact.is_some_and(|contact| contact.state != ContactState::IGNORED) {
+        return false;
+    }
+    let mut heads = projection
+        .checkpoint()
+        .snapshot
+        .id_body
+        .relationship_heads
+        .as_slice()
+        .iter()
+        .filter(|head| {
+            (head.event_account == local && head.peer_account == peer)
+                || (head.event_account == peer && head.peer_account == local)
+        })
+        .map(|head| head.event_id)
+        .collect::<Vec<_>>();
+    heads.sort();
+    heads.dedup();
+    (1..=MAX_RETIREMENT_HEADS).contains(&heads.len())
 }
 
 type PointPlan = (
@@ -776,7 +865,8 @@ fn plan_peer(
                     &removals,
                     false,
                 )?;
-                book.deadline(peer, now.saturating_add(2000));
+                let wait = book.next_unresolved_retry(peer);
+                book.deadline(peer, now.saturating_add(wait));
                 (
                     routes.delivery.into_iter().next(),
                     routes.manifest_refresh,

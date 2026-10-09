@@ -102,21 +102,28 @@ impl Peer {
     }
 
     fn card(&self, epoch: u32, at: u64) -> HubCard {
-        let route = self
-            .device
-            .sign_device_route(DeviceRouteUnsigned {
-                version: WireVersion::new(),
-                account_id: self.root.account_id(),
-                device_id: self.device.device_id(),
-                device_generation: 1,
-                route_generation: u64::from(epoch),
-                issued_at_ms: at,
-                expires_at_ms: at + 600_000,
-                hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
-                direct_addresses: DeviceRouteDirectAddresses::new(vec![]).unwrap(),
-                relay_urls: RelayUrls::new(vec![]).unwrap(),
-            })
-            .unwrap();
+        self.card_with_route(epoch, Some(at))
+    }
+
+    /// A card whose signed device route was issued `at`, or one without a
+    /// route, which never expires.
+    fn card_with_route(&self, epoch: u32, at: Option<u64>) -> HubCard {
+        let route = at.map(|at| {
+            self.device
+                .sign_device_route(DeviceRouteUnsigned {
+                    version: WireVersion::new(),
+                    account_id: self.root.account_id(),
+                    device_id: self.device.device_id(),
+                    device_generation: 1,
+                    route_generation: u64::from(epoch),
+                    issued_at_ms: at,
+                    expires_at_ms: at + 600_000,
+                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    direct_addresses: DeviceRouteDirectAddresses::new(vec![]).unwrap(),
+                    relay_urls: RelayUrls::new(vec![]).unwrap(),
+                })
+                .unwrap()
+        });
         self.device
             .sign_hub_card(HubCardUnsigned {
                 version: WireVersion::new(),
@@ -126,7 +133,7 @@ impl Peer {
                 signer_device_generation: 1,
                 signer_public_key: self.device.signing_key().public_key(),
                 iroh_endpoint_id: self.endpoint,
-                route: Some(route),
+                route,
                 manifest_id: self.manifest.manifest_id,
                 manifest_generation: self.manifest.id_body.generation,
                 inline_manifest_proof: Some(
@@ -149,6 +156,8 @@ struct Fixture {
     device: Arc<DeviceKeyBundle>,
     peers: Vec<Peer>,
     root: RootSigningKey,
+    /// `grow` imports cards without a device route, so no route expires.
+    unrouted: bool,
 }
 impl Fixture {
     fn new() -> Self {
@@ -195,6 +204,7 @@ impl Fixture {
             device,
             peers: vec![],
             root,
+            unrouted: false,
         }
     }
 
@@ -207,8 +217,9 @@ impl Fixture {
             .unwrap();
         for index in self.peers.len()..count {
             let peer = Peer::new(index as u64);
+            let issued_at = (!self.unrouted).then(|| now_ms().unwrap());
             self.app
-                .import_hub_card(&peer.card(1, now_ms().unwrap()))
+                .import_hub_card(&peer.card_with_route(1, issued_at))
                 .unwrap();
             let request_id = FriendRequestId::from_bytes([1; 16]);
             let request_body = RelationshipContactRequested {
@@ -400,6 +411,9 @@ fn event(
 #[tokio::test]
 async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches_none() {
     let mut fixture = Fixture::new();
+    // Routes signed during the 64 pass could expire during the 512 pass's idle
+    // passes under load; this test measures point work, not expiry.
+    fixture.unrouted = true;
     let local = fixture.identity.account_id();
     let mut costs = Vec::new();
     for count in [64, 512] {
@@ -438,6 +452,10 @@ async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches
         assert_eq!(work.builds, 1);
         assert_eq!(work.checkpoint_bytes, 0);
         assert!(runtime.delivery_peers.contains(&target));
+        assert!(
+            runtime.route_reconcile.deadlines.is_empty(),
+            "nothing is due, so idle passes have nothing to select"
+        );
         for _ in 0..3 {
             runtime.reconcile_routes().await.unwrap();
         }
@@ -1120,4 +1138,80 @@ fn revoked_primary_history(peer: &Peer) -> Vec<hub_core::governance::RootGoverna
         replacement.device_id()
     );
     operations
+}
+
+#[test]
+fn unresolved_retries_back_off_from_two_seconds_to_five_minutes_and_start_over_on_change() {
+    let mut book = RouteReconcileBook::default();
+    let peer = AccountId::from_bytes([2; 32]);
+    let other = AccountId::from_bytes([3; 32]);
+    let waits = (0..10)
+        .map(|_| book.next_unresolved_retry(peer))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        waits,
+        [
+            2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000
+        ]
+    );
+    assert_eq!(book.next_unresolved_retry(other), 2_000, "backoff is per peer");
+    book.peer_changed(peer);
+    assert_eq!(book.next_unresolved_retry(peer), 2_000);
+}
+
+#[tokio::test]
+async fn a_signed_route_expiry_falls_due_by_the_pass_clock_not_wall_time() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    runtime.reconcile_routes().await.unwrap();
+    let expires = runtime
+        .route_reconcile
+        .peer_deadline
+        .get(&peer)
+        .copied()
+        .expect("the signed route's expiry is the peer's next deadline");
+    runtime.route_reconcile.work = RouteWork::default();
+    runtime.route_reconcile.clock = Some(expires - 1);
+    runtime.reconcile_routes().await.unwrap();
+    assert_eq!(runtime.route_reconcile.work.contacts, 0);
+    runtime.route_reconcile.clock = Some(expires);
+    // The expired route may not plan again; the point is that it is selected.
+    let _ = runtime.reconcile_routes().await;
+    assert_eq!(runtime.route_reconcile.work.contacts, 1);
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn ended_peers_that_cannot_retire_are_never_handed_to_retirement() {
+    let mut fixture = Fixture::new();
+    fixture.unrouted = true;
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    // Known from an earlier route, now with no contact and no relationship heads.
+    let stranger = AccountId::from_bytes([0x5a; 32]);
+    runtime.route_reconcile.known.insert(stranger);
+    runtime.route_reconcile.work = RouteWork::default();
+    fixture.app.notify_network_route_peer_changed(local, stranger);
+    runtime.reconcile_routes().await.unwrap();
+    assert_eq!(runtime.route_reconcile.work.contacts, 1);
+    assert_eq!(runtime.route_reconcile.work.retirements, 0);
+    assert_eq!(runtime.route_reconcile.work.checkpoint_bytes, 0);
+    // Neither does an audit over every known peer.
+    fixture.app.network_route_changes.unknown(local);
+    for _ in 0..8 {
+        runtime.reconcile_routes().await.unwrap();
+        if !runtime.route_reconcile.audit_active {
+            break;
+        }
+    }
+    assert!(!runtime.route_reconcile.audit_active);
+    assert_eq!(runtime.route_reconcile.work.retirements, 0);
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
 }
