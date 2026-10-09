@@ -33,6 +33,7 @@ import {
   scopedMembersKey,
 } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { landingChannel } from "../../features/scopedSpaces/spaceLanding";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import type { PortalFacts, PortalKind, PortalRequest } from "../../shared/theme/themePack";
@@ -353,9 +354,15 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
       const { navigate: go, pathname } = latest.current;
       if (isMobileRuntime()) {
         const accountId = currentAccountId();
-        if (accountId !== null) void go(target.channelId === undefined
-          ? buildSpaceRoute(target.spaceId) : buildSpaceChannelRoute(target.spaceId, target.channelId),
-        { state: productLocationState(accountId) });
+        if (accountId === null) return;
+        // The phone goes straight to the channel the Space opens on when its list is known, so
+        // the Space's own route (tabs, an empty stage) never paints in between.
+        const entry = scopedSpaceQueryStore.getState().entries[scopedChannelsKey(target.spaceId)];
+        const channelId = target.channelId
+          ?? (entry?.kind === "channels" ? landingChannel(target.spaceId, entry.channels) : null);
+        const route = channelId === null
+          ? buildSpaceRoute(target.spaceId) : buildSpaceChannelRoute(target.spaceId, channelId);
+        void go(route, { state: productLocationState(accountId) });
         return;
       }
       if (spaceIdOfPath(pathname) === target.spaceId) {

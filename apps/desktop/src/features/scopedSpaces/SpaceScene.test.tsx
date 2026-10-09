@@ -8,7 +8,8 @@ import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
-import { contextDuringMembersExit, landingChannel, rememberChannel, resolveScenePanel, SpaceScene, stepChannel, type HeldMembersPresentation, type MembersPresentationIdentity } from "./SpaceScene";
+import { contextDuringMembersExit, resolveScenePanel, SpaceScene, stepChannel, type HeldMembersPresentation, type MembersPresentationIdentity } from "./SpaceScene";
+import { landingChannel, rememberChannel } from "./spaceLanding";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { SceneActivity, ScenePresentation } from "./SceneActivity";
 

@@ -84,8 +84,13 @@ export function installMobileNativeMetrics(): () => void {
     const solid = paint(style.getPropertyValue("--mobile-header-surface").trim()) ?? paint(style.getPropertyValue("--hub-surface-chrome-solid").trim());
     const base = main ? paint(getComputedStyle(main).backgroundColor) ?? solid : solid;
     if (!base || base.alpha !== 1) return; // Wait for real theme chrome; never send an invalid/fabricated colour.
-    const status = opaque((header ? paint(getComputedStyle(header).backgroundColor) : null) ?? solid ?? base, base);
-    const navigation = opaque((nav ? paint(getComputedStyle(nav).backgroundColor) : null) ?? paint(style.getPropertyValue("--mobile-navigation-surface").trim()) ?? base, base);
+    // Before the shell (onboarding, the lock screen) the pre-product strip is the top chrome and
+    // the look's window colour runs to the bottom edge.
+    const strip = main ? null : document.querySelector<HTMLElement>('[data-part="window-strip"][data-pre-product]');
+    const top = header ?? strip;
+    const bottom = main ? paint(style.getPropertyValue("--mobile-navigation-surface").trim()) : paint(style.getPropertyValue("--hub-bg-window").trim());
+    const status = opaque((top ? paint(getComputedStyle(top).backgroundColor) : null) ?? solid ?? base, base);
+    const navigation = opaque((nav ? paint(getComputedStyle(nav).backgroundColor) : null) ?? bottom ?? base, base);
     const light = (value: Paint) => value.rgb[0]! * .2126 + value.rgb[1]! * .7152 + value.rgb[2]! * .0722 > 140;
     native?.bars(hexPaint(status), hexPaint(navigation), light(status), light(navigation));
     native?.language?.(root.lang);

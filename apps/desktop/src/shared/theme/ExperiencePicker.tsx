@@ -31,6 +31,7 @@ import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../platform/mobileRuntime";
+import { MobilePreviewArt } from "../../mobile/MobilePreviewArt";
 import type { PickerChoice } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument, type AppearanceState } from "../../state/appearance/appearanceStore";
 import { HubSelect, type SelectOption } from "../ui/overlay/HubSelect";
@@ -148,7 +149,9 @@ export function ExperiencePickerView({
   const { messages } = useI18n();
   const copy = messages.appearance;
   const mobile = isMobileRuntime();
-  const PreviewArt = useDecor("PreviewArt");
+  const windowArt = useDecor("PreviewArt");
+  // A phone shows each look as a phone, never as a desktop window.
+  const PreviewArt = mobile ? MobilePreviewArt : windowArt;
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const warmed = useRef<ExperienceId | null>(null);
