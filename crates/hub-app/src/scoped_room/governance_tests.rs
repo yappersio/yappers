@@ -1967,32 +1967,16 @@ fn mirror_cold_load_never_blesses_skipped_authority_evidence_after_restart() {
         let operations = author(&owner, room, &[role(7)], 2_000);
         let id = operations[0].unsigned.operation_id;
         owner.app.store().begin_mirror_epoch(room, 0, true).unwrap();
-        let write = owner.app.store().database().begin_write().unwrap();
-        if missing_original {
-            let scope =
-                hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room)).unwrap();
-            let mut key = [0; 64];
-            key[..32].copy_from_slice(scope.as_bytes());
-            key[32..].copy_from_slice(id.as_bytes());
-            let table =
-                redb::TableDefinition::<&[u8], &[u8]>::new("room_scoped_durable_operations");
-            write
-                .open_table(table)
-                .unwrap()
-                .remove(key.as_slice())
-                .unwrap();
-        } else {
-            let table = redb::TableDefinition::<&[u8], &[u8]>::new("room_scoped_gov_records");
-            write
-                .open_table(table)
-                .unwrap()
-                .insert(
-                    gov_records_key(room, id).as_slice(),
-                    b"malformed-authority-row".as_slice(),
-                )
-                .unwrap();
+        if !missing_original {
+            let mut damage = hub_store::RoomScopedIndexDelta::for_room(room);
+            damage.put(
+                RoomScopedIndexTable::GovRecords,
+                &gov_records_key(room, id),
+                b"malformed-authority-row",
+            );
+            owner.app.store().commit_room_scoped_index(&damage).unwrap();
         }
-        write.commit().unwrap();
+        let path = owner.app.store().database_path();
         let TestAccount {
             _dir,
             app,
@@ -2000,6 +1984,26 @@ fn mirror_cold_load_never_blesses_skipped_authority_evidence_after_restart() {
             unlocked,
         } = owner;
         drop(app);
+        if missing_original {
+            let database = redb::Database::open(path).unwrap();
+            let write = database.begin_write().unwrap();
+            let scope =
+                hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room)).unwrap();
+            let mut key = [0; 64];
+            key[..32].copy_from_slice(scope.as_bytes());
+            key[32..].copy_from_slice(id.as_bytes());
+            {
+                let table =
+                    redb::TableDefinition::<&[u8], &[u8]>::new("room_scoped_durable_operations");
+                write
+                    .open_table(table)
+                    .unwrap()
+                    .remove(key.as_slice())
+                    .unwrap();
+            }
+            write.commit().unwrap();
+            drop(database);
+        }
         let app = Arc::new(HubApp::open(Some(_dir.path())).unwrap());
         let owner = TestAccount {
             _dir,
