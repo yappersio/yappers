@@ -1199,9 +1199,8 @@ impl GovernanceState {
         &self,
         after: Option<RoomChannelId>,
     ) -> impl Iterator<Item = (RoomChannelId, &ScopedSpaceChannel)> + '_ {
-        let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
         self.channels
-            .range((start, std::ops::Bound::Unbounded))
+            .range_after(after)
             .map(|(id, channel)| (*id, channel))
     }
 
