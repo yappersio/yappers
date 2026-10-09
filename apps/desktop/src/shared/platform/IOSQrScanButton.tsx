@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { classifyScannedQr, type QrScanKind } from "../../mobile/qrScanModel";
 import { HubButton } from "../ui/primitive/HubButton";
 import { requestAndroidNative } from "./androidNative";
+import { isIosRuntime } from "./iosRuntime";
 
 let sequence = 0;
 interface ScanReply { text: string | null; cancelled: boolean; error: string | null; }
@@ -27,7 +28,7 @@ export function IOSQrScanButton({ kind, targetKey, disabled = false, onValue }: 
       if (id !== null) void requestAndroidNative("qr.cancel", { operationId: id }).catch(() => undefined);
     };
   }, [targetKey, kind]);
-  if (!/iPhone|iPad|iPod/iu.test(globalThis.navigator?.userAgent ?? "")) return null;
+  if (!isIosRuntime()) return null;
 
   async function scan() {
     if (disabled || pending.current !== null) return;

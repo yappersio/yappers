@@ -2,14 +2,14 @@ import type { ExpectedAttachmentMetadata } from "../files/attachmentSafety";
 import { attachmentAccountIsCurrent } from "../ui/viewer/attachmentActions";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { requestAndroidNative } from "./androidNative";
+import { isIosRuntime } from "./iosRuntime";
 import {
   androidAttachmentRuntime as isAndroid,
   saveAndroidExport as saveOnAndroid,
   viewAndroidExport as viewOnAndroid,
 } from "../../mobile/androidAttachmentActions";
 
-function isIOS(): boolean { return /iPhone|iPad|iPod/iu.test(globalThis.navigator?.userAgent ?? ""); }
-export function mobileAttachmentRuntime(): boolean { return isAndroid() || isIOS(); }
+export function mobileAttachmentRuntime(): boolean { return isAndroid() || isIosRuntime(); }
 
 type ExportReceipt = { destination: string };
 type NativeSave = { destination: string | null; requestId?: string | null };
@@ -26,7 +26,7 @@ async function discard(requestId?: string | null, path?: string) {
 /** The iOS share sheet opens after the authenticated Rust export creates a private cache file. */
 export async function saveMobileExport<T extends ExportReceipt>(exportFile: () => Promise<T | null>, expected: ExpectedAttachmentMetadata,
   isCurrent: () => boolean = () => true): Promise<T | null> {
-  if (!isIOS()) return saveOnAndroid(exportFile, expected, isCurrent);
+  if (!isIosRuntime()) return saveOnAndroid(exportFile, expected, isCurrent);
   const current = currentTarget(isCurrent);
   if (!current()) throw changed();
   const prepared = await requestAndroidNative<NativeSave>("files.save", { prepareOnly: true, suggestedName: expected.fileName, mime: expected.mediaType });
@@ -45,7 +45,7 @@ export async function saveMobileExport<T extends ExportReceipt>(exportFile: () =
 
 export async function viewMobileExport(exportFile: () => Promise<ExportReceipt | null>, expected: ExpectedAttachmentMetadata,
   isCurrent: () => boolean): Promise<void> {
-  if (!isIOS()) return viewOnAndroid(exportFile, expected, isCurrent);
+  if (!isIosRuntime()) return viewOnAndroid(exportFile, expected, isCurrent);
   const current = currentTarget(isCurrent);
   if (!current()) throw changed();
   const staged = await exportFile();
