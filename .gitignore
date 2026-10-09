@@ -29,6 +29,8 @@ src-tauri/target/
 !/apps/desktop/src-tauri/gen/android/**
 /apps/desktop/src-tauri/gen/android/.gradle/
 /apps/desktop/src-tauri/gen/android/local.properties
+!/apps/desktop/src-tauri/gen/apple/
+!/apps/desktop/src-tauri/gen/apple/**
 
 # Editors and operating systems
 .idea/

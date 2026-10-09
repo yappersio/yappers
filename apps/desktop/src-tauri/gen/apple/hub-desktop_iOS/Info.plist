@@ -19,13 +19,13 @@
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
-			<key>CFBundleURLName</key>
-			<string>io.yappers.app</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>iroh-hub</string>
 				<string>hubjoin1</string>
 			</array>
+			<key>CFBundleURLName</key>
+			<string>iroh-hub</string>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
@@ -64,5 +64,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Yappers uses your microphone for voice calls.</string>
 </dict>
 </plist>

@@ -81,6 +81,10 @@ impl DesktopStartup {
             .clone();
         let resource_dir = self.resource_dir.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(target_os = "ios")]
+            if let Some(path) = data_dir.as_deref() {
+                prepare_ios_data_dir(path)?;
+            }
             let open = DesktopState::open_embedded(data_dir.as_deref(), resource_dir.as_deref());
             tauri::async_runtime::block_on(open).map_err(|error| {
                 let failure = DesktopStartupFailure::from_open_error(&error);
@@ -125,6 +129,26 @@ impl DesktopStartup {
         }
         self.set_failure(opened.as_ref().err().copied());
         opened
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn prepare_ios_data_dir(path: &Path) -> Result<(), DesktopStartupFailure> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    fs::create_dir_all(path).map_err(|error| {
+        tracing::error!(%error, directory = %path.display(), "iOS data directory could not be created");
+        DesktopStartupFailure::StoreIo
+    })?;
+    let path_c = CString::new(path.as_os_str().as_bytes()).map_err(|error| {
+        tracing::error!(%error, "iOS data directory path could not be encoded");
+        DesktopStartupFailure::StoreIo
+    })?;
+    if crate::ios_exclude_from_backup(path_c.as_ptr()) {
+        Ok(())
+    } else {
+        tracing::error!(directory = %path.display(), "iOS data directory backup exclusion failed");
+        Err(DesktopStartupFailure::StoreIo)
     }
 }
 

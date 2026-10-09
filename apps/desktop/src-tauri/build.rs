@@ -56,6 +56,15 @@ fn main() {
         features.join(",")
     );
     tauri_build::build();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        cc::Build::new()
+            .file(manifest_dir.join("src/ios_audio_bridge.m"))
+            .flag("-fobjc-arc")
+            .compile("ios_audio_bridge");
+        println!("cargo:rustc-link-lib=framework=AVFAudio");
+        println!("cargo:rustc-link-lib=framework=AudioToolbox");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     // T13 SS8: the native screen capture uses ScreenCaptureKit (macOS 12.3,
     // its picker 14), and a share's sound Core Audio's process taps (14.2),
     // both linked weakly so an older macOS still starts Hub, only without

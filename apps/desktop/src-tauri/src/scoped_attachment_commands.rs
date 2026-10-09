@@ -13,9 +13,11 @@ use tauri::{AppHandle, State};
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, DesktopStateError, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
+    DesktopState, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
+#[cfg(target_os = "android")]
+use crate::state::DesktopStateError;
 
 #[tauri::command]
 pub async fn scoped_send_attachments(
