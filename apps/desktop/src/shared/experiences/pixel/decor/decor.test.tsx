@@ -30,7 +30,7 @@ function render(element: ReactElement, locale: Locale = "en"): MarkupNode {
 
 describe("Pixel City's small decor", () => {
   it("names the product where the wordmark is not a link", () => {
-    expect(textContent(render(<Wordmark size="md" />))).toContain("Hub");
+    expect(textContent(render(<Wordmark size="md" />))).toContain("Yappers");
   });
 
   it("draws only the dither texture", () => {

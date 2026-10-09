@@ -1,4 +1,4 @@
-// The approved 16-grid bird in the existing Home slot; the product name stays Hub.
+// The approved 16-grid bird in the existing Home slot; the product name comes from the catalog.
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
