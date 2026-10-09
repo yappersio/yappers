@@ -13,6 +13,8 @@ use std::{
 };
 use tokio::io::AsyncWrite;
 
+use crate::resources::{SourceAddressBudget, selected_transport};
+
 use iroh_blobs::provider::{
     StreamPair,
     events::{ClientConnected, ConnectionClosed, EventSender, HasErrorCode},
@@ -29,6 +31,14 @@ const BLOB_PREAUTH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BLOB_PREAUTH_STREAMS: usize = 16;
 const MAX_BLOB_PREAUTH_PER_SOURCE: usize = 4;
 const MAX_BLOB_CONNECTIONS_PER_SOURCE: usize = 4;
+// Endpoint ids cost nothing to mint, so the per-endpoint budgets above sit
+// beside per-address ones (`SourceAddressBudget`: one direct /24 or /64, or
+// every relayed source together): one place holds at most half the pre-auth
+// streams, and at most a quarter of the connections (relayed: half).
+const MAX_BLOB_PREAUTH_PER_ADDRESS: usize = MAX_BLOB_PREAUTH_STREAMS / 2;
+const MAX_BLOB_PREAUTH_RELAYED: usize = MAX_BLOB_PREAUTH_STREAMS / 2;
+const MAX_BLOB_CONNECTIONS_PER_ADDRESS: usize = MAX_CONCURRENT_BLOB_CONNECTIONS / 4;
+const MAX_BLOB_CONNECTIONS_RELAYED: usize = MAX_CONCURRENT_BLOB_CONNECTIONS / 2;
 
 struct SourceBudget {
     connections: Arc<tokio::sync::Semaphore>,
@@ -200,6 +210,8 @@ pub struct BlobProtocol {
     connection_capacity: Arc<tokio::sync::Semaphore>,
     preauth_capacity: Arc<tokio::sync::Semaphore>,
     sources: Arc<Mutex<BTreeMap<iroh::EndpointId, Weak<SourceBudget>>>>,
+    address_connections: Arc<SourceAddressBudget>,
+    address_preauth: Arc<SourceAddressBudget>,
 }
 
 impl BlobProtocol {
@@ -218,6 +230,14 @@ impl BlobProtocol {
             connection_capacity,
             preauth_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_BLOB_PREAUTH_STREAMS)),
             sources: Arc::new(Mutex::new(BTreeMap::new())),
+            address_connections: SourceAddressBudget::new(
+                MAX_BLOB_CONNECTIONS_PER_ADDRESS,
+                MAX_BLOB_CONNECTIONS_RELAYED,
+            ),
+            address_preauth: SourceAddressBudget::new(
+                MAX_BLOB_PREAUTH_PER_ADDRESS,
+                MAX_BLOB_PREAUTH_RELAYED,
+            ),
         }
     }
 }
@@ -236,6 +256,13 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
         let Ok(_connection_capacity) = Arc::clone(&self.connection_capacity).try_acquire_owned()
         else {
             connection.close(1_u8.into(), b"blob connection capacity");
+            return Ok(());
+        };
+        // The address this connection arrived from, `None` while relayed; kept
+        // for its pre-auth streams too.
+        let direct_ip = selected_transport(&connection).direct_ip;
+        let Some(_address_connection) = self.address_connections.try_acquire(direct_ip) else {
+            connection.close(1_u8.into(), b"blob source address capacity");
             return Ok(());
         };
         let source_capacity = {
@@ -315,7 +342,8 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
             let (mut writer, mut reader) = pair;
             let preauth = Arc::clone(&self.preauth_capacity).try_acquire_owned();
             let source = Arc::clone(&source_capacity.preauth).try_acquire_owned();
-            let (Ok(preauth), Ok(source)) = (preauth, source) else {
+            let address = self.address_preauth.try_acquire(direct_ip);
+            let (Ok(preauth), Ok(source), Some(address)) = (preauth, source, address) else {
                 let _ = writer.reset(1_u8.into());
                 let _ = reader.stop(1_u8.into());
                 continue;
@@ -354,6 +382,7 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                         if matches!(result, Ok(Ok(()))) {
                             drop(preauth);
                             drop(source);
+                            drop(address);
                             let _ = tokio::time::timeout(MAX_BLOB_STREAM_DURATION, handler).await;
                         }
                     }
@@ -382,7 +411,31 @@ mod tests {
     use iroh_blobs::provider::events::{
         AbortReason, ConnectMode, EventMask, ProviderMessage, RequestMode, ThrottleMode,
     };
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, net::IpAddr};
+
+    #[test]
+    fn one_address_or_all_relayed_sources_leave_pre_auth_streams_for_others() {
+        let budget =
+            SourceAddressBudget::new(MAX_BLOB_PREAUTH_PER_ADDRESS, MAX_BLOB_PREAUTH_RELAYED);
+        let one_address = Some(IpAddr::from([198, 51, 100, 7]));
+        // However many endpoint ids it mints, one address gets only its share.
+        let from_one_address = (0..MAX_BLOB_PREAUTH_STREAMS)
+            .filter_map(|_| budget.try_acquire(one_address))
+            .collect::<Vec<_>>();
+        assert_eq!(from_one_address.len(), MAX_BLOB_PREAUTH_PER_ADDRESS);
+        assert!(from_one_address.len() < MAX_BLOB_PREAUTH_STREAMS);
+        let relayed = (0..MAX_BLOB_PREAUTH_STREAMS)
+            .filter_map(|_| budget.try_acquire(None))
+            .collect::<Vec<_>>();
+        assert_eq!(relayed.len(), MAX_BLOB_PREAUTH_RELAYED);
+        assert!(relayed.len() < MAX_BLOB_PREAUTH_STREAMS);
+        assert!(
+            budget
+                .try_acquire(Some(IpAddr::from([203, 0, 113, 7])))
+                .is_some(),
+            "a different address still gets pre-auth slots"
+        );
+    }
 
     #[tokio::test]
     async fn four_connections_of_incomplete_gets_leave_capacity_for_a_slow_authorized_get() {
