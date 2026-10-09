@@ -116,6 +116,10 @@ pub use parked_history::{ParkedHistoryCursor, ParkedHistoryPage, PreparedParkedH
 pub use parked_unknown::{
     MAX_PARKED_UNKNOWN_PER_PEER, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey,
 };
+mod room_scoped_history_window;
+pub use room_scoped_history_window::{
+    RoomScopedBackfillCursor, RoomScopedHistoryChoice, RoomScopedHistoryWindow,
+};
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::RoomScopedLaneFloor;
 mod room_scoped_room_origin;

@@ -63,9 +63,10 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-/// Schema115: additive measured governance-stub local codec; existing rows are
-/// read tolerantly and no source/history scan or pruning runs during migration.
-pub const CURRENT_SCHEMA_VERSION: u64 = 116;
+/// Schema117: local history-window and backfill-cursor tables, initially empty.
+/// Migration preserves all source, lane floors and existing local preferences.
+//117: RH2 local preferences/cursors; no source or floor authority changes.
+pub const CURRENT_SCHEMA_VERSION: u64 = 117;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -84,7 +85,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 41] = [
+static MIGRATIONS: [Migration; 42] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -523,6 +524,16 @@ static MIGRATIONS: [Migration; 41] = [
         removed_tables: &[],
         apply: crate::mirror_bookkeeping::initialize_interest_provenance_in_write,
     },
+    Migration {
+        from: 116,
+        added_tables: &["room_scoped_history_window", "room_scoped_backfill_cursors"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
+            write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -619,6 +630,15 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    open_schema_114_tables(write)?;
+    write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
+    write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
+    Ok(())
+}
+
+// The exact201 typed definitions shared by schemas114â€“116. Historical
+// cleanup repair must not create a future table while checking their types.
+fn open_schema_114_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PHYSICAL_OWNER_LOCATORS)?;
     write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
     write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
@@ -838,17 +858,13 @@ fn repair_missing_schema_114_cleanup(database: &redb::Database) -> StoreResult<(
     write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
     let mut repaired_names = expected.clone();
     repaired_names.insert(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP.name().to_owned());
-    let current_names = schema::TABLE_NAMES
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    if current_names == repaired_names {
-        // Metadata-only type checks of the other existing tables. At this
-        // exact table shape cleanup is the only table this call can create; any bad
-        // type rolls the entire repair back. Later schema tables must be
-        // created by their own migration, never by this historical repair.
-        open_current_tables(&write)?;
+    // This exact historical shape is independent of today's added tables.
+    // Typed validation must roll back auxiliary creation before any later
+    // migration can commit. No future117 table is opened by this repair.
+    if repaired_names != tables_before(index + 1) {
+        return Err(StoreError::TableSetMismatch);
     }
+    open_schema_114_tables(&write)?;
     #[cfg(test)]
     if FAIL_NEXT_MIGRATION.with(|fail| fail.replace(false)) {
         return Err(StoreError::Corrupt("injected auxiliary table repair fault"));
@@ -1105,7 +1121,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 201);
+        assert_eq!(after.0.len(), 203);
         assert_eq!(
             after.1,
             vec![(
@@ -1142,7 +1158,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 201);
+        assert_eq!(after.0.len(), 203);
         assert_eq!(
             after.1,
             vec![(

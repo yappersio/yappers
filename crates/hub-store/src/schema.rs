@@ -515,7 +515,12 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 201] = [
+pub(crate) const ROOM_SCOPED_HISTORY_WINDOW: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_history_window");
+pub(crate) const ROOM_SCOPED_BACKFILL_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_backfill_cursors");
+
+pub(crate) const TABLE_NAMES: [&str; 203] = [
     "message_archive_pending_cleanup",
     "physical_owner_locators",
     "mirror_room_progress",
@@ -717,6 +722,8 @@ pub(crate) const TABLE_NAMES: [&str; 201] = [
     "room_scoped_gov_stubs",
     "account_blocks",
     "room_scoped_lane_floors",
+    "room_scoped_history_window",
+    "room_scoped_backfill_cursors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
