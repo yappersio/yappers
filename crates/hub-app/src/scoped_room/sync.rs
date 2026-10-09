@@ -8620,8 +8620,8 @@ fn refill_bundle_headers(
     let local = app.scoped_rooms().local_account_id()?;
     let mut walked = 0;
     let mut exhausted = true;
-    for (channel, _) in state.channels_after(peer.bundle_scan_after) {
-        if walked == 64 || peer.bundle_headers.len() >= 32 {
+    for (channel, _) in state.channels_after(peer.bundle_scan_after).take(64) {
+        if peer.bundle_headers.len() >= 32 {
             exhausted = false;
             break;
         }
@@ -8665,7 +8665,9 @@ fn refill_bundle_headers(
         }
         peer.bundle_scan_after = Some(channel);
     }
-    peer.bundle_refill_due = if exhausted {
+    // A full bounded page needs another continuation even without looking at
+    // a 65th channel. One final empty seek is cheaper than skipping the tail.
+    peer.bundle_refill_due = if exhausted && walked < 64 {
         None
     } else {
         Some(now + Duration::from_millis(1))
