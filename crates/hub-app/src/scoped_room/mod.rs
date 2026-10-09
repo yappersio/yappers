@@ -3640,6 +3640,36 @@ impl ScopedRoomUseCases {
         ))
     }
 
+    /// Held actor read uses this exact Arc on cache misses too. The bounded
+    /// prepared-grant helper is a separate prerequisite before Mirror activation.
+    fn resolve_channel_epoch_key_in_state(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_device: &DeviceKeyBundle,
+        epoch_id: ChannelKeyEpochId,
+        state: &Arc<GovernanceState>,
+    ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
+            return Ok(None);
+        };
+        if let Some(cached) = self
+            .app
+            .scoped_room_runtime
+            .cached_channel_epoch_key(epoch_id)
+        {
+            return Ok(Some(cached));
+        }
+        let Some(key) = self.open_sealed_epoch_key(room_id, local_device, state, &epoch)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.app
+                .scoped_room_runtime
+                .cache_channel_epoch_key(epoch_id, key),
+        ))
+    }
+
     /// `channel_id`'s current epoch id, from this device's own governance
     /// alone -- no device key material needed, since a `CHANNEL_KEY_EPOCH`
     /// announcement's id reads the same for every member regardless of who
@@ -4178,9 +4208,11 @@ impl ScopedRoomUseCases {
         };
         let mut occupancy =
             membership.map(|_| self.app.action_slots.space_commit(author_account_id));
-        self.app
+        let outcome = self
+            .app
             .store()
             .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?;
+        governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
             occupancy.committed(room_id, live);
         }

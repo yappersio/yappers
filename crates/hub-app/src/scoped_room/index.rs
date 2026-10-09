@@ -5493,7 +5493,20 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
     ) -> Result<Option<ResolvedMessage>, ScopedRoomError> {
-        let mut batch = IndexBatch::new(&self.app, room_id);
+        self.resolve_message_in_state(room_id, channel_id, create_operation_id, None)
+    }
+
+    pub(super) fn resolve_message_in_state(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        state: Option<Arc<GovernanceState>>,
+    ) -> Result<Option<ResolvedMessage>, ScopedRoomError> {
+        let mut batch = IndexBatch {
+            state,
+            ..IndexBatch::new(&self.app, room_id)
+        };
         let Some(create_row) = batch.content(create_operation_id)? else {
             return Ok(None);
         };

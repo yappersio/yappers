@@ -101,6 +101,8 @@ use crate::HubApp;
 /// One room's evaluator, and what its readers and writers share.
 pub(super) struct RoomGovernance {
     evaluator: GovernanceEvaluator,
+    // Only exact cold-load equality or a matching Store writer outcome advances this.
+    mirror_stamp: Option<hub_store::MirrorGovernanceStamp>,
     /// The clock the evaluator judges future dates against, which only
     /// ever moves forward.
     now_ms: u64,
@@ -293,6 +295,7 @@ struct Rejections {
 /// A room's lock, which every writer of the room -- an admission or a use
 /// case -- takes, paired with the room's governance: see [`RoomLock`].
 pub(super) struct RoomOwner {
+    room_id: RoomId,
     lock: Arc<Mutex<()>>,
     governance: Arc<Mutex<Option<RoomGovernance>>>,
 }
@@ -300,6 +303,7 @@ pub(super) struct RoomOwner {
 /// `room_id`'s lock `lock` paired with its governance.
 pub(super) fn room_owner(app: &HubApp, room_id: RoomId, lock: Arc<Mutex<()>>) -> RoomOwner {
     RoomOwner {
+        room_id,
         lock,
         governance: app.scoped_room_runtime.governances().slot(room_id),
     }
@@ -327,10 +331,98 @@ impl RoomOwner {
 
     fn held<'a>(&'a self, guard: MutexGuard<'a, ()>) -> RoomLock<'a> {
         RoomLock {
+            room_id: self.room_id,
             governance: &self.governance,
             _guard: guard,
         }
     }
+}
+
+/// Pure actor/Store parity capsule. No ACL, GET or custody authority is inferred.
+pub(super) struct MirrorActorRead {
+    state: Arc<GovernanceState>,
+    source: hub_store::MirrorCustodySourceSnapshot,
+}
+impl MirrorActorRead {
+    pub(super) fn state(&self) -> &Arc<GovernanceState> {
+        &self.state
+    }
+    pub(super) fn source(&self) -> &hub_store::MirrorCustodySourceSnapshot {
+        &self.source
+    }
+}
+fn mirror_owner_matches(app: &HubApp, held: &RoomLock<'_>, room: RoomId) -> bool {
+    let slot = app.scoped_room_runtime.governances().slot(room);
+    held.room_id == room && std::ptr::eq(held.governance, Arc::as_ptr(&slot))
+}
+
+/// Explicit cold preparation only, called on a blocking background path.
+/// A cache loaded before fence bootstrap cannot be silently stamped current.
+/// This can reload history once; ordinary proof lookups never reload a stale cache.
+pub(super) fn prepare_mirror_actor_held(
+    app: &HubApp,
+    held: &RoomLock<'_>,
+) -> Result<bool, ScopedRoomError> {
+    if !mirror_owner_matches(app, held, held.room_id) {
+        return Ok(false);
+    }
+    let mut slot = held
+        .governance
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if slot
+        .as_ref()
+        .is_some_and(|actor| actor.uncommitted.is_some())
+    {
+        return Ok(false);
+    }
+    let actor = load(app, held.room_id)?;
+    let ready = actor.mirror_stamp.is_some();
+    *slot = Some(actor);
+    Ok(ready)
+}
+
+pub(super) fn mirror_actor_read_held(
+    app: &HubApp,
+    held: &RoomLock<'_>,
+    source: hub_store::MirrorCustodySourceSnapshot,
+) -> Result<Option<MirrorActorRead>, ScopedRoomError> {
+    let room = source.target().room_id;
+    if !mirror_owner_matches(app, held, room) {
+        return Ok(None);
+    }
+    let mut slot = held
+        .governance
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(actor) = slot.as_mut() else {
+        return Ok(None);
+    };
+    if actor.uncommitted.is_some() || actor.mirror_stamp != Some(source.governance_stamp()) {
+        return Ok(None);
+    }
+    Ok(Some(MirrorActorRead {
+        state: actor.state(),
+        source,
+    }))
+}
+
+/// ALL App commits, including content-only, update parity from exact writer
+/// before/after evidence. External/unwitnessed changes leave proof unavailable.
+pub(super) fn note_mirror_commit(
+    app: &HubApp,
+    room: RoomId,
+    outcome: &hub_store::RoomScopedAdmissionOutcome,
+) {
+    let slot = app.scoped_room_runtime.governances().slot(room);
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(actor) = guard.as_mut() else {
+        return;
+    };
+    actor.mirror_stamp = outcome
+        .mirror_governance_commit()
+        .filter(|commit| actor.mirror_stamp == Some(commit.before()))
+        .map(|commit| commit.after());
 }
 
 /// A writer's hold on its room. Let go of with changes to the room's
@@ -338,6 +430,7 @@ impl RoomOwner {
 /// a [`sign`] and its commit -- it drops the evaluator, so the next use
 /// reloads it from the store; the lock is released after.
 pub(super) struct RoomLock<'a> {
+    room_id: RoomId,
     governance: &'a Mutex<Option<RoomGovernance>>,
     _guard: MutexGuard<'a, ()>,
 }
@@ -523,19 +616,36 @@ fn stored_digests(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<BTreeMap<RoomOperationId, CheckpointDigest>, ScopedRoomError> {
+    let mut complete = true;
+    stored_digests_checked(app, room_id, &mut complete)
+}
+fn stored_digests_checked(
+    app: &HubApp,
+    room_id: RoomId,
+    complete: &mut bool,
+) -> Result<BTreeMap<RoomOperationId, CheckpointDigest>, ScopedRoomError> {
     let rows = app.store().room_scoped_index_range(
         Table::GovCheckpoints,
         &gov_checkpoints_key(room_id, RoomOperationId::from_bytes([0; 32])),
         &gov_checkpoints_key(room_id, RoomOperationId::from_bytes([u8::MAX; 32])),
         usize::MAX,
     )?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(key, value)| {
-            let operation_id = RoomOperationId::from_bytes(id_at(&key, 32)?);
-            Some((operation_id, CheckpointDigest::from_bytes(&value)?))
-        })
-        .collect())
+    let mut digests = BTreeMap::new();
+    for (key, value) in rows {
+        if key.len() != 64 {
+            *complete = false;
+        }
+        let Some(id) = id_at(&key, 32) else {
+            *complete = false;
+            continue;
+        };
+        let Some(digest) = CheckpointDigest::from_bytes(&value) else {
+            *complete = false;
+            continue;
+        };
+        digests.insert(RoomOperationId::from_bytes(id), digest);
+    }
+    Ok(digests)
 }
 
 /// The stubs of the records pruned from `scopes` (P-SPACE-CHECKPOINTS slice
@@ -544,6 +654,14 @@ fn stored_digests(
 fn stored_stubs(
     app: &HubApp,
     scopes: &BTreeSet<RoomScopeId>,
+) -> Result<BTreeMap<RoomOperationId, GovernanceStub>, ScopedRoomError> {
+    let mut complete = true;
+    stored_stubs_checked(app, scopes, &mut complete)
+}
+fn stored_stubs_checked(
+    app: &HubApp,
+    scopes: &BTreeSet<RoomScopeId>,
+    complete: &mut bool,
 ) -> Result<BTreeMap<RoomOperationId, GovernanceStub>, ScopedRoomError> {
     let mut stubs = BTreeMap::new();
     for scope_id in scopes {
@@ -554,17 +672,22 @@ fn stored_stubs(
             usize::MAX,
         )?;
         for (key, value) in rows {
+            if key.len() != 64 {
+                *complete = false;
+            }
             let Some(operation_id) = id_at(&key, 32).map(RoomOperationId::from_bytes) else {
+                *complete = false;
                 continue;
             };
             match GovernanceStub::from_bytes(&value) {
                 Some(stub) => {
                     stubs.insert(operation_id, stub);
                 }
-                None => tracing::warn!(
-                    operation = ?operation_id,
-                    "scoped governance: a stored stub is malformed"
-                ),
+                None => {
+                    *complete = false;
+                    tracing::warn!(operation = ?operation_id,
+                        "scoped governance: a stored stub is malformed");
+                }
             }
         }
     }
@@ -583,6 +706,8 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         .loads
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let store = app.store();
+    let mirror_before = store.mirror_governance_stamp(room_id).ok();
+    let mut mirror_complete = true;
     let rows = store.room_scoped_index_range(
         Table::GovRecords,
         &gov_records_key(room_id, RoomOperationId::from_bytes([0; 32])),
@@ -595,8 +720,13 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     let mut stored_acceptances = BTreeMap::new();
     let mut retained = BTreeSet::new();
     let mut space_checkpoints = BTreeSet::new();
+    let mut checkpoint_records = BTreeSet::new();
     for (key, value) in rows {
+        if key.len() != 64 || value.len() < 73 {
+            mirror_complete = false;
+        }
         let (Some(operation_id), Some(scope_id)) = (id_at(&key, 32), id_at(&value, 0)) else {
+            mirror_complete = false;
             tracing::warn!(
                 room = ?room_id,
                 "scoped governance: a stored record's row is malformed"
@@ -608,6 +738,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         let scope_id = RoomScopeId::from_bytes(scope_id);
         scopes.insert(scope_id);
         let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? else {
+            mirror_complete = false;
             tracing::warn!(
                 room = ?room_id,
                 operation = ?operation_id,
@@ -615,6 +746,14 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
             );
             continue;
         };
+        if value.get(72) == Some(&0)
+            && matches!(
+                decode_room_scoped_control_action(&operation),
+                Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
+            )
+        {
+            checkpoint_records.insert(operation_id);
+        }
         let derives_frontier = decode_room_scoped_control_action(&operation).is_ok_and(|action| {
             has_frontier(&action)
                 || matches!(
@@ -650,17 +789,21 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         }
         match GovernanceInput::from_operation(Arc::new(operation)) {
             Ok(input) => inputs.push(input),
-            Err(refusal) => tracing::warn!(
-                room = ?room_id,
-                operation = ?operation_id,
-                ?refusal,
-                "scoped governance: a stored record's header does not decode"
-            ),
+            Err(refusal) => {
+                mirror_complete = false;
+                tracing::warn!(
+                    room = ?room_id,operation = ?operation_id,?refusal,
+                    "scoped governance: a stored record's header does not decode"
+                );
+            }
         }
     }
     let now_ms = admission_now_ms(app)?;
     let mut evaluator = GovernanceEvaluator::new(room_id, now_ms);
-    let digests = stored_digests(app, room_id)?;
+    let digests = stored_digests_checked(app, room_id, &mut mirror_complete)?;
+    if !checkpoint_records.iter().all(|id| digests.contains_key(id)) {
+        mirror_complete = false;
+    }
     let checkpoint_members = digests
         .iter()
         .filter(|(id, _)| space_checkpoints.contains(*id))
@@ -668,7 +811,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         .max()
         .unwrap_or(0);
     evaluator.seed(frontiers, digests);
-    let stubs = stored_stubs(app, &scopes)?;
+    let stubs = stored_stubs_checked(app, &scopes, &mut mirror_complete)?;
     retained.extend(stubs.keys().copied());
     let mut counts = BTreeMap::new();
     let mut remaining = retained
@@ -716,7 +859,9 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     evaluator.seed_member_counts(counts, stored_acceptances);
     evaluator.seed_stubs(stubs);
     evaluator.insert(inputs);
+    let mirror_after = store.mirror_governance_stamp(room_id).ok();
     Ok(RoomGovernance {
+        mirror_stamp: mirror_before.filter(|stamp| mirror_complete && Some(*stamp) == mirror_after),
         evaluator,
         now_ms,
         #[cfg(test)]

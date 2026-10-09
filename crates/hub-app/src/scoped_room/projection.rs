@@ -1798,6 +1798,65 @@ impl ScopedRoomUseCases {
         Ok(Some(view))
     }
 
+    /// Inactive held-Arc data-read foundation, NOT an attachment authority or
+    /// custody proof. Caller must separately expand/corroborate all captured
+    /// authority rows and use bounded prepared grants before enabling Mirror.
+    /// No rebuilding, decrypt-worker entry, UI decoration or owner reacquisition.
+    pub(super) fn mirror_message_view_held(
+        &self,
+        device: &DeviceKeyBundle,
+        held: &governance::RoomLock<'_>,
+        actor: &governance::MirrorActorRead,
+    ) -> Result<Option<ScopedMessageView>, ScopedProjectionError> {
+        let source = actor.source();
+        let target = source.target();
+        let Some(current) = governance::mirror_actor_read_held(&self.app, held, source.clone())?
+        else {
+            return Ok(None);
+        };
+        if !Arc::ptr_eq(current.state(), actor.state())
+            || !index::index_ready(self.app.store(), target.room_id)
+        {
+            return Ok(None);
+        }
+        let local = self.local_account_id()?;
+        if local != target.local_account_id {
+            return Ok(None);
+        }
+        let state = actor.state();
+        if state.channel_lane_basis(target.channel_id, local).is_none() {
+            return Ok(None);
+        }
+        super::channel_settings::require_live_channel(state, target.channel_id)?;
+        let Some(history) = state.channel_history(local, target.channel_id) else {
+            return Ok(None);
+        };
+        let Some(message) = self.resolve_message_in_state(
+            target.room_id,
+            target.channel_id,
+            target.create_operation_id,
+            Some(Arc::clone(state)),
+        )?
+        else {
+            return Ok(None);
+        };
+        if !history.shows(message.create.unsigned.id_body.created_at_ms) {
+            return Ok(None);
+        }
+        let view = self.open_scoped_message_view_in_state(
+            device,
+            target.room_id,
+            target.channel_id,
+            &message,
+            None,
+            Some(state),
+        )?;
+        if !self.held_reader(state)?.shows(&view) {
+            return Ok(None);
+        }
+        Ok(Some(view))
+    }
+
     /// The local account id, read from the store's own identity once and
     /// remembered by the scoped room runtime after (ADR 0055 plan slice P3,
     /// `registry::ScopedRoomRuntime::local_account_id`): admission, its
@@ -1872,6 +1931,18 @@ impl ScopedRoomUseCases {
         message: &index::ResolvedMessage,
         delivery: Option<ScopedMessageDelivery>,
     ) -> Result<ScopedMessageView, ScopedProjectionError> {
+        self.open_scoped_message_view_in_state(device, room_id, channel_id, message, delivery, None)
+    }
+
+    fn open_scoped_message_view_in_state(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message: &index::ResolvedMessage,
+        delivery: Option<ScopedMessageDelivery>,
+        state: Option<&Arc<GovernanceState>>,
+    ) -> Result<ScopedMessageView, ScopedProjectionError> {
         let body = &message.create.unsigned.id_body;
         let create_operation_id = message.create.unsigned.operation_id;
         let publication =
@@ -1922,12 +1993,30 @@ impl ScopedRoomUseCases {
         let edited = current.unsigned.operation_id != create_operation_id;
         let current_publication =
             hub_core::channel_publication::decode_scoped_channel_publication(current)?;
-        let (content, reply_target) =
-            self.open_scoped_message_content(device, room_id, channel_id, &current_publication)?;
+        let (content, reply_target) = match state {
+            Some(state) => self.open_scoped_message_content_in_state(
+                device,
+                room_id,
+                channel_id,
+                &current_publication,
+                Some(state),
+            )?,
+            None => {
+                self.open_scoped_message_content(device, room_id, channel_id, &current_publication)?
+            }
+        };
         // Test round 1, T34: the Space's word filter masks the text, and may
         // hold this revision for review.
-        let (content, review) =
-            self.filter_message_content(room_id, channel_id, current, content)?;
+        let (content, review) = match state {
+            Some(state) => self.filter_message_content_in_state(
+                room_id,
+                channel_id,
+                current,
+                content,
+                Some(state),
+            )?,
+            None => self.filter_message_content(room_id, channel_id, current, content)?,
+        };
 
         Ok(ScopedMessageView {
             message_id,
@@ -1977,7 +2066,24 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         publication: &ChannelObjectPublication,
     ) -> Result<(ScopedMessageContent, Option<RoomOperationId>), ScopedProjectionError> {
-        let body = match self.open_message_body(device, room_id, channel_id, publication)? {
+        self.open_scoped_message_content_in_state(device, room_id, channel_id, publication, None)
+    }
+
+    fn open_scoped_message_content_in_state(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        publication: &ChannelObjectPublication,
+        state: Option<&Arc<GovernanceState>>,
+    ) -> Result<(ScopedMessageContent, Option<RoomOperationId>), ScopedProjectionError> {
+        let body = match self.open_message_body_in_state(
+            device,
+            room_id,
+            channel_id,
+            publication,
+            state,
+        )? {
             MessageBodyRead::Opened(body) => body,
             MessageBodyRead::ContentPending => {
                 return Ok((ScopedMessageContent::ContentPending, None));
@@ -2036,6 +2142,17 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         publication: &ChannelObjectPublication,
     ) -> Result<MessageBodyRead, ScopedRoomError> {
+        self.open_message_body_in_state(device, room_id, channel_id, publication, None)
+    }
+
+    fn open_message_body_in_state(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        publication: &ChannelObjectPublication,
+        state: Option<&Arc<GovernanceState>>,
+    ) -> Result<MessageBodyRead, ScopedRoomError> {
         if !matches!(
             publication.kind,
             ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED
@@ -2058,9 +2175,19 @@ impl ScopedRoomUseCases {
 
         // The epoch this object binds, whatever the channel's current one is
         // now (ADR 0055 plan slice S32).
-        let Some(epoch_key) =
-            self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
-        else {
+        let key = match state {
+            Some(state) => self.resolve_channel_epoch_key_in_state(
+                room_id,
+                channel_id,
+                device,
+                publication.epoch_id,
+                state,
+            )?,
+            None => {
+                self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
+            }
+        };
+        let Some(epoch_key) = key else {
             return Ok(MessageBodyRead::KeyPending);
         };
 
