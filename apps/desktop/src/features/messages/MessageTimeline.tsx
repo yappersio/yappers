@@ -960,7 +960,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
           </HubTooltip>
         ) : undefined}
         editing={editing}
-        actionsOpen={menu !== null}
+        actionsOpen={menu !== null || pickerOpen}
         reply={reply}
         own={own}
         time={time}
@@ -968,7 +968,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
         mentioned={!own && (body.mentionsReader || message.replyTo?.mentionsReader === true)}
         metaPlacement={metaPlacement}
         tick={delivery === undefined ? undefined : <DeliveryIndicator state={delivery.tick} />}
-        actionsOpen={pickerOpen}
         aria-busy={reactionBusy || undefined}
         reactions={<ScopedReactionBar reactions={visibleReactions} naming={reactionNaming}
           localReactorsSummary={localReactorsSummary}
