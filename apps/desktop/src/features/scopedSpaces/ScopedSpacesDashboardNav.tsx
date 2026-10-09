@@ -121,7 +121,11 @@ function DashboardSpaceNavRow({ accountId, space }: { accountId: string; space: 
   </li>;
 }
 
-/** Counts share the badge primitive; their text remains available to assistive technology. */
+/**
+ * Counts share the badge primitive; their text remains available to assistive technology. Only a
+ * confirmed mention shows: an incomplete count (a busy channel past the counting cap) adds "+" to
+ * one, and alone it would read as a mention that never happened.
+ */
 export function ScopedDashboardCounts({ unread, mentions, partial = false }: {
   unread: number | null; mentions: number | null; partial?: boolean | null;
 }) {
@@ -132,11 +136,11 @@ export function ScopedDashboardCounts({ unread, mentions, partial = false }: {
       value={scopedUnreadDisplay(unread, localeTag)} />
       <HubVisuallyHidden>{messages.scopedSpaces.unreadCount(scopedUnreadDisplay(unread, localeTag))}
       </HubVisuallyHidden></>}
-    {mentions !== null && (mentions > 0 || partial) && <><HubBadge kind="attention" tone="warning" size="sm"
-      value={mentions === 0 ? "@?" : `@${format.format(mentions)}${partial ? "+" : ""}`} />
-      <HubVisuallyHidden>{mentions > 0 ? (partial ?
+    {mentions !== null && mentions > 0 && <><HubBadge kind="attention" tone="warning" size="sm"
+      value={`@${format.format(mentions)}${partial ? "+" : ""}`} />
+      <HubVisuallyHidden>{partial ?
         messages.scopedSpaces.dashboardMentionsAtLeast(mentions,format.format(mentions)) :
-        messages.scopedSpaces.dashboardMentions(mentions,format.format(mentions))) : ""}
+        messages.scopedSpaces.dashboardMentions(mentions,format.format(mentions))}
         {partial && ` ${messages.scopedSpaces.dashboardMentionsPartial}`}</HubVisuallyHidden></>}
   </span>;
 }
@@ -155,7 +159,7 @@ export function ScopedDashboardChannelLink({ accountId, spaceId, spaceName, chan
     channel.mentionCount > 0 ? (channel.mentionsPartial ?
       messages.scopedSpaces.dashboardMentionsAtLeast(channel.mentionCount,numbers.format(channel.mentionCount)) :
       messages.scopedSpaces.dashboardMentions(channel.mentionCount,numbers.format(channel.mentionCount))) : null,
-    channel.mentionsPartial ? messages.scopedSpaces.dashboardMentionsPartial : null]
+    channel.mentionCount > 0 && channel.mentionsPartial ? messages.scopedSpaces.dashboardMentionsPartial : null]
     .filter(Boolean).join(", ");
   return <Link to={buildSpaceChannelRoute(spaceId, channel.channelId)} state={productLocationState(accountId)}
     {...anatomyProps("a", {

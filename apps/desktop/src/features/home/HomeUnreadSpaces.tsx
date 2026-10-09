@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { Link } from "react-router";
 
 import {
@@ -9,122 +9,19 @@ import {
 } from "../../app/router/routeDescriptors";
 import { placeOfSpace, useSpaceTravel } from "../../app/shell/spaceTravel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
-import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
-import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
-import {
-  SCOPED_SPACE_LIST_KEY,
-  SCOPED_SPACES_DASHBOARD_KEY,
-  scopedChannelsKey,
-} from "../scopedSpaces/scopedSpaceQueryRuntime";
-import { fetchScopedSpaceChannels } from "../scopedSpaces/scopedSpaceQueries";
-import {
-  scopedSpaceQueryStore,
-  useScopedSpaceQueries,
-  useScopedSpaceQuery,
-} from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedUnreadDisplay } from "../scopedSpaces/scopedSpaceViewModel";
-import { fetchScopedSpacesDashboard } from "../scopedSpaces/scopedSpacesDashboardQuery";
 import { HomeSpaceThumb } from "./HomeNav";
-import { deriveUnreadSpaces, type CachedChannelList, type UnreadSpace } from "./unreadSpaces";
+import type { UnreadSpace } from "./unreadSpaces";
 
 /** At most this many Spaces; "See all" opens the Spaces screen for the rest. */
 const MAX_UNREAD_SPACES = 5;
 /** Channels named on a row before "+N". */
 const NAMED_CHANNELS = 2;
-/**
- * How often at most Home asks again for the mentions and latest activity it shows. They come from
- * the Spaces dashboard, which walks every Space's members, so Home takes a snapshot when it shows
- * and then at most once per this interval while unread counts change, never per event burst.
- */
-const FACTS_REFRESH_MS = 30_000;
-
-const NO_SPACES: readonly ScopedSpaceSummary[] = [];
-const NO_DASHBOARDS: readonly ScopedSpaceDashboard[] = [];
-
-/** Live unread Spaces: current cached channel lists, with mentions and activity from a snapshot. */
-export function useUnreadSpaces(accountId: string): UnreadSpace[] {
-  const { localeTag } = useI18n();
-  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
-  const dashboardEntry = useScopedSpaceQuery(accountId, SCOPED_SPACES_DASHBOARD_KEY);
-  const live = accountId !== "" && listEntry?.kind === "spaceList";
-  const spaces = listEntry?.kind === "spaceList" ? listEntry.spaces : NO_SPACES;
-  const dashboards = dashboardEntry?.kind === "spacesDashboard" &&
-    (dashboardEntry.status === "ready" || dashboardEntry.status === "refreshing")
-    ? dashboardEntry.spaces : NO_DASHBOARDS;
-  const keys = useMemo(() => spaces.map((space) => scopedChannelsKey(space.spaceId)), [spaces]);
-  const entries = useScopedSpaceQueries(accountId, keys);
-  const rows = useMemo(() => {
-    const lists = new Map<string, CachedChannelList>();
-    spaces.forEach((space, index) => {
-      const entry = entries[index];
-      if (entry?.kind === "channels") {
-        lists.set(space.spaceId, { channels: entry.channels, categories: entry.categories });
-      }
-    });
-    const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
-    return deriveUnreadSpaces(spaces, lists, collator.compare, dashboards);
-  }, [dashboards, entries, localeTag, spaces]);
-  /** What the rows show unread; the snapshot is retaken only when this changes. */
-  const unread = useMemo(() => rows.map((row) => `${row.spaceId}:${
-    row.channels.map((channel) => `${channel.channelId}=${channel.unread}`).join(",")}`).join(";"), [rows]);
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
-  const unreadRef = useRef(unread);
-  unreadRef.current = unread;
-  const owns = () => live && scopedSpaceQueryStore.getState().accountId === accountId;
-
-  // A Space whose channels nothing fetched yet is fetched once; then its channels' own events keep
-  // its list current.
-  useEffect(() => {
-    if (!owns()) return;
-    spaces.forEach((space, index) => {
-      if (space.isMember && !space.archived && entries[index] === null) {
-        void fetchScopedSpaceChannels(scopedSpaceQueryStore, space.spaceId);
-      }
-    });
-  }, [accountId, live, spaces, entries]);
-  // A read, on any device, refreshes only the Space list: the Spaces still shown as unread ask
-  // again for their channels.
-  useEffect(() => {
-    if (!owns()) return;
-    for (const row of rowsRef.current) {
-      void fetchScopedSpaceChannels(scopedSpaceQueryStore, row.spaceId);
-    }
-  }, [accountId, live, spaces]);
-
-  // The facts snapshot: taken when Home shows, then at most once per FACTS_REFRESH_MS while
-  // unread counts change.
-  const facts = useRef<{ at: number; unread: string; timer: number | null }>({
-    at: 0, unread: "", timer: null,
-  });
-  useEffect(() => {
-    if (!owns()) return;
-    const state = facts.current;
-    state.at = performance.now();
-    state.unread = unread;
-    void fetchScopedSpacesDashboard(scopedSpaceQueryStore);
-    return () => {
-      if (state.timer !== null) window.clearTimeout(state.timer);
-      state.timer = null;
-    };
-  }, [accountId, live]);
-  useEffect(() => {
-    const state = facts.current;
-    if (!owns() || state.timer !== null || state.unread === unread) return;
-    state.timer = window.setTimeout(() => {
-      state.timer = null;
-      state.at = performance.now();
-      state.unread = unreadRef.current;
-      void fetchScopedSpacesDashboard(scopedSpaceQueryStore);
-    }, Math.max(0, state.at + FACTS_REFRESH_MS - performance.now()));
-  }, [accountId, live, unread]);
-  return rows;
-}
 
 /**
  * The unread Spaces at the bottom of "Needs attention" (owner 2026-09-29): each Space's icon or

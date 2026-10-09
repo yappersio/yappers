@@ -120,7 +120,7 @@ describe("Missing-local photo surfaces", () => {
     list(avatar);
     const html = render(<HomeUnreadSpaces accountId="account" rows={[{ spaceId: SPACE, name: "Family", avatar,
       total: 2, saturated: false, mentionCount: null, mentionsPartial: null, lastActivityMs: null,
-      channels: [{ channelId: "channel", name: "general", unread: 2 }] }]} />);
+      channels: [{ channelId: "channel", name: "general", unread: 2, mentions: 0 }] }]} />);
     expect(html).toContain("Family icon");
     expect(html).toContain('data-scope="avatar"');
   });

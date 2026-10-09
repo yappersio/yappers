@@ -142,7 +142,8 @@ describe("deriveUnreadSpaces", () => {
       new Map<string, CachedChannelList>([["a", { channels, categories: [] }]]), compare, facts);
     expect(rows(channel("general", 0))).toEqual([]);
     expect(rows(channel("general", 1))[0]).toMatchObject({ mentionCount: 1, mentionsPartial: false });
-    expect(rows(channel("general", 1), channel("new", 4))[0])
-      .toMatchObject({ total: 5, mentionCount: 1, mentionsPartial: true });
+    const [added] = rows(channel("general", 1), channel("new", 4));
+    expect(added).toMatchObject({ total: 5, mentionCount: 1, mentionsPartial: true });
+    expect(added.channels.map((item) => item.mentions)).toEqual([1, 0]);
   });
 });

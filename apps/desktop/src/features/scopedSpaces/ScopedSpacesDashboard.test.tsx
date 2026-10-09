@@ -135,15 +135,16 @@ describe("ScopedSpacesDashboard", () => {
     expect(byRole(html, "button", "Retry")).not.toBeNull();
   });
 
-  it("keeps zero-hit partial mentions visible and describes known partial hits as a lower bound", () => {
+  it("shows no mention badge without a confirmed hit and describes known partial hits as a lower bound", () => {
     for (const count of [0, 3]) {
       const html = render({ spaces: [space(SPACE, { mentionCount: count, mentionsPartial: true,
-        channels: [channel(GENERAL, "general", { unreadCount: count, mentionCount: count, mentionsPartial: true })] })] });
-      expect(textContent(parts(html, "card")[0])).toContain(count === 0 ? "@?" : "@3+");
+        channels: [channel(GENERAL, "general", { unreadCount: 100, mentionCount: count, mentionsPartial: true })] })] });
+      expect(textContent(parts(html, "card")[0])).not.toContain("@?");
+      if (count > 0) expect(textContent(parts(html, "card")[0])).toContain("@3+");
       expect(html).toContain("Some mentions may be missing.");
       expect(byRole(html, "list", "Unread and mentions")).not.toBeNull();
-      expect(html).not.toContain("You&#x27;re up to date");
       if (count > 0) expect(html).toContain("At least 3 mentions");
+      else expect(html).not.toContain("At least");
     }
   });
 

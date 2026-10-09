@@ -141,24 +141,6 @@ describe("ScopedSpacesDashboardNav: cross-Space attention and voice", () => {
 
 describe("ScopedSpacesDashboardNav: truth and localization", () => {
   it.each([
-    { locale: "en" as const, listTitle: "Unread and mentions", spaceListTitle: "Spaces by latest activity", noUnread: "You're up to date.",
-      accessibleName: "announcements in Alpha, Some mentions may be missing.", explanation: "Some mentions may be missing." },
-    { locale: "tr" as const, listTitle: "Okunmayanlar ve bahsetmeler", spaceListTitle: "Son etkinliğe göre Space'ler", noUnread: "Tüm mesajları okudun.",
-      accessibleName: "Alpha içindeki announcements, Bazı bahsetmeler görünmeyebilir.", explanation: "Bazı bahsetmeler görünmeyebilir." },
-  ])("$locale keeps a zero-hit partial mention scan visible as unknown attention", ({ locale, listTitle, spaceListTitle, noUnread, accessibleName, explanation }) => {
-    const pending = space(OLD_SPACE, "Alpha", { mentionsPartial: true,
-      channels: [channel(ANNOUNCEMENTS, "announcements", { mentionsPartial: true })] });
-    const html = render([pending], locale);
-    const channelLinks = parts(list(html, listTitle), "spaces-dashboard", "channel-link");
-    expect(channelLinks.map((link) => link.attrs.href)).toEqual([`/spaces/${OLD_SPACE}/channels/${ANNOUNCEMENTS}`]);
-    expect(byRole(html, "link", accessibleName)?.attrs.href).toBe(`/spaces/${OLD_SPACE}/channels/${ANNOUNCEMENTS}`);
-    expect(parts(channelLinks[0], "badge", "label").map(textContent)).toEqual(["@?"]);
-    expect(parts(list(html, spaceListTitle), "badge", "label").map(textContent)).toEqual(["@?"]);
-    expect(textContent(list(html, spaceListTitle))).toContain(explanation);
-    expect(textContent(parseMarkup(html))).not.toContain(noUnread);
-  });
-
-  it.each([
     { locale: "en" as const, listTitle: "Unread and mentions", spaceListTitle: "Spaces by latest activity", atLeast: "At least 2 mentions",
       accessibleName: "announcements in Alpha, 3 unread, At least 2 mentions, Some mentions may be missing." },
     { locale: "tr" as const, listTitle: "Okunmayanlar ve bahsetmeler", spaceListTitle: "Son etkinliğe göre Space'ler", atLeast: "En az 2 bahsetme",

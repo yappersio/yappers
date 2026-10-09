@@ -16,6 +16,8 @@ export interface UnreadChannel {
   channelId: string;
   name: string;
   unread: number;
+  /** The snapshot's mentions still standing in this channel; 0 without a snapshot. */
+  mentions: number;
 }
 
 export interface UnreadSpace {
@@ -57,7 +59,9 @@ export function deriveUnreadSpaces(
       groupScopedChannels(list.channels, list.categories).flatMap((group) => group.channels);
     const channels = orderedChannels
       .filter((channel) => channel.channelType === "text" && channel.unreadCount > 0)
-      .map((channel) => ({ channelId: channel.channelId, name: channel.name, unread: channel.unreadCount }));
+      .map((channel) => ({
+        channelId: channel.channelId, name: channel.name, unread: channel.unreadCount, mentions: 0,
+      }));
     if (channels.length === 0) continue;
     const mentions = dashboard === undefined ? null : currentMentions(dashboard, channels);
     rows.push({
@@ -87,13 +91,14 @@ export function deriveUnreadSpaces(
 }
 
 /**
- * The snapshot's mentions on the channels unread now: a channel read since counts none, one with
- * fewer unread messages at most that many, and one with newer messages than the snapshot saw (or
- * missing from it) may hold mentions it never counted, so the count is a floor then.
+ * The snapshot's mentions on the channels unread now, noted on each channel too: a channel read
+ * since counts none, one with fewer unread messages at most that many, and one with newer messages
+ * than the snapshot saw (or missing from it) may hold mentions it never counted, so the count is a
+ * floor then.
  */
 function currentMentions(
   dashboard: ScopedSpaceDashboard,
-  channels: readonly UnreadChannel[],
+  channels: UnreadChannel[],
 ): { count: number; partial: boolean } {
   const snapshot = new Map(dashboard.channels.map((channel) => [channel.channelId, channel]));
   let count = 0;
@@ -104,7 +109,8 @@ function currentMentions(
       partial = true;
       continue;
     }
-    count += Math.min(facts.mentionCount, channel.unread);
+    channel.mentions = Math.min(facts.mentionCount, channel.unread);
+    count += channel.mentions;
     partial ||= facts.mentionsPartial || channel.unread > facts.unreadCount;
   }
   return { count, partial };

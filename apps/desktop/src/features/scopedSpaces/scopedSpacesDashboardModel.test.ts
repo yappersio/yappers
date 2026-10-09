@@ -181,14 +181,14 @@ describe("recentScopedDashboardChannels", () => {
 });
 
 describe("deriveScopedDashboardChannelRows", () => {
-  it("retains a partial mention scan as attention even with zero known hits and preserves positive lower bounds", () => {
+  it("lists unread channels only, never a zero-hit partial scan, and preserves positive lower bounds", () => {
     const rows = deriveScopedDashboardChannelRows([row("a", { unreadCount: 3, mentionCount: 2, mentionsPartial: true, channels: [
       channel("complete-zero"),
       channel("partial-zero", { mentionsPartial: true }),
       channel("partial-hits", { unreadCount: 3, mentionCount: 2, mentionsPartial: true }),
     ] })]);
     expect(rows.unread.map((item) => [item.channel.channelId, item.channel.mentionCount, item.channel.mentionsPartial])).toEqual([
-      ["partial-hits", 2, true], ["partial-zero", 0, true],
+      ["partial-hits", 2, true],
     ]);
     expect(rows.voice).toEqual([]);
   });

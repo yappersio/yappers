@@ -125,7 +125,7 @@ export function deriveScopedDashboardChannelRows(
   const voice: ScopedDashboardVoiceRow[] = [];
   for (const space of spaces) {
     for (const channel of space.channels ?? []) {
-      if (channel.channelType === "text" && (channel.unreadCount > 0 || channel.mentionCount > 0 || channel.mentionsPartial)) {
+      if (channel.channelType === "text" && (channel.unreadCount > 0 || channel.mentionCount > 0)) {
         unread.push({ space, channel });
       } else if (channel.channelType === "voice" && channel.participants.length > 0) {
         voice.push({ space, channel, participants: channel.participants });

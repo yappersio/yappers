@@ -16,8 +16,9 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubScrollArea } from "../../shared/ui/overlay/HubScrollArea";
 import type { HomeAttention as HomeAttentionItem } from "./homeModel";
 import { HomePanel, HomePanelHeader } from "./HomePanel";
-import { HomeUnreadSpaces, useUnreadSpaces } from "./HomeUnreadSpaces";
+import { HomeUnreadSpaces } from "./HomeUnreadSpaces";
 import { HomeVoiceCard } from "./HomeVoiceCard";
+import { useUnreadSpaces } from "./useUnreadSpaces";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 
 /**
@@ -40,7 +41,7 @@ export function HomeAttention({
   const text = messages.home;
   const shown = items.filter((item) => item.kind !== "refreshing");
   const inVoice = useScopedVoiceStore((state) => state.voice?.channel != null);
-  const unread = useUnreadSpaces(accountId);
+  const unread = useUnreadSpaces(accountId).rows;
   const calm = shown.length === 0 && unread.length === 0 && !inVoice;
   const splitHeadings = unread.length > 0 && (inVoice || shown.length > 0);
   const attentionBadge = shown.length > 0
