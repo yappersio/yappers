@@ -1136,7 +1136,29 @@ impl Run<'_> {
                     break;
                 }
                 if Instant::now() >= until {
-                    return Err(LabError::new("nonempty graft probe received no verdict"));
+                    let relevant: Vec<_> = probe_records
+                        .iter()
+                        .filter(|event| match event {
+                            LabCounterEvent::GraftSent {
+                                operation: found, ..
+                            }
+                            | LabCounterEvent::GraftAnswerAdmitted {
+                                operation: found, ..
+                            } => *found == operation,
+                            LabCounterEvent::GraftAnswered {
+                                operation: found, ..
+                            }
+                            | LabCounterEvent::GraftLost {
+                                operation: found, ..
+                            } => *found == Some(operation),
+                            _ => false,
+                        })
+                        .rev()
+                        .take(16)
+                        .collect();
+                    return Err(LabError::new(format!(
+                        "nonempty graft probe received no verdict; bounded actual trace: {relevant:?}"
+                    )));
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
