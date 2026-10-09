@@ -481,6 +481,36 @@ fn sweep(
     }
     Ok((removed, degraded))
 }
+/// Whether `account` has nothing to clean: its last discovery pass finished
+/// and no target job waits. A manager that does not decode is not idle, so
+/// the writer reports it.
+fn idle(
+    read: &redb::ReadTransaction,
+    account: AccountId,
+) -> Result<bool, MessageArchiveStoreError> {
+    let prefix = [vec![1], account.as_bytes().to_vec()].concat();
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
+        .map_err(StoreError::from)?;
+    let done = table
+        .get(manager_key(account).as_slice())
+        .map_err(StoreError::from)?
+        .is_some_and(|value| {
+            Manager::decode(value.value(), &prefix).is_ok_and(|manager| manager.done)
+        });
+    if !done {
+        return Ok(false);
+    }
+    let ready = [vec![READY], account.as_bytes().to_vec()].concat();
+    let waiting = table
+        .range::<&[u8]>(ready.as_slice()..)
+        .map_err(StoreError::from)?
+        .next()
+        .transpose()
+        .map_err(StoreError::from)?
+        .is_some_and(|(key, _)| key.value().starts_with(&ready));
+    Ok(!waiting)
+}
 impl MessageArchiveRepository<'_> {
     /// One event asks for a new discovery pass only after the last completed;
     /// unfinished cursors/jobs are never reset by unrelated notifications.
@@ -517,11 +547,27 @@ impl MessageArchiveRepository<'_> {
         Ok(())
     }
     /// Exactly one discovery page or target page (<=64 sources), then releases
-    /// the writer. The owner yields before advancing again.
+    /// the writer. The owner yields before advancing again. With nothing to
+    /// do it only reads, so an idle owner woken by every message costs no
+    /// durable write.
     pub fn progress_pending_cleanup(
         &self,
         account: AccountId,
     ) -> Result<PendingArchiveCleanupProgress, MessageArchiveStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        if idle(&read, account)? {
+            return Ok(PendingArchiveCleanupProgress {
+                removed_sources: 0,
+                scanned_sources: 0,
+                more: false,
+                degraded: false,
+            });
+        }
+        drop(read);
         let mut write = self
             .store
             .database()
@@ -564,5 +610,45 @@ impl MessageArchiveRepository<'_> {
             more,
             degraded,
         })
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use crate::Store;
+    use hub_core::ids::AccountId;
+    use std::time::Duration;
+
+    #[test]
+    fn an_idle_progress_only_reads_and_never_waits_for_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = AccountId::from_bytes([1; 32]);
+        store
+            .message_archive()
+            .request_pending_cleanup(account)
+            .unwrap();
+        while store
+            .message_archive()
+            .progress_pending_cleanup(account)
+            .unwrap()
+            .more
+        {}
+        // Another writer holds the database: a progress that opened a write
+        // would wait for it.
+        let writer = store.database().begin_write().unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ = sent.send(store.message_archive().progress_pending_cleanup(account));
+            });
+            let progress = received.recv_timeout(Duration::from_secs(60));
+            drop(writer);
+            let progress = progress
+                .expect("an idle progress returns without the writer")
+                .unwrap();
+            assert!(!progress.more);
+            assert_eq!((progress.removed_sources, progress.scanned_sources), (0, 0));
+        });
     }
 }

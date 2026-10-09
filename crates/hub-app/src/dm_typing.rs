@@ -144,15 +144,79 @@ impl DmTypingRegistry {
         }
         self.changed.notify_one();
     }
-    fn clear_current(&self, epoch: u64) {
+    /// Drops the typing state of each peer this owner tracks that is no
+    /// longer an accepted contact in the current view, all of it when there is
+    /// none. Everyone else's indicator stays; only tracked peers are checked.
+    fn clear_ended(&self, epoch: u64, app: &HubApp) {
+        let (account, peers) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(owner) = state.owner.as_ref().filter(|o| o.generation == epoch) else {
+                return;
+            };
+            let peers = owner
+                .received
+                .keys()
+                .chain(owner.sent.keys())
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            (owner.identity.account_id(), peers)
+        };
+        if peers.is_empty() {
+            return;
+        }
+        let checkpoint = app
+            .store()
+            .account_views()
+            .load_current_checkpoint(account)
+            .ok()
+            .flatten();
+        let accepted = |peer: &AccountId| {
+            checkpoint.as_ref().is_some_and(|checkpoint| {
+                let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+                contacts
+                    .binary_search_by_key(peer, |contact| contact.peer_account)
+                    .is_ok_and(|index| {
+                        contacts[index].state == hub_core::wire::ContactState::ACCEPTED
+                    })
+            })
+        };
+        let ended = peers
+            .into_iter()
+            .filter(|peer| !accepted(peer))
+            .collect::<Vec<_>>();
+        if ended.is_empty() {
+            return;
+        }
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(o) = state.owner.as_mut().filter(|o| o.generation == epoch) {
-            Self::clear(o);
+        if let Some(owner) = state.owner.as_mut().filter(|o| o.generation == epoch) {
+            for peer in ended {
+                Self::clear_peer(owner, peer);
+            }
         }
         self.changed.notify_one();
+    }
+    fn clear_peer(owner: &mut Owner, peer: AccountId) {
+        if let Some(received) = owner.received.remove(&peer) {
+            for (device, slot) in &received.devices {
+                owner
+                    .expiry
+                    .remove(&(slot.at + EXPIRES, ExpiryKey::Received(peer, *device)));
+            }
+            if received.active() {
+                Self::emit(owner, peer, false);
+            }
+        }
+        if let Some(sent) = owner.sent.remove(&peer) {
+            owner
+                .expiry
+                .remove(&(sent.at + SEND_INTERVAL, ExpiryKey::Sent(peer)));
+        }
     }
     fn receive(
         &self,
@@ -410,6 +474,7 @@ impl DmTypingRuntime {
         let cancel = CancellationToken::new();
         let stopped = cancel.clone();
         let weak = Arc::downgrade(&registry);
+        let views = Arc::downgrade(app);
         let mut events = app.subscribe_state_invalidations();
         let join = tokio::spawn(async move {
             loop {
@@ -434,11 +499,17 @@ impl DmTypingRuntime {
                     _=stopped.cancelled()=>break,
                     _=registry.changed.notified()=>{},
                     _=wait=>{},
-                    notice=events.recv()=>match notice {
-                        Ok(n) if n.account_id==identity.account_id()&&n.scopes.as_slice().iter().any(|s|matches!(s,StateInvalidationScope::AccountProjection|StateInvalidationScope::NetworkRoutes))=>registry.clear_current(epoch),
-                        Err(broadcast::error::RecvError::Lagged(_))=>registry.clear_current(epoch),
-                        Err(broadcast::error::RecvError::Closed)=>break,
-                        _=>{},
+                    notice=events.recv()=>{
+                        // A relationship change may end typing with the peers
+                        // it touched; a missed notice may have been one.
+                        let recheck=match notice {
+                            Ok(n)=>n.account_id==identity.account_id()&&n.scopes.as_slice().iter().any(|s|matches!(s,StateInvalidationScope::AccountProjection|StateInvalidationScope::NetworkRoutes)),
+                            Err(broadcast::error::RecvError::Lagged(_))=>true,
+                            Err(broadcast::error::RecvError::Closed)=>break,
+                        };
+                        if recheck && let Some(app)=views.upgrade() {
+                            registry.clear_ended(epoch,&app);
+                        }
                     }
                 }
             }
@@ -950,5 +1021,64 @@ mod bounded_work_tests {
         assert!(owner.received.is_empty());
         assert!(owner.sent.is_empty());
         assert!(owner.expiry.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relationship_change_clears_only_peers_no_longer_accepted() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let identity = fixture.app.store().local_identity().unwrap().unwrap();
+        let account = identity.account_id();
+        fixture.app.rebuild_account_view(account).unwrap();
+        let friend = fixture.peer.account_id();
+        let stranger = AccountId::from_bytes([0x33; 32]);
+        assert!(
+            crate::friend_packet_authoring::require_accepted_contact(&fixture.app, account, friend)
+                .is_ok()
+        );
+        let registry = DmTypingRegistry::default();
+        let (events, mut seen) = broadcast::channel(16);
+        registry.state.lock().unwrap().owner = Some(Owner {
+            identity,
+            generation: 1,
+            sent: BTreeMap::new(),
+            received: BTreeMap::new(),
+            expiry: BTreeMap::new(),
+            events,
+            work: 0,
+        });
+        let device = fixture.peer.device(0);
+        let endpoint = fixture.peer.endpoint_id(0);
+        let roster = [(device.device_id(), device.generation(), endpoint)];
+        for peer in [friend, stranger] {
+            registry
+                .receive(
+                    1,
+                    identity,
+                    peer,
+                    device.device_id(),
+                    device.generation(),
+                    endpoint,
+                    true,
+                    Instant::now(),
+                    &roster,
+                )
+                .unwrap();
+            assert!(
+                registry
+                    .reserve_send(1, identity, peer, true, Instant::now())
+                    .unwrap()
+            );
+            assert!(seen.try_recv().unwrap().active);
+        }
+
+        registry.clear_ended(1, &fixture.app);
+        let ended = seen.try_recv().unwrap();
+        assert_eq!((ended.peer_account_id, ended.active), (stranger, false));
+        assert!(seen.try_recv().is_err(), "the friend's indicator stays");
+        let state = registry.state.lock().unwrap();
+        let owner = state.owner.as_ref().unwrap();
+        assert_eq!(owner.received.keys().copied().collect::<Vec<_>>(), [friend]);
+        assert_eq!(owner.sent.keys().copied().collect::<Vec<_>>(), [friend]);
+        assert_eq!(owner.expiry.len(), 2, "only the friend's two timers remain");
     }
 }
