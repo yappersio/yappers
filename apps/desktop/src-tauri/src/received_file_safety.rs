@@ -7,9 +7,9 @@ use std::{io, path::Path};
 
 static SAVED_ATTACHMENTS: Mutex<VecDeque<(AccountId, PathBuf)>> = Mutex::new(VecDeque::new());
 
-/// A fresh private destination for Android's document/handler handoff. The existing
-/// authenticated export writes here; the trusted native engine owns OS URI grants.
-#[cfg(target_os = "android")]
+/// A fresh private destination for a mobile document/share handoff. The existing
+/// authenticated export writes here; the trusted native engine owns OS access.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn mobile_export_destination(
     app: &tauri::AppHandle,
 ) -> Result<PathBuf, crate::state::DesktopStateError> {
