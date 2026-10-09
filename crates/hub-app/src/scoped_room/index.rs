@@ -5276,6 +5276,18 @@ impl ContentPlace {
 
 /// Where the stored writer-lane operation `operation_id` lies: one point
 /// read of its content row, `None` for any other operation.
+/// The stored content row's time, before the local fetch-window clamp.
+/// This includes edits/reactions/tombstones/control/seals, unlike Timeline.
+pub(super) fn history_position_time(
+    store: &Store,
+    operation_id: RoomOperationId,
+) -> Result<Option<u64>, ScopedRoomError> {
+    store
+        .room_scoped_index_get(Table::Content, &content_key(operation_id))?
+        .map(|raw| ContentRow::decode(&raw).map(|row| row.created_at_ms))
+        .transpose()
+}
+
 pub(super) fn content_place(
     store: &Store,
     operation_id: RoomOperationId,

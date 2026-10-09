@@ -780,9 +780,19 @@ const _: () = assert!(
 /// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,
 /// whose own ceilings are all far smaller), plus slack for the manual
 /// tag/padding framing shared by every variant.
-pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
-    .checked_add(256)
-    .expect("room scoped frame-kind byte budget overflowed");
+/// RH1's final page includes full operation/object bounds, its own
+/// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
+pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
+    + ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES
+    + ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES
+    + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * (32 + 10 + 32)
+    + 128;
+pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
+    (if ROOM_SCOPED_SESSION_OPS_PUSH_BYTES > ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES {
+        ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
+    } else {
+        ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES
+    }) + 256;
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;

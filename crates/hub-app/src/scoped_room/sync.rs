@@ -2523,6 +2523,18 @@ async fn handle_inbound_frame(
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::CheckpointPages(_) => Ok(LoopControl::Continue),
+        RoomScopedFrameKind::HistoryPull(pull) => {
+            if let Err(error) = serve_history_pull(app, room_id, peer_account_id, queue, peer, pull) {
+                tracing::debug!(?error, "history page unavailable; preserve full-history fallback");
+                let _queued = queue.enqueue_required(RoomScopedFrame {
+                    version: WireVersion::new(), kind: RoomScopedFrameKind::Unsupported { kind: 54 }
+                })?;
+            }
+            Ok(LoopControl::Continue)
+        }
+        // RH3b owns matching outstanding requests, admission and local floor
+        // installation. A reply alone cannot seed a floor or skip dependencies.
+        RoomScopedFrameKind::HistoryPage(_) => Ok(LoopControl::Continue),
         RoomScopedFrameKind::CheckpointAttestations { attestations, .. } => {
             let rooms = app.scoped_rooms();
             for attestation in attestations.as_slice() {
@@ -6864,6 +6876,7 @@ pub(super) struct AuthorityRelayState {
 #[derive(Default)]
 struct PeerKnowledge {
     opening: Opening,
+    history_served: BTreeMap<RoomScopeId, HistoryServe>,
     /// Operations the peer named in its heads or announcements or sent in
     /// its pushes -- all of them admitted there, so their ancestors too --
     /// at most [`SCOPED_SYNC_PEER_HELD_CAPACITY`], the oldest leaving first.
@@ -8110,5 +8123,382 @@ fn close_code_for(error: &ScopedSyncError) -> Option<RoomScopedCloseCode> {
         | ScopedSyncError::LinkClosed(_)
         | ScopedSyncError::TaskPanicked
         | ScopedSyncError::StopTimedOut => None,
+    }
+}
+
+type HistoryPosition = (u64, RoomOperationId);
+type HistoryKey = (u64, RoomOperationId, PullChain);
+
+fn history_original_available(
+    store: &Store,
+    operation: &SignedRoomScopedOperation,
+) -> Result<bool, ScopedSyncError> {
+    let body = &operation.unsigned.id_body;
+    let scope = derive_room_scope_id(&body.scope)?;
+    let floor = store
+        .room_scoped_lane_floor(scope, body.author_device_id, body.author_device_generation)
+        .map_err(ScopedRoomError::from)?;
+    if floor.is_some_and(|floor| body.author_seq < floor.seq) {
+        return Ok(false);
+    }
+    Ok(store
+        .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
+        .map_err(ScopedRoomError::from)?
+        .as_ref()
+        == Some(operation))
+}
+
+#[derive(Clone)]
+struct HistoryChain {
+    chain: PullChain,
+    ceiling: Vec<u8>,
+    front: Option<(HistoryPosition, SignedRoomScopedOperation)>,
+    stopped: bool,
+}
+
+impl HistoryChain {
+    fn advance(
+        &mut self,
+        store: &Store,
+        since: u64,
+        before: Option<HistoryPosition>,
+        now_ms: u64,
+        work: &mut usize,
+    ) -> Result<(), ScopedSyncError> {
+        self.front = None;
+        let (scope, device, generation) = self.chain;
+        // A sender never reads or claims evidence below its existing local floor.
+        let floor = store
+            .room_scoped_lane_floor(scope, device, generation)
+            .map_err(ScopedRoomError::from)?
+            .map_or(1, |floor| floor.seq);
+        let start = hub_store::chain_positions_key(
+            scope,
+            device,
+            generation,
+            floor,
+            RoomOperationId::from_bytes([0; 32]),
+        );
+        while !self.stopped && self.ceiling.as_slice() >= start.as_slice() {
+            if *work == 0 {
+                return Err(ScopedSyncError::Protocol("bounded history seek exhausted"));
+            }
+            *work -= 1;
+            let mut rows = store
+                .room_scoped_index_range_reverse(
+                    RoomScopedIndexTable::ChainPositions,
+                    &start,
+                    &self.ceiling,
+                    1,
+                )
+                .map_err(ScopedRoomError::from)?;
+            let Some((key, _)) = rows.pop() else {
+                self.stopped = true;
+                return Ok(());
+            };
+            let id = RoomOperationId::from_bytes(
+                key.get(LANE_CHAIN_KEY_BYTES + 8..)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or(ScopedSyncError::Protocol("malformed history position"))?,
+            );
+            self.ceiling = key;
+            // Exclusive binary cursor preserves same-sequence sibling IDs.
+            for byte in self.ceiling.iter_mut().rev() {
+                if *byte != 0 {
+                    *byte -= 1;
+                    break;
+                } else {
+                    *byte = 255;
+                }
+            }
+            let operation = store
+                .room_scoped_durable_operation(scope, id)
+                .map_err(ScopedRoomError::from)?
+                .ok_or(ScopedSyncError::Protocol(
+                    "history position lacks ORIGINAL operation",
+                ))?;
+            let created = index::history_position_time(store, id)?
+                .ok_or(ScopedSyncError::Protocol(
+                    "history position lacks content row",
+                ))?
+                .min(now_ms);
+            // Approved Q-6b-3: accept a backdated edge until lane times are monotonic.
+            if created < since {
+                self.stopped = true;
+                return Ok(());
+            }
+            let position = (created, id);
+            if before.is_some_and(|before| position >= before) {
+                continue;
+            }
+            self.front = Some((position, operation));
+            return Ok(());
+        }
+        self.stopped = true;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct HistoryServe {
+    since: u64,
+    now_ms: u64,
+    expected: Option<HistoryPosition>,
+    last_request: Option<Option<HistoryPosition>>,
+    last_page: Option<hub_core::room_scoped_session::RoomScopedHistoryPage>,
+    chains: BTreeMap<PullChain, HistoryChain>,
+    heap: BinaryHeap<HistoryKey>,
+    lowest_sent: BTreeMap<ChainRef, hub_core::room_scoped_session::RoomScopedHistoryFloor>,
+}
+
+impl HistoryServe {
+    fn start(
+        store: &Store,
+        scopes: &[RoomScopeIdBody],
+        since: u64,
+        before: Option<HistoryPosition>,
+        now_ms: u64,
+    ) -> Result<Self, ScopedSyncError> {
+        let mut result = Self {
+            since,
+            now_ms,
+            expected: before,
+            last_request: None,
+            last_page: None,
+            chains: BTreeMap::new(),
+            heap: BinaryHeap::new(),
+            lowest_sent: BTreeMap::new(),
+        };
+        let mut work = 4096;
+        for scope in scopes {
+            let lane = derive_room_scope_id(scope)?;
+            for tip in index::lane_chain_tips(store, lane)? {
+                if result.chains.len() >= ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+                    return Err(ScopedSyncError::Protocol(
+                        "history final floor page exceeds approved bound",
+                    ));
+                }
+                let chain = (lane, tip.device_id, tip.device_generation);
+                let mut front = HistoryChain {
+                    chain,
+                    ceiling: hub_store::chain_positions_key(
+                        lane,
+                        tip.device_id,
+                        tip.device_generation,
+                        tip.seq,
+                        RoomOperationId::from_bytes([255; 32]),
+                    )
+                    .to_vec(),
+                    front: None,
+                    stopped: false,
+                };
+                front.advance(store, since, before, now_ms, &mut work)?;
+                if let Some((position, _)) = &front.front {
+                    result.heap.push((position.0, position.1, chain));
+                }
+                result.chains.insert(chain, front);
+            }
+        }
+        Ok(result)
+    }
+
+    fn take(
+        &mut self,
+        store: &Store,
+        limit: usize,
+    ) -> Result<(Vec<SignedRoomScopedOperation>, Option<HistoryPosition>), ScopedSyncError> {
+        let mut sent = Vec::new();
+        let mut last = None;
+        let mut work = 4096;
+        while sent.len() < limit {
+            let Some((created, id, chain)) = self.heap.pop() else {
+                break;
+            };
+            let front = self
+                .chains
+                .get_mut(&chain)
+                .ok_or(ScopedSyncError::Protocol("history merge lost chain"))?;
+            let (_, operation) = front
+                .front
+                .take()
+                .ok_or(ScopedSyncError::Protocol("history merge lost position"))?;
+            if !history_original_available(store, &operation)? {
+                return Err(ScopedSyncError::Protocol(
+                    "history ORIGINAL/floor changed during page",
+                ));
+            }
+            let body = &operation.unsigned.id_body;
+            let chain_ref = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+                &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+                    version: WireVersion::new(),
+                    scope: body.scope,
+                    account_id: body.author_account_id,
+                    device_id: body.author_device_id,
+                    device_generation: body.author_device_generation,
+                },
+            )?;
+            self.lowest_sent
+                .entry(chain_ref)
+                .and_modify(|floor| {
+                    if (body.author_seq, id) < (floor.seq, floor.operation_id) {
+                        floor.seq = body.author_seq;
+                        floor.operation_id = id;
+                    }
+                })
+                .or_insert(hub_core::room_scoped_session::RoomScopedHistoryFloor {
+                    chain: chain_ref,
+                    seq: body.author_seq,
+                    operation_id: id,
+                });
+            sent.push(operation);
+            last = Some((created, id));
+            front.advance(store, self.since, last, self.now_ms, &mut work)?;
+            if let Some((position, _)) = &front.front {
+                self.heap.push((position.0, position.1, chain));
+            }
+        }
+        let next = if self.heap.is_empty() { None } else { last };
+        self.expected = next;
+        Ok((sent, next))
+    }
+}
+
+fn serve_history_pull(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account: AccountId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<(), ScopedSyncError> {
+    let scopes: Vec<_> = visible_scopes_for_peer(app, room_id, peer_account)?
+        .into_iter()
+        .filter(|scope| {
+            scope.kind == RoomScopeKind::WRITER_LANE
+                && derive_room_scoped_gossip_topic(scope).ok() == Some(Some(pull.topic))
+        })
+        .collect();
+    let channel =
+        scopes
+            .first()
+            .and_then(|scope| scope.channel_id)
+            .ok_or(ScopedSyncError::Protocol(
+                "history topic is not currently readable",
+            ))?;
+    let from = objects::channel_objects_from(app, room_id, peer_account, channel)?.ok_or(
+        ScopedSyncError::Protocol("history topic lacks read entitlement"),
+    )?;
+    let since = pull.since_ms.max(from);
+    let now_ms = system_now_ms()?;
+    let visible: BTreeSet<_> = scopes
+        .iter()
+        .map(derive_room_scope_id)
+        .collect::<Result<_, _>>()?;
+    let compatible = peer.history_served.get(&pull.topic).is_some_and(|served| {
+        served.since == since
+            && served.chains.keys().all(|chain| visible.contains(&chain.0))
+            && (served.expected == pull.before || served.last_request == Some(pull.before))
+    });
+    let mut served = if compatible {
+        peer.history_served[&pull.topic].clone()
+    } else {
+        if peer.history_served.len() >= SCOPED_SYNC_MAX_PULLS
+            && !peer.history_served.contains_key(&pull.topic)
+        {
+            return Err(ScopedSyncError::Protocol("too many served history topics"));
+        }
+        HistoryServe::start(app.store(), &scopes, since, pull.before, now_ms)?
+    };
+    if served.last_request == Some(pull.before)
+        && let Some(page) = &served.last_page
+    {
+        let mut entitlement = objects::ObjectEntitlement::new(peer_account);
+        let mut current_objects = Vec::new();
+        for operation in page.operations.as_slice() {
+            if !history_original_available(app.store(), operation)? {
+                return Err(ScopedSyncError::Protocol(
+                    "history replay no longer has ORIGINAL evidence",
+                ));
+            }
+            if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && entitlement.sends(app, room_id, operation)?
+                && let Some(object) = resolve_object_for_operation(app.store(), operation)?
+            {
+                current_objects.push(object);
+            }
+        }
+        if current_objects.as_slice() != page.objects.as_slice() {
+            return Err(ScopedSyncError::Protocol(
+                "history replay object entitlement or durable data changed",
+            ));
+        }
+        let _queued = queue.enqueue_bulk(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPage(page.clone()),
+        })?;
+        return Ok(());
+    }
+    let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
+    let (operations, next) = served.take(app.store(), limit)?;
+    let mut entitlement = objects::ObjectEntitlement::new(peer_account);
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+            && entitlement.sends(app, room_id, operation)?
+            && let Some(object) = resolve_object_for_operation(app.store(), operation)?
+        {
+            objects.push(object);
+        }
+    }
+    let page = hub_core::room_scoped_session::RoomScopedHistoryPage {
+        topic: pull.topic,
+        operations: RoomScopedOpsList::new(operations)?,
+        objects: RoomScopedObjectBatch::new(objects)?,
+        next,
+        floors: hub_core::bounded::BoundedVec::new(if next.is_none() {
+            served.lowest_sent.values().copied().collect()
+        } else {
+            Vec::new()
+        })?,
+        ext: Default::default(),
+    };
+    if queue.enqueue_bulk(RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::HistoryPage(page.clone()),
+    })? {
+        served.last_request = Some(pull.before);
+        served.last_page = Some(page);
+        peer.history_served.insert(pull.topic, served);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) struct HistoryServeProbe(PeerKnowledge);
+#[cfg(test)]
+impl HistoryServeProbe {
+    pub(super) fn new() -> Self {
+        Self(PeerKnowledge::default())
+    }
+    pub(super) fn lose_cached_objects(&mut self, topic: RoomScopeId) {
+        let page = self
+            .0
+            .history_served
+            .get_mut(&topic)
+            .unwrap()
+            .last_page
+            .as_mut()
+            .unwrap();
+        page.objects = RoomScopedObjectBatch::new(Vec::new()).unwrap();
+    }
+    pub(super) fn request(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        peer: AccountId,
+        queue: &WriterQueue,
+        pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+    ) -> Result<(), ScopedSyncError> {
+        serve_history_pull(app, room, peer, queue, &mut self.0, pull)
     }
 }
