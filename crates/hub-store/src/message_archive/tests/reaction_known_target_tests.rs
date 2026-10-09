@@ -66,7 +66,6 @@ pub(super) fn prepared(
             peer,
             reactor,
             delivery: DeliveryId::from_bytes([marker; 16]),
-            packet: PacketId::from_bytes([marker; 32]),
             reacted_at_ms: time,
             body: &body,
         },
@@ -150,7 +149,6 @@ fn known_reaction_future_timestamp_is_clamped_before_winner_comparison() {
             peer,
             reactor: account,
             delivery: DeliveryId::from_bytes([10; 16]),
-            packet: PacketId::from_bytes([10; 32]),
             reacted_at_ms: u64::MAX,
             body: &body,
         },
@@ -183,7 +181,6 @@ fn known_reaction_requires_participant_and_matching_existing_target() {
                 peer,
                 reactor: test_account(3),
                 delivery: DeliveryId::from_bytes([10; 16]),
-                packet: PacketId::from_bytes([10; 32]),
                 reacted_at_ms: 1000,
                 body: &body,
             },
@@ -359,6 +356,7 @@ fn known_reaction_delete_cleanup_is_atomic_and_local_clear_cleans_other_targets(
         target,
         delete_delivery_id: DeliveryId::from_bytes([20; 16]),
         deleted_at_ms: 2000,
+        admitted_at_ms: 2000,
     };
     {
         let write = store.database().begin_write().unwrap();
@@ -470,7 +468,6 @@ fn known_reaction_sealed_ciphertext_tamper_and_wrong_device_cannot_be_promoted()
                 peer,
                 reactor: peer,
                 delivery: DeliveryId::from_bytes([11; 16]),
-                packet: PacketId::from_bytes([11; 32]),
                 reacted_at_ms: 1100,
                 body: &body,
             },
@@ -609,7 +606,6 @@ fn known_reaction_group_checks_key_and_reaction_value_bounds_before_snapshot_cop
                     peer,
                     reactor: peer,
                     delivery: DeliveryId::from_bytes([11; 16]),
-                    packet: PacketId::from_bytes([11; 32]),
                     reacted_at_ms: 1100,
                     body: &body,
                 },
@@ -656,6 +652,7 @@ fn known_reaction_target_delete_has_a_forty_plus_one_scan_guard_and_rolls_back()
                     target,
                     delete_delivery_id: DeliveryId::from_bytes([20; 16]),
                     deleted_at_ms: 2000,
+                    admitted_at_ms: 2000,
                 }
             )
             .is_err()
@@ -704,7 +701,6 @@ fn known_reaction_preserves_a_valid_full_1024_byte_opaque_extension_region() {
             peer,
             reactor: peer,
             delivery: DeliveryId::from_bytes([10; 16]),
-            packet: PacketId::from_bytes([10; 32]),
             reacted_at_ms: 1000,
             body: &body,
         },
@@ -715,4 +711,399 @@ fn known_reaction_preserves_a_valid_full_1024_byte_opaque_extension_region() {
     assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
     let kept = read(&store, &device, account, peer, target, peer, "👍").unwrap();
     assert_eq!(open_reaction(&device, &kept).unwrap().ext, body.ext);
+}
+
+fn pending_bytes(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let read = store.database().begin_read().unwrap();
+    read.open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|row| {
+            let (key, value) = row.unwrap();
+            (key.value().to_vec(), value.value().to_vec())
+        })
+        .collect()
+}
+fn queue(store: &Store, row: &PreparedReaction) -> ReactionOutcome {
+    let write = store.database().begin_write().unwrap();
+    let outcome = super::super::reactions::queue_reaction_in_write(&write, row).unwrap();
+    write.commit().unwrap();
+    outcome
+}
+#[test]
+fn reaction_pending_survives_target_and_restart_until_prepared_settlement_then_delete_clears() {
+    let (dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let row = prepared(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        peer,
+        "👍",
+        true,
+        100,
+        9,
+    );
+    assert_eq!(queue(&store, &row), ReactionOutcome::MissingTarget);
+    let before = pending_bytes(&store);
+    assert_eq!(before.len(), 2);
+    assert_eq!(queue(&store, &row), ReactionOutcome::MissingTarget);
+    assert_eq!(pending_bytes(&store), before);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &packet,
+        b"late",
+        20_000,
+    )
+    .unwrap();
+    assert_eq!(pending_bytes(&store), before);
+    assert!(
+        read(
+            &store,
+            &device,
+            account,
+            peer,
+            packet.delivery_id,
+            peer,
+            "👍"
+        )
+        .is_none()
+    );
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert_eq!(pending_bytes(&store), before);
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: account,
+            target: packet.delivery_id,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_001,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    assert_eq!(queue(&store, &row), ReactionOutcome::Tombstoned);
+}
+#[test]
+fn matching_pending_delete_removes_retained_reaction_atomically() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let row = prepared(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        peer,
+        "👍",
+        true,
+        100,
+        9,
+    );
+    queue(&store, &row);
+    let write = store.database().begin_write().unwrap();
+    apply_delete_in_write(
+        &write,
+        &DeleteChange {
+            account_id: account,
+            peer_account_id: peer,
+            author_account_id: account,
+            target: packet.delivery_id,
+            delete_delivery_id: DeliveryId::from_bytes([91; 16]),
+            deleted_at_ms: 200,
+            admitted_at_ms: 20_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    assert_eq!(pending_bytes(&store).len(), 4);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &packet,
+        b"late",
+        20_001,
+    )
+    .unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    assert_eq!(queue(&store, &row), ReactionOutcome::Tombstoned);
+}
+#[test]
+fn wrong_conversation_target_discards_both_pending_twins() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(
+        &device,
+        account,
+        test_account(3),
+        LocalMessageDirection::Outgoing,
+        77,
+    );
+    let row = prepared(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        peer,
+        "👍",
+        true,
+        100,
+        9,
+    );
+    queue(&store, &row);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &packet,
+        b"other",
+        20_000,
+    )
+    .unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    assert_eq!(queue(&store, &row), ReactionOutcome::WrongConversation);
+}
+#[test]
+fn reaction_and_delete_share_exactly_1024_pending_sources() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let row = prepared(
+        &store,
+        &device,
+        account,
+        peer,
+        DeliveryId::from_bytes([77; 16]),
+        peer,
+        "👍",
+        true,
+        100,
+        9,
+    );
+    queue(&store, &row);
+    let original = pending_bytes(&store);
+    let write = store.database().begin_write().unwrap();
+    for i in 1..=1024_u64 {
+        let mut source = [0; 16];
+        source[8..].copy_from_slice(&i.to_be_bytes());
+        apply_delete_in_write(
+            &write,
+            &DeleteChange {
+                account_id: account,
+                peer_account_id: peer,
+                author_account_id: account,
+                target: DeliveryId::from_bytes([88; 16]),
+                delete_delivery_id: DeliveryId::from_bytes(source),
+                deleted_at_ms: 100,
+                admitted_at_ms: 10_000 + i,
+            },
+        )
+        .unwrap();
+    }
+    write.commit().unwrap();
+    let rows = pending_bytes(&store);
+    assert_eq!(rows.len(), 2048);
+    assert!(
+        original
+            .iter()
+            .all(|(key, _)| !rows.iter().any(|(retained, _)| retained == key))
+    );
+}
+#[test]
+fn malformed_reaction_pending_rolls_back_target_admission_preserving_original() {
+    let (_dir, store, device, account, peer, _) = fixture();
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
+    let row = prepared(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        peer,
+        "👍",
+        true,
+        100,
+        9,
+    );
+    queue(&store, &row);
+    let mut rows = pending_bytes(&store);
+    let (key, value) = rows.iter_mut().find(|(key, _)| key[0] == 1).unwrap();
+    *value.last_mut().unwrap() ^= 1;
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .unwrap()
+        .insert(key.as_slice(), value.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    let before = pending_bytes(&store);
+    assert!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            b"late",
+            20_000
+        )
+        .is_err()
+    );
+    assert_eq!(pending_bytes(&store), before);
+}
+#[test]
+fn legacy_v1_reaction_remains_readable_and_next_winner_is_local_v2() {
+    let (_dir, store, device, account, peer, target) = fixture();
+    let row = prepared(
+        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
+    );
+    assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
+    let read_tx = store.database().begin_read().unwrap();
+    let table = read_tx
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .unwrap();
+    let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
+    let key = key.value().to_vec();
+    drop(table);
+    drop(read_tx);
+    let legacy = super::super::reactions::legacy_v1_test_row(&device, &row, &mut TestEntropy(91));
+    assert_eq!(&legacy[..2], &1_u16.to_be_bytes());
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+        .unwrap()
+        .insert(key.as_slice(), legacy.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert!(
+        open_reaction(
+            &device,
+            &read(&store, &device, account, peer, target, peer, "👍").unwrap()
+        )
+        .unwrap()
+        .present
+    );
+    let next = prepared(
+        &store, &device, account, peer, target, peer, "👍", false, 101, 10,
+    );
+    assert_eq!(apply(&store, &next), ReactionOutcome::Applied);
+    let read_tx = store.database().begin_read().unwrap();
+    assert_eq!(
+        &read_tx
+            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()[..2],
+        &2_u16.to_be_bytes()
+    );
+}
+
+fn malformed_pending_source(
+    store: &Store,
+    account: AccountId,
+    oversized: bool,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut key = vec![1];
+    key.extend_from_slice(account.as_bytes());
+    key.extend_from_slice(&[77; 16]);
+    key.extend_from_slice(&[9; 16]);
+    let mut value = vec![0, 1, 3];
+    value.resize(
+        if oversized {
+            hub_crypto::MAX_SEALED_LOCAL_MESSAGE_BYTES + 513
+        } else {
+            72
+        },
+        91,
+    );
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .unwrap()
+        .insert(key.as_slice(), value.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    (key, value)
+}
+#[test]
+fn pending_repair_preserves_exact_corrupt_original_and_conflict_rolls_back() {
+    let (_dir, store, _device, account, _peer, _) = fixture();
+    let original = malformed_pending_source(&store, account, false);
+    super::super::repair::repair(&store).unwrap();
+    assert!(pending_bytes(&store).is_empty());
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE).unwrap();
+    let (key, value) = table.iter().unwrap().next().unwrap().unwrap();
+    let key = key.value().to_vec();
+    let value = value.value().to_vec();
+    let mut expected = vec![2];
+    expected.extend_from_slice(&(original.0.len() as u32).to_be_bytes());
+    expected.extend_from_slice(&original.0);
+    expected.extend_from_slice(&(original.1.len() as u32).to_be_bytes());
+    expected.extend_from_slice(&original.1);
+    assert_eq!(value, expected);
+    drop(table);
+    drop(read);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
+        .unwrap()
+        .insert(key.as_slice(), b"different original".as_slice())
+        .unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .unwrap()
+        .insert(original.0.as_slice(), original.1.as_slice())
+        .unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_USAGE)
+        .unwrap()
+        .remove(super::super::repair::REPAIR_KEY)
+        .unwrap();
+    write.commit().unwrap();
+    assert!(super::super::repair::repair(&store).is_err());
+    assert_eq!(pending_bytes(&store), vec![original]);
+    let read = store.database().begin_read().unwrap();
+    assert_eq!(
+        read.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        b"different original".as_slice()
+    );
+}
+#[test]
+fn oversized_pending_repair_preserves_source_without_copying_or_clipping() {
+    let (_dir, store, _device, account, _peer, _) = fixture();
+    let original = malformed_pending_source(&store, account, true);
+    assert!(super::super::repair::repair(&store).is_err());
+    assert_eq!(pending_bytes(&store), vec![original]);
+    assert_eq!(
+        store
+            .database()
+            .begin_read()
+            .unwrap()
+            .open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
+            .unwrap()
+            .len()
+            .unwrap(),
+        0
+    );
 }

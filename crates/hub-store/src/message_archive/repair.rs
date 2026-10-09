@@ -309,7 +309,7 @@ fn run_batch(
         Phase::LogFill => log_fill(&write, cursor)?,
         Phase::PruneEdits => prune_edits(&write, cursor)?,
         Phase::PruneTombstones => prune_tombstones(&write, cursor)?,
-        Phase::PrunePending => prune_pending(&write, cursor)?,
+        Phase::PrunePending => prune_pending(&write, cursor, &mut state)?,
         Phase::Done => None,
         Phase::SiblingCopiedDeletes => sibling_subjects(&write, cursor, 0)?,
         Phase::SiblingReads => sibling_subjects(&write, cursor, 1)?,
@@ -1342,22 +1342,68 @@ fn prune_tombstones(
     )
 }
 
-/// Drops pending change rows that do not decode or lack their twin.
+/// Preserve invalid pending originals in the collision-checked quarantine.
 fn prune_pending(
     write: &redb::WriteTransaction,
     cursor: Option<Vec<u8>>,
+    state: &mut RepairState,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
-    prune_bytes(
-        write,
-        schema::MESSAGE_ARCHIVE_PENDING,
-        cursor,
-        |key, value| {
-            let table = write
-                .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-                .map_err(StoreError::from)?;
-            pending_row_is_paired(&table, key, value)
-        },
-    )
+    use std::ops::Bound;
+    let table = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    let lower = cursor.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+    let mut rows = Vec::new();
+    for item in table
+        .range::<&[u8]>((lower, Bound::Unbounded))
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = item.map_err(StoreError::from)?;
+        if key.value().len() > REACTION_RECOVERY_KEY_BYTES
+            || value.value().len() > REACTION_RECOVERY_VALUE_BYTES
+        {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "oversized pending source preserved in place; bounded repair stopped",
+            ));
+        }
+        rows.push((key.value().to_vec(), value.value().to_vec()));
+        if rows.len() == batch_rows() {
+            break;
+        }
+    }
+    let mut rejected = Vec::new();
+    for (key, value) in &rows {
+        if !pending_row_is_paired(&table, key, value)? {
+            quarantine_pending(write, key, value)?;
+            state.quarantined = state.quarantined.saturating_add(1);
+            rejected.push(key.as_slice());
+        }
+    }
+    drop(table);
+    let mut table = write
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
+        .map_err(StoreError::from)?;
+    for key in rejected {
+        table.remove(key).map_err(StoreError::from)?;
+    }
+    Ok(resume_after(&rows))
+}
+
+fn quarantine_pending(
+    write: &redb::WriteTransaction,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    let mut original = vec![2];
+    original.extend_from_slice(&(key.len() as u32).to_be_bytes());
+    original.extend_from_slice(key);
+    original.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    original.extend_from_slice(value);
+    let mut hash = blake3::Hasher::new_derive_key("hub.message-archive-pending-quarantine.v1");
+    hash.update(&original);
+    let mut quarantined_key = vec![0];
+    quarantined_key.extend_from_slice(hash.finalize().as_bytes());
+    checked_quarantine_insert(write, &quarantined_key, &original)
 }
 
 /// Whether the log row at `history_seq` holds `subject`.

@@ -46,6 +46,160 @@ pub fn local_reaction_emoji_index(
     Ok(LocalReactionEmojiIndex(*hasher.finalize().as_bytes()))
 }
 
+/// Internal-at-rest identifier only: never a network PacketId, receipt,
+/// outbox identity, or evidence of an original sender packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalReactionSealId([u8; 32]);
+
+impl LocalReactionSealId {
+    pub fn from_stored_bytes(bytes: [u8; 32]) -> Result<Self, LocalMessageError> {
+        if bytes == [0; 32] {
+            return Err(LocalMessageError::InvalidBinding);
+        }
+        Ok(Self(bytes))
+    }
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// Visible local selectors. Admission time binds this local ciphertext but is
+/// deliberately excluded from the stable logical sealing identifier.
+#[derive(Clone, Copy)]
+pub struct LocalReactionSealScope {
+    pub account: AccountId,
+    pub peer: AccountId,
+    pub reactor: AccountId,
+    pub target: DeliveryId,
+    pub delivery: DeliveryId,
+    pub reacted_at_ms: u64,
+    pub admitted_at_ms: u64,
+}
+
+/// Purpose-specific wrapper: generic local-message binding and its synthetic
+/// internal slot are private to Crypto, so no network packet identity escapes.
+pub struct LocalReactionSealBinding {
+    scope: LocalReactionSealScope,
+    id: LocalReactionSealId,
+    inner: LocalMessageBinding,
+}
+
+impl LocalReactionSealBinding {
+    pub fn for_body(
+        device: &DeviceKeyBundle,
+        scope: LocalReactionSealScope,
+        body: &hub_core::direct_message::DirectMessageReaction,
+    ) -> Result<Self, LocalMessageError> {
+        let id = reaction_seal_id(device, scope, body)?;
+        Self::from_stored(device, scope, id)
+    }
+
+    pub fn from_stored(
+        device: &DeviceKeyBundle,
+        scope: LocalReactionSealScope,
+        id: LocalReactionSealId,
+    ) -> Result<Self, LocalMessageError> {
+        let direction = if scope.reactor == scope.account {
+            LocalMessageDirection::Outgoing
+        } else if scope.reactor == scope.peer {
+            LocalMessageDirection::Incoming
+        } else {
+            return Err(LocalMessageError::InvalidBinding);
+        };
+        if scope.account == scope.peer
+            || scope.account.as_bytes() == &[0; 32]
+            || scope.peer.as_bytes() == &[0; 32]
+            || scope.target.as_bytes() == &[0; 16]
+            || scope.delivery.as_bytes() == &[0; 16]
+            || scope.delivery == scope.target
+            || scope.reacted_at_ms == 0
+            || scope.admitted_at_ms == 0
+        {
+            return Err(LocalMessageError::InvalidBinding);
+        }
+        let inner = LocalMessageBinding::new(
+            device,
+            scope.account,
+            scope.peer,
+            direction,
+            scope.delivery,
+            // Purpose-separated local slot, NEVER an original network packet.
+            PacketId::from_bytes(*id.as_bytes()),
+            scope.reacted_at_ms,
+            scope.admitted_at_ms,
+            u64::MAX - 1,
+        );
+        inner.validate()?;
+        Ok(Self { scope, id, inner })
+    }
+
+    pub const fn identifier(&self) -> LocalReactionSealId {
+        self.id
+    }
+}
+
+fn reaction_seal_id(
+    device: &DeviceKeyBundle,
+    scope: LocalReactionSealScope,
+    body: &hub_core::direct_message::DirectMessageReaction,
+) -> Result<LocalReactionSealId, LocalMessageError> {
+    body.validate_shape()
+        .map_err(|_| LocalMessageError::InvalidEncoding)?;
+    if body.target != scope.target {
+        return Err(LocalMessageError::InvalidBinding);
+    }
+    let canonical = hub_core::codec::encode_canonical_body(body)
+        .map_err(|_| LocalMessageError::InvalidEncoding)?;
+    let secret = device.encryption_key().recipient_secret().secret_bytes();
+    let key = Zeroizing::new(blake3::derive_key(
+        "hub.local-reaction-seal-id-key.v1",
+        &secret[..],
+    ));
+    let mut hash = Zeroizing::new(blake3::Hasher::new_keyed(&key));
+    hash.update(b"hub.local-reaction-seal-id.v1");
+    for bytes in [
+        scope.account.as_bytes().as_slice(),
+        scope.peer.as_bytes().as_slice(),
+        scope.reactor.as_bytes().as_slice(),
+        scope.target.as_bytes().as_slice(),
+        scope.delivery.as_bytes().as_slice(),
+    ] {
+        hash.update(bytes);
+    }
+    hash.update(&scope.reacted_at_ms.to_be_bytes());
+    hash.update(&(canonical.len() as u64).to_be_bytes());
+    hash.update(&canonical);
+    LocalReactionSealId::from_stored_bytes(*hash.finalize().as_bytes())
+}
+
+pub fn seal_local_reaction(
+    device: &DeviceKeyBundle,
+    binding: &LocalReactionSealBinding,
+    body: &hub_core::direct_message::DirectMessageReaction,
+    entropy: &mut impl EntropySource,
+) -> Result<SealedLocalMessage, LocalMessageError> {
+    if reaction_seal_id(device, binding.scope, body)? != binding.id {
+        return Err(LocalMessageError::InvalidBinding);
+    }
+    let bytes = hub_core::codec::encode_canonical_body(body)
+        .map_err(|_| LocalMessageError::InvalidEncoding)?;
+    seal_local_message_body(device, &binding.inner, &bytes, entropy)
+}
+
+pub fn open_local_reaction(
+    device: &DeviceKeyBundle,
+    binding: &LocalReactionSealBinding,
+    sealed: &SealedLocalMessage,
+) -> Result<hub_core::direct_message::DirectMessageReaction, LocalMessageError> {
+    let bytes = open_local_message_body(device, &binding.inner, sealed)?;
+    let body = hub_core::codec::decode_canonical_body(&bytes)
+        .map_err(|_| LocalMessageError::InvalidEncoding)?;
+    if reaction_seal_id(device, binding.scope, &body)? != binding.id {
+        return Err(LocalMessageError::InvalidBinding);
+    }
+    Ok(body)
+}
+
 const RECORD_MAGIC: &[u8; 8] = b"HUBMSG\0\0";
 const KEY_WRAP_INFO_DOMAIN: &[u8] = b"hub.local-message-key-wrap.v1";
 const KEY_AAD_DOMAIN: &[u8] = b"hub.local-message-key-aad.v1";
@@ -555,5 +709,115 @@ mod reaction_index_tests {
             local_reaction_emoji_index(&device, &invalid),
             Err(LocalMessageError::InvalidEncoding)
         );
+    }
+}
+
+#[cfg(test)]
+mod reaction_seal_tests {
+    use super::*;
+    use hub_core::{
+        channel_reaction::ChannelReactionEmoji, direct_message::DirectMessageReaction,
+        wire::WireVersion,
+    };
+    struct Entropy(u8);
+    impl EntropySource for Entropy {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), crate::EntropyError> {
+            bytes.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+    fn fixture() -> (
+        DeviceKeyBundle,
+        LocalReactionSealScope,
+        DirectMessageReaction,
+    ) {
+        let device = DeviceKeyBundle::generate(1, &mut Entropy(51)).unwrap();
+        let scope = LocalReactionSealScope {
+            account: AccountId::from_bytes([1; 32]),
+            peer: AccountId::from_bytes([2; 32]),
+            reactor: AccountId::from_bytes([2; 32]),
+            target: DeliveryId::from_bytes([3; 16]),
+            delivery: DeliveryId::from_bytes([4; 16]),
+            reacted_at_ms: 100,
+            admitted_at_ms: 200,
+        };
+        let body = DirectMessageReaction {
+            version: WireVersion::new(),
+            target: scope.target,
+            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+            present: true,
+            ext: Default::default(),
+        };
+        (device, scope, body)
+    }
+    #[test]
+    fn logical_local_id_excludes_arrival_but_corroborates_ciphertext_selectors() {
+        let (device, scope, body) = fixture();
+        let one = LocalReactionSealBinding::for_body(&device, scope, &body).unwrap();
+        let later = LocalReactionSealBinding::for_body(
+            &device,
+            LocalReactionSealScope {
+                admitted_at_ms: 300,
+                ..scope
+            },
+            &body,
+        )
+        .unwrap();
+        assert_eq!(one.identifier(), later.identifier());
+        let sealed = seal_local_reaction(&device, &one, &body, &mut Entropy(71)).unwrap();
+        assert_eq!(open_local_reaction(&device, &one, &sealed).unwrap(), body);
+        assert!(open_local_reaction(&device, &later, &sealed).is_err());
+        let wrong = LocalReactionSealBinding::from_stored(
+            &device,
+            LocalReactionSealScope {
+                delivery: DeliveryId::from_bytes([5; 16]),
+                ..scope
+            },
+            one.identifier(),
+        )
+        .unwrap();
+        assert!(open_local_reaction(&device, &wrong, &sealed).is_err());
+    }
+    #[test]
+    fn logical_local_id_is_secret_keyed_and_body_time_reactor_specific() {
+        let (device, scope, body) = fixture();
+        let id = LocalReactionSealBinding::for_body(&device, scope, &body)
+            .unwrap()
+            .identifier();
+        let other = DeviceKeyBundle::generate(1, &mut Entropy(82)).unwrap();
+        assert_ne!(
+            id,
+            LocalReactionSealBinding::for_body(&other, scope, &body)
+                .unwrap()
+                .identifier()
+        );
+        for changed in [
+            LocalReactionSealScope {
+                reacted_at_ms: 101,
+                ..scope
+            },
+            LocalReactionSealScope {
+                reactor: scope.account,
+                ..scope
+            },
+        ] {
+            assert_ne!(
+                id,
+                LocalReactionSealBinding::for_body(&device, changed, &body)
+                    .unwrap()
+                    .identifier()
+            );
+        }
+        let mut changed = body.clone();
+        changed.present = false;
+        assert_ne!(
+            id,
+            LocalReactionSealBinding::for_body(&device, scope, &changed)
+                .unwrap()
+                .identifier()
+        );
+        let binding = LocalReactionSealBinding::for_body(&device, scope, &body).unwrap();
+        assert!(seal_local_reaction(&device, &binding, &changed, &mut Entropy(13)).is_err());
     }
 }

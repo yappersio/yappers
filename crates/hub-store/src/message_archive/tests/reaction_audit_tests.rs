@@ -73,6 +73,7 @@ fn reaction_audit_and_repair_quarantine_original_corrupt_and_orphan_sources() {
                         target,
                         delete_delivery_id: DeliveryId::from_bytes([20; 16]),
                         deleted_at_ms: 2000,
+                        admitted_at_ms: 2000,
                     },
                 )
                 .unwrap();
@@ -247,7 +248,6 @@ fn reaction_structural_audit_is_not_a_crypto_or_emoji_index_authority_claim() {
                 peer,
                 reactor: account,
                 delivery: DeliveryId::from_bytes([11; 16]),
-                packet: PacketId::from_bytes([11; 32]),
                 reacted_at_ms: 1100,
                 body: &body,
             },

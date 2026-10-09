@@ -504,7 +504,7 @@ fn old_108_epochs_interests_and_last_good_custody_survive_109_upgrade_and_restar
         crate::schema_init::fail_next_migration();
         assert!(Store::open(Some(dir.path())).is_err());
         let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 110);
+        assert_eq!(store.schema_version().unwrap(), 111);
         assert_eq!(
             store.mirror_room_progress(target().room_id).unwrap(),
             before_state
@@ -565,7 +565,7 @@ fn malformed_existing_108_fence_is_poisoned_without_reset_or_startup_failure() {
     }
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 110);
+    assert_eq!(store.schema_version().unwrap(), 111);
     assert!(
         store
             .capture_mirror_custody_source(target(), binding(), &[])

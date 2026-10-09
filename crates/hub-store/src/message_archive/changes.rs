@@ -49,7 +49,7 @@ use super::{
     },
 };
 
-/// How many edits and deletes may wait for their DMs in one conversation.
+/// How many edits, deletes and reactions may wait for their DMs in one conversation.
 pub(crate) const MAX_PENDING_CHANGES_PER_CONVERSATION: usize = 1_024;
 
 const VALUE_VERSION: u16 = 1;
@@ -71,6 +71,7 @@ const MAX_EDIT_BYTES: usize = 2
     + CHECKSUM_BYTES;
 const PENDING_EDIT_KIND: u8 = 1;
 const PENDING_DELETE_KIND: u8 = 2;
+const PENDING_REACTION_KIND: u8 = 3;
 const PENDING_TARGET_TAG: u8 = 1;
 const PENDING_ORDER_TAG: u8 = 2;
 const PENDING_TARGET_KEY_BYTES: usize = 1 + ACCOUNT_BYTES + DELIVERY_BYTES * 2;
@@ -129,6 +130,7 @@ pub(super) struct Tombstone {
 
 /// One change waiting for its DM.
 enum PendingChange {
+    Reaction(super::reactions::PendingReaction),
     Edit(PreparedEdit),
     Delete(DeleteChange),
 }
@@ -136,6 +138,7 @@ enum PendingChange {
 impl PendingChange {
     fn author_account_id(&self) -> AccountId {
         match self {
+            Self::Reaction(row) => row.reactor,
             Self::Edit(edit) => edit.author_account_id,
             Self::Delete(delete) => delete.author_account_id,
         }
@@ -143,6 +146,7 @@ impl PendingChange {
 
     fn peer_account_id(&self) -> AccountId {
         match self {
+            Self::Reaction(row) => row.peer,
             Self::Edit(edit) => edit.edit.peer_account_id,
             Self::Delete(delete) => delete.peer_account_id,
         }
@@ -150,6 +154,7 @@ impl PendingChange {
 
     fn admitted_at_ms(&self) -> u64 {
         match self {
+            Self::Reaction(row) => row.admitted_at_ms,
             Self::Edit(edit) => edit.edit.admitted_at_ms,
             Self::Delete(delete) => delete.admitted_at_ms,
         }
@@ -157,6 +162,7 @@ impl PendingChange {
 
     fn source(&self) -> DeliveryId {
         match self {
+            Self::Reaction(row) => row.delivery,
             Self::Edit(edit) => edit.edit.edit_delivery_id,
             Self::Delete(delete) => delete.delete_delivery_id,
         }
@@ -400,12 +406,14 @@ pub(crate) fn apply_delete_in_write(
 
 /// Settles the changes that waited for `message` as it is admitted: a tombstone or a delete of
 /// its author keeps it out (the delete leaves its tombstone), and the newest edit of its author
-/// is handed back for after the record is written. Every waiting row of it goes.
+/// is handed back for after the record is written. Matching reactions stay paired and
+/// invisible until the separate prepared-settlement path authenticates them.
 pub(super) fn settle_pending_in_write(
     write: &redb::WriteTransaction,
     message: &ArchivedMessage,
 ) -> Result<SettledChanges, MessageArchiveStoreError> {
     if tombstone_in_write(write, message.account_id, message.delivery_id)?.is_some() {
+        discard_pending_in_write(write, message.account_id, message.delivery_id)?;
         return Ok(SettledChanges {
             deleted: true,
             edit: None,
@@ -414,13 +422,19 @@ pub(super) fn settle_pending_in_write(
     let author = author_of(message);
     let mut delete = None;
     let mut newest: Option<ArchivedEdit> = None;
-    for pending in take_pending_in_write(write, message.account_id, message.delivery_id)? {
+    for pending in take_pending_with_retained_peer_in_write(
+        write,
+        message.account_id,
+        message.delivery_id,
+        Some(message.peer_account_id),
+    )? {
         if pending.author_account_id() != author
             || pending.peer_account_id() != message.peer_account_id
         {
             continue;
         }
         match pending {
+            PendingChange::Reaction(_) => {}
             PendingChange::Delete(change) => {
                 if delete.is_none() {
                     delete = Some(change);
@@ -439,6 +453,7 @@ pub(super) fn settle_pending_in_write(
         }
     }
     if let Some(change) = delete {
+        discard_pending_in_write(write, message.account_id, message.delivery_id)?;
         write_tombstone_in_write(
             write,
             message.account_id,
@@ -654,6 +669,12 @@ fn insert_pending_in_write(
         .map_err(StoreError::from)?
     {
         let (key, value) = row.map_err(StoreError::from)?;
+        if key.value().len() != PENDING_ORDER_KEY_BYTES
+            || value.value().len() != DELIVERY_BYTES
+            || rows.len() == MAX_PENDING_CHANGES_PER_CONVERSATION + 1
+        {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
         rows.push((key.value().to_vec(), value.value().to_vec()));
     }
     let excess = rows
@@ -687,6 +708,17 @@ fn take_pending_in_write(
     account_id: AccountId,
     target: DeliveryId,
 ) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
+    take_pending_with_retained_peer_in_write(write, account_id, target, None)
+}
+
+/// Keep an exact conversation's encrypted reaction rows and their order twins
+/// unchanged. No crypto or winner decision runs while holding this writer.
+fn take_pending_with_retained_peer_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    target: DeliveryId,
+    retained_peer: Option<AccountId>,
+) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
     let mut table = write
         .open_table(schema::MESSAGE_ARCHIVE_PENDING)
         .map_err(StoreError::from)?;
@@ -698,12 +730,30 @@ fn take_pending_in_write(
         .map_err(StoreError::from)?
     {
         let (key, value) = row.map_err(StoreError::from)?;
+        if value.value().len() > MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        // New reaction payloads must remain in place for repair rather than be
+        // silently discarded or copied before their bounded codec admits them.
+        if pending_reaction_encoding(value.value()) {
+            if value.value().len() > MAX_PENDING_REACTION_BYTES
+                || decode_pending(account_id, target, value.value()).is_err()
+            {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+        }
         rows.push((key.value().to_vec(), value.value().to_vec()));
     }
     let mut taken = Vec::with_capacity(rows.len());
     for (key, value) in rows {
+        let decoded = decode_pending(account_id, target, &value);
+        if matches!(&decoded, Ok(PendingChange::Reaction(row))
+            if Some(row.peer) == retained_peer)
+        {
+            continue;
+        }
         table.remove(key.as_slice()).map_err(StoreError::from)?;
-        let Ok(pending) = decode_pending(account_id, target, &value) else {
+        let Ok(pending) = decoded else {
             continue;
         };
         table
@@ -835,6 +885,12 @@ fn encode_pending(pending: &PendingChange) -> Result<Vec<u8>, MessageArchiveStor
     let mut encoded = Vec::new();
     encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
     match pending {
+        PendingChange::Reaction(row) => {
+            encoded.push(PENDING_REACTION_KIND);
+            encoded.extend_from_slice(row.reactor.as_bytes());
+            encoded.extend_from_slice(row.peer.as_bytes());
+            encoded.extend_from_slice(row.encoded());
+        }
         PendingChange::Edit(prepared) => {
             encoded.push(PENDING_EDIT_KIND);
             encoded.extend_from_slice(prepared.author_account_id.as_bytes());
@@ -862,6 +918,9 @@ fn decode_pending(
     if encoded.len() < 3 + ACCOUNT_BYTES + CHECKSUM_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
+    if pending_reaction_encoding(encoded) && encoded.len() > MAX_PENDING_REACTION_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
     let body_len = encoded.len() - CHECKSUM_BYTES;
     if checksum(PENDING_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes() != &encoded[body_len..] {
         return Err(MessageArchiveStoreError::InvalidRecord);
@@ -873,6 +932,17 @@ fn decode_pending(
     let kind = reader.u8()?;
     let author_account_id = AccountId::from_bytes(reader.array()?);
     let pending = match kind {
+        PENDING_REACTION_KIND => {
+            let peer = AccountId::from_bytes(reader.array()?);
+            let rest = reader.remaining();
+            PendingChange::Reaction(super::reactions::PendingReaction::decode(
+                account_id,
+                peer,
+                target,
+                author_account_id,
+                reader.take(rest)?,
+            )?)
+        }
         PENDING_EDIT_KIND => {
             let rest = reader.remaining();
             let edit = decode_edit(account_id, target, reader.take(rest)?)?;
@@ -930,6 +1000,39 @@ pub(super) fn pending_row_is_paired(
     key: &[u8],
     value: &[u8],
 ) -> Result<bool, MessageArchiveStoreError> {
+    // An order twin must name the same target and metadata, not merely an
+    // existing row. This also keeps malformed payloads from sheltering an order
+    // original that repair would otherwise remove without quarantine.
+    if key.first() == Some(&PENDING_ORDER_TAG) && key.len() == PENDING_ORDER_KEY_BYTES {
+        let (Ok(account), Ok(target), Ok(source)) = (
+            <[u8; ACCOUNT_BYTES]>::try_from(&key[1..1 + ACCOUNT_BYTES]),
+            <[u8; DELIVERY_BYTES]>::try_from(value),
+            <[u8; DELIVERY_BYTES]>::try_from(&key[key.len() - DELIVERY_BYTES..]),
+        ) else {
+            return Ok(false);
+        };
+        let account = AccountId::from_bytes(account);
+        let target = DeliveryId::from_bytes(target);
+        let source = DeliveryId::from_bytes(source);
+        let Some(twin) = table
+            .get(pending_target_key(account, target, source).as_slice())
+            .map_err(StoreError::from)?
+        else {
+            return Ok(false);
+        };
+        let Ok(pending) = decode_pending(account, target, twin.value()) else {
+            return Ok(false);
+        };
+        return Ok(pending.source() == source
+            && pending_order_key(
+                account,
+                pending.peer_account_id(),
+                pending.admitted_at_ms(),
+                source,
+            )
+            .as_slice()
+                == key);
+    }
     let twin = match key.first() {
         Some(&PENDING_TARGET_TAG) if key.len() == PENDING_TARGET_KEY_BYTES => {
             let account_id = AccountId::from_bytes(
@@ -976,7 +1079,10 @@ pub(super) fn pending_row_is_paired(
     Ok(table
         .get(twin.as_slice())
         .map_err(StoreError::from)?
-        .is_some())
+        .is_some_and(|twin| {
+            key.first() != Some(&PENDING_TARGET_TAG)
+                || twin.value() == &key[1 + ACCOUNT_BYTES..1 + ACCOUNT_BYTES + DELIVERY_BYTES]
+        }))
 }
 
 impl MessageArchiveRepository<'_> {
@@ -1001,4 +1107,22 @@ impl MessageArchiveRepository<'_> {
             .map(|value| decode_edit(account_id, delivery_id, value.value()))
             .transpose()
     }
+}
+
+const MAX_PENDING_REACTION_BYTES: usize =
+    3 + ACCOUNT_BYTES * 2 + CHECKSUM_BYTES + super::reactions::MAX_REACTION_VALUE_BYTES;
+
+/// Raw kind probe is deliberately checksum-independent: corrupt reaction originals
+/// are preserved for bounded quarantine, not mistaken for disposable legacy rows.
+pub(super) fn pending_reaction_encoding(value: &[u8]) -> bool {
+    value.get(2) == Some(&PENDING_REACTION_KIND)
+}
+
+pub(super) fn insert_pending_reaction_in_write(
+    write: &redb::WriteTransaction,
+    row: super::reactions::PendingReaction,
+) -> Result<(), MessageArchiveStoreError> {
+    let account = row.account;
+    let target = row.target;
+    insert_pending_in_write(write, account, target, &PendingChange::Reaction(row))
 }

@@ -402,7 +402,7 @@ fn additive_108_migration_starts_empty_without_resetting_existing_state() {
     crate::schema_init::fail_next_migration();
     assert!(Store::open(Some(dir.path())).is_err());
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 110);
+    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 111);
     assert_eq!(
         store.mirror_room_progress(room(1)).unwrap(),
         MirrorRoomProgress::default()
