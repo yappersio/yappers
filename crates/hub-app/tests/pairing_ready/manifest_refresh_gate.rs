@@ -513,7 +513,12 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         .unwrap();
     let change = account_changes.try_recv().unwrap();
     assert_eq!(change.account_id, fixture.account_id());
-    assert!(change.scopes.as_ref().contains(&hub_app::StateInvalidationScope::AccountProjection));
+    assert!(
+        change
+            .scopes
+            .as_ref()
+            .contains(&hub_app::StateInvalidationScope::AccountProjection)
+    );
     assert_eq!(report.durable.manifest_id, target.manifest_id);
     assert_eq!(report.live.manifest_id, target.manifest_id);
     assert_eq!(

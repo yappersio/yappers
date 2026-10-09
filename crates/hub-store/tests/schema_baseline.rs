@@ -1259,8 +1259,6 @@ fn baseline_seventy_two_without_governance_tables_preserves_database_and_vault()
     );
 }
 
-
-
 #[test]
 fn baseline_thirty_two_table_mismatch_is_rejected_before_recreation() {
     let temp = tempfile::tempdir().unwrap();

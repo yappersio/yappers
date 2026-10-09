@@ -239,7 +239,7 @@ describe("ExperiencePickerView", () => {
     expect(toggle?.attrs["data-scope"]).toBe("switch");
     expect(isChecked(html, "Use a different look at night")).toBe(false);
     expect(describedBy(html, "switch", "Use a different look at night")).toBe(
-      "Hub follows Windows light and dark mode.",
+      "Yappers follows Windows light and dark mode.",
     );
     expect(html).toMatch(/data-part="day-night-body" data-state="closed" inert=""/);
   });

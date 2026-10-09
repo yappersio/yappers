@@ -941,4 +941,3 @@ fn attachment_refs(body: &DirectMessageAttachments) -> Vec<ArchivedAttachmentRef
         })
         .collect()
 }
-
