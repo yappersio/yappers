@@ -45,6 +45,9 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   static func install(on view: WKWebView, cachePath: String) {
     view.scrollView.contentInsetAdjustmentBehavior = .never
+    // App cards and timelines own scrolling; the outer WebView must stay at the screen origin.
+    view.scrollView.isScrollEnabled = false
+    view.scrollView.bounces = false
     if current?.webView === view { return }
     let bridge = IOSNativeBridge(view: view, cachePath: cachePath)
     current = bridge

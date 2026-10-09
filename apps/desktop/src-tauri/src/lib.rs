@@ -158,6 +158,12 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("ios-runtime")
+            .js_init_script("Object.defineProperty(window, '__YAPPERS_IOS__', { value: true });")
+            .build(),
+    );
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(android_vault::init())

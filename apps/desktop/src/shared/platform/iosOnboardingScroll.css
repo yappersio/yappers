@@ -8,6 +8,37 @@
   min-block-size: 0;
 }
 
+/* With the keyboard open, scroll the whole card instead of squeezing its fields between fixed rows. */
+:root[data-ios-runtime][data-mobile-keyboard="open"] .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-root {
+  inset-block-end: 0;
+}
+
+:root[data-ios-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-root > .hub-scope-frame.hub-part-root {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:root[data-ios-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-body {
+  display: flex;
+  flex-direction: column;
+  block-size: auto;
+  min-block-size: 100%;
+}
+
+:root[data-ios-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-body > * {
+  flex-shrink: 0;
+}
+
+:root[data-ios-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-content {
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+}
+
+:root[data-ios-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding-card.hub-part-feedback:empty {
+  display: none;
+}
+
 /* Compact utility actions keep their labels on one line; the primary keeps its full row. */
 :root[data-ios-runtime] .hub-scope-onboarding-card[data-step="backup"]
   .hub-scope-onboarding-card.hub-part-actions > .hub-scope-button:not(:last-child) {

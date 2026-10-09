@@ -13,13 +13,15 @@ import "./mobile/MobileFeel.css";
 import "./mobile/MobileOverlays.css";
 import "./mobile/MobileReading.css";
 import { installMobileNativeMetrics } from "./mobile/nativeMetrics";
-import { installIosOnboardingScroll } from "./shared/platform/iosOnboardingScroll";
+import { installIosOnboardingScroll, isIosRuntime } from "./shared/platform/iosOnboardingScroll";
+import { installIosKeyboardViewport } from "./shared/platform/iosKeyboardViewport";
 
 if (isMobileRuntime()) {
   document.documentElement.dataset.mobileRuntime = "";
-  installMobileViewportMetrics();
-  installMobileNativeMetrics();
   installIosOnboardingScroll();
+  if (isIosRuntime()) installIosKeyboardViewport();
+  else installMobileViewportMetrics();
+  installMobileNativeMetrics();
 }
 
 if (import.meta.env.DEV && import.meta.env.VITE_HUB_PREVIEW === "1") {
