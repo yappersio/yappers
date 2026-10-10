@@ -224,6 +224,7 @@ export const messagesMessages = {
     platformVaultErrorMessage(code) ??
     "The messages already here are still available.",
   retryHistory: "Try again",
+  historySyncing: (percent: string) => `Syncing history from your other devices… ${percent}`,
   today: "Today",
   yesterday: "Yesterday",
   newMessagesDivider: "New messages",

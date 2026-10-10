@@ -766,9 +766,20 @@ fn count_tail(
             continue;
         }
         let answer = records.iter().enumerate().find(|(index, record)| {
-            !used_answers.contains(index) && matches!(record,
-                LabCounterEvent::GraftAnswered { device: responder, to: asker, operation: Some(id), at: answered, .. }
-                if responder == to && asker == device && id == operation && answered >= at)
+            !used_answers.contains(index)
+                && matches!(
+                    record,
+                    LabCounterEvent::GraftAnswered {
+                        device: responder,
+                        to: asker,
+                        operation: Some(id),
+                        at: answered,
+                        ..
+                    } if responder == to
+                        && asker == device
+                        && id == operation
+                        && answered >= at
+                )
         });
         if let Some((
             index,
@@ -784,9 +795,25 @@ fn count_tail(
             if *frames == 0 && *skipped_no_scope > 0 && pulled.contains(&(*device, *operation)) {
                 *counters.tail_verdict.get_mut(TAIL_ROWS[0]).unwrap() += 1;
             }
-            if *frames > 0 && !records.iter().any(|event| matches!(event,
-                LabCounterEvent::GraftAnswerAdmitted { device: receiver, from, operation: id, admitted, at, .. }
-                if receiver == device && from == to && id == operation && *admitted > 0 && at >= answered)) {
+            if *frames > 0
+                && !records.iter().any(|event| {
+                    matches!(
+                        event,
+                        LabCounterEvent::GraftAnswerAdmitted {
+                            device: receiver,
+                            from,
+                            operation: id,
+                            admitted,
+                            at,
+                            ..
+                        } if receiver == device
+                            && from == to
+                            && id == operation
+                            && *admitted > 0
+                            && at >= answered
+                    )
+                })
+            {
                 *counters.tail_verdict.get_mut(TAIL_ROWS[2]).unwrap() += 1;
             }
         } else {
@@ -797,7 +824,12 @@ fn count_tail(
         if missing.iter().any(|id| chains.contains(&(*device, *id))) {
             *counters.tail_verdict.get_mut(TAIL_ROWS[3]).unwrap() += 1;
         }
-        if records.iter().any(|event| matches!(event, LabCounterEvent::ForwardHeldBack { operation, .. } if missing.contains(operation))) {
+        if records.iter().any(|event| {
+            matches!(
+                event,
+                LabCounterEvent::ForwardHeldBack { operation, .. } if missing.contains(operation)
+            )
+        }) {
             *counters.tail_verdict.get_mut(TAIL_ROWS[4]).unwrap() += 1;
         }
     }
@@ -827,10 +859,23 @@ fn count_tail(
             continue;
         };
         if let Some((index, _)) = records.iter().enumerate().find(|(index, record)| {
-            !used_peers.contains(index) && matches!(record, LabCounterEvent::Rotation {
-                device: remote, peer: Some(local), room: other_room, side: LabRotationSide::Peer,
-                reason: LabRotationReason::EndedByPeer, at: ended, ..
-            } if remote == peer && local == device && other_room == room && ended >= at && ended.duration_since(*at) <= link_delay.saturating_mul(2))
+            !used_peers.contains(index)
+                && matches!(
+                    record,
+                    LabCounterEvent::Rotation {
+                        device: remote,
+                        peer: Some(local),
+                        room: other_room,
+                        side: LabRotationSide::Peer,
+                        reason: LabRotationReason::EndedByPeer,
+                        at: ended,
+                        ..
+                    } if remote == peer
+                        && local == device
+                        && other_room == room
+                        && ended >= at
+                        && ended.duration_since(*at) <= link_delay.saturating_mul(2)
+                )
         }) {
             used_peers.insert(index);
             if *carried_live_traffic {
@@ -1137,9 +1182,20 @@ impl Run<'_> {
             let until = Instant::now() + DELIVERY_BOUND;
             loop {
                 probe_records.extend(drain_counters_for(&counter_devices));
-                if probe_records.iter().any(|event| matches!(event,
-                    LabCounterEvent::GraftAnswerAdmitted { device, operation: found, admitted, dropped, .. }
-                    if *device == self.nodes[asker_index].account_id() && *found == operation && admitted + dropped > 0)) {
+                if probe_records.iter().any(|event| {
+                    matches!(
+                        event,
+                        LabCounterEvent::GraftAnswerAdmitted {
+                            device,
+                            operation: found,
+                            admitted,
+                            dropped,
+                            ..
+                        } if *device == self.nodes[asker_index].account_id()
+                            && *found == operation
+                            && admitted + dropped > 0
+                    )
+                }) {
                     break;
                 }
                 if Instant::now() >= until {
@@ -1484,8 +1540,30 @@ impl Run<'_> {
         let scope = scope_of(responder.app()?, room, message)?;
         loop {
             records.extend(drain_counters_for(devices));
-            let asked = records.iter().any(|event| matches!(event,LabCounterEvent::RepairAsked {device,room: asked_room,operation,..} if *device == receiver.account_id() && *asked_room == room && *operation == message));
-            let answered = records.iter().any(|event| matches!(event,LabCounterEvent::RepairAnswered {device,room: answered_room,class: hub_app::lab_support::LabRepairAnswer::IdsReturned,..} if *device == receiver.account_id() && *answered_room == room));
+            let asked = records.iter().any(|event| {
+                matches!(
+                    event,
+                    LabCounterEvent::RepairAsked {
+                        device,
+                        room: asked_room,
+                        operation,
+                        ..
+                    } if *device == receiver.account_id()
+                        && *asked_room == room
+                        && *operation == message
+                )
+            });
+            let answered = records.iter().any(|event| {
+                matches!(
+                    event,
+                    LabCounterEvent::RepairAnswered {
+                        device,
+                        room: answered_room,
+                        class: hub_app::lab_support::LabRepairAnswer::IdsReturned,
+                        ..
+                    } if *device == receiver.account_id() && *answered_room == room
+                )
+            });
             if asked && answered && holds(receiver.app()?, scope, message)? {
                 break;
             }

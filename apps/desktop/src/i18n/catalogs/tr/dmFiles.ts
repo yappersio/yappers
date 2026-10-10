@@ -12,6 +12,7 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   // A file's card.
   download: "İndir",
   downloading: "İndiriliyor…",
+  cancelDownload: "İndirmeyi iptal et",
   retryDownload: "Yeniden dene",
   save: "Kaydet…",
   saving: "Kaydediliyor…",

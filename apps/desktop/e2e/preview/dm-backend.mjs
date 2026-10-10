@@ -41,6 +41,7 @@ function packetIdFor(peerAccountId, seq) {
 }
 
 export function createDirectMessageBackend(world, host, mock) {
+  let historySync = null;
   const conversations = new Map(
     Object.entries(structuredClone(world.directMessages)).map(([peerAccountId, history]) => [
       peerAccountId,
@@ -342,6 +343,49 @@ export function createDirectMessageBackend(world, host, mock) {
     send_direct_message(args) {
       const reachable = !world.offline && !UNREACHABLE_FRIENDS.has(args.peerAccountId);
       return sendText(args.peerAccountId, args.text, reachable, !world.offline, args.replyTo);
+    },
+    // Live DM typing: this device's own signal goes nowhere here (the preview has no second
+    // account to show it to). Preview only (a scenario's steps, the console): a friend starts or
+    // stops typing, and the app is told with the event, as the backend does.
+    send_dm_typing() {
+      return { accountId: host.accountId(), sessionId: "1", networkGeneration: "1", outcome: "written" };
+    },
+    preview_set_dm_typing(args) {
+      host.emit("dm-typing-changed", {
+        accountId: host.accountId(),
+        sessionId: "1",
+        networkGeneration: "1",
+        typingGeneration: "1",
+        peerAccountId: args.peerAccountId,
+        active: args.active === true,
+        reset: false,
+      });
+      return null;
+    },
+    // The history this device pulls from the account's other devices: none to pull until a
+    // scenario's steps or the console set one (`preview_set_dm_history_sync`).
+    get_dm_history_sync_status() {
+      return structuredClone(
+        historySync ?? { accountId: host.accountId(), sessionId: 1, running: true, peers: [], routeError: null },
+      );
+    },
+    preview_set_dm_history_sync(args) {
+      historySync = {
+        accountId: host.accountId(),
+        sessionId: 1,
+        running: true,
+        peers: (args.peers ?? []).map((peer, index) => ({
+          deviceId: hexId(`dm-history-device:${index}`),
+          deviceGeneration: 1,
+          cursor: String(peer.cursor),
+          head: String(peer.head),
+          syncing: peer.syncing === true,
+          error: peer.error ?? null,
+        })),
+        routeError: null,
+      };
+      host.emit("dm-history-sync-changed", structuredClone(historySync));
+      return null;
     },
     // Files in DMs and the conversation's shared content (test round 1, T29h and T23).
     ...createDmFileCommands({

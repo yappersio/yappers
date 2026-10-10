@@ -379,6 +379,33 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     `Eski kural kald\u0131r\u0131ld\u0131 ama yenisi eklenemedi. ${message} Eklemek i\u00e7in yeniden kaydet.`,
   addAccessHistoryLabel: "Önceki mesajları görebilir",
 
+  // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
+  channelPermissionsHeading: "İzinler",
+  channelPermissionsLoading: "İzinler yükleniyor…",
+  channelPermissionsEmpty: "Kural yok. Üyeler burada Space'in izinlerini kullanır.",
+  addPermissionRuleHeading: "İzin kuralı ekle",
+  permissionRuleTargetLabel: "Rol veya herkes",
+  permissionRuleTargetRequired: "Bir rol ya da herkesi seç.",
+  editPermissionRuleLabel: (name: string) => `${name} için izinleri düzenle`,
+  editPermissionRuleTitle: (name: string) => `${name} için izinler`,
+  permissionChoiceLabel: (choice: "inherit" | "allow" | "deny"): string => {
+    switch (choice) {
+      case "inherit":
+        return "Varsayılan";
+      case "allow":
+        return "İzin ver";
+      case "deny":
+        return "Engelle";
+    }
+  },
+  permissionRuleAllowed: (labels: string) => `İzin: ${labels}`,
+  permissionRuleDenied: (labels: string) => `Engel: ${labels}`,
+  removePermissionRule: "Kaldır",
+  removePermissionRuleLabel: (name: string) => `${name} için kuralı kaldır`,
+  removePermissionRuleTitle: (name: string) => `${name} için kural kaldırılsın mı?`,
+  removePermissionRuleDetail: "Bu kanaldaki izinler Space'in verdiği hale döner.",
+  attachFilesNotAllowed: "Bu kanala dosya ekleyemezsin.",
+
   copyLink: "Bağlantıyı kopyala",
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",

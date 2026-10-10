@@ -274,6 +274,7 @@ describe("stabilizeGroups", () => {
       plaintextBytes: 10,
       state,
       failure: null,
+      fetchCancelId: null,
     });
     const withFile = (state: "not_downloaded" | "available") => ({
       ...message(1, "incoming", 0),

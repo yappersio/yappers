@@ -79,40 +79,101 @@ impl MailboxClient {
         let deadline =
             AuthorityExchangeDeadline::start(self.deadline_policy).map_err(|_| Error::Limit)?;
         let limits = self.dialer.limits();
-        let result=tokio::time::timeout_at(deadline.hard_deadline(),async {
-            let record=MailboxRecord::from_selected(MailboxRecordRole::REQUEST,MailboxOperation::RECOVERY_READ,request.unsigned.request_id,request).map_err(|_|Error::InvalidHistory)?;
-            write_record(&mut stream,&record,limits).await.map_err(|_|Error::Unavailable)?;
-            stream.finish_request().map_err(|_|Error::Unavailable)?;
-            let maximum=hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
-            let mut budget=AuthorityExchangeFrameBudget::new(maximum);
-            let phase=super::mailbox_phase_deadline(deadline,maximum as u64).map_err(|_|Error::Limit)?;
-            let carrier:MailboxCommand=read_response_wire_body(&mut stream,deadline,phase,&mut budget).await.map_err(|_|Error::Incomplete)?;
-            let record=carrier.decode_record().map_err(|_|Error::InvalidHistory)?;
-            if record.operation!=MailboxOperation::RECOVERY_READ || record.request_id!=request.unsigned.request_id {return Err(Error::InvalidHistory);}
-            let snapshot=match record.decode_payload().map_err(|_|Error::InvalidHistory)? {
-                DecodedMailboxRecord::RecoveryReadSnapshot(snapshot)=>snapshot,
-                DecodedMailboxRecord::RecoveryReadOutcomeResponse(response) if response.outcome==hub_core::wire::MailboxOutcome::NOT_FOUND=>return Err(Error::HistoryNotFound),
-                DecodedMailboxRecord::RecoveryReadOutcomeResponse(_)=>return Err(Error::Unavailable),
-                _=>return Err(Error::Incomplete),
-            };
-            if snapshot.request_id!=request.unsigned.request_id || snapshot.account_id!=request.unsigned.account_id || snapshot.nonce!=request.unsigned.nonce
-                || snapshot.service_endpoint_id!=service || snapshot.claimant_endpoint_id!=claimant {return Err(Error::InvalidHistory);}
-            if request.unsigned.expected.as_ref().is_some_and(|expected|expected!=&snapshot.commitment) {return Err(Error::SnapshotChanged);}
-            let max_pages=snapshot.commitment.operation_count as usize;
-            let mut reader=RecoveryClosureReader::new(snapshot)?;
-            let mut complete=false;
-            for _ in 0..max_pages {
-                let carrier:MailboxCommand=read_response_wire_body(&mut stream,deadline,phase,&mut budget).await.map_err(|_|Error::Incomplete)?;
-                let record=carrier.decode_record().map_err(|_|Error::InvalidHistory)?;
-                if record.operation!=MailboxOperation::RECOVERY_READ || record.request_id!=request.unsigned.request_id {return Err(Error::InvalidHistory);}
-                let DecodedMailboxRecord::RecoveryReadPage(page)=record.decode_payload().map_err(|_|Error::InvalidHistory)? else{return Err(Error::InvalidHistory);};
-                if page.envelopes.len()>usize::from(request.unsigned.limit) {return Err(Error::Limit);}
-                complete=page.complete;reader.accept(&page)?;if complete {break;}
+        let result = tokio::time::timeout_at(deadline.hard_deadline(), async {
+            let record = MailboxRecord::from_selected(
+                MailboxRecordRole::REQUEST,
+                MailboxOperation::RECOVERY_READ,
+                request.unsigned.request_id,
+                request,
+            )
+            .map_err(|_| Error::InvalidHistory)?;
+            write_record(&mut stream, &record, limits)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            stream.finish_request().map_err(|_| Error::Unavailable)?;
+            let maximum =
+                hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
+            let mut budget = AuthorityExchangeFrameBudget::new(maximum);
+            let phase = super::mailbox_phase_deadline(deadline, maximum as u64)
+                .map_err(|_| Error::Limit)?;
+            let carrier: MailboxCommand =
+                read_response_wire_body(&mut stream, deadline, phase, &mut budget)
+                    .await
+                    .map_err(|_| Error::Incomplete)?;
+            let record = carrier.decode_record().map_err(|_| Error::InvalidHistory)?;
+            if record.operation != MailboxOperation::RECOVERY_READ
+                || record.request_id != request.unsigned.request_id
+            {
+                return Err(Error::InvalidHistory);
             }
-            if !complete {return Err(Error::Incomplete);}
-            stream.require_response_end(FINISH_TIMEOUT).await.map_err(|_|Error::Incomplete)?;
+            let snapshot = match record.decode_payload().map_err(|_| Error::InvalidHistory)? {
+                DecodedMailboxRecord::RecoveryReadSnapshot(snapshot) => snapshot,
+                DecodedMailboxRecord::RecoveryReadOutcomeResponse(response)
+                    if response.outcome == hub_core::wire::MailboxOutcome::NOT_FOUND =>
+                {
+                    return Err(Error::HistoryNotFound);
+                }
+                DecodedMailboxRecord::RecoveryReadOutcomeResponse(_) => {
+                    return Err(Error::Unavailable);
+                }
+                _ => return Err(Error::Incomplete),
+            };
+            if snapshot.request_id != request.unsigned.request_id
+                || snapshot.account_id != request.unsigned.account_id
+                || snapshot.nonce != request.unsigned.nonce
+                || snapshot.service_endpoint_id != service
+                || snapshot.claimant_endpoint_id != claimant
+            {
+                return Err(Error::InvalidHistory);
+            }
+            if request
+                .unsigned
+                .expected
+                .as_ref()
+                .is_some_and(|expected| expected != &snapshot.commitment)
+            {
+                return Err(Error::SnapshotChanged);
+            }
+            let max_pages = snapshot.commitment.operation_count as usize;
+            let mut reader = RecoveryClosureReader::new(snapshot)?;
+            let mut complete = false;
+            for _ in 0..max_pages {
+                let carrier: MailboxCommand =
+                    read_response_wire_body(&mut stream, deadline, phase, &mut budget)
+                        .await
+                        .map_err(|_| Error::Incomplete)?;
+                let record = carrier.decode_record().map_err(|_| Error::InvalidHistory)?;
+                if record.operation != MailboxOperation::RECOVERY_READ
+                    || record.request_id != request.unsigned.request_id
+                {
+                    return Err(Error::InvalidHistory);
+                }
+                let DecodedMailboxRecord::RecoveryReadPage(page) = record
+                    .decode_payload()
+                    .map_err(|_| Error::InvalidHistory)?
+                else {
+                    return Err(Error::InvalidHistory);
+                };
+                if page.envelopes.len() > usize::from(request.unsigned.limit) {
+                    return Err(Error::Limit);
+                }
+                complete = page.complete;
+                reader.accept(&page)?;
+                if complete {
+                    break;
+                }
+            }
+            if !complete {
+                return Err(Error::Incomplete);
+            }
+            stream
+                .require_response_end(FINISH_TIMEOUT)
+                .await
+                .map_err(|_| Error::Incomplete)?;
             reader.finish()
-        }).await.unwrap_or(Err(Error::Unavailable));
+        })
+        .await
+        .unwrap_or(Err(Error::Unavailable));
         connection.finish(result.is_ok());
         result
     }
@@ -1624,39 +1685,76 @@ mod pool_cancellation_tests {
             loop {
                 tokio::select! {
                     incoming = connection.accept_bi() => {
-                        let Ok(mut stream) = incoming else { break; };
+                        let Ok(mut stream) = incoming else {
+                            break;
+                        };
                         let requests = self.requests.clone();
                         let completed = self.completed.clone();
                         let release = Arc::clone(&self.release);
                         let protocol = self.protocol;
                         tasks.spawn(async move {
                             if protocol == HubProtocol::FriendPacket {
-                                let mut byte=[0];
-                                let _=stream.recv_mut().read_exact(&mut byte).await;
-                                let _=stream.finish_response(Duration::from_secs(2)).await;
+                                let mut byte = [0];
+                                let _ = stream.recv_mut().read_exact(&mut byte).await;
+                                let _ = stream.finish_response(Duration::from_secs(2)).await;
                                 return;
                             }
-                            let Ok(command) = crate::read_wire_body::<MailboxCommand>(stream.recv_mut(), Duration::from_secs(2)).await else {return;};
-                            let Ok(record) = command.decode_record() else {return;};
-                            if stream.require_request_end(Duration::from_secs(2)).await.is_err() {return;}
+                            let Ok(command) = crate::read_wire_body::<MailboxCommand>(
+                                stream.recv_mut(),
+                                Duration::from_secs(2),
+                            )
+                            .await
+                            else {
+                                return;
+                            };
+                            let Ok(record) = command.decode_record() else {
+                                return;
+                            };
+                            if stream
+                                .require_request_end(Duration::from_secs(2))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
                             let marker = record.request_id.as_bytes()[0];
                             let notified = release.notified();
                             tokio::pin!(notified);
                             notified.as_mut().enable();
-                            let _=requests.send(marker);
-                            if marker==20 || marker==10 {notified.await;}
-                            let response=MailboxResolveResponse {version:WireVersion::new(),outcome:MailboxOutcome::NOT_FOUND,manifest_proof:None};
-                            let Ok(record)=MailboxRecord::from_selected(MailboxRecordRole::RESPONSE,MailboxOperation::RESOLVE,record.request_id,&response) else{return;};
-                            let Ok(carrier)=MailboxCommand::from_record(&record) else{return;};
-                            let _=crate::write_wire_body(stream.send_mut(),&carrier,Duration::from_secs(2)).await;
-                            let _=stream.finish_response(Duration::from_secs(2)).await;
+                            let _ = requests.send(marker);
+                            if marker == 20 || marker == 10 {
+                                notified.await;
+                            }
+                            let response = MailboxResolveResponse {
+                                version: WireVersion::new(),
+                                outcome: MailboxOutcome::NOT_FOUND,
+                                manifest_proof: None,
+                            };
+                            let Ok(record) = MailboxRecord::from_selected(
+                                MailboxRecordRole::RESPONSE,
+                                MailboxOperation::RESOLVE,
+                                record.request_id,
+                                &response,
+                            ) else {
+                                return;
+                            };
+                            let Ok(carrier) = MailboxCommand::from_record(&record) else {
+                                return;
+                            };
+                            let _ = crate::write_wire_body(
+                                stream.send_mut(),
+                                &carrier,
+                                Duration::from_secs(2),
+                            )
+                            .await;
+                            let _ = stream.finish_response(Duration::from_secs(2)).await;
                             drop(stream);
-                            let _=completed.send(marker);
+                            let _ = completed.send(marker);
                             // A reset stream never closes this connection: unlike the
                             // standard handler this peer deliberately keeps serving.
                         });
                     }
-                    _=tasks.join_next(), if !tasks.is_empty()=>{},
+                    _ = tasks.join_next(), if !tasks.is_empty() => {},
                 }
             }
             tasks.abort_all();

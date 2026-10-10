@@ -192,7 +192,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding-block-end: 16px;
   }
   .hub-scope-channel-icon.hub-part-title {
     margin: 0;
@@ -202,10 +201,12 @@
     letter-spacing: var(--hub-type-section-label-tracking);
     text-transform: var(--hub-type-section-label-case);
   }
-  /* The line keeps its height, so a saving notice or an error never moves the section below. */
+  /* The line keeps its height, so a saving notice or an error never moves the section below. It
+     sits in the gap under the field (the panel's section gap), so the section ends where its field
+     does and the gap to the next section is the same as everywhere else in the panel. */
   .hub-scope-channel-icon.hub-part-message {
     min-block-size: 1lh;
-    margin: 0;
+    margin: -12px 0 -1lh;
     color: var(--hub-text-secondary);
   }
   .hub-scope-channel-icon.hub-part-message[role="alert"] {

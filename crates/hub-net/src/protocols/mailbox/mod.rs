@@ -260,7 +260,12 @@ impl MailboxProtocolResponse {
                 };
                 match recovery_record_bytes(snapshot.request_id, role, &page) {
                     Ok(page_bytes) => {
-                        bytes=bytes.checked_add(page_bytes).filter(|size|*size<=hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES as u64)
+                        bytes = bytes
+                            .checked_add(page_bytes)
+                            .filter(|size| {
+                                *size
+                                    <= hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES as u64
+                            })
                             .ok_or(MailboxProtocolServiceError::InvalidResponse)?;
                         break page;
                     }
@@ -928,9 +933,23 @@ fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameI
             let mut bytes =
                 recovery_record_bytes(*request_id, MailboxRecordRole::RESPONSE, snapshot.as_ref())?;
             for page in pages {
-                bytes = bytes.checked_add(recovery_record_bytes(*request_id, if page.complete { MailboxRecordRole::COMPLETE } else { MailboxRecordRole::ITEM }, page)?)
-                    .filter(|bytes| *bytes <= hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES as u64)
-                    .ok_or(FrameIoError::from(crate::ProtocolResourceError::AuthorityExchangeByteLimit))?;
+                bytes = bytes
+                    .checked_add(recovery_record_bytes(
+                        *request_id,
+                        if page.complete {
+                            MailboxRecordRole::COMPLETE
+                        } else {
+                            MailboxRecordRole::ITEM
+                        },
+                        page,
+                    )?)
+                    .filter(|bytes| {
+                        *bytes
+                            <= hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES as u64
+                    })
+                    .ok_or(FrameIoError::from(
+                        crate::ProtocolResourceError::AuthorityExchangeByteLimit,
+                    ))?;
             }
             bytes
         }

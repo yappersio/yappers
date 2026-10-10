@@ -1,5 +1,5 @@
-import { Download, RotateCcw } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Download, RotateCcw, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { dmExportAttachment, previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
 import { mobileAttachmentRuntime, viewMobileExport } from "../../shared/platform/mobileAttachmentActions";
@@ -148,6 +148,19 @@ export function DmAttachmentView({
     void dmTransfers.download(target, "manual", attachmentMetadataSnapshot(viewerSource));
   }
 
+  // The stopped download settles through its own fetch; only a cancel that failed says so here.
+  async function cancelDownload() {
+    const outcome = await dmTransfers.cancel(target, attachmentMetadataSnapshot(viewerSource));
+    if (outcome.kind === "failed" && actionTarget.isCurrent()) {
+      setNote({ tone: "danger", text: text.errorMessage(outcome.code) });
+    }
+  }
+
+  // A cancel that failed is no longer true once the download has ended or begun again.
+  useEffect(() => {
+    if (shown.state !== "downloading") setNote(null);
+  }, [shown.state]);
+
   let action: ReactNode;
   switch (shown.state) {
     case "available":
@@ -175,11 +188,10 @@ export function DmAttachmentView({
     case "downloading":
       action = (
         <HubIconButton
-          label={text.downloading}
+          label={text.cancelDownload}
           size="md"
-          icon={<HubSpinner size={16} />}
-          aria-busy
-          aria-disabled
+          icon={<X aria-hidden="true" />}
+          onClick={() => void cancelDownload()}
         />
       );
       break;

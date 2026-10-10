@@ -123,6 +123,17 @@
   cursor: progress;
 }
 
+/* A notice that asks nothing (the history sync): even padding, and a quiet icon holding a spinner. */
+.hub-scope-messages-conversation.hub-part-notice[data-quiet] {
+  padding-inline-end: var(--hub-space-3);
+}
+
+.hub-scope-messages-conversation.hub-part-notice[data-quiet] .hub-part-notice-icon {
+  display: grid;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
 /* Loading: eight group skeletons in the final geometry, shown after the skeleton delay. */
 .hub-scope-messages-conversation.hub-part-loading {
   display: grid;

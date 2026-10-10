@@ -85,5 +85,6 @@ export function pendingDmAttachments(localId: string, files: readonly PendingDmF
     // The sender's own copy is the one being staged.
     state: "available",
     failure: null,
+    fetchCancelId: null,
   }));
 }

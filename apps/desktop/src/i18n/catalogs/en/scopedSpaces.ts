@@ -403,6 +403,33 @@ export const scopedSpacesMessages = {
     `The old rule was removed, but the new one was not added. ${message} Save again to add it.`,
   addAccessHistoryLabel: "Can see earlier messages",
 
+  // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
+  channelPermissionsHeading: "Permissions",
+  channelPermissionsLoading: "Loading permissions…",
+  channelPermissionsEmpty: "No rules. Members use the Space's permissions here.",
+  addPermissionRuleHeading: "Add permission rule",
+  permissionRuleTargetLabel: "Role or everyone",
+  permissionRuleTargetRequired: "Choose a role or everyone.",
+  editPermissionRuleLabel: (name: string) => `Edit permissions for ${name}`,
+  editPermissionRuleTitle: (name: string) => `Permissions for ${name}`,
+  permissionChoiceLabel: (choice: "inherit" | "allow" | "deny"): string => {
+    switch (choice) {
+      case "inherit":
+        return "Default";
+      case "allow":
+        return "Allow";
+      case "deny":
+        return "Deny";
+    }
+  },
+  permissionRuleAllowed: (labels: string) => `Allow: ${labels}`,
+  permissionRuleDenied: (labels: string) => `Deny: ${labels}`,
+  removePermissionRule: "Remove",
+  removePermissionRuleLabel: (name: string) => `Remove the rule for ${name}`,
+  removePermissionRuleTitle: (name: string) => `Remove the rule for ${name}?`,
+  removePermissionRuleDetail: "Permissions in this channel go back to what the Space gives.",
+  attachFilesNotAllowed: "You can't attach files in this channel.",
+
   copyLink: "Copy link",
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",

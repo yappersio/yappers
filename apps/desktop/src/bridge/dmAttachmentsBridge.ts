@@ -10,6 +10,8 @@
 //   `dm_preview_attachment`: the twins of `scopedAttachmentsBridge.ts`'s four,
 //   naming a file by its DM's `deliveryId` and its own `contentId` (a
 //   conversation message's `attachments[].contentId`);
+// - `dm_cancel_attachment_fetch`, which has no Space twin: it stops a running
+//   fetch of one file;
 // - `dm_shared_content` and `scoped_shared_content`: a DM conversation's or a
 //   Space channel's media, files or links, newest first, a page at a time.
 //
@@ -20,6 +22,13 @@
 // later fetch succeeds. The preview answers with raw bytes, like the Space
 // one, and its two refusals end in the suffixes the viewer matches:
 // `dm_attachment_not_downloaded` and `dm_attachment_preview_too_large`.
+//
+// Cancelling. The backend mints a cancel id for each fetch it runs and shows
+// it as `fetchCancelId` on the file's snapshot while the fetch runs; the fetch
+// command takes none. `dmCancelAttachmentFetch` names the fetch by that id, so
+// a caller reads a fresh snapshot of the file to get it. The cancelled
+// `dmFetchAttachment` then rejects `attachment_fetch_cancelled`, which is no
+// failure: the file reads `not_downloaded` again.
 
 import { invoke } from "@tauri-apps/api/core";
 import { validateAttachmentFetchPurpose, validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
@@ -73,6 +82,9 @@ export const DM_ATTACHMENTS_TEXT_BYTES = 8 * 1024;
 
 /** The most entries one shared content page may ask for (`MAX_SHARED_CONTENT_PAGE`). */
 export const SHARED_CONTENT_PAGE_MAX = 100;
+
+/** The code a `dmFetchAttachment` that `dmCancelAttachmentFetch` stopped rejects with. */
+export const DM_FETCH_CANCELLED_CODE = "attachment_fetch_cancelled";
 
 export const DM_ATTACHMENT_STATES: readonly DmAttachmentState[] = [
   "available",
@@ -138,10 +150,18 @@ export interface ScopedSharedContentPage {
 }
 
 const DELIVERY_ID_PATTERN = /^[0-9a-f]{32}$/u;
+/** A fetch's cancel id: 16 random bytes in lowercase hex. */
+const FETCH_CANCEL_ID_PATTERN = /^[0-9a-f]{32}$/u;
 const ARCHIVE_SEQ_PATTERN = /^[1-9][0-9]*$/u;
 
 function assertDeliveryId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !DELIVERY_ID_PATTERN.test(value)) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertFetchCancelId(value: unknown, field: string): asserts value is string {
+  if (typeof value !== "string" || !FETCH_CANCEL_ID_PATTERN.test(value)) {
     throw new Error(`${field} is invalid`);
   }
 }
@@ -168,7 +188,7 @@ export function parseDmAttachment(value: unknown): DmAttachmentSnapshot {
   const attachment = record(value, "DM attachment");
   exactKeys(
     attachment,
-    ["contentId", "fileName", "mediaType", "plaintextBytes", "state", "failure"],
+    ["contentId", "fileName", "mediaType", "plaintextBytes", "state", "failure", "fetchCancelId"],
     "DM attachment",
   );
   assertScopedId(attachment.contentId, "DM attachment contentId");
@@ -182,6 +202,9 @@ export function parseDmAttachment(value: unknown): DmAttachmentSnapshot {
   } else if (failure !== null) {
     throw new Error("DM attachment failure is invalid");
   }
+  if (attachment.fetchCancelId !== null) {
+    assertFetchCancelId(attachment.fetchCancelId, "DM attachment fetchCancelId");
+  }
   return {
     contentId: attachment.contentId,
     fileName: attachment.fileName,
@@ -189,6 +212,7 @@ export function parseDmAttachment(value: unknown): DmAttachmentSnapshot {
     plaintextBytes: attachment.plaintextBytes,
     state: attachment.state,
     failure,
+    fetchCancelId: attachment.fetchCancelId,
   };
 }
 
@@ -384,6 +408,30 @@ export async function dmFetchAttachment(
     purpose: validateAttachmentFetchPurpose(purpose), expectedMetadata: validateExpectedAttachmentMetadata(expected) }).then(
     parseDmFetchAttachmentResponse,
   );
+}
+
+/**
+ * Stops the running fetch of one file that `fetchCancelId` (its snapshot's, read while the fetch
+ * runs) names. `true` when a fetch was stopped, `false` when none matched (it had ended, or a
+ * newer one runs); the stopped `dmFetchAttachment` rejects `DM_FETCH_CANCELLED_CODE`.
+ */
+export async function dmCancelAttachmentFetch(
+  peerAccountId: string,
+  deliveryId: string,
+  contentId: string,
+  fetchCancelId: string,
+): Promise<boolean> {
+  assertFileArguments(peerAccountId, deliveryId, contentId);
+  assertFetchCancelId(fetchCancelId, "fetchCancelId");
+  return invoke<unknown>("dm_cancel_attachment_fetch", {
+    peerAccountId,
+    deliveryId,
+    contentId,
+    fetchCancelId,
+  }).then((value) => {
+    assertBoolean(value, "DM cancel attachment fetch response");
+    return value;
+  });
 }
 
 /** Saves a file into a folder the user picks; `null` when the user cancelled the picker. */
