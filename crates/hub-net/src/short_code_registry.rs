@@ -110,6 +110,28 @@ pub trait ShortCodeRegistry: Send + Sync {
         &'a self,
         seed: &'a [u8; 32],
     ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>>;
+
+    /// Publishes `packet`, a complete signed pkarr packet in wire form (a
+    /// restore locator, see [`restore_locator_record`]), replacing any older
+    /// one of its key. Fails only when no relay took it. A registry that keeps
+    /// only short codes refuses it as unreachable.
+    fn publish_packet<'a>(
+        &'a self,
+        packet: &'a [u8],
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
+        let _ = packet;
+        Box::pin(async { Err(ShortCodeRegistryError::Unreachable) })
+    }
+
+    /// The newest signed packet, in wire form, under the Ed25519 public key
+    /// `key`; `None` when the registry holds none.
+    fn resolve_packet<'a>(
+        &'a self,
+        key: &'a [u8; 32],
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+        let _ = key;
+        Box::pin(async { Err(ShortCodeRegistryError::Unreachable) })
+    }
 }
 
 /// What a publish that succeeded left undone: the relays that did not take
@@ -337,17 +359,12 @@ pub struct PkarrShortCodeRegistry {
 }
 
 impl PkarrShortCodeRegistry {
-    /// Public account rendezvous has a distinct DNS name and root signer;
-    /// bearer-code namespaces and their secret-derived keys are unchanged.
-    pub async fn publish_restore_locator(
+    /// Sends `packet` to every relay at once, as a short code's record goes.
+    async fn publish_signed(
         &self,
-        signed_bytes: &[u8],
-        now_ms: u64,
+        packet: &SignedPacket,
     ) -> Result<ShortCodePublishReport, ShortCodeRegistryError> {
-        let packet =
-            SignedPacket::from_bytes(signed_bytes).map_err(|_| ShortCodeRegistryError::Corrupt)?;
-        restore_locator_payload(&packet, now_ms)?;
-        let answers = join_all(self.relays.iter().map(|relay| relay.publish(&packet))).await;
+        let answers = join_all(self.relays.iter().map(|relay| relay.publish(packet))).await;
         let mut taken = false;
         let mut failed_relays = Vec::new();
         let mut lines = FuturesUnordered::new();
@@ -371,13 +388,12 @@ impl PkarrShortCodeRegistry {
         Ok(ShortCodePublishReport { failed_relays })
     }
 
-    pub async fn resolve_restore_locator(
+    /// The newest packet any relay holds under `key`; `None` only when every
+    /// relay answered that it holds none.
+    async fn resolve_newest(
         &self,
-        account: hub_core::ids::AccountId,
-        now_ms: u64,
-    ) -> Result<Option<hub_core::restore_locator::RestoreLocatorBody>, ShortCodeRegistryError> {
-        let key = iroh::PublicKey::from_bytes(account.as_bytes())
-            .map_err(|_| ShortCodeRegistryError::Corrupt)?;
+        key: iroh::PublicKey,
+    ) -> Result<Option<SignedPacket>, ShortCodeRegistryError> {
         let answers = join_all(self.relays.iter().map(|relay| relay.resolve(key))).await;
         let mut newest: Option<SignedPacket> = None;
         let mut unavailable = false;
@@ -399,16 +415,12 @@ impl PkarrShortCodeRegistry {
             }
         }
         match newest {
-            Some(packet) => match restore_locator_payload(&packet, now_ms) {
-                Ok(body) if body.account_id == account => Ok(Some(body)),
-                Ok(_) => Err(ShortCodeRegistryError::Corrupt),
-                Err(ShortCodeRegistryError::Expired) => Ok(None),
-                Err(error) => Err(error),
-            },
+            Some(packet) => Ok(Some(packet)),
             None if unavailable => Err(ShortCodeRegistryError::Unreachable),
             None => Ok(None),
         }
     }
+
     /// The registry on the build's pkarr relays -- the bundled operator
     /// relays ([`BUNDLED_PKARR_RELAY_URLS`]), then n0's -- reached with
     /// `endpoint`'s TLS configuration and DNS resolver; refused
@@ -450,34 +462,42 @@ impl PkarrShortCodeRegistry {
     }
 }
 
-fn restore_locator_payload(
-    packet: &SignedPacket,
-    now_ms: u64,
-) -> Result<hub_core::restore_locator::RestoreLocatorBody, ShortCodeRegistryError> {
-    use hub_core::restore_locator::{
-        RESTORE_LOCATOR_BODY_BYTES, RESTORE_LOCATOR_RECORD_NAME, RestoreLocatorBody,
-    };
-    let text = packet.txt_records(RESTORE_LOCATOR_RECORD_NAME).concat();
-    if text.is_empty() || text.len() > (RESTORE_LOCATOR_BODY_BYTES * 4).div_ceil(3) {
+/// A restore locator record (`hub_core::restore_locator`), read from a
+/// signed packet: the sealed body its TXT strings carry, and the packet's
+/// timestamp, the body's issue time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreLocatorRecord {
+    pub sealed: Vec<u8>,
+    pub issued_at_ms: u64,
+}
+
+/// The restore locator `packet` (a signed pkarr packet in wire form) carries
+/// under the Ed25519 public key `key`. The signature is checked here; the
+/// body is sealed, so only a holder of the account's grant opens it.
+pub fn restore_locator_record(
+    packet: &[u8],
+    key: &[u8; 32],
+) -> Result<RestoreLocatorRecord, ShortCodeRegistryError> {
+    use hub_core::restore_locator::{RESTORE_LOCATOR_RECORD_NAME, RESTORE_LOCATOR_SEALED_BYTES};
+    let packet = SignedPacket::from_bytes(packet).map_err(|_| ShortCodeRegistryError::Corrupt)?;
+    if packet.public_key().as_bytes() != key {
         return Err(ShortCodeRegistryError::Corrupt);
     }
-    let bytes = BASE64URL_NOPAD
+    let text = packet.txt_records(RESTORE_LOCATOR_RECORD_NAME).concat();
+    if text.is_empty() || text.len() > (RESTORE_LOCATOR_SEALED_BYTES * 4).div_ceil(3) {
+        return Err(ShortCodeRegistryError::Corrupt);
+    }
+    let sealed = BASE64URL_NOPAD
         .decode(text.as_bytes())
         .map_err(|_| ShortCodeRegistryError::Corrupt)?;
-    let body: RestoreLocatorBody = hub_core::codec::decode_canonical_body(&bytes)
-        .map_err(|_| ShortCodeRegistryError::Corrupt)?;
-    if packet.public_key().as_bytes() != body.account_id.as_bytes()
-        || packet.timestamp().as_micros()
-            != body
-                .issued_at_ms
-                .checked_mul(1000)
-                .ok_or(ShortCodeRegistryError::Corrupt)?
-    {
+    let micros = packet.timestamp().as_micros();
+    if micros % 1000 != 0 {
         return Err(ShortCodeRegistryError::Corrupt);
     }
-    body.validate_at(now_ms)
-        .map_err(|_| ShortCodeRegistryError::Expired)?;
-    Ok(body)
+    Ok(RestoreLocatorRecord {
+        sealed,
+        issued_at_ms: micros / 1000,
+    })
 }
 
 impl ShortCodeRegistry for PkarrShortCodeRegistry {
@@ -547,6 +567,31 @@ impl ShortCodeRegistry for PkarrShortCodeRegistry {
                 None if unreachable => Err(ShortCodeRegistryError::Unreachable),
                 None => Ok(None),
             }
+        })
+    }
+
+    fn publish_packet<'a>(
+        &'a self,
+        packet: &'a [u8],
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            let packet =
+                SignedPacket::from_bytes(packet).map_err(|_| ShortCodeRegistryError::Corrupt)?;
+            self.publish_signed(&packet).await
+        })
+    }
+
+    fn resolve_packet<'a>(
+        &'a self,
+        key: &'a [u8; 32],
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            let key =
+                iroh::PublicKey::from_bytes(key).map_err(|_| ShortCodeRegistryError::Corrupt)?;
+            Ok(self
+                .resolve_newest(key)
+                .await?
+                .map(|packet| packet.as_bytes().to_vec()))
         })
     }
 }
@@ -645,6 +690,38 @@ impl ShortCodeRegistry for MemoryShortCodeRegistry {
             short_code_payload(&packet).map(Some)
         })
     }
+
+    fn publish_packet<'a>(
+        &'a self,
+        packet: &'a [u8],
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            self.reachable()?;
+            let packet =
+                SignedPacket::from_bytes(packet).map_err(|_| ShortCodeRegistryError::Corrupt)?;
+            let mut records = self.records();
+            let newer = records
+                .get(&packet.public_key())
+                .and_then(|bytes| SignedPacket::from_bytes(bytes).ok())
+                .is_none_or(|held| !held.more_recent_than(&packet));
+            if newer {
+                records.insert(packet.public_key(), packet.as_bytes().to_vec());
+            }
+            Ok(ShortCodePublishReport::default())
+        })
+    }
+
+    fn resolve_packet<'a>(
+        &'a self,
+        key: &'a [u8; 32],
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            self.reachable()?;
+            let key =
+                iroh::PublicKey::from_bytes(key).map_err(|_| ShortCodeRegistryError::Corrupt)?;
+            Ok(self.records().get(&key).cloned())
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -663,15 +740,24 @@ pub enum ShortCodeRegistryError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn root_restore_locator_is_public_signed_expiring_and_separate_from_bearer_codes() {
+    /// A restore locator lives under the words-derived locator key, never the
+    /// account id: looking the account id up finds nothing, and the record
+    /// reads back sealed, opened only with a grant.
+    #[tokio::test]
+    async fn a_restore_locator_lives_under_its_locator_key_sealed() {
         use hub_core::{
-            ids::IrohEndpointId, restore_locator::RestoreLocatorBody, wire::WireVersion,
+            ids::{AccountId, IrohEndpointId},
+            restore_locator::RestoreLocatorBody,
+            wire::WireVersion,
         };
-        let root=hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
+        let words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                     abandon abandon about";
+        let mnemonic = hub_crypto::AccountMnemonic::import(words).unwrap();
+        let root = mnemonic.derive_root_signing_key().unwrap();
+        let account = root.account_id();
         let body = RestoreLocatorBody {
             version: WireVersion::new(),
-            account_id: root.account_id(),
+            account_id: account,
             claimant_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
             nonce: [5; 32],
             issued_at_ms: 1000,
@@ -679,28 +765,38 @@ mod tests {
             direct_addresses: hub_core::manifest::DirectAddresses::new(vec![]).unwrap(),
             relay_urls: hub_core::manifest::RelayUrls::new(vec![]).unwrap(),
         };
-        let bytes = root.sign_restore_locator_packet(&body).unwrap();
-        let packet = SignedPacket::from_bytes(&bytes).unwrap();
-        assert_eq!(packet.public_key().as_bytes(), root.account_id().as_bytes());
-        assert_eq!(restore_locator_payload(&packet, 1000).unwrap(), body);
+        let secrets = mnemonic.derive_restore_rendezvous().unwrap();
+        let key = secrets.locator_key();
+        let packet = secrets
+            .sign_locator_packet(&body, &mut hub_crypto::OsEntropy)
+            .unwrap();
+        let registry = MemoryShortCodeRegistry::default();
+        registry.publish_packet(&packet).await.unwrap();
         assert_eq!(
-            restore_locator_payload(&packet, 301000),
-            Err(ShortCodeRegistryError::Expired)
+            registry.resolve_packet(account.as_bytes()).await.unwrap(),
+            None
+        );
+        let found = registry.resolve_packet(&key).await.unwrap().unwrap();
+        let record = restore_locator_record(&found, &key).unwrap();
+        assert_eq!(record.issued_at_ms, 1000);
+        let grant = secrets.grant_for(AccountId::from_bytes([9; 32])).unwrap();
+        assert_eq!(
+            hub_crypto::open_restore_locator(&grant, &record.sealed).unwrap(),
+            body
         );
         assert_eq!(
-            restore_locator_payload(&packet, 999),
-            Err(ShortCodeRegistryError::Expired)
+            restore_locator_record(&found, account.as_bytes()),
+            Err(ShortCodeRegistryError::Corrupt)
         );
-        assert!(short_code_payload(&packet).is_err());
-        let mut changed = bytes.clone();
+        let wire = SignedPacket::from_bytes(&found).unwrap();
+        assert!(short_code_payload(&wire).is_err());
+        let mut changed = found.clone();
         changed[104] ^= 1;
         assert!(SignedPacket::from_bytes(&changed).is_err());
-        let mut changed = bytes.clone();
-        changed[0] ^= 1;
-        assert!(SignedPacket::from_bytes(&changed).is_err());
-        let mut wrong = body;
-        wrong.account_id = hub_core::ids::AccountId::from_bytes([9; 32]);
-        assert!(root.sign_restore_locator_packet(&wrong).is_err());
+        assert_eq!(
+            registry.publish_packet(&changed).await.unwrap_err(),
+            ShortCodeRegistryError::Corrupt
+        );
     }
 
     fn seed(byte: u8) -> [u8; 32] {

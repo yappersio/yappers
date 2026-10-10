@@ -59,6 +59,7 @@ mod own_room_link_keys;
 mod packet_persistence;
 #[cfg(any(test, feature = "test-support"))]
 mod persisted_rows_fingerprint;
+mod restore_rendezvous_grants;
 #[cfg(any(test, feature = "test-support"))]
 pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
 mod pairing_bootstrap;
@@ -378,6 +379,7 @@ pub use relationship::{
     RelationshipStagingDisposition, RelationshipStoreError, RelationshipUsageSnapshot,
     StagedRelationshipPublication, SyncedRelationshipCommit,
 };
+pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use schema_init::CURRENT_SCHEMA_VERSION;

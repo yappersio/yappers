@@ -224,7 +224,7 @@ export function saveFileHandlers(context) {
       }
       if (accountExportMode === "cancelled") return dialog(context, null);
       await dialog(context, null);
-      return { destination: "/Preview/mock-account-backup.hubabk", durable: accountExportMode === "saved" };
+      return { destination: "/Preview/yappers-account-backup.yabk", durable: accountExportMode === "saved" };
     },
     save_logs(args) {
       if (typeof args.diagnostics !== "string") throw { code: "save_file_write_failed" };

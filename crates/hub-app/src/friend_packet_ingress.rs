@@ -380,6 +380,20 @@ impl FriendPacketIngress {
                             &plaintext,
                             build_receipt,
                         )?,
+                    // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
+                    // receipt's own commit.
+                    SupportedFriendPacketContent::RestoreRendezvousGrant => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_restore_rendezvous_grant_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &self.recipient,
+                            &plaintext,
+                            &mut OsEntropy,
+                            build_receipt,
+                        )?,
                     SupportedFriendPacketContent::StreamOffer => self
                         .app
                         .store()

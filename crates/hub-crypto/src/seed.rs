@@ -90,12 +90,7 @@ impl AccountMnemonic {
 
     pub fn derive_root_signing_key(&self) -> Result<RootSigningKey, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));
-        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(ROOT_HKDF_SALT), &seed[..]);
-        prk.as_mut_slice().zeroize();
-        let mut root_seed = Zeroizing::new([0_u8; 32]);
-        hkdf.expand(ROOT_HKDF_INFO, &mut root_seed[..])
-            .map_err(|_| CryptoError::RootDerivationFailed)?;
-        Ok(RootSigningKey::from_seed(root_seed))
+        root_from_seed(&seed[..])
     }
 
     /// Purpose-separated account-export key. Never exported outside Crypto.
@@ -108,6 +103,16 @@ impl AccountMnemonic {
             .map_err(|_| CryptoError::RootDerivationFailed)?;
         Ok(key)
     }
+    /// Purpose-separated restore rendezvous secrets of the account these words derive
+    /// (`crate::restore_rendezvous`).
+    pub fn derive_restore_rendezvous(
+        &self,
+    ) -> Result<crate::RestoreRendezvousSecrets, CryptoError> {
+        let seed = Zeroizing::new(self.0.to_seed_normalized(""));
+        let account = root_from_seed(&seed[..])?.account_id();
+        crate::RestoreRendezvousSecrets::derive(&seed[..], account)
+    }
+
     pub fn derive_recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));
         let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(RECOVERY_HKDF_SALT), &seed[..]);
@@ -139,6 +144,15 @@ impl fmt::Debug for AccountMnemonic {
             .field("words", &"[REDACTED]")
             .finish()
     }
+}
+
+fn root_from_seed(seed: &[u8]) -> Result<RootSigningKey, CryptoError> {
+    let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(ROOT_HKDF_SALT), seed);
+    prk.as_mut_slice().zeroize();
+    let mut root_seed = Zeroizing::new([0_u8; 32]);
+    hkdf.expand(ROOT_HKDF_INFO, &mut root_seed[..])
+        .map_err(|_| CryptoError::RootDerivationFailed)?;
+    Ok(RootSigningKey::from_seed(root_seed))
 }
 
 fn validate_word_count(word_count: usize) -> Result<(), CryptoError> {

@@ -453,13 +453,21 @@ impl ProtocolLimits {
             HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
-            HubProtocol::AccountRecovery | HubProtocol::RestoreRendezvous => {
-                Self::new(8, 2, 1, 5, 20, 10, 10)
-            }
+            HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
+            HubProtocol::RestoreRendezvous => Self::restore_rendezvous(),
             HubProtocol::AccountRecoveryPaged => Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
             HubProtocol::ProfilePhoto => Self::profile_photo(),
             HubProtocol::AccountBackup => Self::account_backup(),
         }
+    }
+
+    /// One friend's hint per connection, one connection per source address prefix and one for
+    /// every relayed source together, so a flood from one place cannot hold the restoring
+    /// device's few slots.
+    const fn restore_rendezvous() -> Self {
+        let mut limits = Self::new(8, 2, 1, 5, 20, 10, 10);
+        limits.max_inbound_connections_per_source = Some(1);
+        limits
     }
 
     /// One short request per stream; a backup file of at most 2 MiB follows in chunk frames.
@@ -1150,6 +1158,50 @@ mod source_address_budget_tests {
         assert!(
             budget.try_acquire(ip("198.51.100.7")).is_some(),
             "a full relayed bucket leaves direct sources their own slots"
+        );
+    }
+
+    #[test]
+    fn restore_rendezvous_admits_one_connection_per_source() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::RestoreRendezvous);
+        assert_eq!(limits.max_inbound_connections_per_source, Some(1));
+        let runtime = ProtocolRuntime::new(limits);
+        let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let held = runtime
+            .try_acquire_inbound_connection(peer(10), ip("198.51.100.7"))
+            .unwrap();
+        assert_eq!(
+            runtime
+                .try_acquire_inbound_connection(peer(11), ip("198.51.100.8"))
+                .unwrap_err(),
+            ProtocolResourceError::SourceConnectionLimit,
+            "a second endpoint id from the same place waits"
+        );
+        let relayed = runtime
+            .try_acquire_inbound_connection(peer(12), None)
+            .unwrap();
+        assert_eq!(
+            runtime
+                .try_acquire_inbound_connection(peer(13), None)
+                .unwrap_err(),
+            ProtocolResourceError::SourceConnectionLimit
+        );
+        assert!(
+            runtime
+                .try_acquire_inbound_connection(peer(14), ip("203.0.113.7"))
+                .is_ok()
+        );
+        drop((held, relayed));
+        assert!(
+            runtime
+                .try_acquire_inbound_connection(peer(11), ip("198.51.100.8"))
+                .is_ok(),
+            "a released slot admits the next one"
+        );
+        assert_eq!(
+            ProtocolLimits::for_protocol(HubProtocol::AccountRecovery)
+                .max_inbound_connections_per_source,
+            None
         );
     }
 

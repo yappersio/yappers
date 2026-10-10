@@ -34,6 +34,14 @@ const MAX_WORDS_BYTES: usize = 1024;
 const DEFAULT_HEADER: &str = "Yappers recovery words. Keep this file safe and never share it: \
                               anyone who has these words can take over your account.";
 const RECOVERY_FILE_NAME: &str = "yappers-recovery-words.txt";
+/// The name an account backup export suggests, and the extension it carries.
+const ACCOUNT_BACKUP_FILE_NAME: &str = "yappers-account-backup.yabk";
+const ACCOUNT_BACKUP_EXTENSION: &str = "yabk";
+/// The extensions an account backup import offers: the current one, and the one builds named
+/// Hub wrote, whose files must stay importable.
+const ACCOUNT_BACKUP_IMPORT_EXTENSIONS: [&str; 2] = [ACCOUNT_BACKUP_EXTENSION, "hubabk"];
+/// The file type the backup dialogs name.
+const ACCOUNT_BACKUP_FILTER_NAME: &str = "Yappers account backup";
 
 /// Why a file was not saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -421,8 +429,8 @@ pub async fn export_account_backup(
     let picked = tokio::task::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_file_name("yappers-account-backup.yabk")
-            .add_filter("Yappers account backup", &["yabk"])
+            .set_file_name(ACCOUNT_BACKUP_FILE_NAME)
+            .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
             .blocking_save_file()
     })
     .await
@@ -480,7 +488,10 @@ pub async fn import_account_backup(
             dialog_app
                 .dialog()
                 .file()
-                .add_filter("Yappers account backup", &["yabk"])
+                .add_filter(
+                    ACCOUNT_BACKUP_FILTER_NAME,
+                    &ACCOUNT_BACKUP_IMPORT_EXTENSIONS,
+                )
                 .blocking_pick_file()
         })
         .await
@@ -521,7 +532,10 @@ pub async fn stage_restore_account_backup(
         tokio::task::spawn_blocking(move || {
             app.dialog()
                 .file()
-                .add_filter("Yappers account backup", &["yabk"])
+                .add_filter(
+                    ACCOUNT_BACKUP_FILTER_NAME,
+                    &ACCOUNT_BACKUP_IMPORT_EXTENSIONS,
+                )
                 .blocking_pick_file()
         })
         .await

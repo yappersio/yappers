@@ -538,8 +538,14 @@ pub(crate) const BACKUP_HOLDER_CHECKS: TableDefinition<&[u8], &[u8]> =
 // Schema 121 (6e E1): this device's own join link keys, each sealed to the device itself.
 pub(crate) const OWN_ROOM_LINK_KEYS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("own_room_link_keys");
+// Schema 122 (P-ACCOUNT-BACKUP restore locators): friends' restore rendezvous grants this
+// account holds, and the contacts this device queued its own grant for.
+pub(crate) const RESTORE_RENDEZVOUS_GRANTS_HELD: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("restore_rendezvous_grants_held");
+pub(crate) const RESTORE_RENDEZVOUS_GRANTS_SENT: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("restore_rendezvous_grants_sent");
 
-pub(crate) const TABLE_NAMES: [&str; 210] = [
+pub(crate) const TABLE_NAMES: [&str; 212] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -750,6 +756,8 @@ pub(crate) const TABLE_NAMES: [&str; 210] = [
     "backup_held_meta",
     "backup_holder_checks",
     "own_room_link_keys",
+    "restore_rendezvous_grants_held",
+    "restore_rendezvous_grants_sent",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

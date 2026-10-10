@@ -18,6 +18,7 @@ use hub_core::{
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
     profile_card::PROFILE_CARD_CONTENT_TYPE,
+    restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
@@ -66,6 +67,9 @@ pub(crate) enum SupportedFriendPacketContent {
     DirectMessageDelete,
     DirectMessageReaction,
     ProfileCard,
+    /// A friend's restore rendezvous grant (P-ACCOUNT-BACKUP restore locators), kept as the
+    /// packet is stored.
+    RestoreRendezvousGrant,
     StreamOffer,
     StreamAccept,
     StreamReject,
@@ -124,6 +128,7 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
+            RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
             STREAM_OFFER_CONTENT_TYPE => Self::StreamOffer,
             STREAM_ACCEPT_CONTENT_TYPE => Self::StreamAccept,
             STREAM_REJECT_CONTENT_TYPE => Self::StreamReject,
@@ -148,6 +153,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::ProfileCard
+            | Self::RestoreRendezvousGrant
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
             Self::StreamOffer
@@ -227,6 +233,11 @@ mod tests {
             (
                 SupportedFriendPacketContent::ProfileCard,
                 PROFILE_CARD_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::RestoreRendezvousGrant,
+                RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (

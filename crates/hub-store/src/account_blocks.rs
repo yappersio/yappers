@@ -49,6 +49,18 @@ impl Store {
     }
 }
 
+/// Whether `account_id` blocks `peer_account`, read inside `write`.
+pub(crate) fn is_blocked_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError> {
+    let table = write.open_table(schema::ACCOUNT_BLOCKS)?;
+    Ok(table
+        .get(encode_key(account_id, peer_account).as_slice())?
+        .is_some())
+}
+
 /// Replaces `account_id`'s rows with `blocks`, writing only what changed: the companion of
 /// every account view checkpoint write.
 pub(crate) fn replace_in_write(
