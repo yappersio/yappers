@@ -284,15 +284,23 @@ a valid loading surface; an unnamed or hidden cover and an otherwise empty root 
 
 - `dm-files-backend.mjs` answers `pick_dm_attachments`, `discard_dm_attachment_selection`,
   `remove_dm_attachment_selection_file`, `dm_send_attachments`, `dm_fetch_attachment`,
-  `dm_export_attachment`, `dm_preview_attachment` and `dm_shared_content` over the conversations
+  `dm_cancel_attachment_fetch`, `dm_export_attachment`, `dm_preview_attachment` and
+  `dm_shared_content` over the conversations
   `dm-backend.mjs` keeps; a DM's files are records on the message (`fixtures/direct.mjs`'s
   optional fourth tuple element, made by `file()`), so a fetch, a send and the shared-content
   pages read and change the same state. A fetch takes about 1.6 s and fails with
   `dm_attachment_sender_unreachable` for Mert and Sofia (their devices are away) and with
-  `dm_attachment_network_unavailable` in the `offline` scenario; a send takes about 1.2 s (the
+  `dm_attachment_network_unavailable` in the `offline` scenario, and ends with
+  `attachment_fetch_cancelled` when `dm_cancel_attachment_fetch` names it by the `fetchCancelId`
+  its snapshot shows while it runs; a send takes about 1.2 s (the
   pending row's moment). A pick hands back canned files in turn (the third set holds an empty one
   and one over the limit, which the tray marks). Delivery ids are 32 hex characters, as on the
   wire. `get_conversation_page_around` answers the page that holds one DM.
+- `dm-backend.mjs` also answers `send_dm_typing` (the signal goes nowhere) and
+  `get_dm_history_sync_status` (nothing to pull). In the console,
+  `preview_set_dm_typing({ peerAccountId, active })` makes a friend start or stop typing, and
+  `preview_set_dm_history_sync({ peers: [{ cursor, head, syncing?, error? }] })` sets the history
+  pulled from the account's other devices; both tell the app with the backend's own events.
 - `scoped-shared-content.mjs` answers `scoped_shared_content` over a text channel's messages.
 - Kenji's conversation holds files in all four states, images, a video and links (open it, then
   the header's "Shared media, files and links" button or Ctrl+Shift+F); Lina's holds 75 files, a

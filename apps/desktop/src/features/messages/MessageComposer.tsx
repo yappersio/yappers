@@ -32,7 +32,9 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue } from "./directSendQueue";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
+import { DmTypingLine } from "./DmTypingLine";
 import { encodeMessageDraft, MESSAGE_TEXT_MAX_BYTES } from "./messagesModel";
+import { useDmTypingSender } from "./useDmTypingSender";
 
 /** Drafts per conversation for this session, oldest first (bounded). */
 const DRAFTS = 100;
@@ -79,6 +81,11 @@ function keepDraft(key: string, value: string): void {
  * one piece of tray work at a time); a paste that takes the draft over 2,000
  * characters offers to send it as message.txt; the emoji button opens the
  * picker.
+ *
+ * Typing: while the reader types, the friend is told (`useDmTypingSender`,
+ * until the message is sent, the box is left or cleared), and the line above
+ * the box says when the friend types (`DmTypingLine`), both only while this
+ * device's typing indicators are on.
  */
 export function MessageComposer({
   accountId,
@@ -135,8 +142,15 @@ export function MessageComposer({
     () => [{ accountId: peerAccountId, name: peerName, online: null }],
     [peerAccountId, peerName],
   );
+  // The friend is told while the reader types.
+  const typing = useDmTypingSender(peerAccountId);
+
+  // Changes to the draft that are not typing: a picked name, an emoji, a paste kept as text.
   const followRef = useRef<(next: string) => void>(() => undefined);
-  const edit = useDraftEditor(input, setDraft, (next) => followRef.current(next));
+  const edit = useDraftEditor(input, setDraft, (next) => {
+    followRef.current(next);
+    typing.input(next);
+  });
   const mention = useMentionSuggest({ enabled: true, value: draft, inputRef: input, candidates, edit, contextKey: key });
   followRef.current = mention.follow;
 
@@ -201,6 +215,7 @@ export function MessageComposer({
       directSendQueue.enqueue({ accountId, peerAccountId, files: taken.files, ...answered }, draft.trim());
       if (reply !== null) composerReplies.clear(key);
       setDraft("");
+      typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true, files: true });
       return;
     }
@@ -209,6 +224,7 @@ export function MessageComposer({
     directSendQueue.enqueue({ accountId, peerAccountId, ...answered }, draft);
     if (reply !== null) composerReplies.clear(key);
     setDraft("");
+    typing.stop();
     if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true });
   }
 
@@ -221,13 +237,15 @@ export function MessageComposer({
         : null;
 
   return (
-    <div ref={root} data-scope="space-composer" data-part="root"
+    // Leaving the text box (or the window) ends the typing signal.
+    <div ref={root} data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}
       className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-root"
     >
-      {/* The typing line's room where the look keeps one: no typing is shown (no evidence); its end holds Night's statement. */}
+      {/* The typing line, in the room the concept keeps for it; its end holds Night's statement. */}
       <div data-scope="space-composer" data-part="typing"
         className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-typing"
       >
+        <DmTypingLine accountId={accountId} peerAccountId={peerAccountId} peerName={peerName} />
         <ChatSecurityNote wording={securityNote} placement="band" />
       </div>
       <HubComposer
@@ -235,6 +253,7 @@ export function MessageComposer({
         onValueChange={(next) => {
           logoComposerInput();
           setDraft(next);
+          typing.input(next);
           mention.follow(next);
         }}
         onSubmit={submit}

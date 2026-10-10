@@ -67,6 +67,7 @@ function render(
               editing={false}
               highlighted={false}
               canDeleteOthers={false}
+              canPin={false}
               canReact={false}
               naming={{
                 localAccountId: LOCAL_ACCOUNT_ID,
@@ -251,13 +252,15 @@ describe("ScopedMessageRow reactions and pins (S42d)", () => {
     expect(chip?.attrs["aria-disabled"]).toBe("true");
   });
 
-  it("marks a pinned message and offers Pin or Unpin to a holder of delete_others_messages", () => {
-    const pinned = render({ message: message({ pinned: true }), canDeleteOthers: true });
+  it("marks a pinned message and offers Pin or Unpin to a holder of pin_messages in the channel", () => {
+    const pinned = render({ message: message({ pinned: true }), canPin: true });
     expect(hasPart(pinned, "message-row", "marker")).toBe(true);
     expect(pinned).toContain("Pinned");
     expect(byRole(pinned, "button", "Unpin message")).not.toBeNull();
-    expect(byRole(render({ canDeleteOthers: true }), "button", "Pin message")).not.toBeNull();
+    expect(byRole(render({ canPin: true }), "button", "Pin message")).not.toBeNull();
     expect(byRole(render(), "button", "Pin message")).toBeNull();
+    // Deleting other people's messages is not the pin permission.
+    expect(byRole(render({ canDeleteOthers: true }), "button", "Pin message")).toBeNull();
     expect(hasPart(render(), "message-row", "marker")).toBe(false);
   });
 
@@ -266,6 +269,7 @@ describe("ScopedMessageRow reactions and pins (S42d)", () => {
       message: message({ content: { kind: "deleted" }, reactions: [], pinned: false }),
       canReact: true,
       canDeleteOthers: true,
+      canPin: true,
     });
     expect(hasPart(html, "reaction", "bar")).toBe(false);
     expect(html).not.toContain('aria-label="Add reaction"');
@@ -274,7 +278,7 @@ describe("ScopedMessageRow reactions and pins (S42d)", () => {
 
   it("speaks Turkish", () => {
     const html = render(
-      { message: message({ ...reacted, pinned: true }), canReact: true, canDeleteOthers: true },
+      { message: message({ ...reacted, pinned: true }), canReact: true, canPin: true },
       "tr",
     );
     expect(byRole(html, "button", `${FIRE} 2 tepki, seninki dahil`)).not.toBeNull();

@@ -38,17 +38,25 @@ function manualFetch() {
   return { calls, fetch };
 }
 
+const CANCEL_ID = "9".repeat(32);
+
 function transfers(overrides: Partial<DmTransferDependencies> = {}) {
   const fetcher = manualFetch();
   const settled = vi.fn();
   const exported = vi.fn<DmTransferDependencies["export"]>();
+  const cancelId = vi.fn<DmTransferDependencies["cancelId"]>(async () => CANCEL_ID);
+  const cancel = vi.fn<DmTransferDependencies["cancel"]>(async () => true);
+  const wait = vi.fn<DmTransferDependencies["wait"]>(async () => undefined);
   const store = createDmTransfers({
     fetch: fetcher.fetch,
+    cancelId,
+    cancel,
+    wait,
     export: exported,
     settled,
     ...overrides,
   });
-  return { store, fetcher, settled, exported };
+  return { store, fetcher, settled, exported, cancelId, cancel, wait };
 }
 
 const entry = (store: ReturnType<typeof transfers>["store"], contentId = TARGET.contentId) =>
@@ -62,6 +70,7 @@ function snapshot(overrides: Partial<DmAttachmentSnapshot> = {}): DmAttachmentSn
     plaintextBytes: 12,
     state: "not_downloaded",
     failure: null,
+    fetchCancelId: null,
     ...overrides,
   };
 }
@@ -197,6 +206,115 @@ describe("DM file downloads", () => {
     expect(held.has(dmTransferKey({ ...TARGET, contentId: `file-${REMEMBERED_TRANSFERS + 19}` }, "manual", DOWNLOAD_METADATA))).toBe(true);
     fetcher.calls[0]?.resolve();
     await running;
+  });
+});
+
+describe("cancelling a DM file download", () => {
+  it("stops the fetch by the id a fresh snapshot carries, and settles the file as cancelled with no failure", async () => {
+    const { store, fetcher, cancelId, cancel, settled } = transfers();
+    const running = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    const stopping = store.cancel(TARGET, DOWNLOAD_METADATA);
+    await expect(stopping).resolves.toEqual({ kind: "cancelled" });
+    expect(cancelId).toHaveBeenCalledWith(TARGET);
+    expect(cancel).toHaveBeenCalledWith(TARGET.peerAccountId, TARGET.deliveryId, TARGET.contentId, CANCEL_ID);
+    // The download settles itself when its fetch rejects, not before.
+    expect(entry(store)).toEqual({ kind: "downloading" });
+    fetcher.calls[0]?.reject({ code: "attachment_fetch_cancelled" });
+    await expect(running).resolves.toEqual({ kind: "cancelled" });
+    expect(entry(store)).toEqual({ kind: "cancelled" });
+    expect(settled).toHaveBeenCalledWith(TARGET.accountId, TARGET.peerAccountId);
+    expect(effectiveDmAttachment(snapshot({ state: "downloading" }), entry(store))).toMatchObject({
+      state: "not_downloaded",
+      failure: null,
+      fetchCancelId: null,
+    });
+  });
+
+  it("lets the file be downloaded again after a cancel", async () => {
+    const { store, fetcher } = transfers();
+    const running = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    await store.cancel(TARGET, DOWNLOAD_METADATA);
+    fetcher.calls[0]?.reject({ code: "attachment_fetch_cancelled" });
+    await running;
+    const again = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    expect(entry(store)).toEqual({ kind: "downloading" });
+    fetcher.calls[1]?.resolve();
+    await expect(again).resolves.toEqual({ kind: "done" });
+  });
+
+  it("marks an automatic download cancelled too, not failed", async () => {
+    const { store, fetcher } = transfers();
+    const running = store.download(TARGET, "automatic", DOWNLOAD_METADATA);
+    fetcher.calls[0]?.reject({ code: "attachment_fetch_cancelled" });
+    await expect(running).resolves.toEqual({ kind: "cancelled" });
+    expect(store.store.getState().transfers.get(dmTransferKey(TARGET, "automatic", DOWNLOAD_METADATA))).toEqual({
+      kind: "cancelled",
+    });
+  });
+
+  it("settles a download the page shows but this session did not start", async () => {
+    const { store, cancel, settled } = transfers();
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "cancelled" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(entry(store)).toEqual({ kind: "cancelled" });
+    expect(settled).toHaveBeenCalledWith(TARGET.accountId, TARGET.peerAccountId);
+  });
+
+  it("does nothing when no fetch runs any more, and cancels nothing", async () => {
+    const none = vi.fn<DmTransferDependencies["cancelId"]>(async () => null);
+    const { store, cancel, wait } = transfers({ cancelId: none });
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "nothing" });
+    expect(none).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(wait).not.toHaveBeenCalled();
+    expect(entry(store)).toBeUndefined();
+  });
+
+  it("waits for the id of a download this session just started, a few times at most", async () => {
+    const lookups = vi.fn<DmTransferDependencies["cancelId"]>();
+    lookups.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(CANCEL_ID);
+    const { store, fetcher, cancel, wait } = transfers({ cancelId: lookups });
+    const running = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "cancelled" });
+    expect(lookups).toHaveBeenCalledTimes(3);
+    expect(wait).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
+
+    const never = vi.fn<DmTransferDependencies["cancelId"]>(async () => null);
+    const quiet = transfers({ cancelId: never });
+    const idle = quiet.store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    await expect(quiet.store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "nothing" });
+    expect(never).toHaveBeenCalledTimes(4);
+    expect(quiet.cancel).not.toHaveBeenCalled();
+    fetcher.calls[0]?.reject({ code: "attachment_fetch_cancelled" });
+    quiet.fetcher.calls[0]?.resolve();
+    await Promise.all([running, idle]);
+  });
+
+  it("starts one cancel for a double click", async () => {
+    const { store, cancel } = transfers();
+    const first = store.cancel(TARGET, DOWNLOAD_METADATA);
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "nothing" });
+    await first;
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a cancel that failed, and leaves the download running", async () => {
+    const { store, fetcher } = transfers({ cancel: vi.fn(async () => Promise.reject({ code: "state_unavailable" })) });
+    const running = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "failed", code: "state_unavailable" });
+    expect(entry(store)).toEqual({ kind: "downloading" });
+    fetcher.calls[0]?.resolve();
+    await running;
+  });
+
+  it("reports that a fetch had already ended when the backend finds none to stop", async () => {
+    const { store, fetcher } = transfers({ cancel: vi.fn(async () => false) });
+    const running = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "nothing" });
+    fetcher.calls[0]?.resolve();
+    await running;
+    expect(entry(store)).toEqual({ kind: "available" });
   });
 });
 

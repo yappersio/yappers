@@ -61,6 +61,7 @@ function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" 
               editing={false}
               highlighted={false}
               canDeleteOthers={false}
+              canPin={false}
               canReact={false}
               naming={{
                 localAccountId: LOCAL_ACCOUNT_ID,

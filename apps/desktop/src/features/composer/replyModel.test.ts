@@ -158,6 +158,7 @@ describe("the reply to a direct message", () => {
       plaintextBytes: 10,
       state: "available" as const,
       failure: null,
+      fetchCancelId: null,
     };
     expect(directReplyOf(directMessage({ text: "", attachments: [file] }), SELF, "Aiko")).toMatchObject({
       excerpt: "",

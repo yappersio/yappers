@@ -824,7 +824,8 @@
 .hub-scope-space-history.hub-part-message,
 .hub-scope-space-roles.hub-part-message,
 .hub-scope-space-join-requests.hub-part-message,
-.hub-scope-space-channel-access:is(.hub-part-message, .hub-part-hint) {
+.hub-scope-space-channel-access:is(.hub-part-message, .hub-part-hint),
+.hub-scope-space-channel-permissions:is(.hub-part-message, .hub-part-hint) {
   min-height: 16px;
   margin: 0;
   color: var(--hub-text-secondary);
@@ -836,7 +837,8 @@
 .hub-scope-space-history.hub-part-message[role="alert"],
 .hub-scope-space-roles.hub-part-message,
 .hub-scope-space-join-requests.hub-part-message[role="alert"],
-.hub-scope-space-channel-access.hub-part-message[role="alert"] {
+.hub-scope-space-channel-access.hub-part-message[role="alert"],
+.hub-scope-space-channel-permissions.hub-part-message[role="alert"] {
   color: var(--hub-danger-ink);
 }
 
@@ -854,7 +856,8 @@
 .hub-scope-space-roles.hub-part-list,
 .hub-scope-space-join-requests.hub-part-list,
 .hub-scope-space-categories.hub-part-list,
-.hub-scope-space-channel-access.hub-part-list {
+.hub-scope-space-channel-access.hub-part-list,
+.hub-scope-space-channel-permissions.hub-part-list {
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -1027,19 +1030,35 @@
 }
 
 .hub-scope-space-channel-settings.hub-part-body {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 18px;
   min-height: 0;
   overflow-y: auto;
   padding: 0 16px 16px;
 }
 
-.hub-scope-space-channel-access.hub-part-root {
+/* One rhythm for every section (icon, slow mode, access, permissions): the Space settings' own
+   hairline between sections, with the same 18 px on either side of it. */
+.hub-scope-space-channel-settings.hub-part-body > * {
+  flex: none;
+}
+
+.hub-scope-space-channel-settings.hub-part-body > * + * {
+  padding-block-start: 18px;
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.hub-scope-space-channel-access.hub-part-root,
+.hub-scope-space-channel-permissions.hub-part-root {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.hub-scope-space-channel-access.hub-part-title {
+.hub-scope-space-channel-access.hub-part-title,
+.hub-scope-space-channel-permissions.hub-part-title {
   margin: 0;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-section-label);
@@ -1057,12 +1076,29 @@
   font: var(--hub-type-caption);
 }
 
+/* The grantee takes the free width and its mode sits under it, so a name truncates only when it
+   really overflows the column beside the two buttons. */
 .hub-scope-space-channel-access.hub-part-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
   min-height: 44px;
+  padding-block: 6px;
   border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.hub-scope-space-channel-access.hub-part-row > .hub-part-grantee {
+  grid-area: 1 / 1;
+}
+
+.hub-scope-space-channel-access.hub-part-row > .hub-part-mode {
+  grid-area: 2 / 1;
+  padding-inline-start: 22px;
+}
+
+.hub-scope-space-channel-access.hub-part-row > .hub-icon-button {
+  grid-row: 1 / span 2;
 }
 
 .hub-scope-space-channel-access.hub-part-grantee {
@@ -1082,14 +1118,56 @@
 }
 
 .hub-scope-space-channel-access.hub-part-mode {
-  flex: none;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
 }
 
 /* "Add rule": the section's one action under the rules (the rule dialog holds the fields). */
-.hub-scope-space-channel-access.hub-part-root > .hub-scope-button {
+.hub-scope-space-channel-access.hub-part-root > .hub-scope-button,
+.hub-scope-space-channel-permissions.hub-part-root > .hub-scope-button {
   align-self: flex-start;
+}
+
+/* Permission rules (7f): the Access rows' look, with the allowed and denied permissions under the name. */
+.hub-scope-space-channel-permissions.hub-part-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 6px 0;
+  border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.hub-scope-space-channel-permissions.hub-part-target {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+}
+
+.hub-scope-space-channel-permissions.hub-part-target-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hub-scope-space-channel-permissions.hub-part-target-text > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-space-channel-permissions.hub-part-summary {
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------------------------------------ */
