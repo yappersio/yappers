@@ -131,6 +131,7 @@ impl VoiceTransmitGate {
     pub(crate) fn reset_idle(&self) {
         self.idle_reset.fetch_add(1, Ordering::AcqRel);
     }
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))] // Android idle-mute only.
     pub(crate) fn idle_reset(&self) -> u64 {
         self.idle_reset.load(Ordering::Acquire)
     }
