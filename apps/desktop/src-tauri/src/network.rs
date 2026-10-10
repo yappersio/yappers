@@ -18,6 +18,7 @@ use hub_core::{
     friend_invite::FriendInvite,
     ids::{AccountId, DeliveryId, FriendRequestId},
     pairing::PairingQrPayload,
+    request_work::RequestWork,
 };
 use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
 use hub_store::LocalIdentity;
@@ -996,6 +997,7 @@ impl DesktopNetwork {
         app: Arc<HubApp>,
         invite: FriendInvite,
         display_name: FriendDisplayName,
+        work: Option<RequestWork>,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, DesktopFriendNetworkError> {
         if !self.ensure_running(app).await? {
@@ -1013,7 +1015,7 @@ impl DesktopNetwork {
         let result = self
             .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
-            .request_friend_invite(invite, display_name, now_ms)
+            .request_friend_invite(invite, display_name, work, now_ms)
             .await;
         guard.complete(friend_control_result_disposition(&result));
         result.map_err(Into::into)

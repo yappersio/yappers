@@ -138,6 +138,7 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
             | AccountShortCodeError::MemberCodeMismatch => {
                 DesktopStateError::MemberFriendCodeUnavailable
             }
+            AccountShortCodeError::NewcomerProbation => DesktopStateError::FriendRequestOnProbation,
         },
     }
 }
@@ -349,6 +350,7 @@ impl DesktopState {
             ResolvedShortCode::FriendInvite {
                 invite,
                 display_name,
+                ..
             } => ResolvedShortCodeResponse::Friend {
                 account_id: encode_id(invite.card().unsigned.account_id.as_bytes()),
                 display_name,
@@ -377,13 +379,19 @@ impl DesktopState {
     ) -> Result<FriendControlResponse, DesktopStateError> {
         let display_name = parse_friend_display_name(display_name)?;
         let expected = parse_scoped_account_id(&expected_account_id)?;
-        let ResolvedShortCode::FriendInvite { invite, .. } = self.resolve_code(&code).await? else {
+        let ResolvedShortCode::FriendInvite {
+            invite,
+            request_work_bits,
+            ..
+        } = self.resolve_code(&code).await?
+        else {
             return Err(DesktopStateError::CodeWrongKind);
         };
         if invite.card().unsigned.account_id != expected {
             return Err(DesktopStateError::CodeTargetChanged);
         }
-        self.request_friend_with_invite(invite, display_name).await
+        self.request_friend_with_invite(invite, display_name, request_work_bits)
+            .await
     }
 
     /// Sends a friend request to `account_id`, a member of `space_id`,
@@ -400,11 +408,12 @@ impl DesktopState {
         let account_id = parse_scoped_account_id(&account_id)?;
         let display_name = parse_friend_display_name(display_name)?;
         let client = self.short_code_client().await?;
-        let invite = client
+        let member = client
             .member_friend_invite(room_id, account_id, now_ms()?)
             .await
             .map_err(map_short_code_client_error)?;
-        self.request_friend_with_invite(invite, display_name).await
+        self.request_friend_with_invite(member.invite, display_name, member.request_work_bits)
+            .await
     }
 
     /// Joins the Space the Space code `code` names, once it still names

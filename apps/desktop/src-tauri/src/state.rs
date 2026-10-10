@@ -56,9 +56,9 @@ impl DesktopState {
         }
     }
 }
-pub use friendship::FriendControlResponse;
 #[cfg(test)]
 use friendship::FriendInvitePublicationTestGates;
+pub use friendship::{FriendControlResponse, FriendRequestSourcesDto};
 mod join_preview;
 pub use join_preview::ScopedJoinPreviewResponse;
 mod joiner_pairing;
@@ -768,6 +768,11 @@ pub enum DesktopStateError {
     SpaceCodesFull,
     /// Plan slice FF1: the Space member shares no usable friend code.
     MemberFriendCodeUnavailable,
+    /// Backlog item 7h: a newcomer on probation in the Space sends no friend
+    /// request from it to a member who is no friend.
+    FriendRequestOnProbation,
+    /// Backlog item 7h: who may send friend requests could not be kept.
+    FriendRequestSettingUnavailable,
     /// Plan slice FF1: any other short-code failure.
     ShortCodeFailed,
     ProfileTextTooLong,

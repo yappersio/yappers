@@ -183,7 +183,8 @@ export function FriendInviteQrDialog({
  * (`request_friend`). A code's own failures (malformed, not found, expired,
  * the registry unreachable, a Space code, one's own code, a code that now
  * leads elsewhere) sit in the field's message line, every other failure in
- * the dialog's feedback; Find and Send request show busy. The text stays
+ * the dialog's feedback; Find shows busy, and Send request says "Sending" while the request
+ * goes out, which may first solve the work its code asks (backlog item 7h). The text stays
  * after a failure, so a typo can be fixed. While the network starts, the
  * feedback is the look's `NetworkLoader` and the action waits for it (C27);
  * a refusal that only said so is not shown as an error.
@@ -293,7 +294,13 @@ export function AddFriendDialog({
       size="md"
       dirty={code.trim() !== ""}
       busy={busy || lookingUp}
-      submitLabel={lookupCode !== null && shown === null ? codes.findPerson : text.sendRequest}
+      submitLabel={
+        lookupCode !== null && shown === null
+          ? codes.findPerson
+          : busy
+            ? text.sendingRequest
+            : text.sendRequest
+      }
       submitDisabled={code.trim() === "" || connecting}
       feedback={
         connecting ? (

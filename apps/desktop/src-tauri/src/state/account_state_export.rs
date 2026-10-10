@@ -204,7 +204,9 @@ impl DesktopState {
                 "batteryCondition": condition(policy.battery_condition), "retentionMs": policy.retention_ms }).to_string());
             let preferences = ExportPreferences { language: BoundedString::new(prepared.language).map_err(|_| error("account_export_preferences_invalid"))?,
                 theme: BoundedString::new(prepared.theme).map_err(|_| error("account_export_preferences_invalid"))?,
-                requests_with_code: None, requests_from_spaces: None, protect_trusted_friends: Some(self.backup_friends_enabled()),
+                requests_with_code: Some(self.friend_request_sources().with_code),
+                requests_from_spaces: Some(self.friend_request_sources().from_spaces),
+                protect_trusted_friends: Some(self.backup_friends_enabled()),
                 // No persistent nickname feature exists in this source baseline.
                 nicknames: BoundedVec::new(Vec::new()).unwrap(), spaces: BoundedVec::new(spaces.into_values().collect()).map_err(|_| error("account_export_preferences_invalid"))?,
                 desktop_documents: BoundedVec::new(documents.into_iter().map(|(key, value)| Ok(ExportPreferenceDocument {

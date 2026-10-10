@@ -229,6 +229,19 @@ impl DesktopState {
         {
             skipped.push("protect-trusted-friends".to_owned());
         }
+        // Backlog item 7h: who may send friend requests; a missing switch keeps its value.
+        if preferences.requests_with_code.is_some() || preferences.requests_from_spaces.is_some() {
+            let current = self.friend_request_sources();
+            let sources = super::FriendRequestSourcesDto {
+                with_code: preferences.requests_with_code.unwrap_or(current.with_code),
+                from_spaces: preferences
+                    .requests_from_spaces
+                    .unwrap_or(current.from_spaces),
+            };
+            if self.set_friend_request_sources(sources).is_err() {
+                skipped.push("friend-request-sources".to_owned());
+            }
+        }
         FrontendPreferencesResponse {
             language: preferences.language.as_str().to_owned(),
             theme: preferences.theme.as_str().to_owned(),
