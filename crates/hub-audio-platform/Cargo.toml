@@ -12,7 +12,7 @@ hub-audio.workspace = true
 rubato.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android"))'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 cpal.workspace = true
 
 # T13 SS8: a share's sound on macOS, from a Core Audio process tap

@@ -252,11 +252,6 @@ impl HubApp {
         new: VaultPassword,
         now_ms: u64,
     ) -> Result<(), AppPasswordError> {
-        // Android has the injected native Keystore protector; iOS still lacks
-        // an adapter and must not silently fall back to a password record.
-        if cfg!(target_os = "ios") {
-            return Err(AppPasswordError::KeystoreUnavailable);
-        }
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
         self.require_no_pending_restore()?;
@@ -345,9 +340,6 @@ impl HubApp {
         current: VaultPassword,
         now_ms: u64,
     ) -> Result<(), AppPasswordError> {
-        if cfg!(target_os = "ios") {
-            return Err(AppPasswordError::KeystoreUnavailable);
-        }
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
         self.require_no_pending_restore()?;

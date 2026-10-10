@@ -14,10 +14,14 @@ import "./mobile/MobileOverlays.css";
 import "./mobile/MobileReading.css";
 import { installMobileNativeMetrics } from "./mobile/nativeMetrics";
 import { installMobileKitEffects } from "./mobile/mobileKitEffects";
+import { installIosOnboardingScroll, isIosRuntime } from "./shared/platform/iosOnboardingScroll";
+import { installIosKeyboardViewport } from "./shared/platform/iosKeyboardViewport";
 
 if (isMobileRuntime()) {
   document.documentElement.dataset.mobileRuntime = "";
-  installMobileViewportMetrics();
+  installIosOnboardingScroll();
+  if (isIosRuntime()) installIosKeyboardViewport();
+  else installMobileViewportMetrics();
   installMobileNativeMetrics();
   installMobileKitEffects();
 }

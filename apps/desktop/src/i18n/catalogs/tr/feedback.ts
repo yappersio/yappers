@@ -16,6 +16,9 @@ export const feedbackMessages: MessageCatalog["feedback"] = {
   startupStoreConflictTitle: "Yappers verisi iki konumda bulundu.",
   startupStoreConflictDetail: (chosen: string, legacy: string) =>
     `${chosen} kullanılıyor. ${legacy} değiştirilmedi.`,
+  iosBackupProtectionFailedTitle: "Cihaz yedek koruması başarısız",
+  iosBackupProtectionFailedDetail:
+    "Yappers çalışmaya devam edebilir, ancak uygulama verileri iCloud veya cihaz yedeklerine dahil edilebilir. Hesabını kurtarma kelimelerinle geri yükle. Yappers sonraki açılışta korumayı yeniden deneyecek.",
   diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
   profileRefreshPending:
     "Profil kaydedildi. Yerel görünüm henüz yenilenmedi.",

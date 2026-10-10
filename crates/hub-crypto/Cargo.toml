@@ -41,6 +41,12 @@ secret-service.workspace = true
 security-framework.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_os = "ios")'.dependencies]
+core-foundation = "0.10"
+security-framework.workspace = true
+security-framework-sys = "2.17.0"
+tokio.workspace = true
+
 [target.'cfg(target_os = "android")'.dependencies]
 tokio.workspace = true
 

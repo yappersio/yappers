@@ -1,0 +1,498 @@
+import AVFoundation
+import Darwin
+import UIKit
+import UserNotifications
+import WebKit
+
+// The Rust setup installs this on Tauri's own WKWebView. No second webview or IPC origin exists.
+@_cdecl("hub_ios_native_install")
+func hubIOSNativeInstall(_ rawView: UnsafeMutableRawPointer?, _ cachePath: UnsafePointer<CChar>?) {
+  guard let rawView, let cachePath else { return }
+  let view = Unmanaged<WKWebView>.fromOpaque(rawView).takeUnretainedValue()
+  let path = String(cString: cachePath)
+  if Thread.isMainThread { IOSNativeBridge.install(on: view, cachePath: path) }
+  else { DispatchQueue.main.async { IOSNativeBridge.install(on: view, cachePath: path) } }
+}
+
+@_cdecl("hub_ios_native_open_url")
+func hubIOSNativeOpenURL(_ rawURL: UnsafePointer<CChar>?) {
+  guard let rawURL else { return }
+  let url = String(cString: rawURL)
+  DispatchQueue.main.async { IOSNativeBridge.enqueueOpenURL(url) }
+}
+
+private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+  static var current: IOSNativeBridge?
+  private static var earlyOpenURLs: [String] = []
+  private weak var webView: WKWebView?
+  private let files: IOSFileEngine
+  private let qr = IOSQrScanner()
+  private var notificationContext: [String: Any] = [:]
+  private var openURLs: [String] = []
+  private var openOverflow = false
+  private var receipts: [[String: Any]] = []
+  private var pendingClicks: [[String: Any]] = []
+
+  static func install(on view: WKWebView, cachePath: String) {
+    view.scrollView.contentInsetAdjustmentBehavior = .never
+    // App cards and timelines own scrolling; the outer WebView must stay at the screen origin.
+    view.scrollView.isScrollEnabled = false
+    view.scrollView.bounces = false
+    if current?.webView === view { return }
+    let bridge = IOSNativeBridge(view: view, cachePath: cachePath)
+    current = bridge
+    let controller = view.configuration.userContentController
+    controller.add(bridge, name: "hubNative")
+    #if DEBUG
+    let devOrigin = " || (pageURL.protocol === 'http:' && pageURL.hostname === 'localhost' && pageURL.port === '1420')"
+    #else
+    let devOrigin = ""
+    #endif
+    let source = """
+      (() => {
+        const pageURL = new URL(location.href);
+        if (pageURL.username !== '' || pageURL.password !== '' ||
+            !((pageURL.protocol === 'tauri:' && pageURL.hostname === 'localhost' && pageURL.port === '')\(devOrigin))) return;
+        if (window.HubNative) return;
+        const native = { onmessage: null, postMessage(message) {
+          window.webkit.messageHandlers.hubNative.postMessage(message);
+        }};
+        Object.defineProperty(window, 'HubNative', { value: native, configurable: false });
+      })();
+      """
+    controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    view.evaluateJavaScript(source)
+    UNUserNotificationCenter.current().delegate = bridge
+    for url in earlyOpenURLs { bridge.acceptOpenURL(url) }
+    earlyOpenURLs.removeAll()
+  }
+
+  static func enqueueOpenURL(_ url: String) {
+    if let current { current.acceptOpenURL(url) }
+    else if earlyOpenURLs.count < 8 { earlyOpenURLs.append(url) }
+  }
+
+  private init(view: WKWebView, cachePath: String) {
+    webView = view
+    files = IOSFileEngine(cachePath: cachePath)
+    super.init()
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    let origin = message.frameInfo.securityOrigin
+    guard message.frameInfo.isMainFrame,
+      let frameURL = message.frameInfo.request.url, let currentURL = webView?.url,
+      frameURL == currentURL, Self.trusted(frameURL, origin: origin),
+      let source = message.body as? String, source.utf8.count <= 16_384,
+      let data = source.data(using: .utf8),
+      let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let id = request["id"] as? String, (1...96).contains(id.count),
+      let method = request["method"] as? String else { return }
+    let args = request["args"] as? [String: Any] ?? [:]
+    let reply: ([String: Any]) -> Void = { [weak self] result in self?.reply(id: id, result: result, from: frameURL) }
+    switch method {
+    case "takeOpenUrls":
+      var urls = openURLs
+      openURLs.removeAll()
+      if openOverflow { urls.append("iroh-hub://invalid"); openOverflow = false }
+      reply(Self.ok(urls))
+    case "files.save", "files.view", "files.discard": files.handle(method, args: args, reply: reply)
+    case "qr.scan", "qr.cancel": qr.handle(method, args: args, reply: reply)
+    case let value where value.hasPrefix("notifications."): handleNotification(value, args: args, reply: reply)
+    default: reply(Self.failure("ios_native_unavailable"))
+    }
+  }
+
+  private static func trusted(_ url: URL, origin: WKSecurityOrigin) -> Bool {
+    guard url.user == nil, url.password == nil,
+      origin.protocol == url.scheme, origin.host == url.host,
+      origin.port == (url.port ?? 0) else { return false }
+    if url.scheme == "tauri" && url.host == "localhost" && url.port == nil { return true }
+    #if DEBUG
+    if url.scheme == "http" && url.host == "localhost" && url.port == 1420 { return true }
+    #endif
+    return false
+  }
+
+  private func reply(id: String, result: [String: Any], from frameURL: URL) {
+    guard webView?.url == frameURL else { return }
+    var value = result
+    value["id"] = id
+    guard JSONSerialization.isValidJSONObject(value),
+      let data = try? JSONSerialization.data(withJSONObject: value),
+      let json = String(data: data, encoding: .utf8),
+      let literalData = try? JSONSerialization.data(withJSONObject: json, options: [.fragmentsAllowed]),
+      let literal = String(data: literalData, encoding: .utf8) else { return }
+    webView?.evaluateJavaScript("window.HubNative?.onmessage?.({data: \(literal)})")
+  }
+
+  func acceptOpenURL(_ raw: String) {
+    guard raw.utf8.count <= 9_000, let url = URL(string: raw),
+      let scheme = url.scheme?.lowercased(), scheme == "iroh-hub" || scheme == "hubjoin1" else { return }
+    let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+    let normalized = scheme == "hubjoin1"
+      ? "iroh-hub://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: queryValue) ?? "")
+      : raw
+    if openURLs.count >= 8 { openOverflow = true } else { openURLs.append(normalized) }
+    webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:open-url'))")
+  }
+
+  private func handleNotification(_ method: String, args: [String: Any], reply: @escaping ([String: Any]) -> Void) {
+    let center = UNUserNotificationCenter.current()
+    switch method {
+    case "notifications.status": notificationStatus(reply)
+    case "notifications.permission":
+      center.requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in
+        DispatchQueue.main.async { self.notificationStatus(reply) }
+      }
+    case "notifications.context":
+      let prior = notificationContext["accountId"] as? String
+      let account = args["accountId"] as? String
+      if prior != account || args["enabled"] as? Bool != true || args["doNotDisturb"] as? Bool == true || args["resetQueued"] as? Bool == true {
+        clearNotifications()
+      }
+      notificationContext = args
+      notificationStatus(reply)
+    case "notifications.show": showNotification(args, reply: reply)
+    case "notifications.takeClicks":
+      let account = notificationContext["accountId"] as? String
+      let unlocked = notificationContext["locked"] as? Bool == false
+      let clicks = unlocked ? pendingClicks.filter { $0["accountId"] as? String == account } : []
+      if unlocked { pendingClicks.removeAll() }
+      reply(Self.ok(clicks))
+    case "notifications.settings":
+      if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+      reply(Self.ok([String: Any]()))
+    case "notifications.clear": clearNotifications(); reply(Self.ok([String: Any]()))
+    default: reply(Self.failure("ios_native_unavailable"))
+    }
+  }
+
+  private func notificationStatus(_ reply: @escaping ([String: Any]) -> Void) {
+    UNUserNotificationCenter.current().getNotificationSettings { settings in
+      let granted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+      let enabled = granted && settings.alertSetting == .enabled
+      DispatchQueue.main.async {
+        reply(Self.ok(["permissionGranted": granted, "enabled": enabled,
+          "audibleChannelEnabled": enabled && settings.soundSetting == .enabled,
+          "silentChannelEnabled": enabled, "canRequest": settings.authorizationStatus == .notDetermined]))
+      }
+    }
+  }
+
+  private func showNotification(_ args: [String: Any], reply: @escaping ([String: Any]) -> Void) {
+    guard let account = notificationContext["accountId"] as? String,
+      account == args["accountId"] as? String,
+      notificationContext["sessionId"] as? String == args["sessionId"] as? String,
+      notificationContext["enabled"] as? Bool == true,
+      notificationContext["doNotDisturb"] as? Bool != true else {
+      reply(Self.ok(["shown": false])); return
+    }
+    let locked = notificationContext["locked"] as? Bool != false
+    let genericTitle = bounded(notificationContext["genericTitle"] as? String ?? "Yappers", 120)
+    let genericBody = bounded(notificationContext["genericBody"] as? String ?? "", 240)
+    let content = UNMutableNotificationContent()
+    content.title = locked ? genericTitle : bounded(args["title"] as? String ?? genericTitle, 120)
+    content.body = locked ? genericBody : (notificationContext["showContent"] as? Bool == true
+      ? bounded(args["body"] as? String ?? "", 240)
+      : bounded(notificationContext["hiddenBody"] as? String ?? genericBody, 240))
+    if notificationContext["sounds"] as? Bool == true { content.sound = .default }
+    let token = UUID().uuidString
+    content.userInfo = ["hubReceipt": token]
+    receipts.append(["token": token, "accountId": account, "target": args["target"] ?? NSNull(),
+      "expires": Date().addingTimeInterval(24 * 3600).timeIntervalSince1970])
+    if receipts.count > 128 { receipts.removeFirst(receipts.count - 128) }
+    centerAdd(content, token: token) { success in reply(Self.ok(["shown": success])) }
+  }
+
+  private func centerAdd(_ content: UNMutableNotificationContent, token: String, done: @escaping (Bool) -> Void) {
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: token, content: content, trigger: nil)) { error in
+      DispatchQueue.main.async { done(error == nil) }
+    }
+  }
+
+  private func clearNotifications() {
+    let ids = receipts.compactMap { $0["token"] as? String }
+    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+    receipts.removeAll()
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    completionHandler(notification.request.content.sound == nil ? [.banner] : [.banner, .sound])
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void) {
+    DispatchQueue.main.async {
+      defer { completionHandler() }
+      guard let token = response.notification.request.content.userInfo["hubReceipt"] as? String,
+        let index = self.receipts.firstIndex(where: { $0["token"] as? String == token }) else { return }
+      let receipt = self.receipts.remove(at: index)
+      if (receipt["expires"] as? TimeInterval ?? 0) > Date().timeIntervalSince1970 {
+        self.pendingClicks.append(receipt)
+        self.pendingClicks = Array(self.pendingClicks.suffix(8))
+        self.webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:notification-click'))")
+      }
+    }
+  }
+
+  private func bounded(_ text: String, _ limit: Int) -> String {
+    String(text.map { character in
+      if character.isNewline { return " " }
+      if let ascii = character.asciiValue, ascii < 32 { return " " }
+      return String(character)
+    }.joined().prefix(limit))
+  }
+
+  static func ok(_ value: Any) -> [String: Any] { ["ok": true, "value": value] }
+  static func failure(_ code: String) -> [String: Any] { ["ok": false, "error": code] }
+}
+
+private final class IOSFileEngine {
+  private let root: URL
+  private let rootPath: String
+  private var requests = Set<String>()
+  private var sharing = false
+  private var activeFolders = Set<String>()
+  private var sweepFolders: FileManager.DirectoryEnumerator?
+  init(cachePath: String) {
+    try? FileManager.default.createDirectory(at: URL(fileURLWithPath: cachePath), withIntermediateDirectories: true)
+    rootPath = (Self.canonical(cachePath) ?? cachePath) + "/mobile-exports"
+    root = URL(fileURLWithPath: rootPath)
+    sweepOldFiles()
+  }
+
+  func handle(_ method: String, args: [String: Any], reply: @escaping ([String: Any]) -> Void) {
+    if method == "files.save" || method == "files.view" {
+      let requestedFolder = (args["path"] as? String).flatMap { checked($0) }
+        .flatMap { Self.canonical($0.path) }.map { ($0 as NSString).deletingLastPathComponent }
+      sweepOldFiles(protecting: requestedFolder)
+    }
+    switch method {
+    case "files.save":
+      if args["prepareOnly"] as? Bool == true {
+        let token = UUID().uuidString
+        requests.insert(token)
+        reply(IOSNativeBridge.ok(["destination": NSNull(), "requestId": token]))
+      } else {
+        guard let token = args["requestId"] as? String, requests.remove(token) != nil,
+          let path = args["path"] as? String, let file = checked(path),
+          let folderPath = Self.canonical(file.path), !sharing,
+          let host = topController() else { reply(IOSNativeBridge.failure("mobile_file_invalid")); return }
+        let folder = (folderPath as NSString).deletingLastPathComponent
+        guard !activeFolders.contains(folder) else {
+          reply(IOSNativeBridge.failure("mobile_files_busy")); return
+        }
+        sharing = true
+        activeFolders.insert(folder)
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { [weak self] _, completed, _, error in
+          self?.sharing = false
+          self?.activeFolders.remove(folder)
+          try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+          reply(error == nil ? IOSNativeBridge.ok(["destination": completed ? "share-sheet" as Any : NSNull()])
+            : IOSNativeBridge.failure("mobile_file_save_failed"))
+        }
+        if let popover = sheet.popoverPresentationController {
+          popover.sourceView = host.view
+          popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+        }
+        host.present(sheet, animated: true)
+      }
+    case "files.view":
+      guard let path = args["path"] as? String, let file = checked(path),
+        let folderPath = Self.canonical(file.path),
+        let host = topController() else { reply(IOSNativeBridge.failure("mobile_file_invalid")); return }
+      let folder = (folderPath as NSString).deletingLastPathComponent
+      guard !activeFolders.contains(folder) else { reply(IOSNativeBridge.failure("mobile_files_busy")); return }
+      activeFolders.insert(folder)
+      let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+      sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
+        self?.activeFolders.remove(folder)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+      }
+      if let popover = sheet.popoverPresentationController {
+        popover.sourceView = host.view
+        popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+      }
+      host.present(sheet, animated: true)
+      reply(IOSNativeBridge.ok(["destination": "share-sheet"]))
+    case "files.discard":
+      if let token = args["requestId"] as? String { requests.remove(token) }
+      if let path = args["path"] as? String, let file = checked(path) {
+        let folder = Self.canonical(file.path).map { ($0 as NSString).deletingLastPathComponent }
+        if let folder, !activeFolders.contains(folder) {
+          try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
+      }
+      reply(IOSNativeBridge.ok(["destination": NSNull()]))
+    default: reply(IOSNativeBridge.failure("ios_native_unavailable"))
+    }
+  }
+
+  private func checked(_ path: String) -> URL? {
+    guard path.hasPrefix("/"), path.utf8.count <= 4096,
+      !path.unicodeScalars.contains(where: { $0.value < 32 }),
+      Self.canonical(root.path) == rootPath,
+      let canonicalFile = Self.canonical(path) else { return nil }
+    let supplied = URL(fileURLWithPath: path).standardizedFileURL
+    let folder = (canonicalFile as NSString).deletingLastPathComponent
+    guard (folder as NSString).deletingLastPathComponent == rootPath,
+      (folder as NSString).lastPathComponent.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+      Self.canonical(supplied.deletingLastPathComponent().path) == folder,
+      let folderValues = try? supplied.deletingLastPathComponent().resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+      folderValues.isDirectory == true, folderValues.isSymbolicLink != true,
+      let fileValues = try? supplied.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+      fileValues.isRegularFile == true, fileValues.isSymbolicLink != true else { return nil }
+    return supplied
+  }
+
+  private static func canonical(_ path: String) -> String? {
+    path.withCString { source in
+      var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+      return buffer.withUnsafeMutableBufferPointer { storage in
+        guard let resolved = Darwin.realpath(source, storage.baseAddress) else { return nil }
+        return String(cString: resolved)
+      }
+    }
+  }
+
+  private func sweepOldFiles(protecting requestedFolder: String? = nil) {
+    let manager = FileManager.default
+    guard Self.canonical(root.path) == rootPath else { return }
+    let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    if sweepFolders == nil {
+      sweepFolders = manager.enumerator(at: root, includingPropertiesForKeys: keys,
+        options: [.skipsSubdirectoryDescendants], errorHandler: nil)
+    }
+    let cutoff = Date().addingTimeInterval(-60 * 60)
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.02
+    var remaining = 128
+    while remaining > 0 && ProcessInfo.processInfo.systemUptime < deadline {
+      guard let folder = sweepFolders?.nextObject() as? URL else {
+        sweepFolders = nil
+        break
+      }
+      remaining -= 1
+      guard let folderPath = Self.canonical(folder.path),
+        (folderPath as NSString).deletingLastPathComponent == rootPath,
+        (folderPath as NSString).lastPathComponent.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+        folderPath != requestedFolder, !activeFolders.contains(folderPath),
+        let values = try? folder.resourceValues(forKeys: Set(keys)),
+        values.isDirectory == true, values.isSymbolicLink != true,
+        let modified = values.contentModificationDate, modified < cutoff,
+        let children = manager.enumerator(at: folder, includingPropertiesForKeys: keys,
+          options: [.skipsSubdirectoryDescendants], errorHandler: nil) else { continue }
+      var files: [URL] = []
+      var valid = true
+      while ProcessInfo.processInfo.systemUptime < deadline, let child = children.nextObject() as? URL {
+        remaining -= 1
+        guard remaining > 0, let checkedFile = checked(child.path),
+          Self.canonical(checkedFile.path) == Self.canonical(child.path) else {
+          valid = false; break
+        }
+        files.append(checkedFile)
+      }
+      if ProcessInfo.processInfo.systemUptime >= deadline { valid = false }
+      if valid {
+        for file in files {
+          if ProcessInfo.processInfo.systemUptime >= deadline { break }
+          try? manager.removeItem(at: file)
+        }
+        if ProcessInfo.processInfo.systemUptime < deadline {
+          _ = folder.path.withCString { Darwin.rmdir($0) }
+        }
+      }
+    }
+  }
+}
+
+private final class IOSQrScanner: NSObject, AVCaptureMetadataOutputObjectsDelegate {
+  private var operation: String?
+  private var reply: (([String: Any]) -> Void)?
+  private var session: AVCaptureSession?
+  private var controller: UIViewController?
+
+  func handle(_ method: String, args: [String: Any], reply respond: @escaping ([String: Any]) -> Void) {
+    guard let id = args["operationId"] as? String,
+      id.range(of: "^[A-Za-z0-9_-]{1,96}$", options: .regularExpression) != nil else {
+      respond(IOSNativeBridge.failure("qr_request_invalid")); return
+    }
+    if method == "qr.cancel" {
+      if operation == id { finish(text: nil, error: nil) }
+      respond(IOSNativeBridge.ok([String: Any]())); return
+    }
+    guard operation == nil else { respond(IOSNativeBridge.failure("qr_busy")); return }
+    operation = id; reply = respond
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized: start(args)
+    case .notDetermined:
+      AVCaptureDevice.requestAccess(for: .video) { granted in
+        DispatchQueue.main.async { granted ? self.start(args) : self.finish(text: nil, error: "qr_permission_denied") }
+      }
+    default: finish(text: nil, error: "qr_permission_denied")
+    }
+  }
+
+  private func start(_ args: [String: Any]) {
+    guard operation != nil, let host = topController(),
+      let device = AVCaptureDevice.default(for: .video),
+      let input = try? AVCaptureDeviceInput(device: device) else {
+      finish(text: nil, error: "qr_camera_unavailable"); return
+    }
+    let capture = AVCaptureSession()
+    let output = AVCaptureMetadataOutput()
+    guard capture.canAddInput(input), capture.canAddOutput(output) else {
+      finish(text: nil, error: "qr_camera_unavailable"); return
+    }
+    capture.addInput(input); capture.addOutput(output)
+    output.setMetadataObjectsDelegate(self, queue: .main)
+    output.metadataObjectTypes = [.qr]
+    let screen = UIViewController()
+    screen.view.backgroundColor = .black
+    screen.modalPresentationStyle = .fullScreen
+    let preview = AVCaptureVideoPreviewLayer(session: capture)
+    preview.videoGravity = .resizeAspectFill
+    preview.frame = UIScreen.main.bounds
+    screen.view.layer.addSublayer(preview)
+    let close = UIButton(type: .system)
+    close.setTitle(args["cancel"] as? String ?? "Cancel", for: .normal)
+    close.tintColor = .white
+    close.frame = CGRect(x: 24, y: 48, width: 100, height: 48)
+    close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+    screen.view.addSubview(close)
+    session = capture; controller = screen
+    host.present(screen, animated: true) { DispatchQueue.global(qos: .userInitiated).async { capture.startRunning() } }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 300) { [weak self] in
+      if self?.session === capture { self?.finish(text: nil, error: "qr_timeout") }
+    }
+  }
+
+  @objc private func cancel() { finish(text: nil, error: nil) }
+
+  func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+    guard let value = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue else { return }
+    finish(text: value, error: nil)
+  }
+
+  private func finish(text: String?, error: String?) {
+    let callback = reply
+    reply = nil; operation = nil
+    let capture = session
+    session = nil
+    DispatchQueue.global(qos: .userInitiated).async { capture?.stopRunning() }
+    controller?.dismiss(animated: true)
+    controller = nil
+    callback?(IOSNativeBridge.ok(["text": text as Any? ?? NSNull(), "cancelled": text == nil && error == nil,
+      "error": error as Any? ?? NSNull()]))
+  }
+}
+
+private func topController() -> UIViewController? {
+  let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+  var current = root
+  while let shown = current?.presentedViewController { current = shown }
+  return current
+}

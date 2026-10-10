@@ -9,6 +9,15 @@ pub(crate) struct StartupStoreNotice {
 }
 
 impl StartupStoreNotice {
+    #[cfg(target_os = "ios")]
+    pub(crate) fn ios_backup_exclusion_failed() -> Self {
+        Self {
+            kind: "ios_backup_exclusion_failed",
+            chosen_path: String::new(),
+            legacy_path: String::new(),
+        }
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn from_resolution(resolved: &hub_store::DataDirResolution) -> Option<Self> {
         #[cfg(target_os = "linux")]

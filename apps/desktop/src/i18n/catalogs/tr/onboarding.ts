@@ -17,9 +17,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   experienceSubtitle:
     "Aynı Yappers'ı görmenin altı yolu. Bunu istediğin zaman Ayarlar'dan değiştirebilirsin.",
   continue: "Devam et",
-  mobilePasswordLead: "Bu platformda cihazın anahtarlarını korumak için parola gerekir.",
-  mobilePasswordLater:
-    "Bu parolayı Ayarlar'dan yönetmek için yerel güvenli depolama desteği gerekir.",
   welcomeTitle: "Yappers'a hoş geldin",
   welcomeLead: "Yeni bir hesap başlat ya da zaten olan hesabını bu cihaza getir.",
   backToExperience: "Deneyimlere dön",
@@ -39,6 +36,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     "Hesabın için tek yönetici yedeği bunlardır. Bir kâğıda yaz ve çevrimdışı sakla.",
   seedWords: "Kurtarma kelimeleri",
   hideWords: "Kelimeleri gizle",
+  hideWordsShort: "Gizle",
   backedUp: "Yazdım",
   returnToWords: "Kelimelere dön",
   verifyTitle: "Yedeğini kontrol et",

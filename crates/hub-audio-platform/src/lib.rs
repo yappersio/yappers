@@ -8,7 +8,8 @@
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 mod callback_ring;
 mod devices;
@@ -16,14 +17,16 @@ mod devices;
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 mod mic_test;
 #[cfg(any(
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 mod native_buffers;
 mod pipeline;
@@ -32,7 +35,8 @@ mod resampler;
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 mod streams;
 mod system_audio;
@@ -42,14 +46,16 @@ pub use devices::{AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo};
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 pub use mic_test::{MicTestBridge, MicTestControls};
 #[cfg(any(
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 pub use native_buffers::NativeAudioBuffers;
 pub use pipeline::{AudioPipelineError, AudioPipelineReport, DesktopAudioPipeline};
@@ -58,7 +64,8 @@ pub use resampler::{MonoResampler, ResamplerError};
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 pub use streams::{
     AudioCallbackReport, AudioDeviceSelection, AudioPlatformError, AudioSampleFormat,
@@ -69,7 +76,8 @@ pub use system_audio::{SystemAudioCapture, SystemAudioError, SystemAudioFrame, S
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 pub use worker::{
     AudioWorkerStreams, DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame,
@@ -80,6 +88,7 @@ pub use worker::{
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 mod worker;

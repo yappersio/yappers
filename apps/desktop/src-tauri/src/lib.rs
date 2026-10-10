@@ -3,6 +3,8 @@ mod account_backup_commands;
 mod android_audio;
 #[cfg(target_os = "android")]
 mod android_vault;
+#[cfg(target_os = "ios")]
+mod ios_audio;
 mod app_health_commands;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
@@ -12,7 +14,8 @@ mod attachment_thumbnail_commands;
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 pub mod audio;
 mod commands;
@@ -27,6 +30,8 @@ mod friend_request_settings_commands;
 #[cfg(windows)]
 mod installer_splash;
 mod invalidation;
+#[cfg(any(target_os = "ios", test))]
+mod ios_backup;
 mod latency_trace;
 mod link_image;
 mod link_metadata;
@@ -75,8 +80,31 @@ mod windows_startup;
 
 use tauri::{AppHandle, Manager};
 
+#[cfg(target_os = "ios")]
+struct IosNativeHooks {
+    install: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char),
+    open_url: unsafe extern "C" fn(*const std::ffi::c_char),
+}
+
+#[cfg(target_os = "ios")]
+static IOS_NATIVE_HOOKS: std::sync::OnceLock<IosNativeHooks> = std::sync::OnceLock::new();
+
+/// Xcode's entry point supplies Swift functions before starting the Rust app.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn hub_ios_register_native_hooks(
+    install: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char),
+    open_url: unsafe extern "C" fn(*const std::ffi::c_char),
+) {
+    let _ = IOS_NATIVE_HOOKS.set(IosNativeHooks { install, open_url });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "ios")]
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
     if windows_startup::handle_installer_switch() {
         return;
     }
@@ -85,8 +113,16 @@ pub fn run() {
     log_capture::install();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     let context = tauri::generate_context!();
+    #[cfg(target_os = "ios")]
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "ios")]
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" {
+            window.visible = true;
+        }
+    }
     // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
     // the store open below meets the same failure and the startup error screen names it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -113,6 +149,12 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("ios-runtime")
+            .js_init_script("Object.defineProperty(window, '__YAPPERS_IOS__', { value: true });")
+            .build(),
+    );
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(android_vault::init())
@@ -123,13 +165,13 @@ pub fn run() {
             .as_ref()
             .and_then(single_instance::StartupGuard::store_notice),
     ));
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         window_lifecycle::show_main_window(app);
     }));
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_dialog::init());
@@ -186,7 +228,18 @@ pub fn run() {
             // R-DESK-3: a failed open never fails setup; the window opens on the startup error
             // screen, whose Retry opens the state again (`startup_recovery.rs`).
             let opened = tauri::async_runtime::block_on(startup.open());
+            #[cfg(target_os = "ios")]
+            app.manage(startup_notice_commands::StartupStoreNoticeState::new(
+                startup
+                    .backup_exclusion_failed()
+                    .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
+            ));
             app.manage(startup);
+            #[cfg(target_os = "ios")]
+            {
+                install_ios_native_bridge(app);
+                install_ios_deep_links(app);
+            }
             window_lifecycle::install(app)?;
             if let Ok(state) = opened {
                 app.manage(state);
@@ -516,6 +569,62 @@ pub fn run() {
             single_instance::release_startup_guard(app);
         }
     });
+}
+
+#[cfg(target_os = "ios")]
+fn install_ios_native_bridge(app: &mut tauri::App) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let Some(hooks) = IOS_NATIVE_HOOKS.get() else {
+        tracing::error!("iOS native hooks were not registered before startup");
+        return;
+    };
+    let Some(window) = app.get_webview_window("main") else {
+        tracing::error!("iOS main webview is unavailable for native bridge installation");
+        return;
+    };
+    let Ok(cache_root) = app.path().app_cache_dir() else {
+        tracing::error!("iOS app cache directory is unavailable for native file actions");
+        return;
+    };
+    let Ok(cache_root) = CString::new(cache_root.as_os_str().as_bytes()) else {
+        tracing::error!("iOS app cache directory path is invalid");
+        return;
+    };
+    if let Err(error) = window.with_webview(move |webview| unsafe {
+        (hooks.install)(webview.inner(), cache_root.as_ptr());
+    }) {
+        tracing::error!(%error, "iOS native bridge installation failed");
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn install_ios_deep_links(app: &mut tauri::App) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+
+    app.deep_link().on_open_url(|event| {
+        for url in event.urls() {
+            forward_ios_open_url(url.as_str());
+        }
+    });
+    match app.deep_link().get_current() {
+        Ok(Some(urls)) => {
+            for url in urls {
+                forward_ios_open_url(url.as_str());
+            }
+        }
+        Ok(None) => {}
+        Err(error) => tracing::error!(%error, "iOS initial deep link could not be read"),
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn forward_ios_open_url(url: &str) {
+    use std::ffi::CString;
+
+    if let (Some(hooks), Ok(url)) = (IOS_NATIVE_HOOKS.get(), CString::new(url)) {
+        unsafe { (hooks.open_url)(url.as_ptr()) };
+    }
 }
 
 /// A deb or rpm install registers the `iroh-hub` scheme through its desktop
